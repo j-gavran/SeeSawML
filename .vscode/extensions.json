@@ -7,6 +7,6 @@
         "ms-python.isort",
         "ms-python.mypy-type-checker",
         "albertopdrf.root-file-viewer",
-        "njpwerner.autodocstring",
+        "njpwerner.autodocstring"
     ]
 }
