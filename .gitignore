@@ -161,8 +161,18 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# logs dir
+# internal directories
 logs/
+cache/
+
+# plots
+*.png
+*.pdf
+*.jpg
+*.jpeg
+*.svg
+*.eps
+*.gif
 
 # large files
 *.npy
@@ -179,3 +189,4 @@ logs/
 *.root
 *.tar.gz
 *.tar
+*.json

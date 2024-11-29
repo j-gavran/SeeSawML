@@ -1,0 +1,33 @@
+data:
+  - correctionWeight
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_phi
+  - el_type
+mc:
+  - generatorWeight
+  - pileupWeight
+  - correctionWeight
+  - luminosityWeight
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_phi
+  - el_type
+output:
+  - weights
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_phi
+  - el_type

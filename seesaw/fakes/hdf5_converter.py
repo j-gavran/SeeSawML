@@ -1,0 +1,286 @@
+import glob
+import logging
+import os
+from typing import Any
+
+import awkward as ak
+from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.hdf5_writer import NtupleHdf5PileWriter
+from f9columnar.processors import (
+    CheckpointPostprocessor,
+    CheckpointProcessor,
+    PostprocessorsGraph,
+    Processor,
+    ProcessorsGraph,
+)
+from f9columnar.processors_collection import ProcessorsCollection
+from f9columnar.run import ColumnarEventLoop
+from f9columnar.utils.helpers import dump_json, load_json, load_yaml, open_root_file
+from f9columnar.utils.loggers import setup_logger
+
+
+class BranchesProcessor(Processor):
+    def __init__(self, analysis_dir: str, particle_type: str) -> None:
+        super().__init__(name="branchesProcessor")
+        self.analysis_dir = analysis_dir
+        self.particle_type = particle_type
+
+        input_data_branches, input_mc_branches = self._get_hdf_inputs()
+
+        self.branch_name = list(set(input_data_branches + input_mc_branches))
+
+    def _get_hdf_inputs(self) -> tuple[list[str], list[str]]:
+        config = load_yaml(f"{self.analysis_dir}/config/hdf_{self.particle_type}_config.yaml")
+
+        input_data_branches = config["data"]
+        input_mc_branches = config["mc"]
+
+        self._validate_input_branches(input_data_branches, input_mc_branches)
+
+        return input_data_branches, input_mc_branches
+
+    def _validate_input_branches(self, input_data_branches: list[str], input_mc_branches: list[str]) -> None:
+        data_branches = load_json(f"{self.analysis_dir}/data/data_branches.json")["branches"]
+        mc_branches = load_json(f"{self.analysis_dir}/data/mc_branches.json")["branches"]
+
+        if not set(input_data_branches).issubset(set(data_branches)):
+            raise ValueError("Mismatch in data branches!")
+
+        if not set(input_mc_branches).issubset(mc_branches):
+            raise ValueError("Mismatch in mc branches!")
+
+        if self.particle_type == "el":
+            if not len([b for b in input_data_branches if "mu_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+            if not len([b for b in input_mc_branches if "mu_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+        if self.particle_type == "mu":
+            if not len([b for b in input_data_branches if "el_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+            if not len([b for b in input_mc_branches if "el_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        return {"arrays": arrays}
+
+
+class WeightProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="weightProcessor")
+        self.data_weights = ["correctionWeight"]
+        self.mc_weights = ["correctionWeight", "generatorWeight", "pileupWeight", "luminosityWeight"]
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if self.is_data:
+            weight_names = self.data_weights
+        else:
+            weight_names = self.mc_weights
+
+        weight_prod = ak.ones_like(arrays[self.data_weights[0]])
+        for weight_name in weight_names:
+            weight_prod = weight_prod * arrays[weight_name]
+
+        arrays["weights"] = weight_prod
+
+        for weight_name in weight_names:
+            arrays = ak.without_field(arrays, weight_name)
+
+        return {"arrays": arrays}
+
+
+class METProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="METProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["met"] = arrays["met"][:, -1]
+        arrays["met_phi"] = arrays["met_phi"][:, -1]
+
+        return {"arrays": arrays}
+
+
+class RavelProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="ravelProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for branch in arrays.fields:
+            arrays[branch] = ak.ravel(arrays[branch])
+
+        return {"arrays": arrays}
+
+
+def _build_datasets_list(files: list[str], max_files: int | None, is_data: bool) -> list[RootPhysicsDataset]:
+    name = "data" if is_data else "mc"
+
+    if max_files is None:
+        return [RootPhysicsDataset(name, files, is_data=is_data)]
+
+    assert max_files < len(files), "max_files should be less than the number of files!"
+
+    n = len(files) // max_files
+    if len(files) % max_files != 0:
+        n += 1
+
+    datasets = []
+    for i in range(n):
+        datasets.append(RootPhysicsDataset(f"{name}_{i}", files[i * max_files : (i + 1) * max_files], is_data=is_data))
+
+    return datasets
+
+
+def build_datasets(input_dir: str, max_files: int | None) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
+    dirs = glob.glob(f"{input_dir}/*/", recursive=True)
+    files = [os.path.join(d, "hist.root") for d in dirs]
+
+    data_files, mc_files = [], []
+
+    for f, d in zip(files, dirs):
+        base = os.path.basename(d[:-1])
+        if "data" in base:
+            data_files.append(f)
+        else:
+            mc_files.append(f)
+
+    data_datasets = _build_datasets_list(data_files, max_files, is_data=True)
+    mc_datasets = _build_datasets_list(mc_files, max_files, is_data=False)
+
+    return data_datasets, mc_datasets
+
+
+def build_hdf_writer_analysis(
+    analysis_dir: str, particle_type: str, output_file: str
+) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
+    analysis_collection = ProcessorsCollection("analysisCollection")
+
+    analysis_collection += BranchesProcessor(analysis_dir, particle_type)
+    analysis_collection += WeightProcessor()
+    analysis_collection += METProcessor()
+    analysis_collection += RavelProcessor()
+
+    analysis_graph = ProcessorsGraph()
+    analysis_graph.add(
+        CheckpointProcessor("input"),
+        *analysis_collection.as_list(),
+        CheckpointProcessor("output", save_arrays=True),
+    )
+    analysis_graph.chain()
+
+    analysis_graph.draw(file_path=f"{analysis_dir}/data/hdf_analysis_graph.pdf")
+
+    hdf5_writer = NtupleHdf5PileWriter(
+        file_path=output_file,
+        n_piles=100,
+        chunk_shape=1000,
+        mc_column_names=load_yaml(f"{analysis_dir}/config/hdf_{particle_type}_config.yaml")["output"],
+        save_node="output",
+    )
+
+    postprocessors_graph = PostprocessorsGraph()
+    postprocessors_graph.add(
+        CheckpointPostprocessor("input"),
+        hdf5_writer,
+    )
+    postprocessors_graph.chain()
+
+    postprocessors_graph.draw(file_path=f"{analysis_dir}/data/hdf_post_analysis_graph.pdf")
+
+    return analysis_collection, analysis_graph, postprocessors_graph
+
+
+def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) -> list[str]:
+    name = "data" if is_data else "mc"
+
+    f_data = open_root_file(root_file, to_arrays=False, key=key)
+    branches = f_data.keys()
+
+    dump_json({"branches": branches}, f"{analysis_dir}/data/{name}_branches.json")
+
+    return branches
+
+
+def convert_to_hdf5(
+    analysis_dir: str,
+    ntuples_dir: str,
+    particle_type: str,
+    dataloader_config: dict[str, Any],
+    max_files: int | None,
+    output_file: str,
+) -> None:
+    """Main function to convert light ml ntuples from TNAnalysis to hdf5 format.
+
+    Parameters
+    ----------
+    analysis_dir : str
+        The directory where the ml analysis is.
+    ntuples_dir : str
+        The directory where the ntuples are stored.
+    particle_type : str
+        The particle type to consider. Electrons or muons.
+    dataloader_config : dict
+        The configuration for the root dataloader.
+    max_files : int or None
+        The maximum number of files to consider per dataloader. If None, all files are considered.
+    output_file : str
+        The output file where to save the hdf5 data.
+    """
+    assert particle_type in ["el", "mu"], "Invalid particle type!"
+
+    data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files)
+
+    dump_branches(data_datasets[0].root_files[0], analysis_dir, is_data=True, key=dataloader_config["key"])
+    dump_branches(mc_datasets[0].root_files[0], analysis_dir, is_data=False, key=dataloader_config["key"])
+
+    analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
+        analysis_dir, particle_type, output_file
+    )
+
+    branch_filter = analysis_collection.branch_name_filter
+    dataloader_config["filter_name"] = branch_filter
+
+    logging.info("[green]Setting up data dataloaders...[/green]")
+    for data_dataset in data_datasets:
+        data_dataset.setup_dataloader(**dataloader_config)
+        data_dataset.init_dataloader(processors=analysis_graph)
+
+    logging.info("[green]Setting up mc dataloaders...[/green]")
+    for mc_dataset in mc_datasets:
+        mc_dataset.setup_dataloader(**dataloader_config)
+        mc_dataset.init_dataloader(processors=analysis_graph)
+
+    event_loop = ColumnarEventLoop(
+        mc_datasets=mc_datasets,
+        data_datasets=data_datasets,
+        postprocessors_graph=postprocessors_graph,
+        fit_postprocessors=True,
+        cut_flow=False,
+    )
+    event_loop.run()
+
+
+if __name__ == "__main__":
+    setup_logger(min_level="info")
+    particle_type = "el"
+
+    analysis_dir = "ml_analysis/SeeSaw"
+    ntuples_dir = "/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download"
+    output_file = f"/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_{particle_type}_v3_test.hdf5"
+
+    dataloader_config = {
+        "step_size": 2**17,
+        "key": "NOSYS/physics",
+        "num_workers": -1,
+        "dataloader_kwargs": {"multiprocessing_context": "forkserver"},
+    }
+
+    convert_to_hdf5(
+        analysis_dir,
+        ntuples_dir,
+        particle_type,
+        dataloader_config,
+        max_files=None,
+        output_file=output_file,
+    )

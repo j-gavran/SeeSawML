@@ -1,0 +1,30 @@
+data:
+  - correctionWeight
+  - met
+  - met_phi
+  - mu_charge
+  - mu_pt
+  - mu_eta
+  - mu_phi
+  - mu_type
+mc:
+  - generatorWeight
+  - pileupWeight
+  - correctionWeight
+  - luminosityWeight
+  - met
+  - met_phi
+  - mu_charge
+  - mu_pt
+  - mu_eta
+  - mu_phi
+  - mu_type
+output:
+  - weights
+  - met
+  - met_phi
+  - mu_charge
+  - mu_pt
+  - mu_eta
+  - mu_phi
+  - mu_type
