@@ -21,14 +21,10 @@ source venv/bin/activate
 And install the requirements with:
 
 ```shell
-pip install f9ml
+pip install -r requirements.txt
 ```
 
-This will install the necessary packages and make both `f9ml` and `f9columnar` available to you by `import`-ing. To update, run:
-
-```shell
-pip install --upgrade f9ml
-```
+This will install the necessary packages and make both [f9ml](https://gitlab.cern.ch/ijs-f9-ljubljana/F9ML) and [f9columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) available to you by `import`-ing.
 
 ### Formatting and linting
 
@@ -36,11 +32,7 @@ Formatting is done with [black](https://github.com/psf/black) and linting with [
 
 ### Type checking
 
-All Python code should ideally be type-hinted and checked with [mypy](https://mypy.readthedocs.io/en/stable/). Install it with:
-
-```bash
-pip install mypy
-```
+All Python code should ideally be type-hinted and checked with [mypy](https://mypy.readthedocs.io/en/stable/).
 
 To run it on the codebase, use:
 
