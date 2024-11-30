@@ -269,14 +269,14 @@ if __name__ == "__main__":
     setup_logger(min_level="info")
 
     analysis_dir = "seesaw/fakes"
-    input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_el_v3.hdf5"
+    input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_el_v4.hdf5"
 
     # make histograms
 
     dataloader_config = {
         "use_piles": True,
         "num_workers": -1,
-        "chunk_size": 2**20,
+        "chunk_size": None,
     }
     make_hists(analysis_dir, input_file, dataloader_config)
 

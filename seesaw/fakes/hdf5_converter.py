@@ -173,7 +173,7 @@ def build_hdf_writer_analysis(
 
     hdf5_writer = NtupleHdf5PileWriter(
         file_path=output_file,
-        n_piles=100,
+        n_piles=1000,
         chunk_shape=1000,
         mc_column_names=load_yaml(f"{analysis_dir}/config/hdf_{particle_type}_config.yaml")["output"],
         save_node="output",
@@ -265,15 +265,15 @@ if __name__ == "__main__":
     setup_logger(min_level="info")
     particle_type = "el"
 
-    analysis_dir = "ml_analysis/SeeSaw"
+    analysis_dir = "seesaw/fakes"
     ntuples_dir = "/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download"
-    output_file = f"/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_{particle_type}_v3_test.hdf5"
+    output_file = f"/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_{particle_type}_v4.hdf5"
 
     dataloader_config = {
         "step_size": 2**17,
         "key": "NOSYS/physics",
         "num_workers": -1,
-        "dataloader_kwargs": {"multiprocessing_context": "forkserver"},
+        "dataloader_kwargs": {"multiprocessing_context": "spawn"},
     }
 
     convert_to_hdf5(

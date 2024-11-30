@@ -195,7 +195,6 @@ if __name__ == "__main__":
     setup_logger(min_level="info")
 
     analysis_dir = "seesaw/fakes"
-    input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_el_v2.hdf5"
 
     # calculate and plot fake factors
 
