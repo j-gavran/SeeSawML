@@ -58,6 +58,23 @@ class ElectronTypeProcessor(Processor):
         return {"arrays": arrays[mask]}
 
 
+class WeightsHistogram(HistogramProcessor):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.make_hist1d("mc_weights", 200, -200.0, 200.0, overflow=True, underflow=True)
+        self.make_hist1d("data_weights", 60, 0.0, 400.0)
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        weights = arrays["weights"]
+
+        if self.is_data:
+            self.fill_hist1d("data_weights", weights, None, self.reports)
+        else:
+            self.fill_hist1d("mc_weights", weights, None, self.reports)
+
+        return {"arrays": arrays}
+
+
 class MCFakeElectronHistograms(HistogramProcessor):
     def __init__(self, name: str, as_data: bool = False, weights_field: str | None = "weights") -> None:
         super().__init__(name, as_data, weights_field)
@@ -114,6 +131,7 @@ def build_el_binned_fakes_analysis(analysis_dir: str, input_file: str) -> tuple[
     analysis_graph = ProcessorsGraph()
     analysis_graph += CheckpointProcessor("input")
     analysis_graph += NumpyToAwkwardProcessor(input_file)
+    analysis_graph += WeightsHistogram("weightsHist")
     analysis_graph += CheckpointProcessor("typeNode")
     analysis_graph.chain()
 
@@ -137,6 +155,12 @@ def build_el_binned_fakes_analysis(analysis_dir: str, input_file: str) -> tuple[
     postprocessors_graph = PostprocessorsGraph()
     postprocessors_graph += CheckpointPostprocessor("input")
     postprocessors_graph += HistogramMerger(
+        "weightsHistMerger",
+        save_path=f"{analysis_dir}/data/el_weights_hists.p",
+        data_hist_name="weightsHist",
+        mc_hist_name="weightsHist",
+    )
+    postprocessors_graph += HistogramMerger(
         "strictlyLooseElHistMerger",
         save_path=f"{analysis_dir}/data/el_loose_binned_fakes_merged_hists.p",
         mc_hist_name="strictlyLooseElFakeMCHist",
@@ -153,6 +177,44 @@ def build_el_binned_fakes_analysis(analysis_dir: str, input_file: str) -> tuple[
     postprocessors_graph.draw(file_path=f"{analysis_dir}/data/el_binned_fakes_post_graph.pdf")
 
     return analysis_graph, postprocessors_graph
+
+
+class WeightsPlot:
+    def __init__(self, analysis_dir: str, hists_name: str) -> None:
+        self.hists = load_pickle(f"{analysis_dir}/data/{hists_name}")
+
+    def plot(self) -> None:
+        data_weights = self.hists["data"]["data_weights"]
+        mc_weights = self.hists["mc"]["mc_weights"]
+
+        fig, axs = plt.subplots(1, 2, figsize=(14, 6))
+
+        plot_hist(data_weights, ax=axs[0], histtype="step", linewidth=1.8)
+        plot_hist(mc_weights, ax=axs[1], histtype="step", linewidth=1.8)
+
+        axs[0].set_xlabel("Data prescales")
+        axs[1].set_xlabel("MC weights")
+
+        for ax in axs:
+            ax.set_ylabel("Entries")
+
+        axs[0].set_yscale("log")
+        axs[1].set_yscale("log")
+
+        axs[0].set_xlim(data_weights.axes.edges[0][0] - 20, data_weights.axes.edges[0][-1] + 20)
+        axs[1].set_xlim(mc_weights.axes.edges[0][0] - 20, mc_weights.axes.edges[0][-1] + 20)
+
+        hep.atlas.label(
+            loc=0,
+            llabel="Internal",
+            rlabel="",
+            ax=axs[0],
+            fontsize=12,
+            fontname="Latin Modern sans",
+        )
+
+        fig.tight_layout()
+        fig.savefig("seesaw/fakes/data/weights.pdf")
 
 
 class DataMCPlot:
@@ -191,10 +253,10 @@ class DataMCPlot:
             h_tight_mc = h_tight_mc[:, eta_bin_idx, met_bin_idx]
 
         plot_error_hist(h_loose_data, ax=axs[0], color="black", label="data loose")
-        plot_hist(h_loose_mc, ax=axs[0], histtype="step", color="b", linewidth=2, label="MC loose")
+        plot_hist(h_loose_mc, ax=axs[0], histtype="step", color="C0", linewidth=2, label="MC loose")
 
         plot_error_hist(h_tight_data, ax=axs[1], color="black", label="data tight")
-        plot_hist(h_tight_mc, ax=axs[1], histtype="step", color="b", linewidth=2, label="MC tight")
+        plot_hist(h_tight_mc, ax=axs[1], histtype="step", color="C0", linewidth=2, label="MC tight")
 
         for ax in axs:
             ax.set_ylabel("Events")
@@ -207,6 +269,9 @@ class DataMCPlot:
                 ax.set_xscale("log")
 
             ax.legend()
+
+        axs[0].set_xlim(h_loose_data.axes.edges[0][0] - 5, h_loose_data.axes.edges[0][-1] + 100)
+        axs[1].set_xlim(h_tight_data.axes.edges[0][0] - 5, h_tight_data.axes.edges[0][-1] + 100)
 
         hep.atlas.label(
             loc=0,
@@ -278,7 +343,14 @@ if __name__ == "__main__":
         "num_workers": -1,
         "chunk_size": None,
     }
-    make_hists(analysis_dir, input_file, dataloader_config)
+    # make_hists(analysis_dir, input_file, dataloader_config)
+
+    # plot weights distributions
+
+    plt.style.use(hep.style.ATLAS)
+
+    weights_plot = WeightsPlot(analysis_dir, hists_name="el_weights_hists.p")
+    weights_plot.plot()
 
     # plot variable distributions
 
