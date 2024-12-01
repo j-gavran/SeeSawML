@@ -1,5 +1,7 @@
 """ Toy example: MC and data distribtuions"""
 
+import os
+
 import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
@@ -138,9 +140,14 @@ class WeightedToyDistributions(ToyDistributions):
         """Generate normal distributed weights."""
         return np.random.normal(loc=mean, scale=sigma, size=self.n_samples)
 
-    def cauchy(self, x_0=0.0, gamma=1.0):
+    def cauchy(self, x_0=0.0, gamma=1.0, clip_tails=None):
         """Generate Cauchy distributed weights, https://en.wikipedia.org/wiki/Cauchy_distribution."""
-        return x_0 + gamma * np.random.standard_cauchy(size=self.n_samples)
+        y = x_0 + gamma * np.random.standard_cauchy(size=self.n_samples)
+
+        if clip_tails is not None:
+            y[np.abs(y) > clip_tails] = x_0
+
+        return y
 
     def uniform(self, low=0.0, high=1.0):
         """Generate uniform distributed weights."""
@@ -177,14 +184,17 @@ class WeightedToyDistributions(ToyDistributions):
 
 
 if __name__ == "__main__":
+    save_dir = "seesaw/fakes/plots/toys"
+    os.makedirs(save_dir, exist_ok=True)
+
     N_data, N_mc = 100_000, 500_000
     pt_min, pt_max, nbins, log_scale = 10, 1000, 100, True
 
     data_dist = WeightedToyDistributions("signal", "lognormal")
     data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
 
-    mc_dist = WeightedToyDistributions("signal", "normal")
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(mean=1.0, sigma=0.02)
+    mc_dist = WeightedToyDistributions("signal", "cauchy")
+    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=1.0, clip_tails=200.0)
 
     if log_scale:
         bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
@@ -221,9 +231,9 @@ if __name__ == "__main__":
     fig.tight_layout()
 
     if log_scale:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc_log.pdf")
+        fig.savefig(f"{save_dir}/data_mc_log.pdf")
     else:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc.pdf")
+        fig.savefig(f"{save_dir}/data_mc.pdf")
 
     # plot weights
 
@@ -233,12 +243,13 @@ if __name__ == "__main__":
     fig, axs = plt.subplots(1, 2, figsize=(16, 7))
 
     axs[0].hist(data_w, bins=100, lw=2, histtype="step", color="black", label="Data")
-    axs[1].hist(mc_w, bins=100, lw=2, histtype="step", color="blue", label="MC")
+    axs[1].hist(mc_w, bins=np.arange(-200, 201, 1), lw=2, histtype="step", color="blue", label="MC")
 
     for ax in axs:
         ax.set_xlabel("Weights")
         ax.set_ylabel("Events")
+        ax.set_yscale("log")
         ax.legend()
 
     fig.tight_layout()
-    fig.savefig("seesaw/fakes/toys/plots/weights.pdf")
+    fig.savefig(f"{save_dir}/weights.pdf")
