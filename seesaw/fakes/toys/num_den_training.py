@@ -9,11 +9,41 @@ import mplhep as hep
 import numpy as np
 import torch
 from f9columnar.utils.loggers import setup_logger
+from tqdm import tqdm
 from uncertainties import unumpy as unp
 
 from seesaw.fakes.toys.distributions import WeightedToyDistributions
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import NNClassifier, get_reweighted, prepare_dataloaders, train_model
+from seesaw.fakes.toys.training import NNClassifier, nn_reweight, prepare_dataloaders, train_model
+
+
+def get_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
+    model.eval()
+
+    reweighted = {"mc_weights": [], "mc": [], "data_weights": [], "data": [], "nn_weights": []}
+
+    for X, y, w in tqdm(dataloader, leave=False, desc="Getting weights", total=len(dataloader)):
+        X = X.to(device)
+
+        mc_mask = y == mc_label
+        X_mc, w_mc = X[mc_mask], w[mc_mask]
+
+        data_mask = y == data_label
+        X_data, w_data = X[data_mask], w[data_mask]
+
+        model_w = nn_reweight(model, X_data)
+
+        reweighted["mc"].append(X_mc.flatten().cpu().numpy())
+        reweighted["mc_weights"].append(w_mc.numpy())
+        reweighted["nn_weights"].append(model_w)
+
+        reweighted["data"].append(X_data.flatten().cpu().numpy())
+        reweighted["data_weights"].append(w_data.numpy())
+
+    for key, value in reweighted.items():
+        reweighted[key] = np.concatenate(value)
+
+    return reweighted
 
 
 def plot_training_inputs(data, data_w, mc, mc_w, save_dir, logy=True):

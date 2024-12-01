@@ -226,32 +226,3 @@ def nn_reweight(model, events):
     weights = weights.cpu().numpy()
 
     return np.squeeze(np.nan_to_num(weights))
-
-
-def get_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
-    model.eval()
-
-    reweighted = {"mc_weights": [], "mc": [], "data_weights": [], "data": [], "nn_weights": []}
-
-    for X, y, w in tqdm(dataloader, leave=False, desc="Getting weights", total=len(dataloader)):
-        X = X.to(device)
-
-        mc_mask = y == mc_label
-        X_mc, w_mc = X[mc_mask], w[mc_mask]
-
-        data_mask = y == data_label
-        X_data, w_data = X[data_mask], w[data_mask]
-
-        model_w = nn_reweight(model, X_data)
-
-        reweighted["mc"].append(X_mc.flatten().cpu().numpy())
-        reweighted["mc_weights"].append(w_mc.numpy())
-        reweighted["nn_weights"].append(model_w)
-
-        reweighted["data"].append(X_data.flatten().cpu().numpy())
-        reweighted["data_weights"].append(w_data.numpy())
-
-    for key, value in reweighted.items():
-        reweighted[key] = np.concatenate(value)
-
-    return reweighted
