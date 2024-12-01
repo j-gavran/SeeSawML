@@ -4,13 +4,13 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 
 
-def save_plot(fig, save_path):
+def save_plot(fig, save_path, frmt="pdf", dpi=300):
     fig.tight_layout()
-    fig.savefig(save_path, format="pdf", dpi=300)
+    fig.savefig(save_path, format=frmt, dpi=dpi)
     plt.close(fig)
 
 
-def plot_training_metrics(history, save_dir):
+def plot_training_metrics(history, save_dir, prefix=""):
     plt.style.use(hep.style.ATLAS)
 
     epochs = range(1, len(history["train_accuracy"]) + 1)
@@ -24,7 +24,7 @@ def plot_training_metrics(history, save_dir):
     ax.set_ylabel("Accuracy")
     ax.legend()
 
-    save_plot(fig, os.path.join(save_dir, "training_accuracy.pdf"))
+    save_plot(fig, os.path.join(save_dir, f"{prefix}training_accuracy.pdf"))
 
     fig, axs = plt.subplots(1, 2, figsize=(18, 7))
 
@@ -37,7 +37,7 @@ def plot_training_metrics(history, save_dir):
     axs[0].set_ylabel("Training loss")
     axs[1].set_ylabel("Validation loss")
 
-    save_plot(fig, os.path.join(save_dir, "training_loss.pdf"))
+    save_plot(fig, os.path.join(save_dir, f"{prefix}training_loss.pdf"))
 
 
 def plot_weighted_hists(h_lst, colors, labels, ax, histtye="errorbar", **kwargs):

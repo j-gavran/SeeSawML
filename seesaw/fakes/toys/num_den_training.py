@@ -17,7 +17,7 @@ from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
 from seesaw.fakes.toys.training import NNClassifier, nn_reweight, prepare_dataloaders, train_model
 
 
-def get_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
+def get_nn_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
     model.eval()
 
     reweighted = {"mc_weights": [], "mc": [], "data_weights": [], "data": [], "nn_weights": []}
@@ -219,7 +219,7 @@ if __name__ == "__main__":
 
     plot_training_metrics(history, save_dir)
 
-    reweighted_dct = get_reweighted(model, test_dataloader, device)
+    reweighted_dct = get_nn_reweighted(model, test_dataloader, device)
 
     nn_w = reweighted_dct["nn_weights"]
     mc = reweighted_dct["mc"]
