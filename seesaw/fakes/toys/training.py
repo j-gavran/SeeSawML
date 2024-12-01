@@ -69,28 +69,60 @@ def ratio_loss(x, y, w, reduction="mean", eps=1e-7):
         raise ValueError(f"Invalid reduction: {reduction}")
 
 
-def prepare_data(mc, data, mc_weights, data_weights, config, train_split=0.6, val_split=0.5):
+def prepare_dataloaders(
+    mc,
+    data,
+    mc_weights,
+    data_weights,
+    config,
+    mc_label=1.0,
+    data_label=0.0,
+    neg_mc_weights=True,
+    train_split=0.6,
+    val_split=0.5,
+):
+    """Prepares training, validation and testing dataloaders.
+
+    Parameters
+    ----------
+    mc: np.ndarray
+        MC samples.
+    data: np.ndarray
+        Data samples.
+    mc_weights: np.ndarray
+        MC weights.
+    data_weights: np.ndarray
+        Data weights.
+    config: dict
+        Configuration for the dataloaders.
+    mc_label: float
+        Label for MC samples.
+    data_label: float
+        Label for data samples.
+    neg_mc_weights: bool
+        Whether to negate MC weights (should be True for subtraction).
+    train_split: float
+        Fraction of training samples.
+    val_split: float
+        Fraction of validation samples (whatever remains from train_split is then split by this for val and test).
+
+    Returns
+    -------
+    train_dataloader: DataLoader
+        Training dataloader.
+    val_dataloader: DataLoader
+        Validation dataloader.
+    test_dataloader: DataLoader
+        Testing dataloader.
+
     """
-    Prepares training and validation dataloaders.
-
-    Parameters:
-    - mc_data: np.ndarray, Monte Carlo data points.
-    - data_data: np.ndarray, Real data points.
-    - mc_weights: np.ndarray, Monte Carlo weights.
-    - data_weights: np.ndarray, Real data weights.
-    - config: dict, configuration dictionary.
-    - train_split: float, fraction of training data.
-    - val_split: float, fraction of validation data.
-
-    Returns:
-    - train_dataloader: DataLoader for training set.
-    - val_dataloader: DataLoader for validation set.
-    - test_dataloader: DataLoader for testing set.
-    """
-
     X = np.concatenate([mc, data])
-    y = np.concatenate([np.ones(len(mc)), np.zeros(len(data))])
-    w = np.concatenate([-mc_weights, data_weights])
+    y = np.concatenate([mc_label * np.ones(len(mc)), data_label * np.ones(len(data))])
+
+    if neg_mc_weights:
+        w = np.concatenate([-mc_weights, data_weights])
+    else:
+        w = np.concatenate([mc_weights, data_weights])
 
     train_idx, val_idx, test_idx = get_splits(len(X), train_split, val_split, shuffle=True)
 
@@ -115,9 +147,20 @@ def prepare_data(mc, data, mc_weights, data_weights, config, train_split=0.6, va
     return train_dataloader, val_dataloader, test_dataloader
 
 
-def train_model(model, train_dataloader, val_dataloader, loss_func, config):
+def train_model(model, train_dataloader, val_dataloader, config):
     device, max_epochs = config["device"], config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
+    loss_type, reduction = config["loss_type"], config.get("reduction", "mean")
+
+    if loss_type == "subtraction":
+        loss_func = subtraction_loss
+    elif loss_type == "ratio":
+        loss_func = ratio_loss
+    else:
+        raise ValueError(f"Invalid loss type: {loss_type}")
+
+    if reduction not in ["mean", "sum", None]:
+        raise ValueError(f"Invalid reduction: {reduction}")
 
     model.to(device)
 
@@ -139,7 +182,7 @@ def train_model(model, train_dataloader, val_dataloader, loss_func, config):
 
             predictions = model(X)
             predictions = predictions.flatten()
-            loss = loss_func(predictions, y, w)
+            loss = loss_func(predictions, y, w, reduction=reduction)
 
             loss.backward()
             optimizer.step()
@@ -161,7 +204,7 @@ def train_model(model, train_dataloader, val_dataloader, loss_func, config):
             with torch.no_grad():
                 predictions = model(X)
                 predictions = predictions.flatten()
-                loss = torch.mean(loss_func(predictions, y, w))
+                loss = loss_func(predictions, y, w, reduction=reduction)
 
             val_accuracy.append(acc_metric(predictions, y).item())
             val_loss.append(loss.item())
@@ -185,7 +228,7 @@ def nn_reweight(model, events):
     return np.squeeze(np.nan_to_num(weights))
 
 
-def get_reweighted(model, dataloader, device, mc_label=1, data_label=0):
+def get_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
     model.eval()
 
     reweighted = {"mc_weights": [], "mc": [], "data_weights": [], "data": [], "nn_weights": []}

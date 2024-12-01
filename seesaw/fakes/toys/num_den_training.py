@@ -1,6 +1,7 @@
 """ Toy example: numerator/denominator training"""
 
 import logging
+import os
 
 import hist
 import matplotlib.pyplot as plt
@@ -12,23 +13,23 @@ from uncertainties import unumpy as unp
 
 from seesaw.fakes.toys.distributions import WeightedToyDistributions
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import NNClassifier, get_reweighted, prepare_data, subtraction_loss, train_model
+from seesaw.fakes.toys.training import NNClassifier, get_reweighted, prepare_dataloaders, train_model
 
 
-def plot_training_inpust(data, data_w, mc, mc_w, logy=True):
-    plt.figure(figsize=(8, 7))
+def plot_training_inputs(data, data_w, mc, mc_w, save_dir, logy=True):
+    fig, ax = plt.subplots(figsize=(8, 7))
 
-    plt.hist(data, weights=data_w, bins=100, histtype="step", label="Data", lw=2, color="black")
-    plt.hist(mc, weights=mc_w, bins=100, histtype="step", label="MC", lw=2, color="blue")
+    ax.hist(data, weights=data_w, bins=100, histtype="step", label="Data", lw=2, color="black")
+    ax.hist(mc, weights=mc_w, bins=100, histtype="step", label="MC", lw=2, color="blue")
 
     if logy:
-        plt.yscale("log")
-    plt.xlabel("Toy variable")
-    plt.ylabel("Events")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig("seesaw/fakes/toys/plots/training_input_data.pdf")
-    plt.close()
+        ax.set_yscale("log")
+
+    ax.set_xlabel("Toy variable")
+    ax.set_ylabel("Events")
+    ax.legend()
+
+    save_plot(fig, f"{save_dir}/training_input_mc_data.pdf")
 
     fig, axs = plt.subplots(1, 2, figsize=(18, 7))
 
@@ -43,12 +44,12 @@ def plot_training_inpust(data, data_w, mc, mc_w, logy=True):
         ax.set_ylabel("Events")
         ax.legend()
 
-    plt.tight_layout()
-    save_plot(fig, "seesaw/fakes/toys/plots/training_input_weights.pdf")
+    save_plot(fig, f"{save_dir}/training_input_weights.pdf")
 
 
-def plot_all_weights(mc_w, data_w, nn_w, log_yscale=True):
-    fig, axs = plt.subplots(1, 4, figsize=(36, 8))
+def plot_all_weights(mc_w, data_w, nn_w, save_dir, log_yscale=True):
+    fig, axs = plt.subplots(2, 2, figsize=(18, 16))
+    axs = axs.flatten()
 
     axs[0].hist(data_w, bins=100, histtype="step", label="Data weights", lw=2, color="black")
     axs[1].hist(mc_w, bins=100, histtype="step", label="MC weights", lw=2, color="blue")
@@ -63,12 +64,12 @@ def plot_all_weights(mc_w, data_w, nn_w, log_yscale=True):
         ax.set_ylabel("Events")
         ax.legend()
 
-    fig.tight_layout()
-    fig.savefig("seesaw/fakes/toys/plots/weights_reweighted.pdf")
-    plt.close()
+    save_plot(fig, f"{save_dir}/all_weights.pdf")
 
 
-def plot_reweighted_outputs(mc, data, mc_w, data_w, nn_w, pt_min, pt_max, nbins, log_xscale, log_yscale=True):
+def plot_reweighted_outputs(
+    mc, data, mc_w, data_w, nn_w, pt_min, pt_max, nbins, save_dir, log_xscale=False, log_yscale=True
+):
     if log_xscale:
         bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
     else:
@@ -124,12 +125,15 @@ def plot_reweighted_outputs(mc, data, mc_w, data_w, nn_w, pt_min, pt_max, nbins,
     fig.tight_layout()
 
     if log_xscale:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc_reweighted_log.pdf")
+        fig.savefig(f"{save_dir}/nn_data_mc_reweighted_log.pdf")
     else:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc_reweighted.pdf")
+        fig.savefig(f"{save_dir}/nn_data_mc_reweighted.pdf")
 
 
 if __name__ == "__main__":
+    save_dir = "seesaw/fakes/plots/toys"
+    os.makedirs(save_dir, exist_ok=True)
+
     setup_logger()
 
     plt.style.use(hep.style.ATLAS)
@@ -143,31 +147,33 @@ if __name__ == "__main__":
         },
         "training_config": {
             "device": device,
-            "max_epochs": 10,
+            "max_epochs": 100,
             "lr": 1e-3,
             "gamma": 1.0,
             "weight_decay": 1e-6,
+            "loss_type": "subtraction",
+            "reduction": "mean",
         },
     }
 
-    N_data, N_mc = 10_000, 100_000
+    N_data, N_mc = 100_000, 1_000_000
     pt_min, pt_max, nbins = 10, 1000, 100
     log_xscale, log_yscale = True, True
 
     data_dist = WeightedToyDistributions("signal", "lognormal")
     data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
 
-    mc_dist = WeightedToyDistributions("signal", "normal")
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(mean=0.8, sigma=0.02)
+    mc_dist = WeightedToyDistributions("signal", "cauchy")
+    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=0.1, clip_tails=200.0)
 
     data, data_w = data_dist.sampled_dist, data_dist.weights
     mc, mc_w = mc_dist.sampled_dist, mc_dist.weights
 
-    logging.info(f"Data: {data.shape}, MC: {mc.shape}")
+    plot_training_inputs(data, data_w, mc, mc_w, save_dir, logy=True)
 
-    plot_training_inpust(data, data_w, mc, mc_w, logy=True)
-
-    train_dataloader, val_dataloader, test_dataloader = prepare_data(mc, data, mc_w, data_w, config["dataloder_config"])
+    train_dataloader, val_dataloader, test_dataloader = prepare_dataloaders(
+        mc, data, mc_w, data_w, config["dataloder_config"]
+    )
 
     model = NNClassifier(input_dim=1, hidden_dim=512, num_layers=3, batchnorm=True)
 
@@ -178,11 +184,10 @@ if __name__ == "__main__":
         model,
         train_dataloader,
         val_dataloader,
-        subtraction_loss,
         config["training_config"],
     )
 
-    plot_training_metrics(history, save_dir="seesaw/fakes/toys/plots")
+    plot_training_metrics(history, save_dir)
 
     reweighted_dct = get_reweighted(model, test_dataloader, device)
 
@@ -192,8 +197,8 @@ if __name__ == "__main__":
     mc_w = reweighted_dct["mc_weights"]
     data_w = reweighted_dct["data_weights"]
 
-    plot_all_weights(mc_w, data_w, nn_w, log_yscale=log_yscale)
+    plot_all_weights(mc_w, data_w, nn_w, save_dir, log_yscale=log_yscale)
 
     plot_reweighted_outputs(
-        mc, data, mc_w, data_w, nn_w, pt_min, pt_max, nbins, log_xscale=log_xscale, log_yscale=log_yscale
+        mc, data, mc_w, data_w, nn_w, pt_min, pt_max, nbins, save_dir, log_xscale=log_xscale, log_yscale=log_yscale
     )
