@@ -169,7 +169,7 @@ def build_hdf_writer_analysis(
     )
     analysis_graph.chain()
 
-    analysis_graph.draw(file_path=f"{analysis_dir}/data/hdf_analysis_graph.pdf")
+    analysis_graph.draw(file_path="logs/hdf_analysis_graph.pdf")
 
     hdf5_writer = NtupleHdf5PileWriter(
         file_path=output_file,
@@ -186,7 +186,7 @@ def build_hdf_writer_analysis(
     )
     postprocessors_graph.chain()
 
-    postprocessors_graph.draw(file_path=f"{analysis_dir}/data/hdf_post_analysis_graph.pdf")
+    postprocessors_graph.draw(file_path="logs/hdf_post_analysis_graph.pdf")
 
     return analysis_collection, analysis_graph, postprocessors_graph
 

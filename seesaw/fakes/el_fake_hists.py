@@ -1,4 +1,5 @@
 import json
+import os
 from typing import Any, Callable
 
 import awkward as ak
@@ -150,7 +151,7 @@ def build_el_binned_fakes_analysis(analysis_dir: str, input_file: str) -> tuple[
     analysis_graph = analysis_graph.extend(tight_graph, "typeNode")
     analysis_graph = analysis_graph.extend(loose_graph, "typeNode")
 
-    analysis_graph.draw(file_path=f"{analysis_dir}/data/el_binned_fakes_graph.pdf")
+    analysis_graph.draw(file_path="logs/el_binned_fakes_graph.pdf")
 
     postprocessors_graph = PostprocessorsGraph()
     postprocessors_graph += CheckpointPostprocessor("input")
@@ -174,7 +175,7 @@ def build_el_binned_fakes_analysis(analysis_dir: str, input_file: str) -> tuple[
     )
     postprocessors_graph.chain()
 
-    postprocessors_graph.draw(file_path=f"{analysis_dir}/data/el_binned_fakes_post_graph.pdf")
+    postprocessors_graph.draw(file_path="logs/el_binned_fakes_post_graph.pdf")
 
     return analysis_graph, postprocessors_graph
 
@@ -214,7 +215,7 @@ class WeightsPlot:
         )
 
         fig.tight_layout()
-        fig.savefig("seesaw/fakes/data/weights.pdf")
+        fig.savefig("seesaw/fakes/plots/el_fakes/weights.pdf")
 
 
 class DataMCPlot:
@@ -336,6 +337,8 @@ if __name__ == "__main__":
     analysis_dir = "seesaw/fakes"
     input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_el_v4.hdf5"
 
+    os.makedirs(f"{analysis_dir}/plots/el_fakes", exist_ok=True)
+
     # make histograms
 
     dataloader_config = {
@@ -343,7 +346,7 @@ if __name__ == "__main__":
         "num_workers": -1,
         "chunk_size": None,
     }
-    # make_hists(analysis_dir, input_file, dataloader_config)
+    make_hists(analysis_dir, input_file, dataloader_config)
 
     # plot weights distributions
 
@@ -365,5 +368,5 @@ if __name__ == "__main__":
         met_bin_idx=sum,
         xlabel=r"electron $p_{\mathrm{T}}$",
         logx=True,
-        save=f"{analysis_dir}/data/el_fake_variable.pdf",
+        save=f"{analysis_dir}/plots/el_fakes/el_fake_variable.pdf",
     )
