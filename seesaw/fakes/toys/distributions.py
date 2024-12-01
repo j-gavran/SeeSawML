@@ -138,6 +138,10 @@ class WeightedToyDistributions(ToyDistributions):
         """Generate normal distributed weights."""
         return np.random.normal(loc=mean, scale=sigma, size=self.n_samples)
 
+    def cauchy(self, x_0=0.0, gamma=1.0):
+        """Generate Cauchy distributed weights, https://en.wikipedia.org/wiki/Cauchy_distribution."""
+        return x_0 + gamma * np.random.standard_cauchy(size=self.n_samples)
+
     def uniform(self, low=0.0, high=1.0):
         """Generate uniform distributed weights."""
         return np.random.uniform(low=low, high=high, size=self.n_samples)
@@ -150,6 +154,8 @@ class WeightedToyDistributions(ToyDistributions):
             self.weights = self.lognormal(**kwargs)
         elif self.weight_type == "normal":
             self.weights = self.normal(**kwargs)
+        elif self.weight_type == "cauchy":
+            self.weights = self.cauchy(**kwargs)
         elif self.weight_type == "uniform":
             self.weights = self.uniform(**kwargs)
         elif self.weight_type == "unity":
