@@ -110,6 +110,10 @@ def prepare_subtraction_dataloaders(
     return train_dataloader, val_dataloader, test_dataloader
 
 
+def prepare_ratio_dataloaders():
+    raise NotImplementedError
+
+
 def train_subtraction_model(model, train_dataloader, val_dataloader, config):
     """Train the model using the subtraction loss."""
 
@@ -176,6 +180,10 @@ def train_subtraction_model(model, train_dataloader, val_dataloader, config):
         history[key] = np.array(metric)
 
     return model, history
+
+
+def train_ratio_model():
+    raise NotImplementedError
 
 
 def nn_reweight(model, events):
