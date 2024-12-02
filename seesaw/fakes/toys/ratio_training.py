@@ -13,7 +13,7 @@ from uncertainties import unumpy as unp
 
 from seesaw.fakes.toys.distributions import WeightedToyDistributions
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import NNClassifier, nn_reweight, prepare_dataloaders, train_model
+from seesaw.fakes.toys.training import NNClassifier, nn_reweight, prepare_dataloaders, train_subtraction_model
 
 
 def get_hist_ratio(
@@ -255,7 +255,7 @@ if __name__ == "__main__":
 
     model = NNClassifier(input_dim=1, hidden_dim=512, num_layers=3, batchnorm=True)
 
-    model, history = train_model(
+    model, history = train_subtraction_model(
         model,
         train_dataloader,
         val_dataloader,

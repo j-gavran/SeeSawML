@@ -69,7 +69,7 @@ def ratio_loss(x, y, w, reduction="mean", eps=1e-7):
         raise ValueError(f"Invalid reduction: {reduction}")
 
 
-def prepare_dataloaders(
+def prepare_subtraction_dataloaders(
     mc,
     data,
     mc_weights,
@@ -77,52 +77,15 @@ def prepare_dataloaders(
     config,
     mc_label=1.0,
     data_label=0.0,
-    neg_mc_weights=True,
     train_split=0.6,
     val_split=0.5,
 ):
-    """Prepares training, validation and testing dataloaders.
+    """Prepares training, validation and testing dataloaders."""
 
-    Parameters
-    ----------
-    mc: np.ndarray
-        MC samples.
-    data: np.ndarray
-        Data samples.
-    mc_weights: np.ndarray
-        MC weights.
-    data_weights: np.ndarray
-        Data weights.
-    config: dict
-        Configuration for the dataloaders.
-    mc_label: float
-        Label for MC samples.
-    data_label: float
-        Label for data samples.
-    neg_mc_weights: bool
-        Whether to negate MC weights (should be True for subtraction).
-    train_split: float
-        Fraction of training samples.
-    val_split: float
-        Fraction of validation samples (whatever remains from train_split is then split by this for val and test).
-
-    Returns
-    -------
-    train_dataloader: DataLoader
-        Training dataloader.
-    val_dataloader: DataLoader
-        Validation dataloader.
-    test_dataloader: DataLoader
-        Testing dataloader.
-
-    """
     X = np.concatenate([mc, data])
     y = np.concatenate([mc_label * np.ones(len(mc)), data_label * np.ones(len(data))])
 
-    if neg_mc_weights:
-        w = np.concatenate([-mc_weights, data_weights])
-    else:
-        w = np.concatenate([mc_weights, data_weights])
+    w = np.concatenate([-mc_weights, data_weights])
 
     train_idx, val_idx, test_idx = get_splits(len(X), train_split, val_split, shuffle=True)
 
@@ -147,17 +110,14 @@ def prepare_dataloaders(
     return train_dataloader, val_dataloader, test_dataloader
 
 
-def train_model(model, train_dataloader, val_dataloader, config):
+def train_subtraction_model(model, train_dataloader, val_dataloader, config):
+    """Train the model using the subtraction loss."""
+
     device, max_epochs = config["device"], config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
-    loss_type, reduction = config["loss_type"], config.get("reduction", "mean")
+    reduction = config.get("reduction", "mean")
 
-    if loss_type == "subtraction":
-        loss_func = subtraction_loss
-    elif loss_type == "ratio":
-        loss_func = ratio_loss
-    else:
-        raise ValueError(f"Invalid loss type: {loss_type}")
+    loss_func = subtraction_loss
 
     if reduction not in ["mean", "sum", None]:
         raise ValueError(f"Invalid reduction: {reduction}")
@@ -219,6 +179,7 @@ def train_model(model, train_dataloader, val_dataloader, config):
 
 
 def nn_reweight(model, events):
+    """Neural network estimated density ratio of the two classes/samples."""
     with torch.no_grad():
         f = model(events)
         weights = f / (1.0 - f)
