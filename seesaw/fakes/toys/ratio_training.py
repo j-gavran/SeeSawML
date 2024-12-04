@@ -37,8 +37,8 @@ def get_nn_fake_factors(ratio_model, dataloader, device, data_label=0.0):
         w = w.numpy()
 
         # tight
-        data_tight_mask = (y == data_label) & (y_lt == 0.0)
-        mc_tight_mask = (y != data_label) & (y_lt == 0.0)
+        data_tight_mask = (y == data_label) & (y_lt == 1.0)
+        mc_tight_mask = (y != data_label) & (y_lt == 1.0)
 
         results["tight"]["data"].append(X[data_tight_mask])
         results["tight"]["mc"].append(X[mc_tight_mask])
@@ -48,8 +48,8 @@ def get_nn_fake_factors(ratio_model, dataloader, device, data_label=0.0):
         results["tight"]["mc_nn_w"].append(nn_w[mc_tight_mask])
 
         # loose
-        data_loose_mask = (y == data_label) & (y_lt == 1.0)
-        mc_loose_mask = (y != data_label) & (y_lt == 1.0)
+        data_loose_mask = (y == data_label) & (y_lt == 0.0)
+        mc_loose_mask = (y != data_label) & (y_lt == 0.0)
 
         results["loose"]["data"].append(X[data_loose_mask])
         results["loose"]["mc"].append(X[mc_loose_mask])
@@ -170,9 +170,8 @@ def plot_nn_fake_factor(results, plots_save_dir, config):
     loose_data_ff = results["loose"]["data_nn_w"]
     loose_mc_ff = results["loose"]["mc_nn_w"]
 
-    # TODO: is it loose/tight or tight/loose?
-    loose_data_h, _ = np.histogram(loose_data, bins=bins, weights=loose_data_w / loose_data_ff)
-    loose_mc_h, _ = np.histogram(loose_mc, bins=bins, weights=loose_mc_w / loose_mc_ff)
+    loose_data_h, _ = np.histogram(loose_data, bins=bins, weights=loose_data_w * loose_data_ff)
+    loose_mc_h, _ = np.histogram(loose_mc, bins=bins, weights=loose_mc_w * loose_mc_ff)
 
     fake_counts = loose_data_h - loose_mc_h
 
@@ -199,8 +198,11 @@ def plot_nn_fake_factor(results, plots_save_dir, config):
 
     ax.legend()
 
-    ax.set_xscale("log")
-    ax.set_yscale("log")
+    if plotting_config["log_xscale"]:
+        ax.set_xscale("log")
+
+    if plotting_config["log_yscale"]:
+        ax.set_yscale("log")
 
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_fake_factor_closure.pdf")
 
@@ -262,7 +264,7 @@ if __name__ == "__main__":
             "train_split": 0.6,
             "val_split": 0.5,
             "device": device,
-            "max_epochs": 15,
+            "max_epochs": 5,
             "lr": 1e-3,
             "gamma": 1.0,
             "weight_decay": 1e-9,

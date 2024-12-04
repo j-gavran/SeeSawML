@@ -66,7 +66,7 @@ def nn_reweight(model, events, to_numpy=True):
         return weights
 
 
-def subtraction_loss(x, y, w, reduction="mean", eps=1e-7):
+def subtraction_loss(x, y, w, reduction="mean", eps=1e-12):
     x = torch.clamp(x, eps, 1 - eps)
 
     loss = (1 - y) * torch.log(x) + y * torch.log(x) + (1 - y) * torch.log(1 - x)
@@ -82,7 +82,7 @@ def subtraction_loss(x, y, w, reduction="mean", eps=1e-7):
         raise ValueError(f"Invalid reduction: {reduction}")
 
 
-def ratio_loss(x, y, w, reduction="mean", eps=1e-7):
+def ratio_loss(x, y, w, reduction="mean", eps=1e-12):
     x = torch.clamp(x, eps, 1 - eps)
 
     loss = y * torch.log(x) + (1 - y) * torch.log(1 - x)
@@ -290,7 +290,7 @@ def train_ratio_model(
             X, y, y_lt, w = X.to(device), y.to(device), y_lt.to(device), w.to(device)
 
             # data tight -> numerator
-            data_tight_mask = (y == data_label) & (y_lt == 0.0)
+            data_tight_mask = (y == data_label) & (y_lt == 1.0)
             data_tight_idx = torch.argwhere(data_tight_mask).flatten()
 
             data_tight = X[data_tight_mask]
@@ -300,7 +300,7 @@ def train_ratio_model(
             w[data_tight_idx] = data_tight_w
 
             # data loose -> denominator
-            data_loose_mask = (y == data_label) & (y_lt == 1.0)
+            data_loose_mask = (y == data_label) & (y_lt == 0.0)
             data_loose_idx = torch.argwhere(data_loose_mask).flatten()
 
             data_loose = X[data_loose_mask]
@@ -336,7 +336,7 @@ def train_ratio_model(
             X, y, y_lt, w = X.to(device), y.to(device), y_lt.to(device), w.to(device)
 
             # data tight -> numerator
-            data_tight_mask = (y == data_label) & (y_lt == 0.0)
+            data_tight_mask = (y == data_label) & (y_lt == 1.0)
             data_tight_idx = torch.argwhere(data_tight_mask).flatten()
 
             data_tight = X[data_tight_mask]
@@ -346,7 +346,7 @@ def train_ratio_model(
             w[data_tight_idx] = data_tight_w
 
             # data loose -> denominator
-            data_loose_mask = (y == data_label) & (y_lt == 1.0)
+            data_loose_mask = (y == data_label) & (y_lt == 0.0)
             data_loose_idx = torch.argwhere(data_loose_mask).flatten()
 
             data_loose = X[data_loose_mask]

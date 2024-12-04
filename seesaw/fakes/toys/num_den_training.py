@@ -308,7 +308,7 @@ if __name__ == "__main__":
             "train_split": 0.6,
             "val_split": 0.5,
             "device": device,
-            "max_epochs": 10,
+            "max_epochs": 20,
             "lr": 1e-3,
             "gamma": 1.0,
             "weight_decay": 1e-9,

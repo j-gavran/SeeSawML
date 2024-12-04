@@ -1,3 +1,4 @@
+import logging
 import os
 
 import hist
@@ -5,6 +6,7 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import hist_to_unumpy
+from f9columnar.utils.loggers import setup_logger
 from plothist import plot_error_hist, plot_hist
 from uncertainties import unumpy
 
@@ -18,11 +20,11 @@ def get_saved_data_mc(save_data_dir="seesaw/fakes/data/toys/", split_by_label=Tr
     mc = np.load(os.path.join(save_data_dir, "toy_mc.npy"))
 
     if split_by_label:
-        loose_data = data[data[:, 2] == 1.0]
-        tight_data = data[data[:, 2] == 0.0]
+        loose_data = data[data[:, 2] == 0.0]
+        tight_data = data[data[:, 2] == 1.0]
 
-        loose_mc = mc[mc[:, 2] == 1.0]
-        tight_mc = mc[mc[:, 2] == 0.0]
+        loose_mc = mc[mc[:, 2] == 0.0]
+        tight_mc = mc[mc[:, 2] == 1.0]
 
         return loose_data, tight_data, loose_mc, tight_mc
     else:
@@ -190,6 +192,8 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
     N_data = N_loose_data + N_tight_data
     N_mc = N_loose_mc + N_tight_mc
 
+    logging.info(f"Making toy dataset with {N_data + N_mc} samples.")
+
     # sample data and mc
     data_dist = WeightedToyDistributions("signal", "lognormal")  # data and prescale like distribution
     data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
@@ -206,9 +210,9 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
 
     # assign data loose/tight labels
     data_loose_tight_label = np.empty(N_data)
-    # 1.0 for loose, 0.0 for tight
-    data_loose_tight_label[:N_loose_data] = 1.0
-    data_loose_tight_label[N_loose_data:] = 0.0
+    # 0.0 for loose, 1.0 for tight
+    data_loose_tight_label[:N_loose_data] = 0.0
+    data_loose_tight_label[N_loose_data:] = 1.0
 
     # make data array
     X_data_loose = np.column_stack([data_loose, data_loose_w])
@@ -218,9 +222,9 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
 
     # assign mc loose/tight labels
     mc_loose_tight = np.empty(N_mc)
-    # 1.0 for loose, 0.0 for tight
-    mc_loose_tight[:N_loose_mc] = 1.0
-    mc_loose_tight[N_loose_mc:] = 0.0
+    # 0.0 for loose, 1.0 for tight
+    mc_loose_tight[:N_loose_mc] = 0.0
+    mc_loose_tight[N_loose_mc:] = 1.0
 
     # make mc array
     X_mc_loose = np.column_stack([mc_loose, mc_loose_w])
@@ -244,10 +248,21 @@ if __name__ == "__main__":
     save_dir = "seesaw/fakes/data/toys/"
     os.makedirs(save_dir, exist_ok=True)
 
+    setup_logger()
+
     plot_only = True
 
     N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = 2_000_000, 1_000_000, 5_000_000, 8_000_000
     pt_min, pt_max = 10, 1000
+
+    mc_data_ratio = (N_loose_mc + N_tight_mc) / (N_loose_data + N_tight_data)
+    tight_loose_ratio = (N_tight_data + N_tight_mc) / (N_loose_data + N_loose_mc)
+
+    mc_prob = (N_loose_mc + N_tight_mc) / (N_loose_data + N_tight_data + N_loose_mc + N_tight_mc)
+    tight_prob = (N_tight_data + N_tight_mc) / (N_loose_data + N_tight_data + N_loose_mc + N_tight_mc)
+
+    logging.info(f"MC/Data ratio: {mc_data_ratio:.3f}, tight/loose ratio: {tight_loose_ratio:.3f}.")
+    logging.info(f"MC probability: {mc_prob:.3f}, tight probability: {tight_prob:.3f}.")
 
     if not plot_only:
         make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_dir)
