@@ -14,53 +14,65 @@ from tqdm import tqdm
 
 from seesaw.fakes.toys.make_dataset import get_saved_data_mc
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import NNClassifier, nn_reweight, prepare_ratio_dataloaders, train_ratio_model
+from seesaw.fakes.toys.training import (
+    NNClassifier,
+    nn_reweight,
+    prepare_closure_dataloaders,
+    prepare_ratio_dataloaders,
+    train_ratio_model,
+)
 
 
-def get_nn_fake_factors(ratio_model, dataloader, device, data_label=0.0):
+def get_nn_fake_factor(ratio_model, dataloader, device, data_label=0.0):
     ratio_model.to(device).eval()
 
     results = {
-        "tight": {"data": [], "mc": [], "data_w": [], "mc_w": [], "data_nn_w": [], "mc_nn_w": []},
-        "loose": {"data": [], "mc": [], "data_w": [], "mc_w": [], "data_nn_w": [], "mc_nn_w": []},
+        "tight_data": [],
+        "tight_data_w": [],
+        "tight_mc": [],
+        "tight_mc_w": [],
+        "loose_data": [],
+        "loose_data_w": [],
+        "loose_mc": [],
+        "loose_mc_w": [],
+        "loose_data_nn_w": [],
+        "loose_mc_nn_w": [],
     }
 
     for X, y, y_lt, w in tqdm(dataloader, leave=False, desc="Getting weights"):
         X = X.to(device)
 
-        # density ratio
-        nn_w = nn_reweight(ratio_model, X, to_numpy=True)
+        # loose
+        loose_data_mask = (y == data_label) & (y_lt == 0.0)
+        loose_data_mc_mask = (y != data_label) & (y_lt == 0.0)
+
+        loose_data_nn_w = nn_reweight(ratio_model, X[loose_data_mask], to_numpy=True)
+        loose_mc_nn_w = nn_reweight(ratio_model, X[loose_data_mc_mask], to_numpy=True)
+
+        results["loose_data_nn_w"].append(loose_data_nn_w)
+        results["loose_mc_nn_w"].append(loose_mc_nn_w)
 
         X = X.cpu().numpy().flatten()
         y = y.numpy()
         y_lt = y_lt.numpy()
         w = w.numpy()
 
+        results["loose_data"].append(X[loose_data_mask])
+        results["loose_data_w"].append(w[loose_data_mask])
+        results["loose_mc"].append(X[loose_data_mc_mask])
+        results["loose_mc_w"].append(w[loose_data_mc_mask])
+
         # tight
-        data_tight_mask = (y == data_label) & (y_lt == 1.0)
-        mc_tight_mask = (y != data_label) & (y_lt == 1.0)
+        tight_data_mask = (y == data_label) & (y_lt == 1.0)
+        tight_mc_mask = (y != data_label) & (y_lt == 1.0)
 
-        results["tight"]["data"].append(X[data_tight_mask])
-        results["tight"]["mc"].append(X[mc_tight_mask])
-        results["tight"]["data_w"].append(w[data_tight_mask])
-        results["tight"]["mc_w"].append(w[mc_tight_mask])
-        results["tight"]["data_nn_w"].append(nn_w[data_tight_mask])
-        results["tight"]["mc_nn_w"].append(nn_w[mc_tight_mask])
-
-        # loose
-        data_loose_mask = (y == data_label) & (y_lt == 0.0)
-        mc_loose_mask = (y != data_label) & (y_lt == 0.0)
-
-        results["loose"]["data"].append(X[data_loose_mask])
-        results["loose"]["mc"].append(X[mc_loose_mask])
-        results["loose"]["data_w"].append(w[data_loose_mask])
-        results["loose"]["mc_w"].append(w[mc_loose_mask])
-        results["loose"]["data_nn_w"].append(nn_w[data_loose_mask])
-        results["loose"]["mc_nn_w"].append(nn_w[mc_loose_mask])
+        results["tight_data"].append(X[tight_data_mask])
+        results["tight_data_w"].append(w[tight_data_mask])
+        results["tight_mc"].append(X[tight_mc_mask])
+        results["tight_mc_w"].append(w[tight_mc_mask])
 
     for key in results.keys():
-        for subkey in results[key].keys():
-            results[key][subkey] = np.concatenate(results[key][subkey])
+        results[key] = np.concatenate(results[key])
 
     return results
 
@@ -79,7 +91,7 @@ def load_model(model_path, model_config):
     return model
 
 
-def train_ratio_nn(data_X, mc_X, plots_save_dir, num_model_path, den_model_path, config):
+def train_ratio_nn(data_X, plots_save_dir, num_model_path, den_model_path, config):
     logging.info("[green]Starting training for ratio NN![/green]")
 
     dataloader_config = config["dataloder_config"]
@@ -89,7 +101,6 @@ def train_ratio_nn(data_X, mc_X, plots_save_dir, num_model_path, den_model_path,
 
     train_dataloader, val_dataloader, _ = prepare_ratio_dataloaders(
         data_X=data_X,
-        mc_X=mc_X,
         config=dataloader_config,
         train_split=training_config["train_split"],
         val_split=training_config["val_split"],
@@ -127,22 +138,16 @@ def train_ratio_nn(data_X, mc_X, plots_save_dir, num_model_path, den_model_path,
 def plot_nn_density_ratio(results, plots_save_dir, config):
     plotting_config = config["plotting_config"]
 
-    loose_data_ff = results["loose"]["data_nn_w"]
-    loose_mc_ff = results["loose"]["mc_nn_w"]
-
-    tight_data_ff = results["tight"]["data_nn_w"]
-    tight_mc_ff = results["tight"]["mc_nn_w"]
+    ff_data = results["loose_data_nn_w"]
+    ff_mc = results["loose_mc_nn_w"]
 
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    plt.hist(loose_data_ff, bins=plotting_config["nbins"], histtype="step", label="Loose data")
-    plt.hist(loose_mc_ff, bins=plotting_config["nbins"], histtype="step", label="Loose MC")
+    _, bins, _ = plt.hist(ff_data, bins=plotting_config["nbins"], histtype="step", label="Data", lw=2, density=True)
+    plt.hist(ff_mc, bins=bins, histtype="step", label="MC", lw=2, density=True)
 
-    plt.hist(tight_data_ff, bins=plotting_config["nbins"], histtype="step", label="Tight data")
-    plt.hist(tight_mc_ff, bins=plotting_config["nbins"], histtype="step", label="Tight MC")
-
-    ax.set_xlabel("Density ratio")
-    ax.set_ylabel("Events")
+    ax.set_xlabel("Density ratio (fake factors)")
+    ax.set_ylabel("Probability density")
 
     ax.set_yscale("log")
 
@@ -151,35 +156,36 @@ def plot_nn_density_ratio(results, plots_save_dir, config):
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_density_ratio.pdf")
 
 
-def plot_nn_fake_factor(results, plots_save_dir, config):
+def plot_nn_fake_factor(ff_results, plots_save_dir, config):
     plotting_config = config["plotting_config"]
 
     bins = np.logspace(
         np.log(plotting_config["pt_min"]), np.log(plotting_config["pt_max"]), plotting_config["nbins"], base=np.e
     )
 
-    tight_data = results["tight"]["data"]
-    tight_mc = results["tight"]["mc"]
-    tight_data_w = results["tight"]["data_w"]
-    tight_mc_w = results["tight"]["mc_w"]
+    tight_data = ff_results["tight_data"]
+    tight_data_w = ff_results["tight_data_w"]
+    tight_mc = ff_results["tight_mc"]
+    tight_mc_w = ff_results["tight_mc_w"]
 
-    loose_data = results["loose"]["data"]
-    loose_mc = results["loose"]["mc"]
-    loose_data_w = results["loose"]["data_w"]
-    loose_mc_w = results["loose"]["mc_w"]
-    loose_data_ff = results["loose"]["data_nn_w"]
-    loose_mc_ff = results["loose"]["mc_nn_w"]
+    loose_data = ff_results["loose_data"]
+    loose_data_w = ff_results["loose_data_w"]
+    loose_mc = ff_results["loose_mc"]
+    loose_mc_w = ff_results["loose_mc_w"]
 
-    loose_data_h, _ = np.histogram(loose_data, bins=bins, weights=loose_data_w * loose_data_ff)
-    loose_mc_h, _ = np.histogram(loose_mc, bins=bins, weights=loose_mc_w * loose_mc_ff)
+    ff_loose_data = ff_results["loose_data_nn_w"]
+    ff_loose_mc = ff_results["loose_mc_nn_w"]
 
-    fake_counts = loose_data_h - loose_mc_h
+    loose_data_counts, _ = np.histogram(loose_data, bins=bins, weights=loose_data_w * ff_loose_data)
+    loose_mc_counts, _ = np.histogram(loose_mc, bins=bins, weights=loose_mc_w * ff_loose_mc)
+
+    fake_counts = loose_data_counts - loose_mc_counts
 
     tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="tight_mc"), storage=hist.storage.Weight())
-    tight_data_h = hist.Hist(hist.axis.Variable(bins, name="tight_data"), storage=hist.storage.Weight())
-
-    tight_data_h.fill(tight_data, weight=tight_data_w)
     tight_mc_h.fill(tight_mc, weight=tight_mc_w)
+
+    tight_data_h = hist.Hist(hist.axis.Variable(bins, name="tight_data"), storage=hist.storage.Weight())
+    tight_data_h.fill(tight_data, weight=tight_data_w)
 
     fig, ax = plt.subplots(figsize=(8, 7))
 
@@ -214,20 +220,19 @@ def infer_ratio_nn(data_X, mc_X, ratio_model_path, plots_save_dir, config):
     ratio_model_config = config["ratio_model_config"]
     training_config = config["training_config"]
 
-    _, _, test_dataloader = prepare_ratio_dataloaders(
+    closure_dataloader = prepare_closure_dataloaders(
         data_X=data_X,
         mc_X=mc_X,
         config=dataloader_config,
-        train_split=training_config["train_split"],
-        val_split=training_config["val_split"],
     )
 
     ratio_model = load_model(ratio_model_path, ratio_model_config)
-    results = get_nn_fake_factors(ratio_model, test_dataloader, training_config["device"])
 
-    plot_nn_density_ratio(results, plots_save_dir, config)
+    ff_results = get_nn_fake_factor(ratio_model, closure_dataloader, training_config["device"])
 
-    plot_nn_fake_factor(results, plots_save_dir, config)
+    plot_nn_density_ratio(ff_results, plots_save_dir, config)
+
+    plot_nn_fake_factor(ff_results, plots_save_dir, config)
 
 
 if __name__ == "__main__":
@@ -264,19 +269,19 @@ if __name__ == "__main__":
             "train_split": 0.6,
             "val_split": 0.5,
             "device": device,
-            "max_epochs": 5,
+            "max_epochs": 50,
             "lr": 1e-3,
             "gamma": 1.0,
             "weight_decay": 1e-9,
             "reduction": "mean",
-            "model_save_path": "seesaw/fakes/models/toys",
+            "model_save_path": save_model_dir,
         },
         "plotting_config": {
             "pt_min": 10,
             "pt_max": 1000,
             "nbins": 100,
             "log_xscale": True,
-            "log_yscale": True,
+            "log_yscale": False,
         },
     }
 
@@ -286,7 +291,6 @@ if __name__ == "__main__":
     if not inference:
         train_ratio_nn(
             data_X,
-            mc_X,
             plots_save_dir,
             num_model_path=f"{save_model_dir}/num_nn_model.pt",
             den_model_path=f"{save_model_dir}/den_nn_model.pt",
