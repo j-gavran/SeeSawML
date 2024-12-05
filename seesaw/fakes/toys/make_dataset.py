@@ -58,7 +58,6 @@ def plot_saved_dataset(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):
         pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
     )
 
-    plt.style.use(hep.style.ATLAS)
     fig, axs = plt.subplots(1, 2, figsize=(14, 6))
 
     plot_error_hist(loose_data_h, ax=axs[0], color="black", label="data loose")
@@ -75,6 +74,23 @@ def plot_saved_dataset(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):
         ax.legend()
 
     save_plot(fig, f"{save_plot_dir}/toy_dataset.pdf")
+
+    data_weights = np.concatenate([loose_data[:, 1], tight_data[:, 1]])
+    mc_weights = np.concatenate([loose_mc[:, 1], tight_mc[:, 1]])
+
+    fig, axs = plt.subplots(1, 2, figsize=(14, 6))
+
+    axs[0].hist(data_weights, bins=100, histtype="step", color="C0", lw=1.8)
+    axs[0].set_xlabel("Toy data weights")
+
+    axs[1].hist(mc_weights, bins=100, histtype="step", color="C0", lw=1.8)
+    axs[1].set_xlabel("Toy MC weights")
+
+    for ax in axs:
+        ax.set_ylabel("Entries")
+        ax.set_yscale("log")
+
+    save_plot(fig, f"{save_plot_dir}/toy_dataset_weights.pdf")
 
 
 def get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h):
@@ -102,7 +118,6 @@ def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins)
 
     ff_nom, ff_std = get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h)
 
-    plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
     centers = loose_data_h.axes[0].centers
@@ -266,6 +281,8 @@ if __name__ == "__main__":
 
     if not plot_only:
         make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_dir)
+
+    plt.style.use(hep.style.ATLAS)
 
     plot_saved_dataset(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 100)
 
