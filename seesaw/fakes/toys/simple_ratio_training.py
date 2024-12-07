@@ -13,15 +13,7 @@ from plothist import plot_error_hist
 from tqdm import tqdm
 
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import (
-    BinaryAccuracy,
-    DataLoader,
-    NNClassifier,
-    WeightsDataset,
-    get_splits,
-    nn_reweight,
-    ratio_loss,
-)
+from seesaw.fakes.toys.training import BinaryAccuracy, DataLoader, NNClassifier, WeightsDataset, get_splits, nn_reweight
 
 
 def plot_input_data(num, den, num_w, den_w, bins, save_dir):
@@ -85,7 +77,7 @@ def train_simple_ratio_model(model, train_dataloader, val_dataloader, config):
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
     reduction = config.get("reduction", "mean")
 
-    loss_func = ratio_loss
+    loss_func = torch.nn.BCELoss(reduction=reduction)
 
     if reduction not in ["mean", "sum", None]:
         raise ValueError(f"Invalid reduction: {reduction}")
@@ -110,7 +102,7 @@ def train_simple_ratio_model(model, train_dataloader, val_dataloader, config):
 
             predictions = model(X)
             predictions = predictions.flatten()
-            loss = loss_func(predictions, y, w, reduction=reduction)
+            loss = torch.mean(w * loss_func(predictions, y))
 
             loss.backward()
             optimizer.step()
@@ -132,7 +124,7 @@ def train_simple_ratio_model(model, train_dataloader, val_dataloader, config):
             with torch.no_grad():
                 predictions = model(X)
                 predictions = predictions.flatten()
-                loss = loss_func(predictions, y, w, reduction=reduction)
+                loss = torch.mean(w * loss_func(predictions, y))
 
             val_accuracy.append(acc_metric(predictions, y).item())
             val_loss.append(loss.item())
