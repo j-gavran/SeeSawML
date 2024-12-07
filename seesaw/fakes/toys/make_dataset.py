@@ -107,7 +107,7 @@ def get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h):
     return ff_nom, ff_std
 
 
-def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):
+def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins, return_ax=False):
     os.makedirs(save_plot_dir, exist_ok=True)
 
     loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_data_dir)
@@ -133,14 +133,21 @@ def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins)
         markersize=3,
         lw=1,
         linestyle="None",
+        label="Binned",
     )
 
     ax.set_xlim(np.min(centers) - np.min(widths), np.max(centers) + np.max(widths))
     ax.set_xscale("log")
+
     ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
     ax.set_ylabel("Toy fake factor")
 
-    save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor.pdf")
+    ax.legend()
+
+    if return_ax:
+        return fig, ax
+    else:
+        save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor.pdf")
 
 
 def plot_binned_fake_factor_closure(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):

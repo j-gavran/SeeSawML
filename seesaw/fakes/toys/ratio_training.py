@@ -12,7 +12,7 @@ from f9columnar.utils.loggers import setup_logger
 from plothist import plot_error_hist
 from tqdm import tqdm
 
-from seesaw.fakes.toys.make_dataset import get_saved_data_mc
+from seesaw.fakes.toys.make_dataset import get_saved_data_mc, plot_binned_fake_factor
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
 from seesaw.fakes.toys.training import (
     NNClassifier,
@@ -156,7 +156,7 @@ def plot_nn_density_ratio(results, plots_save_dir, config):
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_density_ratio.pdf")
 
 
-def plot_variable_vs_density(plots_save_dir, config, ratio_model, n_points=10**6):
+def plot_variable_vs_density(plots_save_dir, config, ratio_model, save_data_dir, n_points=10**6):
     plotting_config = config["plotting_config"]
     device = config["training_config"]["device"]
 
@@ -167,14 +167,24 @@ def plot_variable_vs_density(plots_save_dir, config, ratio_model, n_points=10**6
         x_in = torch.tensor(x_in, dtype=torch.float32).view(-1, 1).to(device)
         y_pred = nn_reweight(ratio_model, x_in, to_numpy=True)
 
-    fig, ax = plt.subplots(figsize=(8, 7))
+    fig, ax = plot_binned_fake_factor(
+        save_data_dir,
+        plots_save_dir,
+        plotting_config["pt_min"],
+        plotting_config["pt_max"],
+        plotting_config["nbins"],
+        return_ax=True,
+    )
 
-    ax.plot(x_in.cpu().numpy(), y_pred, lw=1.8)
+    ax.plot(x_in.cpu().numpy(), y_pred, lw=2, label="NN")
 
     ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-    ax.set_ylabel("Density ratio (fake factors)")
+    ax.set_ylabel("Fake factor")
 
     ax.set_xscale("log")
+    ax.set_ylim(0.3, 0.7)
+
+    ax.legend()
 
     save_plot(fig, f"{plots_save_dir}/toy_variable_vs_density.pdf")
 
@@ -238,7 +248,7 @@ def plot_nn_fake_factor_closure(ff_results, plots_save_dir, config):
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_fake_factor_closure.pdf")
 
 
-def infer_ratio_nn(data_X, mc_X, ratio_model_path, plots_save_dir, config):
+def infer_ratio_nn(data_X, mc_X, ratio_model_path, plots_save_dir, config, save_data_dir):
     logging.info("[green]Starting inference for ratio NN![/green]")
 
     dataloader_config = config["dataloder_config"]
@@ -257,7 +267,7 @@ def infer_ratio_nn(data_X, mc_X, ratio_model_path, plots_save_dir, config):
 
     plot_nn_density_ratio(ff_results, plots_save_dir, config)
 
-    plot_variable_vs_density(plots_save_dir, config, ratio_model)
+    plot_variable_vs_density(plots_save_dir, config, ratio_model, save_data_dir)
 
     plot_nn_fake_factor_closure(ff_results, plots_save_dir, config)
 
@@ -275,7 +285,7 @@ if __name__ == "__main__":
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    inference = False
+    inference = True
 
     config = {
         "dataloder_config": {
@@ -329,4 +339,5 @@ if __name__ == "__main__":
             ratio_model_path=f"{save_model_dir}/ratio_nn_model.pt",
             plots_save_dir=plots_save_dir,
             config=config,
+            save_data_dir=save_data_dir,
         )
