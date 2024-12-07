@@ -191,10 +191,10 @@ if __name__ == "__main__":
     pt_min, pt_max, nbins, log_scale = 10, 1000, 100, True
 
     data_dist = WeightedToyDistributions("signal", "lognormal")
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
+    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.005).weight()
 
     mc_dist = WeightedToyDistributions("signal", "cauchy")
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=1.0, clip_tails=200.0)
+    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=0.5, clip_tails=200.0)
 
     if log_scale:
         bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)

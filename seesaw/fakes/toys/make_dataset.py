@@ -211,10 +211,12 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
 
     # sample data and mc
     data_dist = WeightedToyDistributions("signal", "lognormal")  # data and prescale like distribution
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
+    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=5e-4, c=3.0)
+    data_dist.weight()
 
     mc_dist = WeightedToyDistributions("signal", "cauchy")  # mc and mc mc weights like distribution
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=1.0, clip_tails=200.0)
+    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=3e-5, c=4.0)
+    mc_dist.weight(x_0=1.0, gamma=0.2, clip_tails=200.0)
 
     # split data and mc into loose and tight
     data_loose, data_loose_w = data_dist.sampled_dist[:N_loose_data], data_dist.weights[:N_loose_data]
@@ -265,9 +267,11 @@ if __name__ == "__main__":
 
     setup_logger()
 
+    plt.style.use(hep.style.ATLAS)
+
     plot_only = True
 
-    N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = 2_000_000, 1_000_000, 5_000_000, 8_000_000
+    N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = 2_000_000, 1_000_000, 7_000_000, 10_000_000
     pt_min, pt_max = 10, 1000
 
     mc_data_ratio = (N_loose_mc + N_tight_mc) / (N_loose_data + N_tight_data)
@@ -281,11 +285,9 @@ if __name__ == "__main__":
 
     if not plot_only:
         make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_dir)
+    else:
+        plot_saved_dataset(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 100)
 
-    plt.style.use(hep.style.ATLAS)
+        plot_binned_fake_factor(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
 
-    plot_saved_dataset(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 100)
-
-    plot_binned_fake_factor(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
-
-    plot_binned_fake_factor_closure(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
+        plot_binned_fake_factor_closure(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
