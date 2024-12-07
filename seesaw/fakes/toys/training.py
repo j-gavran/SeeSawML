@@ -47,16 +47,20 @@ class NNClassifier(nn.Module):
     def __init__(self, input_dim, hidden_dim, num_layers, **kwargs):
         super().__init__()
         layers = [input_dim] + [hidden_dim] * num_layers + [1]
-        self.model = BasicMLP(layers, act="ReLU", act_out="Sigmoid", **kwargs)
+        self.model = BasicMLP(layers, act="ReLU", act_out=None, **kwargs)
 
     def forward(self, x):
         return self.model(x)
 
 
-def nn_reweight(model, events, to_numpy=True):
+def nn_reweight(model, events, use_sigmoid=True, to_numpy=True):
     """Neural network estimated density ratio of the two classes/samples."""
     with torch.no_grad():
         f = model(events)
+
+        if use_sigmoid:
+            f = torch.sigmoid(f)
+
         weights = f / (1.0 - f)
 
     if to_numpy:
@@ -64,38 +68,6 @@ def nn_reweight(model, events, to_numpy=True):
         return np.squeeze(np.nan_to_num(weights))
     else:
         return weights
-
-
-def subtraction_loss(x, y, w, reduction="mean", eps=1e-12):
-    x = torch.clamp(x, eps, 1 - eps)
-
-    loss = (1 - y) * torch.log(x) + y * torch.log(x) + (1 - y) * torch.log(1 - x)
-    loss = -w * loss
-
-    if reduction is None:
-        return loss
-    elif reduction == "mean":
-        return torch.mean(loss)
-    elif reduction == "sum":
-        return torch.sum(loss)
-    else:
-        raise ValueError(f"Invalid reduction: {reduction}")
-
-
-def ratio_loss(x, y, w, reduction="mean", eps=1e-12):
-    x = torch.clamp(x, eps, 1 - eps)
-
-    loss = y * torch.log(x) + (1 - y) * torch.log(1 - x)
-    loss = -w * loss
-
-    if reduction is None:
-        return loss
-    elif reduction == "mean":
-        return torch.mean(loss)
-    elif reduction == "sum":
-        return torch.sum(loss)
-    else:
-        raise ValueError(f"Invalid reduction: {reduction}")
 
 
 def prepare_subtraction_dataloaders(
@@ -109,7 +81,7 @@ def prepare_subtraction_dataloaders(
     X = np.concatenate([mc, data])
     y = np.concatenate([mc_label * np.ones(len(mc)), data_label * np.ones(len(data))])
 
-    w = np.concatenate([-mc_weights, data_weights])
+    w = np.concatenate([mc_weights, data_weights])
 
     if random_seed is not None:
         np.random.seed(random_seed)
@@ -194,12 +166,8 @@ def train_subtraction_model(model, train_dataloader, val_dataloader, config):
 
     device, max_epochs = config["device"], config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
-    reduction = config.get("reduction", "mean")
 
-    loss_func = subtraction_loss
-
-    if reduction not in ["mean", "sum", None]:
-        raise ValueError(f"Invalid reduction: {reduction}")
+    loss_func = nn.BCEWithLogitsLoss(reduction="none")
 
     model.to(device)
 
@@ -221,7 +189,7 @@ def train_subtraction_model(model, train_dataloader, val_dataloader, config):
 
             predictions = model(X)
             predictions = predictions.flatten()
-            loss = loss_func(predictions, y, w, reduction=reduction)
+            loss = torch.mean(w * loss_func(predictions, y))
 
             loss.backward()
             optimizer.step()
@@ -243,7 +211,7 @@ def train_subtraction_model(model, train_dataloader, val_dataloader, config):
             with torch.no_grad():
                 predictions = model(X)
                 predictions = predictions.flatten()
-                loss = loss_func(predictions, y, w, reduction=reduction)
+                loss = torch.mean(w * loss_func(predictions, y))
 
             val_accuracy.append(acc_metric(predictions, y).item())
             val_loss.append(loss.item())
@@ -269,12 +237,8 @@ def train_ratio_model(
 
     device, max_epochs = config["device"], config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
-    reduction = config.get("reduction", "mean")
 
-    loss_func = ratio_loss
-
-    if reduction not in ["mean", "sum", None]:
-        raise ValueError(f"Invalid reduction: {reduction}")
+    loss_func = nn.BCEWithLogitsLoss(reduction="none")
 
     ratio_model.to(device)
 
@@ -300,7 +264,7 @@ def train_ratio_model(
             tight_idx = torch.argwhere(tight_mask).flatten()
 
             tight = X[tight_mask]
-            tight_reweighted = nn_reweight(num_model, tight, to_numpy=False).flatten()
+            tight_reweighted = 1.0 - nn_reweight(num_model, tight, to_numpy=False).flatten()
             tight_w = tight_reweighted * w[tight_mask]
 
             w[tight_idx] = tight_w
@@ -310,7 +274,7 @@ def train_ratio_model(
             loose_idx = torch.argwhere(loose_mask).flatten()
 
             loose = X[loose_mask]
-            loose_reweighted = nn_reweight(den_model, loose, to_numpy=False).flatten()
+            loose_reweighted = 1.0 - nn_reweight(den_model, loose, to_numpy=False).flatten()
             loose_w = loose_reweighted * w[loose_mask]
 
             w[loose_idx] = loose_w
@@ -320,7 +284,7 @@ def train_ratio_model(
 
             predictions = ratio_model(X)
             predictions = predictions.flatten()
-            loss = loss_func(predictions, y, w, reduction=reduction)
+            loss = torch.mean(w * loss_func(predictions, y))
 
             loss.backward()
             optimizer.step()
@@ -344,7 +308,7 @@ def train_ratio_model(
             tight_idx = torch.argwhere(tight_mask).flatten()
 
             tight = X[tight_mask]
-            tight_reweighted = nn_reweight(num_model, tight, to_numpy=False).flatten()
+            tight_reweighted = 1.0 - nn_reweight(num_model, tight, to_numpy=False).flatten()
             tight_w = tight_reweighted * w[tight_mask]
 
             w[tight_idx] = tight_w
@@ -354,7 +318,7 @@ def train_ratio_model(
             loose_idx = torch.argwhere(loose_mask).flatten()
 
             loose = X[loose_mask]
-            loose_reweighted = nn_reweight(den_model, loose, to_numpy=False).flatten()
+            loose_reweighted = 1.0 - nn_reweight(den_model, loose, to_numpy=False).flatten()
             loose_w = loose_reweighted * w[loose_mask]
 
             w[loose_idx] = loose_w
@@ -363,7 +327,7 @@ def train_ratio_model(
             with torch.no_grad():
                 predictions = ratio_model(X)
                 predictions = predictions.flatten()
-                loss = loss_func(predictions, y, w, reduction=reduction)
+                loss = torch.mean(w * loss_func(predictions, y))
 
             val_accuracy.append(acc_metric(predictions, y).item())
             val_loss.append(loss.item())
