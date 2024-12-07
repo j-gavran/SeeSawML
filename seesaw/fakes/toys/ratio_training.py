@@ -156,7 +156,30 @@ def plot_nn_density_ratio(results, plots_save_dir, config):
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_density_ratio.pdf")
 
 
-def plot_nn_fake_factor(ff_results, plots_save_dir, config):
+def plot_variable_vs_density(plots_save_dir, config, ratio_model, n_points=10**6):
+    plotting_config = config["plotting_config"]
+    device = config["training_config"]["device"]
+
+    x_in = np.linspace(plotting_config["pt_min"], plotting_config["pt_max"], n_points)
+
+    with torch.no_grad():
+        ratio_model.eval().to(device)
+        x_in = torch.tensor(x_in, dtype=torch.float32).view(-1, 1).to(device)
+        y_pred = nn_reweight(ratio_model, x_in, to_numpy=True)
+
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    ax.plot(x_in.cpu().numpy(), y_pred, lw=1.8)
+
+    ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
+    ax.set_ylabel("Density ratio (fake factors)")
+
+    ax.set_xscale("log")
+
+    save_plot(fig, f"{plots_save_dir}/toy_variable_vs_density.pdf")
+
+
+def plot_nn_fake_factor_closure(ff_results, plots_save_dir, config):
     plotting_config = config["plotting_config"]
 
     bins = np.logspace(
@@ -209,6 +232,8 @@ def plot_nn_fake_factor(ff_results, plots_save_dir, config):
 
     if plotting_config["log_yscale"]:
         ax.set_yscale("log")
+    else:
+        ax.set_ylim(0.0, tight_data_h.values().max() * 1.2)
 
     save_plot(fig, f"{plots_save_dir}/toy_hist_nn_fake_factor_closure.pdf")
 
@@ -232,7 +257,9 @@ def infer_ratio_nn(data_X, mc_X, ratio_model_path, plots_save_dir, config):
 
     plot_nn_density_ratio(ff_results, plots_save_dir, config)
 
-    plot_nn_fake_factor(ff_results, plots_save_dir, config)
+    plot_variable_vs_density(plots_save_dir, config, ratio_model)
+
+    plot_nn_fake_factor_closure(ff_results, plots_save_dir, config)
 
 
 if __name__ == "__main__":
@@ -258,22 +285,21 @@ if __name__ == "__main__":
         "num_den_model_config": {
             "hidden_dim": 512,
             "num_layers": 3,
-            "batchnorm": True,
+            "batchnorm": False,
         },
         "ratio_model_config": {
             "hidden_dim": 512,
-            "num_layers": 3,
-            "batchnorm": True,
+            "num_layers": 4,
+            "batchnorm": False,
         },
         "training_config": {
             "train_split": 0.6,
             "val_split": 0.5,
             "device": device,
             "max_epochs": 50,
-            "lr": 1e-3,
+            "lr": 3e-4,
             "gamma": 1.0,
-            "weight_decay": 1e-9,
-            "reduction": "mean",
+            "weight_decay": 1e-7,
             "model_save_path": save_model_dir,
         },
         "plotting_config": {
@@ -281,7 +307,7 @@ if __name__ == "__main__":
             "pt_max": 1000,
             "nbins": 100,
             "log_xscale": True,
-            "log_yscale": False,
+            "log_yscale": True,
         },
     }
 

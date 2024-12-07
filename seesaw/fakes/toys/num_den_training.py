@@ -36,7 +36,7 @@ def get_nn_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
         data_mask = y == data_label
         X_data, w_data = X[data_mask], w[data_mask]
 
-        model_w = nn_reweight(model, X_data)
+        model_w = 1.0 - nn_reweight(model, X_data)
 
         results["mc"].append(X_mc.flatten().cpu().numpy())
         results["mc_weights"].append(w_mc.numpy())
@@ -51,11 +51,13 @@ def get_nn_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0):
     return results
 
 
-def plot_training_inputs(data, data_w, mc, mc_w, save_dir, save_prefix="", logy=True):
+def plot_training_inputs(data, data_w, mc, mc_w, save_dir, config, save_prefix="", logy=True):
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    ax.hist(data, weights=data_w, bins=100, histtype="step", label="Data", lw=2, color="black")
-    ax.hist(mc, weights=mc_w, bins=100, histtype="step", label="MC", lw=2, color="blue")
+    nbins = config["plotting_config"]["nbins"]
+
+    ax.hist(data, weights=data_w, bins=nbins, histtype="step", label="Data", lw=2, color="black")
+    ax.hist(mc, weights=mc_w, bins=nbins, histtype="step", label="MC", lw=2, color="blue")
 
     if logy:
         ax.set_yscale("log")
@@ -68,8 +70,8 @@ def plot_training_inputs(data, data_w, mc, mc_w, save_dir, save_prefix="", logy=
 
     fig, axs = plt.subplots(1, 2, figsize=(18, 7))
 
-    axs[0].hist(data_w, bins=100, histtype="step", label="Data", lw=2, color="black")
-    axs[1].hist(mc_w, bins=100, histtype="step", label="MC", lw=2, color="blue")
+    axs[0].hist(data_w, bins=nbins, histtype="step", label="Data", lw=2, color="black")
+    axs[1].hist(mc_w, bins=nbins, histtype="step", label="MC", lw=2, color="blue")
 
     for ax in axs:
         if logy:
@@ -82,14 +84,16 @@ def plot_training_inputs(data, data_w, mc, mc_w, save_dir, save_prefix="", logy=
     save_plot(fig, f"{save_dir}/{save_prefix}training_input_weights.pdf")
 
 
-def plot_all_weights(mc_w, data_w, nn_w, save_dir, log_yscale=True, save_prefix=""):
+def plot_all_weights(mc_w, data_w, nn_w, save_dir, config, log_yscale=True, save_prefix=""):
     fig, axs = plt.subplots(2, 2, figsize=(18, 16))
     axs = axs.flatten()
 
-    axs[0].hist(data_w, bins=100, histtype="step", label="Data weights", lw=2, color="black")
-    axs[1].hist(mc_w, bins=100, histtype="step", label="MC weights", lw=2, color="blue")
-    axs[2].hist(nn_w, bins=100, histtype="step", label="NN weights", lw=2, color="green")
-    axs[3].hist(nn_w * data_w, bins=100, histtype="step", label="Reweighted data weights", lw=2, color="red")
+    nbins = config["plotting_config"]["nbins"]
+
+    axs[0].hist(data_w, bins=nbins, histtype="step", label="Data weights", lw=2, color="black")
+    axs[1].hist(mc_w, bins=nbins, histtype="step", label="MC weights", lw=2, color="blue")
+    axs[2].hist(nn_w, bins=nbins, histtype="step", label="NN weights", lw=2, color="green")
+    axs[3].hist(nn_w * data_w, bins=nbins, histtype="step", label="Reweighted data weights", lw=2, color="red")
 
     for ax in axs:
         if log_yscale:
@@ -125,7 +129,7 @@ def plot_reweighted_outputs(
     data_h = hist.Hist(hist.axis.Variable(bins, name="data"), storage=hist.storage.Weight())
     reweighed_h = hist.Hist(hist.axis.Variable(bins, name="mc_reweighted"), storage=hist.storage.Weight())
 
-    mc_h.fill(mc, weight=-mc_weights)
+    mc_h.fill(mc, weight=mc_weights)
     data_h.fill(data, weight=data_weights)
     reweighed_h.fill(data, weight=nn_weights * data_weights)
 
@@ -189,7 +193,7 @@ def train_num_den_nn(data_X, mc_X, plots_save_dir, mode, config):
     data, data_w = data_X[:, 0], data_X[:, 1]
     mc, mc_w = mc_X[:, 0], mc_X[:, 1]
 
-    plot_training_inputs(data, data_w, mc, mc_w, plots_save_dir, save_prefix=f"{mode}_", logy=True)
+    plot_training_inputs(data, data_w, mc, mc_w, plots_save_dir, config, save_prefix=f"{mode}_", logy=True)
 
     train_dataloader, val_dataloader, _ = prepare_subtraction_dataloaders(
         data_X=data_X,
@@ -260,6 +264,7 @@ def infer_den_num_nn(data_X, mc_X, model_path, plots_save_dir, mode, config):
         test_data_w,
         test_nn_w,
         plots_save_dir,
+        config,
         log_yscale=plotting_config["log_yscale"],
         save_prefix=f"{mode}_",
     )
@@ -302,23 +307,22 @@ if __name__ == "__main__":
         "model_config": {
             "hidden_dim": 512,
             "num_layers": 3,
-            "batchnorm": True,
+            "batchnorm": False,
         },
         "training_config": {
             "train_split": 0.6,
             "val_split": 0.5,
             "device": device,
             "max_epochs": 20,
-            "lr": 1e-3,
+            "lr": 3e-4,
             "gamma": 1.0,
-            "weight_decay": 1e-9,
-            "reduction": "mean",
+            "weight_decay": 1e-8,
             "model_save_path": "seesaw/fakes/models/toys",
         },
         "plotting_config": {
             "pt_min": 10,
             "pt_max": 1000,
-            "nbins": 100,
+            "nbins": 50,
             "log_xscale": True,
             "log_yscale": True,
         },
