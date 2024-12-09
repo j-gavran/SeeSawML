@@ -99,6 +99,8 @@ ratio_training:
 
   # general training config
   training_config:
+    use_data: false # use data weights
+    use_mc: true # use mc weights
     train_split: 0.8
     val_split: 0.5
     device: "auto"
@@ -111,12 +113,11 @@ ratio_training:
       batchnorm: false
       act: "LeakyReLU"
     training_config:
-      max_epochs: 30
+      max_epochs: 5
       lr: 1.0e-4
       gamma: 1.0
-      weight_decay: 1.0e-5
+      weight_decay: 1.0e-7
       ratio_data_model_save_path: "seesaw/fakes/models/toys/ratio_data_nn_model.pt"
-      ratio_mc_model_save_path: "none"
 
   # ratio training with mc weights config
   mc_training:
@@ -129,7 +130,7 @@ ratio_training:
       max_epochs: 30
       lr: 1.0e-4
       gamma: 1.0
-      weight_decay: 1.0e-5
+      weight_decay: 1.0e-7
       ratio_mc_model_save_path: "seesaw/fakes/models/toys/ratio_mc_nn_model.pt"
 
   # inference and plotting config
