@@ -24,6 +24,150 @@ from seesaw.fakes.toys.training import (
 )
 
 
+def train_num_den_nn(data_X, mc_X, plots_save_dir, mode, config, mc_label=1.0, data_label=0.0):
+    if mode not in ["num", "den"]:
+        raise ValueError("Mode should be either 'num' or 'den'")
+
+    logging.info(f"[green]Starting training for {mode} NN![/green]")
+
+    dataloader_config = config["dataloader_config"]
+    general_training_config = config["training_config"]
+
+    if mode == "num":
+        model_config = config["num_training"]["model_config"]
+        training_config = config["num_training"]["training_config"]
+    else:
+        model_config = config["den_training"]["model_config"]
+        training_config = config["den_training"]["training_config"]
+
+    data, data_w = data_X[:, 0], data_X[:, 1]
+    mc, mc_w = mc_X[:, 0], mc_X[:, 1]
+
+    plot_training_inputs(data, data_w, mc, mc_w, plots_save_dir, config, save_prefix=f"{mode}_", logy=True)
+
+    train_dataloader, val_dataloader, _ = prepare_subtraction_dataloaders(
+        data_X=data_X,
+        mc_X=mc_X,
+        config=dataloader_config,
+        mc_label=mc_label,
+        data_label=data_label,
+        train_split=general_training_config["train_split"],
+        val_split=general_training_config["val_split"],
+    )
+
+    model = NNClassifier(
+        input_dim=1,
+        hidden_dim=model_config["hidden_dim"],
+        num_layers=model_config["num_layers"],
+        act=model_config.get("act", "ReLU"),
+        use_residuals=model_config.get("use_residuals", False),
+        batchnorm=model_config["batchnorm"],
+    )
+
+    device = general_training_config["device"]
+    model, history = train_subtraction_model(model, train_dataloader, val_dataloader, training_config, device)
+
+    if mode == "num":
+        model_save_path = training_config["num_model_save_path"]
+    else:
+        model_save_path = training_config["den_model_save_path"]
+
+    logging.info(f"Training done, saving model {model_save_path}")
+    torch.save(model.state_dict(), model_save_path)
+
+    plot_training_metrics(history, plots_save_dir, save_prefix=f"{mode}_")
+
+
+def infer_den_num_nn(
+    data_X,
+    mc_X,
+    model_path,
+    plots_save_dir,
+    mode,
+    config,
+    mc_label=1.0,
+    data_label=0.0,
+):
+    if mode not in ["num", "den"]:
+        raise ValueError("Mode should be either 'num' or 'den'")
+
+    logging.info(f"[green]Starting inference for {mode} NN![/green]")
+
+    dataloader_config = config["dataloader_config"]
+    inference_config = config["inference_config"]
+    general_training_config = config["training_config"]
+
+    if mode == "num":
+        model_config = config["num_training"]["model_config"]
+    else:
+        model_config = config["den_training"]["model_config"]
+
+    closure_dataloader = prepare_closure_dataloaders(
+        data_X=data_X,
+        mc_X=mc_X,
+        config=dataloader_config,
+        mc_label=mc_label,
+        data_label=data_label,
+        include_lt=False,
+    )
+
+    model = NNClassifier(
+        input_dim=1,
+        hidden_dim=model_config["hidden_dim"],
+        num_layers=model_config["num_layers"],
+        act=model_config.get("act", "ReLU"),
+        use_residuals=model_config.get("use_residuals", False),
+        batchnorm=model_config["batchnorm"],
+    )
+
+    device = general_training_config["device"]
+
+    model.load_state_dict(torch.load(model_path, weights_only=True))
+    model.eval().to(device)
+
+    reweighted_dct = get_nn_reweighted(
+        model,
+        closure_dataloader,
+        device=device,
+        mc_label=mc_label,
+        data_label=data_label,
+        use_data_weights=inference_config["use_data_weights"],
+    )
+
+    test_nn_w = reweighted_dct["nn_weights"]
+    test_mc = reweighted_dct["mc"]
+    test_data = reweighted_dct["data"]
+    test_mc_w = reweighted_dct["mc_weights"]
+    test_data_w = reweighted_dct["data_weights"]
+
+    plot_all_weights(
+        test_mc_w,
+        test_data_w,
+        test_nn_w,
+        plots_save_dir,
+        config,
+        use_data_weights=inference_config["use_data_weights"],
+        log_yscale=inference_config["log_yscale"],
+        save_prefix=f"{mode}_",
+    )
+
+    plot_reweighted_outputs(
+        test_mc,
+        test_data,
+        test_mc_w,
+        test_data_w,
+        test_nn_w,
+        pt_min=inference_config["pt_min"],
+        pt_max=inference_config["pt_max"],
+        nbins=inference_config["nbins"],
+        save_dir=plots_save_dir,
+        use_data_weights=inference_config["use_data_weights"],
+        log_xscale=inference_config["log_xscale"],
+        log_yscale=inference_config["log_yscale"],
+        save_prefix=f"{mode}_",
+    )
+
+
 def get_nn_reweighted(model, dataloader, device, mc_label=1.0, data_label=0.0, use_data_weights=True):
     model.to(device).eval()
 
@@ -210,139 +354,6 @@ def plot_reweighted_outputs(
     save_plot(fig, f"{save_str}.pdf")
 
 
-def train_num_den_nn(data_X, mc_X, plots_save_dir, mode, config, mc_label=1.0, data_label=0.0):
-    if mode not in ["num", "den"]:
-        raise ValueError("Mode should be either 'num' or 'den'")
-
-    logging.info(f"[green]Starting training for {mode} NN![/green]")
-
-    dataloader_config = config["dataloader_config"]
-    model_config = config["model_config"]
-    training_config = config["training_config"]
-
-    data, data_w = data_X[:, 0], data_X[:, 1]
-    mc, mc_w = mc_X[:, 0], mc_X[:, 1]
-
-    plot_training_inputs(data, data_w, mc, mc_w, plots_save_dir, config, save_prefix=f"{mode}_", logy=True)
-
-    train_dataloader, val_dataloader, _ = prepare_subtraction_dataloaders(
-        data_X=data_X,
-        mc_X=mc_X,
-        config=dataloader_config,
-        mc_label=mc_label,
-        data_label=data_label,
-        train_split=training_config["train_split"],
-        val_split=training_config["val_split"],
-    )
-
-    model = NNClassifier(
-        input_dim=1,
-        hidden_dim=model_config["hidden_dim"],
-        num_layers=model_config["num_layers"],
-        act=model_config.get("act", "ReLU"),
-        use_residuals=model_config.get("use_residuals", False),
-        batchnorm=model_config["batchnorm"],
-    )
-
-    logging.info(f"{model}")
-
-    model, history = train_subtraction_model(model, train_dataloader, val_dataloader, training_config)
-
-    if mode == "num":
-        model_save_path = training_config["num_model_save_path"]
-    else:
-        model_save_path = training_config["den_model_save_path"]
-
-    logging.info(f"Training done, saving model {model_save_path}")
-    torch.save(model.state_dict(), model_save_path)
-
-    plot_training_metrics(history, plots_save_dir, save_prefix=f"{mode}_")
-
-
-def infer_den_num_nn(
-    data_X,
-    mc_X,
-    model_path,
-    plots_save_dir,
-    mode,
-    config,
-    mc_label=1.0,
-    data_label=0.0,
-):
-    if mode not in ["num", "den"]:
-        raise ValueError("Mode should be either 'num' or 'den'")
-
-    logging.info(f"[green]Starting inference for {mode} NN![/green]")
-
-    dataloader_config = config["dataloader_config"]
-    model_config = config["model_config"]
-    training_config = config["training_config"]
-    inference_config = config["inference_config"]
-
-    closure_dataloader = prepare_closure_dataloaders(
-        data_X=data_X,
-        mc_X=mc_X,
-        config=dataloader_config,
-        mc_label=mc_label,
-        data_label=data_label,
-        include_lt=False,
-    )
-
-    model = NNClassifier(
-        input_dim=1,
-        hidden_dim=model_config["hidden_dim"],
-        num_layers=model_config["num_layers"],
-        act=model_config.get("act", "ReLU"),
-        use_residuals=model_config.get("use_residuals", False),
-        batchnorm=model_config["batchnorm"],
-    )
-
-    model.load_state_dict(torch.load(model_path, weights_only=True))
-    model.eval().to(training_config["device"])
-
-    reweighted_dct = get_nn_reweighted(
-        model,
-        closure_dataloader,
-        device=training_config["device"],
-        mc_label=mc_label,
-        data_label=data_label,
-        use_data_weights=inference_config["use_data_weights"],
-    )
-
-    test_nn_w = reweighted_dct["nn_weights"]
-    test_mc = reweighted_dct["mc"]
-    test_data = reweighted_dct["data"]
-    test_mc_w = reweighted_dct["mc_weights"]
-    test_data_w = reweighted_dct["data_weights"]
-
-    plot_all_weights(
-        test_mc_w,
-        test_data_w,
-        test_nn_w,
-        plots_save_dir,
-        config,
-        use_data_weights=inference_config["use_data_weights"],
-        log_yscale=inference_config["log_yscale"],
-        save_prefix=f"{mode}_",
-    )
-
-    plot_reweighted_outputs(
-        test_mc,
-        test_data,
-        test_mc_w,
-        test_data_w,
-        test_nn_w,
-        pt_min=inference_config["pt_min"],
-        pt_max=inference_config["pt_max"],
-        nbins=inference_config["nbins"],
-        save_dir=plots_save_dir,
-        use_data_weights=inference_config["use_data_weights"],
-        log_xscale=inference_config["log_xscale"],
-        log_yscale=inference_config["log_yscale"],
-        save_prefix=f"{mode}_",
-    )
-
-
 if __name__ == "__main__":
     config = load_yaml("seesaw/fakes/toys/toy_config.yaml")
 
@@ -362,8 +373,10 @@ if __name__ == "__main__":
         logging.info(f"Using [green]{device}[/green]!" if device == "cuda" else f"Using [red]{device}[/red]!")
         num_den_config["training_config"]["device"] = device
 
-    num_model_save_path = num_den_config["training_config"]["num_model_save_path"]
-    den_model_save_path = num_den_config["training_config"]["den_model_save_path"]
+    num_config, den_config = num_den_config["num_training"], num_den_config["den_training"]
+
+    num_model_save_path = num_config["training_config"]["num_model_save_path"]
+    den_model_save_path = den_config["training_config"]["den_model_save_path"]
 
     os.makedirs(os.path.dirname(num_model_save_path), exist_ok=True)
     os.makedirs(os.path.dirname(den_model_save_path), exist_ok=True)
@@ -385,8 +398,8 @@ if __name__ == "__main__":
     if not inference:
         for mode in ["num", "den"]:
             train_num_den_nn(
-                tight_data_X,
-                tight_mc_X,
+                tight_data_X if mode == "num" else loose_data_X,
+                tight_mc_X if mode == "num" else loose_mc_X,
                 plots_save_dir,
                 mode=mode,
                 config=num_den_config,
@@ -396,8 +409,8 @@ if __name__ == "__main__":
 
     for mode in ["num", "den"]:
         infer_den_num_nn(
-            tight_data_X,
-            tight_mc_X,
+            tight_data_X if mode == "num" else loose_data_X,
+            tight_mc_X if mode == "num" else loose_mc_X,
             num_model_save_path if mode == "num" else den_model_save_path,
             plots_save_dir,
             mode=mode,
