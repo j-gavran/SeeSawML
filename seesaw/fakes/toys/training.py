@@ -189,10 +189,10 @@ def prepare_closure_dataloaders(data_X, mc_X, config, mc_label=1.0, data_label=0
     return dataloader
 
 
-def train_subtraction_model(model, train_dataloader, val_dataloader, config):
+def train_subtraction_model(model, train_dataloader, val_dataloader, config, device):
     """Train the model using the subtraction loss."""
 
-    device, max_epochs = config["device"], config["max_epochs"]
+    max_epochs = config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
 
     loss_func = nn.BCEWithLogitsLoss(reduction="none")
@@ -260,13 +260,14 @@ def train_ratio_model(
     train_dataloader,
     val_dataloader,
     config,
+    device,
     mc_label=1.0,
     data_label=0.0,
     use_data_weights=True,
 ):
     """Train the model using the subtraction loss."""
 
-    device, max_epochs = config["device"], config["max_epochs"]
+    max_epochs = config["max_epochs"]
     lr, weight_decay, gamma = config["lr"], config.get("weight_decay", 1e-8), config.get("gamma", 1.0)
 
     loss_func = nn.BCEWithLogitsLoss(reduction="none")
