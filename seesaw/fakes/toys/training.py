@@ -5,7 +5,7 @@ import logging
 import numpy as np
 import torch
 from f9ml.data_utils.data_modules import get_splits
-from f9ml.nn.mlp import BasicMLP
+from f9ml.nn.mlp import BasicMLP, BasicResMLP
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 from torchmetrics.classification import BinaryAccuracy
@@ -44,10 +44,14 @@ class LTWeightsDataset(Dataset):
 
 
 class NNClassifier(nn.Module):
-    def __init__(self, input_dim, hidden_dim, num_layers, **kwargs):
+    def __init__(self, input_dim, hidden_dim, num_layers, act="ReLU", use_residuals=False, **kwargs):
         super().__init__()
         layers = [input_dim] + [hidden_dim] * num_layers + [1]
-        self.model = BasicMLP(layers, act="ReLU", act_out=None, **kwargs)
+
+        if use_residuals:
+            self.model = BasicResMLP(layers, act=act, act_out=None, **kwargs)
+        else:
+            self.model = BasicMLP(layers, act=act, act_out=None, **kwargs)
 
     def forward(self, x):
         return self.model(x)
@@ -65,9 +69,31 @@ def nn_reweight(model, events, use_sigmoid=True, to_numpy=True):
 
     if to_numpy:
         weights = weights.cpu().numpy()
-        return np.squeeze(np.nan_to_num(weights))
+        return np.nan_to_num(weights).flatten()
     else:
         return weights
+
+
+def get_num_den_weights(model, X, is_data=True, mc_label=1.0, data_label=0.0, clip=None, **kwargs):
+    if mc_label == 1.0 and data_label == 0.0:
+        if is_data:
+            w = 1.0 - nn_reweight(model, X, **kwargs)
+        else:
+            w = 1.0 / nn_reweight(model, X, **kwargs) - 1.0
+
+    elif mc_label == 0.0 and data_label == 1.0:
+        if is_data:
+            w = 1.0 - 1.0 / nn_reweight(model, X, **kwargs)
+        else:
+            w = nn_reweight(model, X, **kwargs) - 1.0
+
+    else:
+        raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
+
+    if clip is not None:
+        w[np.abs(w) > clip] = 1.0
+
+    return w
 
 
 def prepare_subtraction_dataloaders(
@@ -102,24 +128,24 @@ def prepare_subtraction_dataloaders(
     val_dataset = WeightsDataset(X_val, y_val, w_val)
     test_dataset = WeightsDataset(X_test, y_test, w_test)
 
-    train_dataloader = DataLoader(train_dataset, **config)
-    val_dataloader = DataLoader(val_dataset, **config)
-    test_dataloader = DataLoader(test_dataset, **config)
+    train_dataloader = DataLoader(train_dataset, shuffle=True, **config)
+    val_dataloader = DataLoader(val_dataset, shuffle=False, **config)
+    test_dataloader = DataLoader(test_dataset, shuffle=False, **config)
 
     return train_dataloader, val_dataloader, test_dataloader
 
 
-def prepare_ratio_dataloaders(data_X, config, train_split=0.6, val_split=0.5, random_seed=1):
+def prepare_ratio_dataloaders(X, config, train_split=0.6, val_split=0.5, random_seed=1):
     """Prepares training, validation and testing dataloaders for ratio training."""
 
-    X, w, y = data_X[:, 0], data_X[:, 1], data_X[:, 2]
+    X_data_mc, w, y = X[:, 0], X[:, 1], X[:, 2]
 
     if random_seed is not None:
         np.random.seed(random_seed)
 
-    train_idx, val_idx, test_idx = get_splits(len(X), train_split, val_split, shuffle=True)
+    train_idx, val_idx, test_idx = get_splits(len(X_data_mc), train_split, val_split, shuffle=True)
 
-    X_train, X_val, X_test = X[train_idx], X[val_idx], X[test_idx]
+    X_train, X_val, X_test = X_data_mc[train_idx], X_data_mc[val_idx], X_data_mc[test_idx]
     y_train, y_val, y_test = y[train_idx], y[val_idx], y[test_idx]
     w_train, w_val, w_test = w[train_idx], w[val_idx], w[test_idx]
 
@@ -133,28 +159,30 @@ def prepare_ratio_dataloaders(data_X, config, train_split=0.6, val_split=0.5, ra
     val_dataset = WeightsDataset(X_val, y_val, w_val)
     test_dataset = WeightsDataset(X_test, y_test, w_test)
 
-    train_dataloader = DataLoader(train_dataset, **config)
-    val_dataloader = DataLoader(val_dataset, **config)
-    test_dataloader = DataLoader(test_dataset, **config)
+    train_dataloader = DataLoader(train_dataset, shuffle=True, **config)
+    val_dataloader = DataLoader(val_dataset, shuffle=False, **config)
+    test_dataloader = DataLoader(test_dataset, shuffle=False, **config)
 
     return train_dataloader, val_dataloader, test_dataloader
 
 
-def prepare_closure_dataloaders(data_X, mc_X, config, mc_label=1.0, data_label=0.0):
+def prepare_closure_dataloaders(data_X, mc_X, config, mc_label=1.0, data_label=0.0, include_lt=True):
     data, mc = data_X[:, 0], mc_X[:, 0]
     data_weights, mc_weights = data_X[:, 1], mc_X[:, 1]
-    data_lt_labels, mc_lt_labels = data_X[:, 2], mc_X[:, 2]
 
-    X = np.concatenate([mc, data])
-
+    X = np.concatenate([mc, data]).reshape(-1, 1)
     y = np.concatenate([mc_label * np.ones(len(mc)), data_label * np.ones(len(data))])
-    y_lt = np.concatenate([mc_lt_labels, data_lt_labels])
+
+    if include_lt:
+        data_lt_labels, mc_lt_labels = data_X[:, 2], mc_X[:, 2]
+        y_lt = np.concatenate([mc_lt_labels, data_lt_labels])
 
     w = np.concatenate([mc_weights, data_weights])
 
-    X = X.reshape(-1, 1)
-
-    dataset = LTWeightsDataset(X, y, y_lt, w)
+    if include_lt:
+        dataset = LTWeightsDataset(X, y, y_lt, w)
+    else:
+        dataset = WeightsDataset(X, y, w)
 
     dataloader = DataLoader(dataset, **config)
 
@@ -232,6 +260,9 @@ def train_ratio_model(
     train_dataloader,
     val_dataloader,
     config,
+    mc_label=1.0,
+    data_label=0.0,
+    use_data_weights=True,
 ):
     """Train the model using the subtraction loss."""
 
@@ -259,22 +290,38 @@ def train_ratio_model(
         for X, y, w in tqdm(train_dataloader, leave=False, desc=f"Epoch {epoch + 1}: training loss={loss.item():.2e}"):
             X, y, w = X.to(device), y.to(device), w.to(device)
 
-            # data tight -> numerator
+            # tight -> numerator
             tight_mask = y == 1.0
             tight_idx = torch.argwhere(tight_mask).flatten()
 
             tight = X[tight_mask]
-            tight_reweighted = 1.0 - nn_reweight(num_model, tight, to_numpy=False).flatten()
+            tight_reweighted = get_num_den_weights(
+                num_model,
+                tight,
+                mc_label=mc_label,
+                data_label=data_label,
+                is_data=use_data_weights,
+                to_numpy=False,
+            )
+            tight_reweighted = tight_reweighted.flatten()
             tight_w = tight_reweighted * w[tight_mask]
 
             w[tight_idx] = tight_w
 
-            # data loose -> denominator
+            # loose -> denominator
             loose_mask = y == 0.0
             loose_idx = torch.argwhere(loose_mask).flatten()
 
             loose = X[loose_mask]
-            loose_reweighted = 1.0 - nn_reweight(den_model, loose, to_numpy=False).flatten()
+            loose_reweighted = get_num_den_weights(
+                den_model,
+                loose,
+                mc_label=mc_label,
+                data_label=data_label,
+                is_data=use_data_weights,
+                to_numpy=False,
+            )
+            loose_reweighted = loose_reweighted.flatten()
             loose_w = loose_reweighted * w[loose_mask]
 
             w[loose_idx] = loose_w
@@ -308,7 +355,15 @@ def train_ratio_model(
             tight_idx = torch.argwhere(tight_mask).flatten()
 
             tight = X[tight_mask]
-            tight_reweighted = 1.0 - nn_reweight(num_model, tight, to_numpy=False).flatten()
+            tight_reweighted = get_num_den_weights(
+                num_model,
+                tight,
+                mc_label=mc_label,
+                data_label=data_label,
+                is_data=use_data_weights,
+                to_numpy=False,
+            )
+            tight_reweighted = tight_reweighted.flatten()
             tight_w = tight_reweighted * w[tight_mask]
 
             w[tight_idx] = tight_w
@@ -318,7 +373,15 @@ def train_ratio_model(
             loose_idx = torch.argwhere(loose_mask).flatten()
 
             loose = X[loose_mask]
-            loose_reweighted = 1.0 - nn_reweight(den_model, loose, to_numpy=False).flatten()
+            loose_reweighted = get_num_den_weights(
+                den_model,
+                loose,
+                mc_label=mc_label,
+                data_label=data_label,
+                is_data=use_data_weights,
+                to_numpy=False,
+            )
+            loose_reweighted = loose_reweighted.flatten()
             loose_w = loose_reweighted * w[loose_mask]
 
             w[loose_idx] = loose_w
