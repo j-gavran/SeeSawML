@@ -5,7 +5,7 @@ import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
-from f9columnar.utils.helpers import hist_to_unumpy
+from f9columnar.utils.helpers import hist_to_unumpy, load_yaml
 from f9columnar.utils.loggers import setup_logger
 from plothist import plot_error_hist, plot_hist
 from uncertainties import unumpy
@@ -14,10 +14,10 @@ from seesaw.fakes.toys.distributions import WeightedToyDistributions
 from seesaw.fakes.toys.plotting import save_plot
 
 
-def get_saved_data_mc(save_data_dir="seesaw/fakes/data/toys/", split_by_label=True):
+def get_saved_data_mc(save_paths, split_by_label=True):
     # columns are 0: pt, 1: weight, 2: loose/tight label
-    data = np.load(os.path.join(save_data_dir, "toy_data.npy"))
-    mc = np.load(os.path.join(save_data_dir, "toy_mc.npy"))
+    data = np.load(save_paths["data"])
+    mc = np.load(save_paths["mc"])
 
     if split_by_label:
         loose_data = data[data[:, 2] == 0.0]
@@ -49,10 +49,8 @@ def get_saved_data_mc_hist(pt_min, pt_max, nbins, loose_data, tight_data, loose_
     return loose_data_h, tight_data_h, loose_mc_h, tight_mc_h
 
 
-def plot_saved_dataset(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):
-    os.makedirs(save_plot_dir, exist_ok=True)
-
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_data_dir)
+def plot_saved_dataset(save_paths, save_plot_dir, pt_min, pt_max, nbins):
+    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
 
     loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
         pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
@@ -107,10 +105,8 @@ def get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h):
     return ff_nom, ff_std
 
 
-def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins, return_ax=False):
-    os.makedirs(save_plot_dir, exist_ok=True)
-
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_data_dir)
+def plot_binned_fake_factor(save_paths, save_plot_dir, pt_min, pt_max, nbins, return_ax=False):
+    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
 
     loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
         pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
@@ -150,10 +146,8 @@ def plot_binned_fake_factor(save_data_dir, save_plot_dir, pt_min, pt_max, nbins,
         save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor.pdf")
 
 
-def plot_binned_fake_factor_closure(save_data_dir, save_plot_dir, pt_min, pt_max, nbins):
-    os.makedirs(save_plot_dir, exist_ok=True)
-
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_data_dir)
+def plot_binned_fake_factor_closure(save_paths, save_plot_dir, pt_min, pt_max, nbins):
+    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
 
     loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
         pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
@@ -208,7 +202,7 @@ def plot_binned_fake_factor_closure(save_data_dir, save_plot_dir, pt_min, pt_max
     save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor_closure.pdf")
 
 
-def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_dir):
+def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_paths, dist_params):
     """Make toy dataset with loose and tight labels for data and mc samples."""
 
     N_data = N_loose_data + N_tight_data
@@ -216,14 +210,16 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
 
     logging.info(f"Making toy dataset with {N_data + N_mc} samples.")
 
-    # sample data and mc
-    data_dist = WeightedToyDistributions("signal", "lognormal")  # data and prescale like distribution
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=5e-4, c=3.0)
-    data_dist.weight()
+    data_params, mc_params = dist_params["data"], dist_params["mc"]
 
-    mc_dist = WeightedToyDistributions("signal", "cauchy")  # mc and mc mc weights like distribution
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=3e-5, c=4.0)
-    mc_dist.weight(x_0=1.0, gamma=0.2, clip_tails=200.0)
+    # sample data and mc
+    data_dist = WeightedToyDistributions(data_params["dist"].pop("name"), data_params["weight"].pop("name"))
+    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, **data_params["dist"])
+    data_dist.weight(**data_params["weight"])
+
+    mc_dist = WeightedToyDistributions(mc_params["dist"].pop("name"), mc_params["weight"].pop("name"))
+    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, **mc_params["dist"])
+    mc_dist.weight(**mc_params["weight"])
 
     # split data and mc into loose and tight
     data_loose, data_loose_w = data_dist.sampled_dist[:N_loose_data], data_dist.weights[:N_loose_data]
@@ -264,22 +260,38 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
     X_mc = X_mc[suffle_mc_idx]
 
     # save data and mc to npy files on disk
-    np.save(os.path.join(save_dir, "toy_data.npy"), X_data)
-    np.save(os.path.join(save_dir, "toy_mc.npy"), X_mc)
+    logging.info(f"Saving toy dataset to {save_paths['data']} and {save_paths['mc']}.")
+
+    np.save(save_paths["data"], X_data)
+    np.save(save_paths["mc"], X_mc)
 
 
 if __name__ == "__main__":
-    save_dir = "seesaw/fakes/data/toys/"
-    os.makedirs(save_dir, exist_ok=True)
+    config = load_yaml("seesaw/fakes/toys/toy_config.yaml")
 
-    setup_logger()
+    setup_logger(config["min_logging_level"])
 
-    plt.style.use(hep.style.ATLAS)
+    toy_dataset_config = config["toy_dataset"]
+    dist_params = toy_dataset_config["distributions"]
 
-    plot_only = True
+    save_data_path = toy_dataset_config["save_data_path"]
+    save_mc_path = toy_dataset_config["save_mc_path"]
 
-    N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = 2_000_000, 1_000_000, 7_000_000, 10_000_000
-    pt_min, pt_max = 10, 1000
+    os.makedirs(os.path.dirname(save_data_path), exist_ok=True)
+    os.makedirs(os.path.dirname(save_mc_path), exist_ok=True)
+
+    if os.path.exists(save_data_path) and os.path.exists(save_mc_path):
+        plot_only = True
+    else:
+        plot_only = False
+
+    N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = (
+        int(toy_dataset_config["N"]["loose_data"]),
+        int(toy_dataset_config["N"]["tight_data"]),
+        int(toy_dataset_config["N"]["loose_mc"]),
+        int(toy_dataset_config["N"]["tight_mc"]),
+    )
+    pt_min, pt_max = dist_params["pt_min"], dist_params["pt_max"]
 
     mc_data_ratio = (N_loose_mc + N_tight_mc) / (N_loose_data + N_tight_data)
     tight_loose_ratio = (N_tight_data + N_tight_mc) / (N_loose_data + N_loose_mc)
@@ -290,11 +302,22 @@ if __name__ == "__main__":
     logging.info(f"MC/Data ratio: {mc_data_ratio:.3f}, tight/loose ratio: {tight_loose_ratio:.3f}.")
     logging.info(f"MC probability: {mc_prob:.3f}, tight probability: {tight_prob:.3f}.")
 
+    save_paths = {"data": save_data_path, "mc": save_mc_path}
+
     if not plot_only:
-        make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_dir)
-    else:
-        plot_saved_dataset(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 100)
+        make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_paths, dist_params)
 
-        plot_binned_fake_factor(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
+    plotting_dir = toy_dataset_config["plots"]["dir"]
+    os.makedirs(plotting_dir, exist_ok=True)
 
-        plot_binned_fake_factor_closure(save_dir, "seesaw/fakes/plots/toys", pt_min, pt_max, 50)
+    dataset_bins, ff_bins = toy_dataset_config["plots"]["dataset_bins"], toy_dataset_config["plots"]["ff_bins"]
+
+    logging.info("Plotting toy dataset and fake factors.")
+
+    plt.style.use(hep.style.ATLAS)
+
+    plot_saved_dataset(save_paths, plotting_dir, pt_min, pt_max, dataset_bins)
+
+    plot_binned_fake_factor(save_paths, plotting_dir, pt_min, pt_max, ff_bins)
+
+    plot_binned_fake_factor_closure(save_paths, plotting_dir, pt_min, pt_max, ff_bins)
