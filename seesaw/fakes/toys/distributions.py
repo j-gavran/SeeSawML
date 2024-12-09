@@ -1,10 +1,6 @@
 """ Toy example: MC and data distribtuions"""
 
-import os
-
 import hist
-import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
 
 
@@ -181,75 +177,3 @@ class WeightedToyDistributions(ToyDistributions):
         h.fill(self.sampled_dist, weight=self.weights)
 
         return h
-
-
-if __name__ == "__main__":
-    save_dir = "seesaw/fakes/plots/toys"
-    os.makedirs(save_dir, exist_ok=True)
-
-    N_data, N_mc = 100_000, 500_000
-    pt_min, pt_max, nbins, log_scale = 10, 1000, 100, True
-
-    data_dist = WeightedToyDistributions("signal", "lognormal")
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.005).weight()
-
-    mc_dist = WeightedToyDistributions("signal", "cauchy")
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(x_0=1.0, gamma=0.5, clip_tails=200.0)
-
-    if log_scale:
-        bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
-    else:
-        bins = np.linspace(pt_min, pt_max, nbins)
-
-    data_h = data_dist.fill_hist("data", bins)
-    mc_h = mc_dist.fill_hist("mc", bins)
-
-    # plot data and mc distributions
-
-    plt.style.use(hep.style.ATLAS)
-
-    fig, ax = plt.subplots(figsize=(8, 7))
-
-    hep.histplot(
-        [data_h, mc_h],
-        ax=ax,
-        stack=False,
-        histtype="errorbar",
-        color=["black", "blue"],
-        label=["Data", "MC"],
-    )
-
-    if log_scale:
-        ax.set_xscale("log")
-
-    ax.set_yscale("log")
-
-    ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-    ax.set_ylabel("Events")
-    ax.legend()
-
-    fig.tight_layout()
-
-    if log_scale:
-        fig.savefig(f"{save_dir}/data_mc_log.pdf")
-    else:
-        fig.savefig(f"{save_dir}/data_mc.pdf")
-
-    # plot weights
-
-    data_w = data_dist.weights
-    mc_w = mc_dist.weights
-
-    fig, axs = plt.subplots(1, 2, figsize=(16, 7))
-
-    axs[0].hist(data_w, bins=100, lw=2, histtype="step", color="black", label="Data")
-    axs[1].hist(mc_w, bins=np.arange(-200, 201, 1), lw=2, histtype="step", color="blue", label="MC")
-
-    for ax in axs:
-        ax.set_xlabel("Weights")
-        ax.set_ylabel("Events")
-        ax.set_yscale("log")
-        ax.legend()
-
-    fig.tight_layout()
-    fig.savefig(f"{save_dir}/weights.pdf")
