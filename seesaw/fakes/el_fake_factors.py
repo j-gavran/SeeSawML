@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
@@ -196,6 +198,8 @@ if __name__ == "__main__":
 
     analysis_dir = "seesaw/fakes"
 
+    os.makedirs(f"{analysis_dir}/plots/el_fakes", exist_ok=True)
+
     # calculate and plot fake factors
 
     ff_calculator = ElectronFakeFactorCalculator(
@@ -238,7 +242,7 @@ if __name__ == "__main__":
         widths,
         ff_noms,
         ff_stds,
-        save_dir=f"{analysis_dir}/data",
+        save_dir=f"{analysis_dir}/plots/el_fakes",
         figsize=(7, 6),
     )
     ff_plot.plot(from_list=True, labels=labels, logx=True, save=str(met_bin_idx))

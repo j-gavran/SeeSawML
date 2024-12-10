@@ -1,8 +1,6 @@
 """ Toy example: MC and data distribtuions"""
 
 import hist
-import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
 
 
@@ -138,6 +136,15 @@ class WeightedToyDistributions(ToyDistributions):
         """Generate normal distributed weights."""
         return np.random.normal(loc=mean, scale=sigma, size=self.n_samples)
 
+    def cauchy(self, x_0=0.0, gamma=1.0, clip_tails=None):
+        """Generate Cauchy distributed weights, https://en.wikipedia.org/wiki/Cauchy_distribution."""
+        y = x_0 + gamma * np.random.standard_cauchy(size=self.n_samples)
+
+        if clip_tails is not None:
+            y[np.abs(y) > clip_tails] = x_0
+
+        return y
+
     def uniform(self, low=0.0, high=1.0):
         """Generate uniform distributed weights."""
         return np.random.uniform(low=low, high=high, size=self.n_samples)
@@ -150,6 +157,8 @@ class WeightedToyDistributions(ToyDistributions):
             self.weights = self.lognormal(**kwargs)
         elif self.weight_type == "normal":
             self.weights = self.normal(**kwargs)
+        elif self.weight_type == "cauchy":
+            self.weights = self.cauchy(**kwargs)
         elif self.weight_type == "uniform":
             self.weights = self.uniform(**kwargs)
         elif self.weight_type == "unity":
@@ -168,71 +177,3 @@ class WeightedToyDistributions(ToyDistributions):
         h.fill(self.sampled_dist, weight=self.weights)
 
         return h
-
-
-if __name__ == "__main__":
-    N_data, N_mc = 100_000, 500_000
-    pt_min, pt_max, nbins, log_scale = 10, 1000, 100, True
-
-    data_dist = WeightedToyDistributions("signal", "lognormal")
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, d=0.001).weight()
-
-    mc_dist = WeightedToyDistributions("signal", "normal")
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, d=0.001).weight(mean=1.0, sigma=0.02)
-
-    if log_scale:
-        bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
-    else:
-        bins = np.linspace(pt_min, pt_max, nbins)
-
-    data_h = data_dist.fill_hist("data", bins)
-    mc_h = mc_dist.fill_hist("mc", bins)
-
-    # plot data and mc distributions
-
-    plt.style.use(hep.style.ATLAS)
-
-    fig, ax = plt.subplots(figsize=(8, 7))
-
-    hep.histplot(
-        [data_h, mc_h],
-        ax=ax,
-        stack=False,
-        histtype="errorbar",
-        color=["black", "blue"],
-        label=["Data", "MC"],
-    )
-
-    if log_scale:
-        ax.set_xscale("log")
-
-    ax.set_yscale("log")
-
-    ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-    ax.set_ylabel("Events")
-    ax.legend()
-
-    fig.tight_layout()
-
-    if log_scale:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc_log.pdf")
-    else:
-        fig.savefig("seesaw/fakes/toys/plots/data_mc.pdf")
-
-    # plot weights
-
-    data_w = data_dist.weights
-    mc_w = mc_dist.weights
-
-    fig, axs = plt.subplots(1, 2, figsize=(16, 7))
-
-    axs[0].hist(data_w, bins=100, lw=2, histtype="step", color="black", label="Data")
-    axs[1].hist(mc_w, bins=100, lw=2, histtype="step", color="blue", label="MC")
-
-    for ax in axs:
-        ax.set_xlabel("Weights")
-        ax.set_ylabel("Events")
-        ax.legend()
-
-    fig.tight_layout()
-    fig.savefig("seesaw/fakes/toys/plots/weights.pdf")
