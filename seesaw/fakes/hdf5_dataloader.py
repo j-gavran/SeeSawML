@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+import logging
+from itertools import product
+from typing import Any
+
+import h5py
+import numpy as np
+import pandas as pd
+import torch
+from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
+from torch import multiprocessing
+from torch.utils.data import DataLoader
+
+
+class SeesawHdf5Iterator:
+    def __init__(
+        self,
+        data_file: str,
+        mc_file: str,
+        data_start_entry: int,
+        data_stop_entry: int,
+        mc_start_entry: int,
+        mc_stop_entry: int,
+        batch_size: int,
+        column_idx: np.ndarray,
+        column_names: list[str],
+        data_label: int = 0,
+        mc_label: int = 1,
+    ) -> None:
+        self.data_file, self.mc_file = data_file, mc_file
+        self.data_start_entry, self.data_stop_entry = data_start_entry, data_stop_entry
+        self.mc_start_entry, self.mc_stop_entry = mc_start_entry, mc_stop_entry
+
+        self.data_file, self.data_pile = self.data_file.split(":")
+        self.mc_file, self.mc_pile = self.mc_file.split(":")
+
+        self.data_handle = h5py.File(self.data_file, "r")
+        self.mc_handle = h5py.File(self.mc_file, "r")
+
+        self.batch_size = batch_size
+        self.column_idx = column_idx
+        self.column_names = column_names
+
+        self.data_label, self.mc_label = data_label, mc_label
+
+        self.total = self.data_stop_entry - self.data_start_entry + self.mc_stop_entry - self.mc_start_entry
+        self.current = 0
+
+        self.X: np.ndarray
+        self.y: np.ndarray
+
+    def close(self) -> None:
+        self.data_handle.close()
+        self.mc_handle.close()
+
+    def _make_report(self) -> dict[str, Any]:
+        return {
+            "data_pile": self.data_pile,
+            "mc_pile": self.mc_pile,
+            "total": self.total,
+            "current": self.current,
+            "column_names": self.column_names,
+            "data_label": self.data_label,
+            "mc_label": self.mc_label,
+        }
+
+    def __iter__(self) -> SeesawHdf5Iterator:
+        return self
+
+    def __next__(self) -> tuple[tuple[np.ndarray, np.ndarray], dict[str, Any]]:
+        if self.current == self.total:
+            self.close()
+            raise StopIteration
+
+        if self.current == 0:
+            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+
+            self.X = np.concatenate([data, mc], axis=0)
+            self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
+
+            shuffle_idx = np.random.permutation(len(self.y))
+            self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
+
+        next_current = self.current + self.batch_size
+        if next_current >= self.total:
+            next_current = self.total
+
+        X, y = self.X[self.current : next_current], self.y[self.current : next_current]
+
+        shuffle_idx = np.random.permutation(len(y))
+        X, y = X[shuffle_idx], y[shuffle_idx]
+
+        self.current = next_current
+
+        reports = self._make_report()
+
+        return (X, y), reports
+
+
+class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
+    def __init__(
+        self,
+        name: str,
+        iterators_df: pd.DataFrame,
+        worker_id: int,
+        batch_size: int,
+        column_idx: np.ndarray,
+        column_names: list[str],
+    ) -> None:
+        super().__init__(name, iterators_df, worker_id, processors=None)
+        self.batch_size = batch_size
+        self.column_idx = column_idx
+        self.column_names = column_names
+
+        self.data_iterators_df = self.iterators_df[self.iterators_df["is_data"] == True]
+        self.mc_iterators_df = self.iterators_df[self.iterators_df["is_data"] == False]
+
+        if len(self.data_iterators_df) != len(self.mc_iterators_df):
+            raise ValueError("Number of data and mc iterators do not match!")
+
+        self.iterators_df: pd.DataFrame = pd.DataFrame({"idx": [i for i in range(len(self.data_iterators_df))]})
+
+    def _make_hdf5_iterator(self, df: pd.Series) -> SeesawHdf5Iterator:
+        idx = df["idx"]
+        data_df, mc_df = self.data_iterators_df.iloc[idx], self.mc_iterators_df.iloc[idx]
+
+        return SeesawHdf5Iterator(
+            data_df["file"],
+            mc_df["file"],
+            data_df["start"],
+            data_df["stop"],
+            mc_df["start"],
+            mc_df["stop"],
+            self.batch_size,
+            self.column_idx,
+            self.column_names,
+        )
+
+
+class SeesawHdf5IterableDataset(Hdf5IterableDataset):
+    def __init__(
+        self,
+        name: str,
+        files: str | list[str],
+        num_workers: int,
+        batch_size: int,
+        split_n_piles: dict[str, list[int]] | None = None,
+        stage: str | None = None,
+        column_names: list[str] | None = None,
+    ) -> None:
+        if num_workers == -1:
+            num_workers = multiprocessing.cpu_count()
+
+        if type(files) is str:
+            files = [files]
+        elif type(files) is not list:
+            raise ValueError("files must be a string or a list of strings!")
+
+        if split_n_piles is None and stage is not None:
+            raise ValueError("split_n_piles must be provided if stage is provided!")
+
+        if split_n_piles is not None and stage is None:
+            raise ValueError("stage must be provided if split_n_piles is provided!")
+
+        if split_n_piles is not None and stage not in split_n_piles:
+            raise ValueError(f"stage {stage} not found in split_n_piles!")
+
+        self.split_n_piles = split_n_piles
+        self.stage = stage
+
+        super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
+        self.batch_size = batch_size
+
+        for f in self.files:
+            metadata = self._get_piles_metadata(f)
+            data_columns, mc_columns = metadata["data_columns"], metadata["mc_columns"]
+
+            if len(mc_columns) != len(data_columns):
+                raise ValueError("Number of data and mc piles do not match!")
+
+        if column_names is None:
+            self.column_idx = np.arange(len(data_columns))
+        else:
+            self.column_idx = np.array([data_columns.index(c) for c in column_names])
+
+        self.used_column_names = [data_columns[i] for i in self.column_idx]
+        logging.info(f"Using columns: {self.used_column_names}")
+
+    def _setup_piles(self) -> None:
+        piles_metadata: dict[str, dict[str, Any]] = {}
+
+        for file, dataset_name in product(self.files, self.dataset_names):
+            if dataset_name not in self._get_keys(file):
+                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
+                continue
+
+            if file not in piles_metadata:
+                piles_metadata[file] = {"piles_lst": [], "piles_shapes": []}
+
+            piles_lst = self._get_piles_metadata(file)["piles"][dataset_name]
+            piles_metadata[file]["piles_lst"] += piles_lst
+
+            piles_shapes = self._get_piles_shape(file, piles_lst)
+            piles_metadata[file]["piles_shapes"] += piles_shapes
+
+        for file, metadata in piles_metadata.items():
+            for pile, shape in zip(metadata["piles_lst"], metadata["piles_shapes"]):
+                metadata_key = f"{file}:{pile}"
+                self.metadata[metadata_key] = {"shape": shape}
+
+    def _get_df_iterators(self) -> pd.DataFrame:
+        data_piles, mc_piles = {}, {}
+
+        for k, v in self.metadata.items():
+            pile_name = k.split(":")[1]
+            if "data" in pile_name:
+                data_piles[k] = {"shape": v["shape"]}
+            elif "mc" in pile_name:
+                mc_piles[k] = {"shape": v["shape"]}
+            else:
+                raise ValueError(f"Unknown pile type in {pile_name}")
+
+        data_keys, mc_keys = list(data_piles.keys()), list(mc_piles.keys())
+
+        if len(data_keys) != len(mc_keys):
+            raise ValueError("Number of data and mc piles do not match!")
+        else:
+            n_piles = len(data_keys)
+
+        if self.stage is not None and self.split_n_piles is not None:
+            idx = self.split_n_piles[self.stage]
+        else:
+            idx = [i for i in range(n_piles)]
+
+        data_mc_metadata: dict[str, dict] = {"data": {}, "mc": {}}
+        for i in idx:
+            data_key, mc_key = data_keys[i], mc_keys[i]
+            data_mc_metadata["data"][data_key] = data_piles[data_key]
+            data_mc_metadata["mc"][mc_key] = mc_piles[mc_key]
+
+        data_mc_shapes = {}
+        for data_mc, shapes_dct in data_mc_metadata.items():
+            dim_0, dim_1 = 0, []
+            for k, v in shapes_dct.items():
+                shape = v["shape"]
+                dim_0 += shape[0]
+                dim_1.append(shape[1])
+
+            if len(set(dim_1)) != 1:
+                raise ValueError("Number of columns in data and mc piles do not match!")
+
+            if data_mc == "data":
+                data_size = dim_0
+            else:
+                mc_size = dim_0
+
+            data_mc_shapes[data_mc] = (dim_0, dim_1[0])
+
+        self.shape = (data_size + mc_size, dim_1[0])
+        logging.info(f"Data size: {data_size}, MC size: {mc_size}, columns: {dim_1[0]}")
+
+        data_mc_iterator_dct = {}
+
+        for data_mc in ["data", "mc"]:
+            data_mc_iterator_dct[data_mc] = Hdf5IteratorDfMaker(
+                self.name,
+                data_mc_metadata[data_mc],
+                self.num_workers,
+                data_mc_shapes[data_mc],
+            ).make()
+
+            if data_mc == "data":
+                data_mc_iterator_dct[data_mc]["is_data"] = True
+            else:
+                data_mc_iterator_dct[data_mc]["is_data"] = False
+
+        data_mc_iterator_df = pd.concat([data_mc_iterator_dct["data"], data_mc_iterator_dct["mc"]], ignore_index=True)
+        data_mc_iterator_df.drop(["chunk_size", "holdout_range", "shuffle"], axis=1, inplace=True)
+
+        n_data = len(data_mc_iterator_df[data_mc_iterator_df["is_data"] == True])
+        n_mc = len(data_mc_iterator_df[data_mc_iterator_df["is_data"] == False])
+        n_data_mc = [i for i in range(n_data)] + [i for i in range(n_mc)]
+
+        # overwrite worker_id to balance data and mc
+        data_mc_iterator_df["worker_id"] = [i % self.num_workers for i in n_data_mc]
+
+        return data_mc_iterator_df
+
+    def __iter__(self) -> SeesawHdf5LoaderIterator:
+        worker_info = torch.utils.data.get_worker_info()
+
+        if worker_info is None:
+            worker_id = 0
+        else:
+            worker_id = worker_info.id
+
+        iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
+
+        return SeesawHdf5LoaderIterator(
+            self.name, iterators_df, worker_id, self.batch_size, self.column_idx, self.used_column_names
+        )
+
+
+def tensor_collate(batch) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+    X, y = batch[0]
+    reports = batch[1]
+
+    X = torch.tensor(X, dtype=torch.float32)
+    y = torch.tensor(y, dtype=torch.float32)
+
+    return X, y, reports
+
+
+if __name__ == "__main__":
+    from f9columnar.utils.loggers import setup_logger
+    from tqdm import tqdm
+
+    setup_logger()
+
+    ntuple_hdf5_file = "/data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5"
+
+    hdf5_dataset = SeesawHdf5IterableDataset(
+        "seesawElectrons",
+        files=ntuple_hdf5_file,
+        num_workers=24,
+        batch_size=1024,
+        # split_n_piles={"train": [0, 1, 2, 3, 4, 5], "val": [6], "test": [7]},
+        # stage="train",
+    )
+    num_events = hdf5_dataset.shape[0]
+
+    hdf5_dataloader: DataLoader = DataLoader(
+        hdf5_dataset,
+        batch_size=None,
+        num_workers=24,
+        collate_fn=tensor_collate,
+        prefetch_factor=1000,
+    )
+
+    p_bar = tqdm(total=num_events, desc="Loading", leave=False)
+    total = 0
+    for batch in hdf5_dataloader:
+        X, y, reports = batch
+        total += len(y)
+        p_bar.update(len(y))
+
+    p_bar.close()
+    logging.info(f"Total: {total}/{num_events}")
