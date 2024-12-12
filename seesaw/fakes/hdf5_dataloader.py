@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import logging
 from itertools import product
 from typing import Any
@@ -40,7 +39,6 @@ class SeesawHdf5Iterator:
 
         self.batch_size = batch_size
         self.column_idx = column_idx
-        self.column_names = copy.deepcopy(column_names)
 
         self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
@@ -52,15 +50,16 @@ class SeesawHdf5Iterator:
         if self.batch_size > self.total:
             self.batch_size = self.total
 
-        for i, column_name in enumerate(self.column_names):
+        _column_names = []
+        for i, column_name in enumerate(column_names):
             if column_name.endswith("_type"):
                 self.type_idx = i
-
-            if column_name == "weights":
+            elif column_name == "weights":
                 self.weight_idx = i
+            else:
+                _column_names.append(column_name)
 
-        self.column_names.pop(self.type_idx)
-        self.column_names.pop(self.weight_idx)
+        self.column_names = _column_names
 
         self.X: np.ndarray
         self.y: np.ndarray
