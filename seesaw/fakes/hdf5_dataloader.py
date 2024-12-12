@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 from itertools import product
 from typing import Any
@@ -25,8 +26,7 @@ class SeesawHdf5Iterator:
         batch_size: int,
         column_idx: np.ndarray,
         column_names: list[str],
-        data_label: int = 0,
-        mc_label: int = 1,
+        dataset_kwargs: dict[str, Any],
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
         self.data_start_entry, self.data_stop_entry = data_start_entry, data_stop_entry
@@ -40,15 +40,32 @@ class SeesawHdf5Iterator:
 
         self.batch_size = batch_size
         self.column_idx = column_idx
-        self.column_names = column_names
+        self.column_names = copy.deepcopy(column_names)
 
-        self.data_label, self.mc_label = data_label, mc_label
+        self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
+        self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
+        self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
         self.total = self.data_stop_entry - self.data_start_entry + self.mc_stop_entry - self.mc_start_entry
         self.current = 0
 
+        if self.batch_size > self.total:
+            self.batch_size = self.total
+
+        for i, column_name in enumerate(self.column_names):
+            if column_name.endswith("_type"):
+                self.type_idx = i
+
+            if column_name == "weights":
+                self.weight_idx = i
+
+        self.column_names.pop(self.type_idx)
+        self.column_names.pop(self.weight_idx)
+
         self.X: np.ndarray
         self.y: np.ndarray
+        self.w: np.ndarray
+        self.y_lt: np.ndarray
 
     def close(self) -> None:
         self.data_handle.close()
@@ -61,6 +78,10 @@ class SeesawHdf5Iterator:
             "total": self.total,
             "current": self.current,
             "column_names": self.column_names,
+            "use_data": self.use_data,
+            "use_mc": self.use_mc,
+            "use_loose": self.use_loose,
+            "use_tight": self.use_tight,
             "data_label": self.data_label,
             "mc_label": self.mc_label,
         }
@@ -68,35 +89,78 @@ class SeesawHdf5Iterator:
     def __iter__(self) -> SeesawHdf5Iterator:
         return self
 
-    def __next__(self) -> tuple[tuple[np.ndarray, np.ndarray], dict[str, Any]]:
+    def __next__(self) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], dict[str, Any]]:
         if self.current == self.total:
             self.close()
             raise StopIteration
 
         if self.current == 0:
-            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+            # handle data and mc combinations
+            if self.use_data and self.use_mc:
+                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
 
-            self.X = np.concatenate([data, mc], axis=0)
-            self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
+                self.X = np.concatenate([data, mc], axis=0)
+                self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
 
+            elif self.use_data and not self.use_mc:
+                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+
+                self.X = data
+                self.y = self.data_label * np.ones(len(data))
+
+            else:
+                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+
+                self.X = mc
+                self.y = self.mc_label * np.ones(len(mc))
+
+            # handle loose and tight combinations
+            if self.use_loose and self.use_tight:
+                self.y_lt = self.X[:, self.type_idx]
+                self.y_lt[self.y_lt == 2] = 0
+                self.y_lt[self.y_lt == 0] = 1
+
+            elif self.use_loose and not self.use_tight:
+                loose_idx = np.where(self.X[:, self.type_idx] == 2)[0]
+                self.X = self.X[loose_idx]
+                self.y = self.y[loose_idx]
+                self.y_lt = np.zeros(len(loose_idx))
+
+            else:
+                tight_idx = np.where(self.X[:, self.type_idx] == 0)[0]
+                self.X = self.X[tight_idx]
+                self.y = self.y[tight_idx]
+                self.y_lt = np.ones(len(tight_idx))
+
+            # get weights
+            self.w = self.X[:, self.weight_idx]
+
+            # remove weight and type columns
+            self.X = np.delete(self.X, [self.weight_idx, self.type_idx], axis=1)
+
+            # shuffle pile
             shuffle_idx = np.random.permutation(len(self.y))
             self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
+            self.w, self.y_lt = self.w[shuffle_idx], self.y_lt[shuffle_idx]
 
         next_current = self.current + self.batch_size
         if next_current >= self.total:
             next_current = self.total
 
         X, y = self.X[self.current : next_current], self.y[self.current : next_current]
+        w, y_lt = self.w[self.current : next_current], self.y_lt[self.current : next_current]
 
+        # shuffle batch
         shuffle_idx = np.random.permutation(len(y))
         X, y = X[shuffle_idx], y[shuffle_idx]
+        w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
 
         self.current = next_current
 
         reports = self._make_report()
 
-        return (X, y), reports
+        return (X, y, w, y_lt), reports
 
 
 class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
@@ -108,11 +172,13 @@ class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
         batch_size: int,
         column_idx: np.ndarray,
         column_names: list[str],
+        dataset_kwargs: dict[str, Any],
     ) -> None:
         super().__init__(name, iterators_df, worker_id, processors=None)
         self.batch_size = batch_size
         self.column_idx = column_idx
         self.column_names = column_names
+        self.dataset_kwargs = dataset_kwargs
 
         self.data_iterators_df = self.iterators_df[self.iterators_df["is_data"] == True]
         self.mc_iterators_df = self.iterators_df[self.iterators_df["is_data"] == False]
@@ -136,6 +202,7 @@ class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
             self.batch_size,
             self.column_idx,
             self.column_names,
+            self.dataset_kwargs,
         )
 
 
@@ -149,6 +216,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         split_n_piles: dict[str, list[int]] | None = None,
         stage: str | None = None,
         column_names: list[str] | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
             num_workers = multiprocessing.cpu_count()
@@ -173,6 +241,39 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
         self.batch_size = batch_size
 
+        self._set_dataset_kwargs(dataset_kwargs)
+        self._set_used_column_names(column_names)
+
+    def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
+        default_dataset_kwargs = {
+            "use_data": True,
+            "use_mc": True,
+            "use_loose": True,
+            "use_tight": True,
+            "data_label": 0,
+            "mc_label": 1,
+        }
+
+        if dataset_kwargs is None:
+            self.dataset_kwargs = default_dataset_kwargs
+        else:
+            for k in dataset_kwargs.keys():
+                if k not in default_dataset_kwargs:
+                    raise ValueError(f"Unknown dataset_kwargs key {k}!")
+
+            for k, v in default_dataset_kwargs.items():
+                if k not in dataset_kwargs:
+                    dataset_kwargs[k] = v
+
+            self.dataset_kwargs = dataset_kwargs
+
+        if self.dataset_kwargs["use_data"] is False and self.dataset_kwargs["use_mc"] is False:
+            raise ValueError("use_data and use_mc cannot be both False!")
+
+        if self.dataset_kwargs["use_loose"] is False and self.dataset_kwargs["use_tight"] is False:
+            raise ValueError("use_loose and use_tight cannot be both False!")
+
+    def _set_used_column_names(self, column_names: list[str] | None) -> None:
         for f in self.files:
             metadata = self._get_piles_metadata(f)
             data_columns, mc_columns = metadata["data_columns"], metadata["mc_columns"]
@@ -299,18 +400,26 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         iterators_df = self.worker_iterators_df[self.worker_iterators_df["worker_id"] == worker_id].copy()
 
         return SeesawHdf5LoaderIterator(
-            self.name, iterators_df, worker_id, self.batch_size, self.column_idx, self.used_column_names
+            self.name,
+            iterators_df,
+            worker_id,
+            self.batch_size,
+            self.column_idx,
+            self.used_column_names,
+            self.dataset_kwargs,
         )
 
 
-def tensor_collate(batch) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
-    X, y = batch[0]
+def tensor_collate(batch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
+    X, y, w, y_lt = batch[0]
     reports = batch[1]
 
     X = torch.tensor(X, dtype=torch.float32)
     y = torch.tensor(y, dtype=torch.float32)
+    w = torch.tensor(w, dtype=torch.float32)
+    y_lt = torch.tensor(y_lt, dtype=torch.float32)
 
-    return X, y, reports
+    return X, y, w, y_lt, reports
 
 
 if __name__ == "__main__":
@@ -321,6 +430,15 @@ if __name__ == "__main__":
 
     ntuple_hdf5_file = "/data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5"
 
+    dataset_kwargs = {
+        "use_data": True,
+        "use_mc": True,
+        "use_loose": True,
+        "use_tight": True,
+        "data_label": 0,
+        "mc_label": 1,
+    }
+
     hdf5_dataset = SeesawHdf5IterableDataset(
         "seesawElectrons",
         files=ntuple_hdf5_file,
@@ -328,6 +446,7 @@ if __name__ == "__main__":
         batch_size=1024,
         # split_n_piles={"train": [0, 1, 2, 3, 4, 5], "val": [6], "test": [7]},
         # stage="train",
+        dataset_kwargs=dataset_kwargs,
     )
     num_events = hdf5_dataset.shape[0]
 
@@ -342,7 +461,7 @@ if __name__ == "__main__":
     p_bar = tqdm(total=num_events, desc="Loading", leave=False)
     total = 0
     for batch in hdf5_dataloader:
-        X, y, reports = batch
+        X, y, w, y_lt, reports = batch
         total += len(y)
         p_bar.update(len(y))
 
