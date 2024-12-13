@@ -1,0 +1,112 @@
+min_logging_level: "info"
+
+train_num: true
+train_den: true
+train_ratio: true
+
+experiment_config:
+  experiment_name: null
+  run_name: null
+  save_dir: ./mlruns
+
+  seed: 0
+  accelerator: gpu
+  device: cuda
+  devices: 1
+
+  log_every_n_steps: 20
+  check_eval_n_epoch: 1
+  num_sanity_val_steps: 0
+  check_metrics_n_epoch: 5
+
+dataset_config:
+  name: seesawElectrons
+  files: "/data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5"
+  split_n_piles:
+    train: 900
+    val: 50
+    test: 50
+  num_workers: -1
+  dataset_kwargs:
+    use_data: true
+    use_mc: true
+    use_loose: true
+    use_tight: false
+    data_label: 1
+    mc_label: 0
+
+num_den_config:
+  # dataloader config
+  dataloader_config:
+    batch_size: 1024
+
+  # general training config
+  training_config: null
+
+  # numerator training config
+  num_training:
+    model_config:
+      hidden_dim: 512
+      num_layers: 3
+      batchnorm: false
+      act: "LeakyReLU"
+    training_config:
+      max_epochs: 5
+      lr: 3.e-04
+      gamma: 1.0
+      weight_decay: 1.0e-7
+      num_model_save_path: "seesaw/fakes/models/toys/num_nn_model.pt"
+
+  # denominator training config
+  den_training:
+    model_config:
+      hidden_dim: 512
+      num_layers: 3
+      batchnorm: false
+      act: "LeakyReLU"
+    training_config:
+      max_epochs: 5
+      lr: 3.0e-4
+      gamma: 1.0
+      weight_decay: 1.0e-7
+      den_model_save_path: "seesaw/fakes/models/toys/den_nn_model.pt"
+
+# ratio training config
+
+ratio_config:
+  # dataloader config
+  dataloader_config:
+    batch_size: 2048
+
+  # general training config
+  training_config:
+    use_data: false # use data weights
+    use_mc: true # use mc weights
+
+  # ratio training with data weights config
+  data_training:
+    model_config:
+      hidden_dim: 512
+      num_layers: 3
+      batchnorm: false
+      act: "LeakyReLU"
+    training_config:
+      max_epochs: 5
+      lr: 1.0e-4
+      gamma: 1.0
+      weight_decay: 1.0e-7
+      ratio_data_model_save_path: "seesaw/fakes/models/toys/ratio_data_nn_model.pt"
+
+  # ratio training with mc weights config
+  mc_training:
+    model_config:
+      hidden_dim: 512
+      num_layers: 3
+      batchnorm: false
+      act: "LeakyReLU"
+    training_config:
+      max_epochs: 30
+      lr: 1.0e-4
+      gamma: 1.0
+      weight_decay: 1.0e-7
+      ratio_mc_model_save_path: "seesaw/fakes/models/toys/ratio_mc_nn_model.pt"
