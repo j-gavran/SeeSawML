@@ -164,6 +164,7 @@ cython_debug/
 # internal directories
 logs/
 cache/
+outputs/
 
 # plots
 *.png
