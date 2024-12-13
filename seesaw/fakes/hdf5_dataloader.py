@@ -212,7 +212,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         files: str | list[str],
         num_workers: int,
         batch_size: int,
-        split_n_piles: dict[str, list[int]] | None = None,
+        split_n_piles: dict[str, list[int] | int] | None = None,
         stage: str | None = None,
         column_names: list[str] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
@@ -234,7 +234,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if split_n_piles is not None and stage not in split_n_piles:
             raise ValueError(f"stage {stage} not found in split_n_piles!")
 
-        self.split_n_piles = split_n_piles
+        self._set_split_n_piles(split_n_piles)
         self.stage = stage
 
         super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
@@ -242,6 +242,35 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         self._set_dataset_kwargs(dataset_kwargs)
         self._set_used_column_names(column_names)
+
+    def _set_split_n_piles(self, split_n_piles) -> None:
+        if split_n_piles is None:
+            self.split_n_piles = None
+            self.total_split_n_piles = None
+            return None
+
+        check_types = []
+        for k in split_n_piles.keys():
+            check_types.append(type(split_n_piles[k]))
+
+        if len(set(check_types)) != 1:
+            raise ValueError("All values in split_n_piles must be of the same type!")
+
+        is_of_type = check_types[0]
+
+        if is_of_type is list:
+            self.split_n_piles = split_n_piles
+            self.total_split_n_piles = sum([len(v) for v in split_n_piles.values()])
+            return None
+
+        _split_n_piles, current_idx = {}, 0
+        for k in split_n_piles.keys():
+            _split_n_piles[k] = [i for i in range(current_idx, current_idx + split_n_piles[k])]
+            current_idx += split_n_piles[k]
+
+        self.split_n_piles = _split_n_piles
+        self.total_split_n_piles = sum([len(v) for v in _split_n_piles.values()])
+        return None
 
     def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
         default_dataset_kwargs = {
@@ -271,6 +300,16 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         if self.dataset_kwargs["use_loose"] is False and self.dataset_kwargs["use_tight"] is False:
             raise ValueError("use_loose and use_tight cannot be both False!")
+
+        if all(
+            [
+                self.dataset_kwargs["use_data"],
+                self.dataset_kwargs["use_mc"],
+                self.dataset_kwargs["use_loose"],
+                self.dataset_kwargs["use_tight"],
+            ]
+        ):
+            raise ValueError("All data/mc and loose/tight cannot be True!")
 
     def _set_used_column_names(self, column_names: list[str] | None) -> None:
         for f in self.files:
@@ -328,6 +367,10 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             raise ValueError("Number of data and mc piles do not match!")
         else:
             n_piles = len(data_keys)
+
+        if self.total_split_n_piles is not None:
+            if self.total_split_n_piles > n_piles:
+                raise ValueError("Number of split_n_piles exceeds the number of data and mc piles!")
 
         if self.stage is not None and self.split_n_piles is not None:
             idx = self.split_n_piles[self.stage]
@@ -409,7 +452,10 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         )
 
 
-def tensor_collate(batch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
+WeightedBatchType = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]
+
+
+def tensor_collate_fn(batch) -> WeightedBatchType:
     X, y, w, y_lt = batch[0]
     reports = batch[1]
 
@@ -433,7 +479,7 @@ if __name__ == "__main__":
         "use_data": True,
         "use_mc": True,
         "use_loose": True,
-        "use_tight": True,
+        "use_tight": False,
         "data_label": 0,
         "mc_label": 1,
     }
@@ -453,7 +499,7 @@ if __name__ == "__main__":
         hdf5_dataset,
         batch_size=None,
         num_workers=24,
-        collate_fn=tensor_collate,
+        collate_fn=tensor_collate_fn,
         prefetch_factor=1000,
     )
 
