@@ -2,7 +2,7 @@ from typing import Any
 
 import lightning as L
 from torch import multiprocessing
-from torch.utils.data import DataLoader, IterableDataset
+from torch.utils.data import DataLoader
 
 from seesaw.fakes.hdf5_dataloader import SeesawHdf5IterableDataset, tensor_collate_fn
 
@@ -15,6 +15,8 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         batch_size: int,
         split_n_piles: dict[str, list[int] | int],
         num_workers: int = 0,
+        column_names: list[str] | None = None,
+        column_names_rescale: dict[str, float] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
     ) -> None:
@@ -24,6 +26,8 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         self.batch_size = batch_size
         self.split_n_piles = split_n_piles
         self.num_workers = num_workers
+        self.column_names = column_names
+        self.column_names_rescale = column_names_rescale
 
         if dataset_kwargs is None:
             self.dataset_kwargs = {}
@@ -43,9 +47,9 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         if "batch_size" in self.dataloader_kwargs:
             raise ValueError("batch_size should not be provided in dataloader_kwargs.")
 
-        self.train: IterableDataset | None = None
-        self.val: IterableDataset | None = None
-        self.test: IterableDataset | None = None
+        self.train: SeesawHdf5IterableDataset | None = None
+        self.val: SeesawHdf5IterableDataset | None = None
+        self.test: SeesawHdf5IterableDataset | None = None
 
     def prepare_data(self) -> None:
         """Lightning internal method to skip."""
@@ -68,6 +72,8 @@ class SeesawHdf5DataModule(L.LightningDataModule):
             batch_size=self.batch_size,
             split_n_piles=self.split_n_piles,
             stage=stage,
+            column_names=self.column_names,
+            column_names_rescale=self.column_names_rescale,
             dataset_kwargs=self.dataset_kwargs,
         )
 
@@ -88,38 +94,29 @@ class SeesawHdf5DataModule(L.LightningDataModule):
 
         self.stage = stage
 
+    def _get_dataloader(self, dataset: SeesawHdf5IterableDataset) -> DataLoader:
+        return DataLoader(
+            dataset,
+            batch_size=None,
+            shuffle=None,
+            collate_fn=tensor_collate_fn,
+            **self.dataloader_kwargs,
+        )
+
     def train_dataloader(self) -> DataLoader:
         if self.train is not None:
-            return DataLoader(
-                self.train,
-                batch_size=None,
-                shuffle=None,
-                collate_fn=tensor_collate_fn,
-                **self.dataloader_kwargs,
-            )
+            return self._get_dataloader(self.train)
         else:
             raise ValueError("Train dataset is not defined.")
 
     def val_dataloader(self) -> DataLoader:
         if self.val is not None:
-            return DataLoader(
-                self.val,
-                batch_size=None,
-                shuffle=None,
-                collate_fn=tensor_collate_fn,
-                **self.dataloader_kwargs,
-            )
+            return self._get_dataloader(self.val)
         else:
             raise ValueError("Validation dataset is not defined.")
 
     def test_dataloader(self) -> DataLoader:
         if self.test is not None:
-            return DataLoader(
-                self.test,
-                batch_size=None,
-                shuffle=None,
-                collate_fn=tensor_collate_fn,
-                **self.dataloader_kwargs,
-            )
+            return self._get_dataloader(self.test)
         else:
             raise ValueError("Test dataset is not defined.")

@@ -1,31 +1,235 @@
+import logging
+import os
 import time
 
 import hydra
+import lightning as L
+from f9ml.training.trackers import Tracker
 from f9ml.utils.loggers import setup_logger
+from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
+from lightning.pytorch.callbacks.early_stopping import EarlyStopping
+from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
+from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.nn_modules import DenNumClassifier, RatioClassifier
 
 
+def get_callbacks(training_conf: DictConfig, run_name: str) -> list[L.Callback]:
+    filename = training_conf["model_file_name"] + run_name + "-{epoch}-{val_loss:.3f}"
+
+    callbacks = [
+        LearningRateMonitor(logging_interval="step"),
+        EarlyStopping(
+            monitor="val_loss",
+            mode="min",
+            patience=(
+                training_conf["max_epochs"]
+                if training_conf["early_stop_patience"] is None
+                else training_conf["early_stop_patience"]
+            ),
+        ),
+        ModelCheckpoint(
+            dirpath=training_conf["model_save_path"],
+            filename=filename,
+            save_weights_only=True,
+            mode="min",
+            monitor="val_loss",
+            save_top_k=1,
+        ),
+        TQDMProgressBar(refresh_rate=10),
+    ]
+    return callbacks
+
+
+def get_logger(experiemnt_name: str, run_name: str) -> MLFlowLogger:
+    mlf_logger = MLFlowLogger(
+        experiment_name=experiemnt_name,
+        run_name=run_name,
+        save_dir="./mlruns",
+        log_model=False,
+    )
+    return mlf_logger
+
+
+def get_trainer(
+    experiment_conf: DictConfig,
+    training_conf: DictConfig,
+    logger: MLFlowLogger,
+    callbacks: list[L.Callback],
+) -> L.Trainer:
+    trainer = L.Trainer(
+        max_epochs=training_conf["max_epochs"],
+        accelerator=experiment_conf["accelerator"],
+        devices=experiment_conf["devices"],
+        check_val_every_n_epoch=experiment_conf["check_eval_n_epoch"],
+        log_every_n_steps=experiment_conf["log_every_n_steps"],
+        num_sanity_val_steps=experiment_conf["num_sanity_val_steps"],
+        logger=logger,
+        callbacks=callbacks,
+    )
+    return trainer
+
+
+def get_num_den_models(
+    num_den_conf: DictConfig,
+    num_tracker: Tracker | None = None,
+    den_tracker: Tracker | None = None,
+) -> tuple[dict[str, DenNumClassifier], bool, bool]:
+    num_model_save_path = num_den_conf["num_training"]["training_config"]["model_save_path"]
+    den_model_save_path = num_den_conf["den_training"]["training_config"]["model_save_path"]
+
+    num_model_file_name = num_den_conf["num_training"]["training_config"]["model_file_name"]
+    den_model_file_name = num_den_conf["den_training"]["training_config"]["model_file_name"]
+
+    os.makedirs(num_model_save_path, exist_ok=True)
+    os.makedirs(den_model_save_path, exist_ok=True)
+
+    if os.path.exists(num_model_save_path + num_model_file_name):
+        num_model_load = True
+    else:
+        num_model_load = False
+
+    if os.path.exists(den_model_save_path + den_model_file_name):
+        den_model_load = True
+    else:
+        den_model_load = False
+
+    num_den_model = {}
+    for k in ["num", "den"]:
+        if k == "num":
+            num_den_model[k] = DenNumClassifier(
+                model_conf=num_den_conf["num_training"]["model_config"],
+                training_conf=num_den_conf["num_training"]["training_config"],
+                tracker=num_tracker,
+            )
+            if num_model_load:
+                num_den_model[k].load_from_checkpoint(num_model_save_path)
+        else:
+            num_den_model[k] = DenNumClassifier(
+                model_conf=num_den_conf["den_training"]["model_config"],
+                training_conf=num_den_conf["den_training"]["training_config"],
+                tracker=den_tracker,
+            )
+            if den_model_load:
+                num_den_model[k].load_from_checkpoint(den_model_save_path)
+
+    return num_den_model, num_model_load, den_model_load
+
+
+def num_den_trainer(
+    experiment_conf: DictConfig,
+    dataset_conf: DictConfig,
+    num_den_conf: DictConfig,
+    num_tracker: Tracker | None = None,
+    den_tracker: Tracker | None = None,
+) -> dict[str, DenNumClassifier]:
+
+    num_den_model, num_model_load, den_model_load = get_num_den_models(num_den_conf, num_tracker, den_tracker)
+
+    num_den_dataset = {
+        "num": {
+            "use_data": True,
+            "use_mc": True,
+            "use_loose": False,
+            "use_tight": True,
+            "data_label": dataset_conf["dataset_kwargs"]["data_label"],
+            "mc_label": dataset_conf["dataset_kwargs"]["mc_label"],
+        },
+        "den": {
+            "use_data": True,
+            "use_mc": True,
+            "use_loose": True,
+            "use_tight": False,
+            "data_label": dataset_conf["dataset_kwargs"]["data_label"],
+            "mc_label": dataset_conf["dataset_kwargs"]["mc_label"],
+        },
+    }
+
+    num_den_dm = {}
+    for k, dataset_kwargs in num_den_dataset.items():
+        if k == "num" and num_model_load:
+            continue
+
+        if k == "den" and den_model_load:
+            continue
+
+        dm = SeesawHdf5DataModule(
+            f"{dataset_conf['name']}Numerator" if k == "num" else f"{dataset_conf['name']}Denominator",
+            files=dataset_conf["files"],
+            batch_size=num_den_conf["training_config"]["batch_size"],
+            split_n_piles=dataset_conf["split_n_piles"],
+            num_workers=dataset_conf["num_workers"],
+            column_names=dataset_conf["column_names"],
+            column_names_rescale=dataset_conf.get("column_names_rescale", None),
+            dataset_kwargs=dataset_kwargs,
+            dataloader_kwargs=num_den_conf["dataloader_config"],
+        )
+        num_den_dm[k] = dm
+
+    num_den_trainer = {}
+    for k in ["num", "den"]:
+        if k == "num" and num_model_load:
+            continue
+
+        if k == "den" and den_model_load:
+            continue
+
+        run_name = time.asctime(time.localtime())
+
+        if k == "num":
+            training_conf = num_den_conf["num_training"]["training_config"]
+            experiment_name = "numeratorTraining"
+        else:
+            training_conf = num_den_conf["den_training"]["training_config"]
+            experiment_name = "denominatorTraining"
+
+        callbacks = get_callbacks(training_conf, run_name)
+        logger = get_logger(experiment_name, run_name)
+        trainer = get_trainer(experiment_conf, training_conf, logger, callbacks)
+
+        num_den_trainer[k] = trainer
+
+    for k, trainer in num_den_trainer.items():
+        if k == "num":
+            dm = num_den_dm["num"]
+            model = num_den_model["num"]
+        else:
+            dm = num_den_dm["den"]
+            model = num_den_model["den"]
+
+        logging.info(f"Training {k} model!")
+        trainer.fit(model, dm)
+
+    return num_den_model
+
+
 @hydra.main(config_path="config/", config_name="ml_config", version_base=None)
-def fake_trainer(config: DictConfig) -> None:
+def fake_trainer(config: DictConfig):
+    logger = logging.getLogger()
+
+    while logger.hasHandlers():
+        logger.removeHandler(logger.handlers[0])
+
     setup_logger(config["min_logging_level"])
 
-    train_num, train_den, train_ratio = config["train_num"], config["train_den"], config["train_ratio"]
+    train_num_den, train_ratio = config["train_num_den"], config["train_ratio"]
 
-    experiment_conf = config.experiment_config
-    if experiment_conf["run_name"] is None:
-        experiment_conf["run_name"] = time.asctime(time.localtime())
-
-    if experiment_conf["experiment_name"] is None:
-        t = time.localtime()
-        experiment_name = f"fakes_{t.tm_mday:02d}{t.tm_mon:02d}{(t.tm_year % 100):02d}"
+    experiment_conf = config["experiment_config"]
 
     dataset_conf = config["dataset_config"]
     num_den_conf = config["num_den_config"]
     ratio_conf = config["ratio_config"]
 
+    L.seed_everything(experiment_conf["seed"], workers=True)
+
+    if train_num_den:
+        num_den_model_dct = num_den_trainer(experiment_conf, dataset_conf, num_den_conf)
+    else:
+        num_den_model_dct, _, _ = get_num_den_models(num_den_conf)
+
 
 if __name__ == "__main__":
+    # terminal command to track training: mlflow ui
     fake_trainer()
