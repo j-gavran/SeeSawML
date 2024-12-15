@@ -13,6 +13,50 @@ from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.utils import get_num_den_weights
 
 
+class FeatureLayerNorm(torch.nn.Module):
+    def __init__(
+        self,
+        num_features: int,
+        eps: float = 1e-5,
+        elementwise_affine: bool = True,
+        bias: bool = True,
+    ) -> None:
+        super().__init__()
+        self.eps = eps
+        self.elementwise_affine = elementwise_affine
+
+        if self.elementwise_affine:
+            self.weight = torch.nn.Parameter(torch.empty(num_features))
+            if bias:
+                self.bias = torch.nn.Parameter(torch.empty(num_features))
+            else:
+                self.register_parameter("bias", None)
+        else:
+            self.register_parameter("weight", None)
+            self.register_parameter("bias", None)
+
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        if self.elementwise_affine:
+            torch.nn.init.ones_(self.weight)
+            if self.bias is not None:
+                torch.nn.init.zeros_(self.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        mu, std = torch.mean(x, dim=0), torch.std(x, dim=0)
+
+        y = (x - mu) / (std + self.eps)
+
+        if self.weight is not None:
+            y = y * self.weight
+
+        if self.bias is not None:
+            y = y + self.bias
+
+        return y
+
+
 class Module(ABC, L.LightningModule):
     def __init__(
         self,
@@ -150,8 +194,17 @@ class WeightedNNClassifier(NNClassifier):
             logging.warning("Ignoring provided act_out. Using logits as output!")
 
         super().__init__(model_conf, training_conf, tracker)
+        self.feat_layer_norm: FeatureLayerNorm | None
+
+        if training_conf.get("start_with_layer_norm", False):
+            self.feat_layer_norm = FeatureLayerNorm(model_conf["input_dim"])
+        else:
+            self.feat_layer_norm = None
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
+        if self.feat_layer_norm is not None:
+            X = self.feat_layer_norm(X)
+
         return self.model(X)
 
     @abstractmethod
