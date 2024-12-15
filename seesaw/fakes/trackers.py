@@ -7,6 +7,7 @@ from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.plotting import plot_num_den_weights
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, to_cpu_numpy
 
 
@@ -26,10 +27,62 @@ class NumDenTracker(Tracker):
         self.num_den = num_den
         self.tracker_epoch = -1
 
-        self.hists: dict[str, hist.Hist]
-        self.hists_info: dict[str, dict[str, bool | int]]
+        self.hists: dict[str, dict[str, hist.Hist]]
+        self.hists_info: dict[str, dict[str, dict[str, bool | int]]]
+        self.weights_hists: dict[str, hist.Hist]
+
+    def _all_weights(self) -> None:
+        data_bins = np.linspace(0, 400, 100)
+        mc_bins = np.linspace(-400, 400, 100)
+        data_nn_bins = np.linspace(0, 1.1, 100)
+        mc_nn_bins = np.linspace(0, 400, 100)
+
+        hs = {
+            "data": data_bins,
+            "mc": mc_bins,
+            "nn_data": data_nn_bins,
+            "nn_mc": mc_nn_bins,
+            "data_reweighted": data_bins,
+            "mc_reweighted": mc_bins,
+        }
+
+        for h_name, bins in hs.items():
+            h = hist.Hist(hist.axis.Variable(bins, name=h_name))
+            self.weights_hists[h_name] = h
+
+    def _data_mc_reweighted(self, plot_column: str, column_names: list[str]) -> None:
+        plot_conf = self.plotting_conf[plot_column]
+
+        x_min, x_max, nbins = plot_conf["x_min"], plot_conf["x_max"], plot_conf["nbins"]
+
+        if plot_conf["logx"] is True:
+            bins = get_log_binning(x_min, x_max, nbins)
+        else:
+            bins = np.linspace(x_min, x_max, nbins)
+
+        for data_mc in [True, False]:
+            for is_reweighted in [False, True]:
+                if data_mc:
+                    k = "data"
+                else:
+                    k = "mc"
+
+                if is_reweighted:
+                    k += "_reweighted"
+
+                self.hists_info[plot_column][k] = {"is_data": False, "is_reweighted": False, "idx": 0}
+
+                self.hists_info[plot_column][k]["is_data"] = True if data_mc else False
+                self.hists_info[plot_column][k]["is_reweighted"] = True if is_reweighted else False
+                self.hists_info[plot_column][k]["idx"] = column_names.index(plot_column)
+
+                h = hist.Hist(hist.axis.Variable(bins, name=k), storage=hist.storage.Weight())
+                self.hists[plot_column][k] = h
 
     def on_new_epoch(self, reports: dict[str, Any]) -> None:
+        self.weights_hists = {}
+        self._all_weights()
+
         self.hists, self.hists_info = {}, {}
 
         column_names = reports["column_names"]
@@ -41,34 +94,8 @@ class NumDenTracker(Tracker):
             if plot_column not in column_names:
                 raise RuntimeError(f"Column name {plot_column} not found in the reports!")
 
-            plot_conf = self.plotting_conf[plot_column]
-
-            x_min, x_max, nbins = plot_conf["x_min"], plot_conf["x_max"], plot_conf["nbins"]
-
-            if plot_conf["logx"] is True:
-                bins = get_log_binning(x_min, x_max, nbins)
-            else:
-                bins = np.linspace(x_min, x_max, nbins)
-
-            for data_mc in [True, False]:
-                for is_reweighted in [False, True]:
-                    k = f"{plot_column}"
-
-                    if data_mc:
-                        k += "_data"
-                    else:
-                        k += "_mc"
-
-                    if is_reweighted:
-                        k += "_reweighted"
-
-                    self.hists_info[k] = {"is_data": False, "is_reweighted": False, "idx": 0}
-
-                    self.hists_info[k]["is_data"] = True if data_mc else False
-                    self.hists_info[k]["is_reweighted"] = True if is_reweighted else False
-                    self.hists_info[k]["idx"] = column_names.index(plot_column)
-
-                    self.hists[k] = hist.Hist(hist.axis.Variable(bins, name=k), storage=hist.storage.Weight())
+            self.hists[plot_column], self.hists_info[plot_column] = {}, {}
+            self._data_mc_reweighted(plot_column, column_names)
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"hists": f"{self.base_dir}/hists/"}
@@ -97,20 +124,31 @@ class NumDenTracker(Tracker):
         X_data, X_mc, w_data, w_mc = to_cpu_numpy(X_data, X_mc, w_data, w_mc)  # type: ignore
         w_nn_data, w_nn_mc = to_cpu_numpy(w_nn_data, w_nn_mc)  # type: ignore
 
-        for k, h in self.hists.items():
-            h_info = self.hists_info[k]
-            idx = h_info["idx"]
+        w_nn_data, w_nn_mc = np.nan_to_num(w_nn_data), np.nan_to_num(w_nn_mc)  # type: ignore
 
-            if h_info["is_reweighted"]:
-                if h_info["is_data"]:
-                    h.fill(X_data[:, idx], weight=w_data * w_nn_data)
+        self.weights_hists["data"].fill(w_data)
+        self.weights_hists["mc"].fill(w_mc)
+        self.weights_hists["nn_data"].fill(w_nn_data)
+        self.weights_hists["nn_mc"].fill(w_nn_mc)
+        self.weights_hists["data_reweighted"].fill(w_data * w_nn_data)
+        self.weights_hists["mc_reweighted"].fill(w_mc * w_nn_mc)
+
+        for plot_column, plot_column_dct in self.hists.items():
+            for k, h in plot_column_dct.items():
+                h_info = self.hists_info[plot_column][k]
+
+                idx = h_info["idx"]
+
+                if h_info["is_reweighted"]:
+                    if h_info["is_data"]:
+                        h.fill(X_data[:, idx], weight=w_data * w_nn_data)
+                    else:
+                        h.fill(X_mc[:, idx], weight=w_mc * w_nn_mc)
                 else:
-                    h.fill(X_mc[:, idx], weight=w_mc * w_nn_mc)
-            else:
-                if h_info["is_data"] == "data":
-                    h.fill(X_data[:, idx], weight=w_data)
-                else:
-                    h.fill(X_mc[:, idx], weight=w_mc)
+                    if h_info["is_data"] == "data":
+                        h.fill(X_data[:, idx], weight=w_data)
+                    else:
+                        h.fill(X_mc[:, idx], weight=w_mc)
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
@@ -129,5 +167,7 @@ class NumDenTracker(Tracker):
 
         return True
 
-    def plot(self) -> None:
+    def plot(self, stage: str | None = None) -> None:
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
+
+        plot_num_den_weights(self.weights_hists, self.plotting_dirs["hists"], f"{self.num_den}_{self.current_epoch}_")

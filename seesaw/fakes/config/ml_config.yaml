@@ -52,16 +52,16 @@ num_den_config:
       model: MLP
       input_dim: 1
       hidden_dim: [512, 512, 512]
-      batchnorm: true
+      batchnorm: false
       act: LeakyReLU
     training_config:
       optimizer: Adam
-      max_epochs: 50
+      max_epochs: 20
       early_stop_patience: null
       lr: 1.0e-4
       gamma: 1.0
       weight_decay: 1.0e-7
-      start_with_layer_norm: true
+      start_with_layer_norm: false
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
@@ -71,16 +71,16 @@ num_den_config:
       model: MLP
       input_dim: 1
       hidden_dim: [512, 512, 512]
-      batchnorm: true
+      batchnorm: false
       act: LeakyReLU
     training_config:
       optimizer: Adam
-      max_epochs: 50
+      max_epochs: 20
       early_stop_patience: null
       lr: 3.0e-4
       gamma: 1.0
       weight_decay: 1.0e-7
-      start_with_layer_norm: true
+      start_with_layer_norm: false
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: den_nn_model
 
