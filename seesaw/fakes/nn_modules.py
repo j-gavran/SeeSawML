@@ -225,7 +225,10 @@ class WeightedNNClassifier(NNClassifier):
 
         if self.tracker:
             self.tracker.compute(batch, stage="val")
-            self.tracker.plot()
+
+    def on_validation_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="val")
 
     def test_step(self, batch: WeightedBatchType, *args: Any) -> None:
         loss, y_hat = self.get_loss(batch)
@@ -236,7 +239,10 @@ class WeightedNNClassifier(NNClassifier):
 
         if self.tracker:
             self.tracker.compute(batch, stage="test")
-            self.tracker.plot()
+
+    def on_test_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="test")
 
 
 class DenNumClassifier(WeightedNNClassifier):

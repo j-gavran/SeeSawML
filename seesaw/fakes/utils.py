@@ -1,4 +1,17 @@
+import numpy as np
 import torch
+
+
+def get_log_binning(x_min, x_max, nbins):
+    return np.logspace(np.log(x_min), np.log(x_max), nbins, base=np.e)
+
+
+def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
+    cpu_numpy_tensors = []
+    for tensor in tensors:
+        cpu_numpy_tensors.append(tensor.cpu().numpy())
+
+    return cpu_numpy_tensors
 
 
 def nn_reweight(model: torch.nn.Module, X: torch.Tensor) -> torch.Tensor:

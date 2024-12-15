@@ -10,10 +10,11 @@ from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import MLFlowLogger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.nn_modules import DenNumClassifier, RatioClassifier
+from seesaw.fakes.trackers import NumDenTracker
 
 
 def get_callbacks(training_conf: DictConfig, run_name: str) -> list[L.Callback]:
@@ -122,9 +123,28 @@ def num_den_trainer(
     experiment_conf: DictConfig,
     dataset_conf: DictConfig,
     num_den_conf: DictConfig,
-    num_tracker: Tracker | None = None,
-    den_tracker: Tracker | None = None,
+    disable_trackers: bool = False,
 ) -> dict[str, DenNumClassifier]:
+    run_name = time.asctime(time.localtime())
+
+    with open_dict(experiment_conf):
+        experiment_conf["run_name"] = run_name
+
+    if not disable_trackers:
+        num_tracker = NumDenTracker(
+            experiment_conf,
+            num_den_conf["plotting_config"],
+            os.path.join(experiment_conf["tracker_path"], "numerator"),
+            "num",
+        )
+        den_tracker = NumDenTracker(
+            experiment_conf,
+            num_den_conf["plotting_config"],
+            os.path.join(experiment_conf["tracker_path"], "denominator"),
+            "den",
+        )
+    else:
+        num_tracker, den_tracker = None, None
 
     num_den_model, num_model_load, den_model_load = get_num_den_models(num_den_conf, num_tracker, den_tracker)
 
@@ -176,8 +196,6 @@ def num_den_trainer(
         if k == "den" and den_model_load:
             continue
 
-        run_name = time.asctime(time.localtime())
-
         if k == "num":
             training_conf = num_den_conf["num_training"]["training_config"]
             experiment_name = "numeratorTraining"
@@ -225,7 +243,7 @@ def fake_trainer(config: DictConfig):
     L.seed_everything(experiment_conf["seed"], workers=True)
 
     if train_num_den:
-        num_den_model_dct = num_den_trainer(experiment_conf, dataset_conf, num_den_conf)
+        num_den_model_dct = num_den_trainer(experiment_conf, dataset_conf, num_den_conf, disable_trackers=False)
     else:
         num_den_model_dct, _, _ = get_num_den_models(num_den_conf)
 
