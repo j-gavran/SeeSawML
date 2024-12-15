@@ -44,6 +44,9 @@ class FeatureLayerNorm(torch.nn.Module):
                 torch.nn.init.zeros_(self.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.shape[0] == 0 or x.shape[0] == 1:
+            return x
+
         mu, std = torch.mean(x, dim=0), torch.std(x, dim=0)
 
         y = (x - mu) / (std + self.eps)
