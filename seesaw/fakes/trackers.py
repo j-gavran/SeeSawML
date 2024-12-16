@@ -7,7 +7,7 @@ from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.plotting import plot_num_den_weights
+from seesaw.fakes.plotting import plot_num_den_hists, plot_num_den_weights
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, to_cpu_numpy
 
 
@@ -40,8 +40,8 @@ class NumDenTracker(Tracker):
         hs = {
             "data": data_bins,
             "mc": mc_bins,
-            "nn_data": data_nn_bins,
-            "nn_mc": mc_nn_bins,
+            "data_nn": data_nn_bins,
+            "mc_nn": mc_nn_bins,
             "data_reweighted": data_bins,
             "mc_reweighted": mc_bins,
         }
@@ -128,8 +128,8 @@ class NumDenTracker(Tracker):
 
         self.weights_hists["data"].fill(w_data)
         self.weights_hists["mc"].fill(w_mc)
-        self.weights_hists["nn_data"].fill(w_nn_data)
-        self.weights_hists["nn_mc"].fill(w_nn_mc)
+        self.weights_hists["data_nn"].fill(w_nn_data)
+        self.weights_hists["mc_nn"].fill(w_nn_mc)
         self.weights_hists["data_reweighted"].fill(w_data * w_nn_data)
         self.weights_hists["mc_reweighted"].fill(w_mc * w_nn_mc)
 
@@ -145,7 +145,7 @@ class NumDenTracker(Tracker):
                     else:
                         h.fill(X_mc[:, idx], weight=w_mc * w_nn_mc)
                 else:
-                    if h_info["is_data"] == "data":
+                    if h_info["is_data"]:
                         h.fill(X_data[:, idx], weight=w_data)
                     else:
                         h.fill(X_mc[:, idx], weight=w_mc)
@@ -171,3 +171,4 @@ class NumDenTracker(Tracker):
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
 
         plot_num_den_weights(self.weights_hists, self.plotting_dirs["hists"], f"{self.num_den}_{self.current_epoch}_")
+        plot_num_den_hists(self.hists, self.plotting_dirs["hists"], f"{self.num_den}_{self.current_epoch}_")
