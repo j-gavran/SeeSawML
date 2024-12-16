@@ -163,11 +163,6 @@ class SeesawHdf5Iterator:
         X, y = self.X[self.current : next_current], self.y[self.current : next_current]
         w, y_lt = self.w[self.current : next_current], self.y_lt[self.current : next_current]
 
-        # shuffle batch
-        shuffle_idx = np.random.permutation(len(y))
-        X, y = X[shuffle_idx], y[shuffle_idx]
-        w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
-
         self.current = next_current
 
         reports = self._make_report()
