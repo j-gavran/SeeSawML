@@ -10,7 +10,7 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.utils import get_num_den_weights
+from seesaw.fakes.utils import combine_sample_mean, combine_sample_variance, get_num_den_weights
 
 
 class FeatureLayerNorm(torch.nn.Module):
@@ -199,12 +199,48 @@ class WeightedNNClassifier(NNClassifier):
         super().__init__(model_conf, training_conf, tracker)
         self.feat_layer_norm: FeatureLayerNorm | None
 
+        self.mu, self.std = torch.empty(self.model_conf["input_dim"]), torch.empty(self.model_conf["input_dim"])
+        # self.total_N = 0
+
+        self.mus: list[torch.Tensor] | None
+        self.vars: list[torch.Tensor] | None
+        self.ns: list[int] | None
+
+        if self.training_conf.get("epoch_norm", False):
+            self.mus, self.vars, self.ns = [], [], []
+            self.epoch_norm = True
+        else:
+            self.mus, self.vars, self.ns = None, None, None
+            self.epoch_norm = False
+
         if training_conf.get("start_with_layer_norm", False):
             self.feat_layer_norm = FeatureLayerNorm(model_conf["input_dim"])
         else:
             self.feat_layer_norm = None
 
+        if self.epoch_norm and self.feat_layer_norm is not None:
+            raise ValueError("Both epoch and layer normalization are enabled!")
+
+    def _normalize_inputs(self, X):
+        if self.current_epoch != 0 or self.training is False:
+            if self.mus is not None:
+                self.mus, self.vars, self.ns = None, None, None
+
+            return (X - self.mu) / self.std
+
+        self.mus.append(torch.mean(X, dim=0))
+        self.vars.append(torch.var(X, dim=0, correction=0))
+        self.ns.append(X.shape[0])
+
+        self.mu = combine_sample_mean(self.mus, self.ns, is_numpy=False)
+        self.std = torch.sqrt(combine_sample_variance(self.vars, self.mus, self.ns, is_numpy=False))
+
+        return (X - self.mu) / self.std
+
     def forward(self, X: torch.Tensor) -> torch.Tensor:
+        if self.epoch_norm:
+            X = self._normalize_inputs(X)
+
         if self.feat_layer_norm is not None:
             X = self.feat_layer_norm(X)
 

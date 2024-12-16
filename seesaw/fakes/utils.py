@@ -47,3 +47,59 @@ def get_num_den_weights(
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
 
     return w
+
+
+def combine_sample_mean(
+    mu_lst: list[np.ndarray] | list[torch.Tensor],
+    n_lst: list[np.ndarray] | list[torch.Tensor],
+    is_numpy: bool = True,
+    converted: bool = False,
+) -> np.ndarray | torch.Tensor:
+
+    if is_numpy:
+        if not converted:
+            mu_array, n_array = np.array(mu_lst), np.array(n_lst).reshape(-1, 1)
+        else:
+            mu_array, n_array = mu_lst, n_lst  # type: ignore
+
+        return np.sum(mu_array * n_array, axis=0) / np.sum(n_array)
+    else:
+        if not converted:
+            mu_tensor, n_tensor = torch.stack(mu_lst), torch.Tensor(n_lst).reshape(-1, 1)  # type: ignore
+
+            device = mu_tensor.device
+            if device != n_tensor.device:
+                n_tensor = n_tensor.to(device)
+        else:
+            mu_tensor, n_tensor = mu_lst, n_lst  # type: ignore
+
+        return torch.sum(mu_tensor * n_tensor, dim=0) / torch.sum(n_tensor)
+
+
+def combine_sample_variance(
+    var_lst: list[np.ndarray] | list[torch.Tensor],
+    mu_lst: list[np.ndarray] | list[torch.Tensor],
+    n_lst: list[np.ndarray] | list[torch.Tensor],
+    is_numpy: bool = True,
+) -> np.ndarray | torch.Tensor:
+
+    if is_numpy:
+        var_array, mu_array, n_array = np.array(var_lst), np.array(mu_lst), np.array(n_lst).reshape(-1, 1)
+        combined_mean = combine_sample_mean(mu_array, n_array, is_numpy=True, converted=True)  # type: ignore
+        mean_of_var = np.sum(var_array * n_array, axis=0) / np.sum(n_array)
+        var_of_means = np.sum(n_array * (mu_array - combined_mean) ** 2, axis=0) / np.sum(n_array)
+    else:
+        var_tensor, mu_tensor, n_tensor = torch.stack(var_lst), torch.stack(mu_lst), torch.Tensor(n_lst).reshape(-1, 1)  # type: ignore
+
+        device = var_tensor.device
+        if device != mu_tensor.device:
+            mu_tensor = mu_tensor.to(device)
+
+        if device != n_tensor.device:
+            n_tensor = n_tensor.to(device)
+
+        combined_mean = combine_sample_mean(mu_tensor, n_tensor, is_numpy=False, converted=True)  # type: ignore
+        mean_of_var = torch.sum(var_tensor * n_tensor, dim=0) / torch.sum(n_tensor)
+        var_of_means = torch.sum(n_tensor * (mu_tensor - combined_mean) ** 2, dim=0) / torch.sum(n_tensor)
+
+    return mean_of_var + var_of_means
