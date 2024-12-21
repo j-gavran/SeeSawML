@@ -40,9 +40,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
             self.dataloader_kwargs = dataloader_kwargs
 
         if self.num_workers == -1:
-            self.dataloader_kwargs["num_workers"] = multiprocessing.cpu_count()
-        else:
-            self.dataloader_kwargs["num_workers"] = self.num_workers
+            self.num_workers = multiprocessing.cpu_count()
 
         if "batch_size" in self.dataloader_kwargs:
             raise ValueError("batch_size should not be provided in dataloader_kwargs.")
@@ -100,6 +98,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
             batch_size=None,
             shuffle=None,
             collate_fn=tensor_collate_fn,
+            num_workers=self.num_workers,
             **self.dataloader_kwargs,
         )
 

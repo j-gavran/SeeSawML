@@ -319,16 +319,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if self.dataset_kwargs["use_loose"] is False and self.dataset_kwargs["use_tight"] is False:
             raise ValueError("use_loose and use_tight cannot be both False!")
 
-        if all(
-            [
-                self.dataset_kwargs["use_data"],
-                self.dataset_kwargs["use_mc"],
-                self.dataset_kwargs["use_loose"],
-                self.dataset_kwargs["use_tight"],
-            ]
-        ):
-            raise ValueError("All data/mc and loose/tight cannot be True!")
-
     def _set_used_column_names(
         self,
         column_names: list[str] | None,
@@ -502,50 +492,3 @@ def tensor_collate_fn(batch) -> WeightedBatchType:
     y_lt = torch.tensor(y_lt, dtype=torch.float32)
 
     return X, y, w, y_lt, reports
-
-
-if __name__ == "__main__":
-    from f9columnar.utils.loggers import setup_logger
-    from tqdm import tqdm
-
-    setup_logger()
-
-    ntuple_hdf5_file = "/data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5"
-
-    dataset_kwargs = {
-        "use_data": True,
-        "use_mc": True,
-        "use_loose": True,
-        "use_tight": False,
-        "data_label": 0,
-        "mc_label": 1,
-    }
-
-    hdf5_dataset = SeesawHdf5IterableDataset(
-        "seesawElectrons",
-        files=ntuple_hdf5_file,
-        num_workers=24,
-        batch_size=1024,
-        # split_n_piles={"train": [0, 1, 2, 3, 4, 5], "val": [6], "test": [7]},
-        # stage="train",
-        dataset_kwargs=dataset_kwargs,
-    )
-    num_events = hdf5_dataset.shape[0]
-
-    hdf5_dataloader: DataLoader = DataLoader(
-        hdf5_dataset,
-        batch_size=None,
-        num_workers=24,
-        collate_fn=tensor_collate_fn,
-        prefetch_factor=1000,
-    )
-
-    p_bar = tqdm(total=num_events, desc="Loading", leave=False)
-    total = 0
-    for batch in hdf5_dataloader:
-        X, y, w, y_lt, reports = batch
-        total += len(y)
-        p_bar.update(len(y))
-
-    p_bar.close()
-    logging.info(f"Total: {total}/{num_events}")

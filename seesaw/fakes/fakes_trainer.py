@@ -18,7 +18,7 @@ from seesaw.fakes.trackers import NumDenTracker
 
 
 def get_callbacks(training_conf: DictConfig, run_name: str) -> list[L.Callback]:
-    filename = training_conf["model_file_name"] + run_name + "-{epoch}-{val_loss:.3f}"
+    filename = training_conf["model_file_name"] + "-" + run_name + "-{epoch}-{val_loss:.3f}"
 
     callbacks = [
         LearningRateMonitor(logging_interval="step"),
@@ -74,6 +74,7 @@ def get_trainer(
 
 
 def get_num_den_models(
+    dataset_conf: DictConfig,
     num_den_conf: DictConfig,
     num_tracker: Tracker | None = None,
     den_tracker: Tracker | None = None,
@@ -101,6 +102,7 @@ def get_num_den_models(
     for k in ["num", "den"]:
         if k == "num":
             num_den_model[k] = DenNumClassifier(
+                dataset_conf=dataset_conf,
                 model_conf=num_den_conf["num_training"]["model_config"],
                 training_conf=num_den_conf["num_training"]["training_config"],
                 tracker=num_tracker,
@@ -109,6 +111,7 @@ def get_num_den_models(
                 num_den_model[k].load_from_checkpoint(num_model_save_path)
         else:
             num_den_model[k] = DenNumClassifier(
+                dataset_conf=dataset_conf,
                 model_conf=num_den_conf["den_training"]["model_config"],
                 training_conf=num_den_conf["den_training"]["training_config"],
                 tracker=den_tracker,
@@ -126,6 +129,7 @@ def num_den_trainer(
     disable_trackers: bool = False,
 ) -> dict[str, DenNumClassifier]:
     run_name = time.asctime(time.localtime())
+    run_name = run_name.replace(" ", "_").replace(":", "_")
 
     with open_dict(experiment_conf):
         experiment_conf["run_name"] = run_name
@@ -146,7 +150,9 @@ def num_den_trainer(
     else:
         num_tracker, den_tracker = None, None
 
-    num_den_model, num_model_load, den_model_load = get_num_den_models(num_den_conf, num_tracker, den_tracker)
+    num_den_model, num_model_load, den_model_load = get_num_den_models(
+        dataset_conf, num_den_conf, num_tracker, den_tracker
+    )
 
     num_den_dataset = {
         "num": {
@@ -245,7 +251,7 @@ def fake_trainer(config: DictConfig):
     if train_num_den:
         num_den_model_dct = num_den_trainer(experiment_conf, dataset_conf, num_den_conf, disable_trackers=False)
     else:
-        num_den_model_dct, _, _ = get_num_den_models(num_den_conf)
+        num_den_model_dct, _, _ = get_num_den_models(dataset_conf, num_den_conf)
 
 
 if __name__ == "__main__":

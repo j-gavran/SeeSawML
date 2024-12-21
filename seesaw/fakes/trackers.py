@@ -33,16 +33,17 @@ class NumDenTracker(Tracker):
 
     def _all_weights(self) -> None:
         data_bins = np.linspace(0, 400, 100)
+        data_reweighted_bins = np.linspace(-400, 400, 100)
         mc_bins = np.linspace(-400, 400, 100)
-        data_nn_bins = np.linspace(0, 1.1, 100)
-        mc_nn_bins = np.linspace(0, 400, 100)
+        data_nn_bins = np.linspace(-1.1, 1.1, 100)
+        mc_nn_bins = np.linspace(-400, 400, 100)
 
         hs = {
             "data": data_bins,
             "mc": mc_bins,
             "data_nn": data_nn_bins,
             "mc_nn": mc_nn_bins,
-            "data_reweighted": data_bins,
+            "data_reweighted": data_reweighted_bins,
             "mc_reweighted": mc_bins,
         }
 
@@ -167,8 +168,21 @@ class NumDenTracker(Tracker):
 
         return True
 
-    def plot(self, stage: str | None = None) -> None:
+    def plot(self, stage: str) -> bool:
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
 
-        plot_num_den_weights(self.weights_hists, self.plotting_dirs["hists"], f"{self.num_den}_{self.current_epoch}_")
-        plot_num_den_hists(self.hists, self.plotting_dirs["hists"], f"{self.num_den}_{self.current_epoch}_")
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+            return False
+
+        plot_num_den_weights(
+            self.weights_hists,
+            save_dir=self.plotting_dirs["hists"],
+            save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+        )
+        plot_num_den_hists(
+            self.hists,
+            save_dir=self.plotting_dirs["hists"],
+            save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+        )
+
+        return True

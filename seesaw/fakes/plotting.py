@@ -58,7 +58,7 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
     atlas_label(axs[0], loc=0)
 
     save_str = f"{save_dir}/{save_prefix}weights"
-    save_plot(fig, f"{save_str}.png", use_format="png")
+    save_plot(fig, f"{save_str}.png", use_format="png", dpi=100)
 
 
 def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str) -> None:
@@ -81,7 +81,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
                 fmt="o",
                 color="green",
                 linestyle="None",
-                markersize=5,
+                markersize=1,
                 linewidth=1,
                 label="Data - MC",
             )
@@ -93,6 +93,8 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             histtype="errorbar",
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN data reweighted"],
+            marker="o",
+            markersize=1,
         )
 
         hep.histplot(
@@ -102,6 +104,8 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             histtype="errorbar",
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN MC reweighted"],
+            marker="o",
+            markersize=1,
         )
 
         for ax in axs:
@@ -114,4 +118,4 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
         atlas_label(axs[0], loc=0)
 
         save_str = f"{save_dir}/{save_prefix}{k}_nn_reweighted"
-        save_plot(fig, f"{save_str}.png", use_format="png")
+        save_plot(fig, f"{save_str}.png", use_format="png", dpi=300)
