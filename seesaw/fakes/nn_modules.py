@@ -7,64 +7,20 @@ import torch
 from f9ml.nn.mlp import BasicMLP, BasicResMLP
 from f9ml.training.trackers import Tracker
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
+from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
+from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.utils import combine_sample_mean, combine_sample_variance, get_num_den_weights
-
-
-class FeatureLayerNorm(torch.nn.Module):
-    def __init__(
-        self,
-        num_features: int,
-        eps: float = 1e-5,
-        elementwise_affine: bool = True,
-        bias: bool = True,
-    ) -> None:
-        super().__init__()
-        self.eps = eps
-        self.elementwise_affine = elementwise_affine
-
-        if self.elementwise_affine:
-            self.weight = torch.nn.Parameter(torch.empty(num_features))
-            if bias:
-                self.bias = torch.nn.Parameter(torch.empty(num_features))
-            else:
-                self.register_parameter("bias", None)
-        else:
-            self.register_parameter("weight", None)
-            self.register_parameter("bias", None)
-
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        if self.elementwise_affine:
-            torch.nn.init.ones_(self.weight)
-            if self.bias is not None:
-                torch.nn.init.zeros_(self.bias)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if x.shape[0] == 0 or x.shape[0] == 1:
-            return x
-
-        mu, std = torch.mean(x, dim=0), torch.std(x, dim=0)
-
-        y = (x - mu) / (std + self.eps)
-
-        if self.weight is not None:
-            y = y * self.weight
-
-        if self.bias is not None:
-            y = y + self.bias
-
-        return y
+from seesaw.fakes.utils import get_num_den_weights
 
 
 class Module(ABC, L.LightningModule):
     def __init__(
         self,
-        model_conf: dict[str, Any],
-        training_conf: dict[str, Any],
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
         """Abstract base class for pytorch-lightning training.
@@ -80,7 +36,7 @@ class Module(ABC, L.LightningModule):
 
         """
         super().__init__()
-        self.model_conf, self.training_conf = model_conf, training_conf
+        self.dataset_conf, self.model_conf, self.training_conf = dataset_conf, model_conf, training_conf
         self.output_dim = model_conf.get("output_dim", None)
         self.tracker = tracker
 
@@ -145,30 +101,31 @@ class Module(ABC, L.LightningModule):
 class NNClassifier(Module):
     def __init__(
         self,
-        model_conf: dict[str, Any],
-        training_conf: dict[str, Any],
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(model_conf, training_conf, tracker=tracker)
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
-        if model_conf["model"] == "MLP":
+        if self.model_conf["model"] == "MLP":
             self.model = BasicMLP(
-                [model_conf["input_dim"]] + model_conf["hidden_dim"] + [1],
-                act=model_conf["act"],
+                [self.model_conf["input_dim"]] + self.model_conf["hidden_dim"] + [1],
+                act=self.model_conf["act"],
                 act_out=None,
-                batchnorm=model_conf.get("batchnorm", False),
-                act_first=model_conf.get("act_first", True),
-                dropout=model_conf.get("dropout", None),
+                batchnorm=self.model_conf.get("batchnorm", False),
+                act_first=self.model_conf.get("act_first", True),
+                dropout=self.model_conf.get("dropout", None),
             )
-        elif model_conf["model"] == "ResMLP":
+        elif self.model_conf["model"] == "ResMLP":
             self.model = BasicResMLP(
-                [model_conf["input_dim"]] + model_conf["hidden_dim"] + [1],
-                act=model_conf["act"],
+                [self.model_conf["input_dim"]] + self.model_conf["hidden_dim"] + [1],
+                act=self.model_conf["act"],
                 act_out=None,
-                batchnorm=model_conf["batchnorm"],
-                act_first=model_conf.get("act_first", True),
-                dropout=model_conf.get("dropout", None),
-                repeats=model_conf.get("repeats", 2),
+                batchnorm=self.model_conf["batchnorm"],
+                act_first=self.model_conf.get("act_first", True),
+                dropout=self.model_conf.get("dropout", None),
+                repeats=self.model_conf.get("repeats", 2),
             )
         else:
             raise NotImplementedError("The model set in the params is not yet implemented!")
@@ -185,64 +142,60 @@ class NNClassifier(Module):
 class WeightedNNClassifier(NNClassifier):
     def __init__(
         self,
-        model_conf: dict[str, Any],
-        training_conf: dict[str, Any],
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
-        if "loss" in training_conf:
+        if "loss" in self.training_conf:
             logging.warning("Ignoring provided loss. Using BCEWithLogitsLoss!")
 
-        if "act_out" in model_conf:
+        if "act_out" in self.model_conf:
             logging.warning("Ignoring provided act_out. Using logits as output!")
 
-        super().__init__(model_conf, training_conf, tracker)
-        self.feat_layer_norm: FeatureLayerNorm | None
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
-        self.mu, self.std = torch.empty(self.model_conf["input_dim"]), torch.empty(self.model_conf["input_dim"])
-        # self.total_N = 0
-
-        self.mus: list[torch.Tensor] | None
-        self.vars: list[torch.Tensor] | None
-        self.ns: list[int] | None
-
-        if self.training_conf.get("epoch_norm", False):
-            self.mus, self.vars, self.ns = [], [], []
-            self.epoch_norm = True
+        if self.training_conf.get("standard_norm", False):
+            mu, std = get_seesaw_scalers(
+                ntuple_hdf5_file=dataset_conf["files"],
+                scale_type="standard",
+                column_names=dataset_conf["column_names"],
+                save_path=dataset_conf["scaler_save_path"],
+            )
+            self.mu, self.std = torch.tensor(mu), torch.tensor(std)
+            self.standard_norm = True
         else:
-            self.mus, self.vars, self.ns = None, None, None
-            self.epoch_norm = False
+            self.standard_norm = False
 
-        if training_conf.get("start_with_layer_norm", False):
-            self.feat_layer_norm = FeatureLayerNorm(model_conf["input_dim"])
+        if self.training_conf.get("minmax_norm", False):
+            min_, max_ = get_seesaw_scalers(
+                ntuple_hdf5_file=dataset_conf["files"],
+                scale_type="minmax",
+                column_names=dataset_conf["column_names"],
+                save_path=dataset_conf["scaler_save_path"],
+            )
+            self.min, self.max = torch.tensor(min_), torch.tensor(max_)
+            self.minmax_norm = True
         else:
-            self.feat_layer_norm = None
+            self.minmax_norm = False
 
-        if self.epoch_norm and self.feat_layer_norm is not None:
-            raise ValueError("Both epoch and layer normalization are enabled!")
-
-    def _normalize_inputs(self, X):
-        if self.current_epoch != 0 or self.training is False:
-            if self.mus is not None:
-                self.mus, self.vars, self.ns = None, None, None
-
-            return (X - self.mu) / self.std
-
-        self.mus.append(torch.mean(X, dim=0))
-        self.vars.append(torch.var(X, dim=0, correction=0))
-        self.ns.append(X.shape[0])
-
-        self.mu = combine_sample_mean(self.mus, self.ns, is_numpy=False)
-        self.std = torch.sqrt(combine_sample_variance(self.vars, self.mus, self.ns, is_numpy=False))
-
-        return (X - self.mu) / self.std
+        if self.standard_norm and self.minmax_norm:
+            raise ValueError("Both standard and minmax normalization cannot be used together!")
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        if self.epoch_norm:
-            X = self._normalize_inputs(X)
+        if self.standard_norm:
+            if self.device != self.mu.device:
+                self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
 
-        if self.feat_layer_norm is not None:
-            X = self.feat_layer_norm(X)
+            X = (X - self.mu) / self.std
+
+        if self.minmax_norm:
+            if self.device != self.min.device:
+                self.min, self.max = self.min.to(self.device), self.max.to(self.device)
+
+            X = (X - self.min) / (self.max - self.min)
 
         return self.model(X)
 
@@ -287,11 +240,12 @@ class WeightedNNClassifier(NNClassifier):
 class DenNumClassifier(WeightedNNClassifier):
     def __init__(
         self,
-        model_conf: dict[str, Any],
-        training_conf: dict[str, Any],
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(model_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, _, reports = batch
@@ -309,13 +263,14 @@ class DenNumClassifier(WeightedNNClassifier):
 class RatioClassifier(WeightedNNClassifier):
     def __init__(
         self,
-        model_conf: dict[str, Any],
-        training_conf: dict[str, Any],
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
         num_model: torch.nn.Module,
         den_model: torch.nn.Module,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(model_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 

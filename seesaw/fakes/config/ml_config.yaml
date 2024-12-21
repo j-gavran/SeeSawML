@@ -18,50 +18,62 @@ experiment_config:
   log_every_n_steps: 20
   check_eval_n_epoch: 1
   num_sanity_val_steps: 0
-  check_metrics_n_epoch: 5
+  check_metrics_n_epoch: 1
 
 dataset_config:
   name: seesawElectrons
   files: /data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
+  scaler_save_path: seesaw/fakes/data
   split_n_piles:
-    train: 10
-    val: 10
-    test: 5
+    train: 600
+    val: 200
+    test: 200
   num_workers: -1
   dataset_kwargs:
-    data_label: 1
-    mc_label: 0
+    data_label: 0
+    mc_label: 1
   column_names:
     - el_pt
+    - met
+    - el_caloCluster_eta
+    - el_phi
     - weights
     - el_type
   column_names_rescale:
     el_pt: 1.0e-3 # MeV to GeV
+    met: 1.0e-3 # MeV to GeV
 
 num_den_config:
   # dataloader config
-  dataloader_config: null
+  dataloader_config:
+    prefetch_factor: 100
 
   # general training config
   training_config:
-    batch_size: 4096
+    batch_size: 16384
 
   # numerator training config
   num_training:
     model_config:
       model: MLP
-      input_dim: 1
+      input_dim: 4
       hidden_dim: [512, 512, 512]
-      batchnorm: true
-      act: LeakyReLU
+      batchnorm: false
+      act: ReLU
     training_config:
       optimizer: Adam
       max_epochs: 100
-      early_stop_patience: null
-      lr: 1.0e-5
-      weight_decay: 1.0e-7
-      epoch_norm: true
-      start_with_layer_norm: false
+      early_stop_patience: 5
+      lr: 1.0e-3
+      weight_decay: 1.0e-6
+      standard_norm: true
+      minmax_norm: false
+      # scheduler:
+      #   scheduler_name: ExponentialLR
+      #   interval: epoch
+      #   reduce_lr_on_epoch: 1.0
+      #   scheduler_params:
+      #     gamma: 0.9
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
@@ -69,18 +81,18 @@ num_den_config:
   den_training:
     model_config:
       model: MLP
-      input_dim: 1
-      hidden_dim: [512, 512, 512]
+      input_dim: 4
+      hidden_dim: [256, 256, 256]
       batchnorm: true
-      act: LeakyReLU
+      act: ReLU
     training_config:
       optimizer: Adam
       max_epochs: 100
-      early_stop_patience: null
-      lr: 3.0e-4
-      weight_decay: 1.0e-7
-      epoch_norm: true
-      start_with_layer_norm: false
+      early_stop_patience: 5
+      lr: 1.0e-3
+      weight_decay: 0.0
+      standard_norm: true
+      minmax_norm: false
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: den_nn_model
 
@@ -88,7 +100,13 @@ num_den_config:
     el_pt:
       x_min: 10
       x_max: 1000
-      nbins: 50
+      nbins: 300
+      logx: true
+      logy: true
+    met:
+      x_min: 10
+      x_max: 1000
+      nbins: 300
       logx: true
       logy: true
 
