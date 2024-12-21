@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable
 
 import lightning as L
+import pytorch_warmup as warmup
 import torch
 from f9ml.nn.mlp import BasicMLP, BasicResMLP
 from f9ml.training.trackers import Tracker
@@ -13,6 +14,21 @@ from torchmetrics.classification import BinaryAccuracy
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.utils import get_num_den_weights
+
+
+def get_warmup_scheduler(name: str) -> Callable:
+    if name == "RAdamWarmup":
+        return warmup.radam.RAdamWarmup
+    elif name == "UntunedExponentialWarmup":
+        return warmup.untuned.UntunedExponentialWarmup
+    elif name == "UntunedLinearWarmup":
+        return warmup.untuned.UntunedLinearWarmup
+    elif name == "ExponentialWarmup":
+        return warmup.base.ExponentialWarmup
+    elif name == "LinearWarmup":
+        return warmup.base.LinearWarmup
+    else:
+        raise ValueError(f"Unknown warmup scheduler: {name}.")
 
 
 class Module(ABC, L.LightningModule):
@@ -48,15 +64,26 @@ class Module(ABC, L.LightningModule):
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         optimizer = getattr(torch.optim, self.training_conf["optimizer"])
-        optimizer = optimizer(
-            self.parameters(),
-            lr=self.training_conf["lr"],
-            weight_decay=self.training_conf["weight_decay"],
-        )
+        optimizer_params = self.training_conf.get("optimizer_params", {})
+        optimizer = optimizer(self.parameters(), **optimizer_params)
 
-        if "scheduler" in self.training_conf:
+        self.warmup_scheduler, self.scheduler = None, None
+        scheduler_key = None
+
+        if self.training_conf.get("warmup_scheduler", False) and self.training_conf.get("scheduler", False):
+            raise ValueError("Both warmup and regular schedulers cannot be used together!")
+
+        if self.training_conf.get("scheduler", False):
+            scheduler_key = "scheduler"
+
+        if self.training_conf.get("warmup_scheduler", False):
+            scheduler_key = "warmup_scheduler"
+
+        if scheduler_key == "scheduler":
             get_scheduler = getattr(torch.optim.lr_scheduler, self.training_conf["scheduler"]["scheduler_name"])
-            scheduler = get_scheduler(optimizer, **self.training_conf["scheduler"]["scheduler_params"])
+            scheduler_params = self.training_conf["scheduler"].get("scheduler_params", {})
+            scheduler = get_scheduler(optimizer, **scheduler_params)
+
             return {
                 "optimizer": optimizer,
                 "lr_scheduler": {
@@ -65,8 +92,36 @@ class Module(ABC, L.LightningModule):
                     "interval": self.training_conf["scheduler"]["interval"],
                 },
             }
+
+        elif scheduler_key == "warmup_scheduler":
+            warmup_base_conf = self.training_conf["warmup_scheduler"]["scheduler"]
+            warmup_conf = self.training_conf["warmup_scheduler"]
+
+            get_scheduler = getattr(torch.optim.lr_scheduler, warmup_base_conf["scheduler_name"])
+            scheduler_params = warmup_base_conf.get("scheduler_params", {})
+            self.scheduler = get_scheduler(optimizer, **scheduler_params)
+
+            get_scheduler = get_warmup_scheduler(warmup_conf["scheduler_name"])
+            scheduler_params = warmup_conf.get("scheduler_params", {})
+            self.warmup_scheduler = get_scheduler(optimizer, **scheduler_params)
+
+            return {"optimizer": optimizer}
+
         else:
             return {"optimizer": optimizer}
+
+    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
+        if self.warmup_scheduler is None:
+            return super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
+        else:
+            optimizer.step(closure=optimizer_closure)
+
+            with self.warmup_scheduler.dampening():
+                self.scheduler.step()
+
+            optimizer.zero_grad()
+
+            return None
 
     @abstractmethod
     def forward(self, batch: Any) -> torch.Tensor:

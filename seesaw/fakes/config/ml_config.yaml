@@ -36,7 +36,6 @@ dataset_config:
     - el_pt
     - met
     - el_caloCluster_eta
-    - el_phi
     - weights
     - el_type
   column_names_rescale:
@@ -56,24 +55,26 @@ num_den_config:
   num_training:
     model_config:
       model: MLP
-      input_dim: 4
-      hidden_dim: [512, 512, 512]
+      input_dim: 3
+      hidden_dim: [256, 256, 256]
       batchnorm: false
       act: ReLU
     training_config:
-      optimizer: Adam
+      optimizer: RAdam
       max_epochs: 100
       early_stop_patience: 5
       lr: 1.0e-3
-      weight_decay: 1.0e-6
+      weight_decay: 0.0
+      optimizer_params:
+        decoupled_weight_decay: true
       standard_norm: true
       minmax_norm: false
-      # scheduler:
-      #   scheduler_name: ExponentialLR
-      #   interval: epoch
-      #   reduce_lr_on_epoch: 1.0
-      #   scheduler_params:
-      #     gamma: 0.9
+      warmup_scheduler:
+        scheduler_name: RAdamWarmup
+        scheduler:
+          scheduler_name: CosineAnnealingLR
+          scheduler_params:
+            T_max: 25480
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
@@ -81,7 +82,7 @@ num_den_config:
   den_training:
     model_config:
       model: MLP
-      input_dim: 4
+      input_dim: 3
       hidden_dim: [256, 256, 256]
       batchnorm: true
       act: ReLU
