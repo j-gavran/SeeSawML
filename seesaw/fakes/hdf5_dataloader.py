@@ -10,7 +10,6 @@ import pandas as pd
 import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
-from torch.utils.data import DataLoader
 
 
 class SeesawHdf5Iterator:
@@ -27,6 +26,7 @@ class SeesawHdf5Iterator:
         column_names: list[str],
         rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
+        drop_last: bool = True,
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
         self.data_start_entry, self.data_stop_entry = data_start_entry, data_stop_entry
@@ -45,6 +45,8 @@ class SeesawHdf5Iterator:
         self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
+
+        self.drop_last = drop_last
 
         self.total, self.current = 0, 0
 
@@ -155,10 +157,10 @@ class SeesawHdf5Iterator:
         if next_current >= self.total:
             next_current = self.total
 
-        # drop last
-        if next_current - self.current < self.batch_size:
-            self.close()
-            raise StopIteration
+        if self.drop_last:
+            if next_current - self.current < self.batch_size:
+                self.close()
+                raise StopIteration
 
         X, y = self.X[self.current : next_current], self.y[self.current : next_current]
         w, y_lt = self.w[self.current : next_current], self.y_lt[self.current : next_current]
