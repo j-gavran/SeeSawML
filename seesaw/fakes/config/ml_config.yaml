@@ -67,7 +67,7 @@ num_den_config:
       weight_decay: 1.0e-4
       standard_norm: true
       minmax_norm: false
-      scheduler:
+      warmup_scheduler:
         scheduler_name: SqrtExpWarmup
         scheduler_params:
           lr_mul: 1.0
