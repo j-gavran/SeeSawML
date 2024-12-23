@@ -54,10 +54,16 @@ num_den_config:
   # numerator training config
   num_training:
     model_config:
-      model: MLP
+      # model: MLP
+      # input_dim: 3
+      # layers_dim: [512, 512, 512]
+      # batchnorm: false
+      # act: ReLU
+      model: ResNet
       input_dim: 3
-      hidden_dim: [512, 512, 512]
-      batchnorm: false
+      res_layers: [[512, 512, 512], [512, 512, 512]]
+      batchnorm: true
+      dropout: 0.1
       act: ReLU
     training_config:
       optimizer: AdamW
@@ -67,13 +73,13 @@ num_den_config:
       weight_decay: 1.0e-4
       standard_norm: true
       minmax_norm: false
-      warmup_scheduler:
-        scheduler_name: SqrtExpWarmup
-        scheduler_params:
-          lr_mul: 1.0
-          a: 2.5e-3
-          c: 0.5e-4
-          freeze_step: null
+      # warmup_scheduler:
+      #   scheduler_name: SqrtExpWarmup
+      #   scheduler_params:
+      #     lr_mul: 1.0
+      #     a: 2.5e-3
+      #     c: 0.5e-4
+      #     freeze_step: null
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
@@ -82,7 +88,7 @@ num_den_config:
     model_config:
       model: MLP
       input_dim: 3
-      hidden_dim: [256, 256, 256]
+      layers_dim: [512, 512, 512]
       batchnorm: false
       act: ReLU
     training_config:

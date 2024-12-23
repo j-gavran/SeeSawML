@@ -4,7 +4,6 @@ from typing import Any, Callable
 
 import lightning as L
 import torch
-from f9ml.nn.mlp import BasicMLP, BasicResMLP
 from f9ml.training.trackers import Tracker
 from lightning.pytorch.core.optimizer import LightningOptimizer
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
@@ -14,6 +13,8 @@ from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.models.mlp import MLP
+from seesaw.fakes.models.res_net import ResNet
 from seesaw.fakes.utils import get_num_den_weights, softabs
 from seesaw.fakes.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
@@ -147,23 +148,26 @@ class NNClassifier(Module):
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
         if self.model_conf["model"] == "MLP":
-            self.model = BasicMLP(
-                [self.model_conf["input_dim"]] + self.model_conf["hidden_dim"] + [1],
+            self.model = MLP(
+                layers_dim=[self.model_conf["input_dim"]] + self.model_conf["layers_dim"] + [1],
                 act=self.model_conf["act"],
                 act_out=None,
-                batchnorm=self.model_conf.get("batchnorm", False),
-                act_first=self.model_conf.get("act_first", True),
-                dropout=self.model_conf.get("dropout", None),
+                use_batchnorm=self.model_conf.get("batchnorm", False),
+                use_batchnorm_input=self.model_conf.get("batchnorm_input", False),
+                dropout=self.model_conf.get("dropout", 0.0),
+                **self.model_conf.get("act_kwargs", {}),
             )
-        elif self.model_conf["model"] == "ResMLP":
-            self.model = BasicResMLP(
-                [self.model_conf["input_dim"]] + self.model_conf["hidden_dim"] + [1],
+        elif self.model_conf["model"] == "ResNet":
+            self.model = ResNet(
+                input_dim=self.model_conf["input_dim"],
+                output_dim=1,
+                res_layers=self.model_conf["res_layers"],
                 act=self.model_conf["act"],
                 act_out=None,
-                batchnorm=self.model_conf["batchnorm"],
-                act_first=self.model_conf.get("act_first", True),
-                dropout=self.model_conf.get("dropout", None),
-                repeats=self.model_conf.get("repeats", 2),
+                use_batchnorm=self.model_conf.get("batchnorm", False),
+                use_batchnorm_input=self.model_conf.get("batchnorm_input", False),
+                dropout=self.model_conf.get("dropout", 0.0),
+                **self.model_conf.get("act_kwargs", {}),
             )
         else:
             raise NotImplementedError("The model set in the params is not yet implemented!")
