@@ -1,5 +1,4 @@
 f9ml>=0.1.6
 f9columnar>=0.2.1
-pytorch_warmup>=0.2.0
 mypy>=1.13.0
 pre-commit>=4.0.1

@@ -56,25 +56,24 @@ num_den_config:
     model_config:
       model: MLP
       input_dim: 3
-      hidden_dim: [256, 256, 256]
+      hidden_dim: [512, 512, 512]
       batchnorm: false
       act: ReLU
     training_config:
-      optimizer: RAdam
+      optimizer: AdamW
       max_epochs: 100
-      early_stop_patience: 5
+      early_stop_patience: 10
       lr: 1.0e-3
-      weight_decay: 0.0
-      optimizer_params:
-        decoupled_weight_decay: true
+      weight_decay: 1.0e-4
       standard_norm: true
       minmax_norm: false
-      warmup_scheduler:
-        scheduler_name: RAdamWarmup
-        scheduler:
-          scheduler_name: CosineAnnealingLR
-          scheduler_params:
-            T_max: 25480
+      scheduler:
+        scheduler_name: SqrtExpWarmup
+        scheduler_params:
+          lr_mul: 1.0
+          a: 2.5e-3
+          c: 0.5e-4
+          freeze_step: null
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
@@ -84,14 +83,14 @@ num_den_config:
       model: MLP
       input_dim: 3
       hidden_dim: [256, 256, 256]
-      batchnorm: true
+      batchnorm: false
       act: ReLU
     training_config:
-      optimizer: Adam
+      optimizer: AdamW
       max_epochs: 100
-      early_stop_patience: 5
+      early_stop_patience: 10
       lr: 1.0e-3
-      weight_decay: 0.0
+      weight_decay: 1.0e-4
       standard_norm: true
       minmax_norm: false
       model_save_path: seesaw/fakes/models/el_fakes/

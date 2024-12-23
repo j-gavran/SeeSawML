@@ -3,32 +3,19 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable
 
 import lightning as L
-import pytorch_warmup as warmup
 import torch
 from f9ml.nn.mlp import BasicMLP, BasicResMLP
 from f9ml.training.trackers import Tracker
+from lightning.pytorch.core.optimizer import LightningOptimizer
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
+from torch.optim import Optimizer
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.utils import get_num_den_weights
-
-
-def get_warmup_scheduler(name: str) -> Callable:
-    if name == "RAdamWarmup":
-        return warmup.radam.RAdamWarmup
-    elif name == "UntunedExponentialWarmup":
-        return warmup.untuned.UntunedExponentialWarmup
-    elif name == "UntunedLinearWarmup":
-        return warmup.untuned.UntunedLinearWarmup
-    elif name == "ExponentialWarmup":
-        return warmup.base.ExponentialWarmup
-    elif name == "LinearWarmup":
-        return warmup.base.LinearWarmup
-    else:
-        raise ValueError(f"Unknown warmup scheduler: {name}.")
+from seesaw.fakes.utils import get_num_den_weights, softabs
+from seesaw.fakes.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
 
 class Module(ABC, L.LightningModule):
@@ -63,65 +50,67 @@ class Module(ABC, L.LightningModule):
             self.tracker = self.tracker(self)
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
-        optimizer = getattr(torch.optim, self.training_conf["optimizer"])
+        get_optimizer = getattr(torch.optim, self.training_conf["optimizer"])
         optimizer_params = self.training_conf.get("optimizer_params", {})
-        optimizer = optimizer(self.parameters(), **optimizer_params)
+        torch_optimizer = get_optimizer(self.parameters(), **optimizer_params)
 
-        self.warmup_scheduler, self.scheduler = None, None
-        scheduler_key = None
+        scheduler = self.training_conf.get("scheduler", False)
+        warmup_scheduler = self.training_conf.get("warmup_scheduler", False)
+        self.warmup_scheduler: WarmupSchedulerType | None = None
 
-        if self.training_conf.get("warmup_scheduler", False) and self.training_conf.get("scheduler", False):
+        if scheduler and warmup_scheduler:
             raise ValueError("Both warmup and regular schedulers cannot be used together!")
 
-        if self.training_conf.get("scheduler", False):
-            scheduler_key = "scheduler"
-
-        if self.training_conf.get("warmup_scheduler", False):
-            scheduler_key = "warmup_scheduler"
-
-        if scheduler_key == "scheduler":
-            get_scheduler = getattr(torch.optim.lr_scheduler, self.training_conf["scheduler"]["scheduler_name"])
+        if scheduler:
+            scheduler_name = self.training_conf["scheduler"]["scheduler_name"]
             scheduler_params = self.training_conf["scheduler"].get("scheduler_params", {})
-            scheduler = get_scheduler(optimizer, **scheduler_params)
+
+            get_scheduler = getattr(torch.optim.lr_scheduler, scheduler_name)
+            torch_scheduler = get_scheduler(torch_optimizer, **scheduler_params)
+
+            interval = self.training_conf["scheduler"].get("interval", "step")
 
             return {
-                "optimizer": optimizer,
+                "optimizer": torch_optimizer,
                 "lr_scheduler": {
-                    "scheduler": scheduler,
+                    "scheduler": torch_scheduler,
                     "monitor": "val_loss",
-                    "interval": self.training_conf["scheduler"]["interval"],
+                    "interval": interval,
                 },
             }
 
-        elif scheduler_key == "warmup_scheduler":
-            warmup_base_conf = self.training_conf["warmup_scheduler"]["scheduler"]
-            warmup_conf = self.training_conf["warmup_scheduler"]
+        elif warmup_scheduler:
+            scheduler_name = self.training_conf["warmup_scheduler"]["scheduler_name"]
+            scheduler_params = self.training_conf["warmup_scheduler"].get("scheduler_params", {})
 
-            get_scheduler = getattr(torch.optim.lr_scheduler, warmup_base_conf["scheduler_name"])
-            scheduler_params = warmup_base_conf.get("scheduler_params", {})
-            self.scheduler = get_scheduler(optimizer, **scheduler_params)
+            if scheduler_name == "AttentionWarmup":
+                self.warmup_scheduler = AttentionWarmupScheduler(torch_optimizer, **scheduler_params)
+            elif scheduler_name == "SqrtExpWarmup":
+                self.warmup_scheduler = SqrtExpScheduler(torch_optimizer, **scheduler_params)
+            else:
+                raise ValueError("Invalid warmup scheduler!")
 
-            get_scheduler = get_warmup_scheduler(warmup_conf["scheduler_name"])
-            scheduler_params = warmup_conf.get("scheduler_params", {})
-            self.warmup_scheduler = get_scheduler(optimizer, **scheduler_params)
-
-            return {"optimizer": optimizer}
+            return {"optimizer": torch_optimizer}
 
         else:
-            return {"optimizer": optimizer}
+            return {"optimizer": torch_optimizer}
 
-    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
-        if self.warmup_scheduler is None:
-            return super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
-        else:
+    def optimizer_step(
+        self,
+        epoch: int,
+        batch_idx: int,
+        optimizer: Optimizer | LightningOptimizer,
+        optimizer_closure: Callable[[], Any] | None = None,
+    ) -> None:
+        if self.warmup_scheduler is not None:
             optimizer.step(closure=optimizer_closure)
 
-            with self.warmup_scheduler.dampening():
-                self.scheduler.step()
-
+            self.warmup_scheduler.step()
             optimizer.zero_grad()
 
             return None
+        else:
+            return super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
 
     @abstractmethod
     def forward(self, batch: Any) -> torch.Tensor:
@@ -145,12 +134,6 @@ class Module(ABC, L.LightningModule):
 
     def on_train_start(self) -> None:
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
-
-    def on_train_epoch_end(self) -> None:
-        if "scheduler" in self.training_conf:
-            reduce_lr_on_epoch = self.training_conf["scheduler"].get("reduce_lr_on_epoch", None)
-            if reduce_lr_on_epoch is not None:
-                self.lr_schedulers().base_lrs = [self.lr_schedulers().base_lrs[0] * reduce_lr_on_epoch]  # type: ignore
 
 
 class NNClassifier(Module):
@@ -239,6 +222,13 @@ class WeightedNNClassifier(NNClassifier):
         if self.standard_norm and self.minmax_norm:
             raise ValueError("Both standard and minmax normalization cannot be used together!")
 
+        self.use_softabs = self.training_conf.get("use_softabs", False)
+
+        if self.use_softabs:
+            dataset_kwargs = self.dataset_conf["dataset_kwargs"]
+            if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
+                raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
+
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         if self.standard_norm:
             if self.device != self.mu.device:
@@ -252,7 +242,10 @@ class WeightedNNClassifier(NNClassifier):
 
             X = (X - self.min) / (self.max - self.min)
 
-        return self.model(X)
+        if self.use_softabs:
+            return softabs(self.model(X))
+        else:
+            return self.model(X)
 
     @abstractmethod
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
