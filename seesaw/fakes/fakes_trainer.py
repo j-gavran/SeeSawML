@@ -69,6 +69,7 @@ def get_trainer(
         num_sanity_val_steps=experiment_conf["num_sanity_val_steps"],
         logger=logger,
         callbacks=callbacks,
+        precision=experiment_conf["precision"],
     )
     return trainer
 
