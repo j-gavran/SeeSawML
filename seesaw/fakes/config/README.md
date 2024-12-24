@@ -1,0 +1,119 @@
+# ML config
+
+## Using MLFlow
+
+The `mlflow` library is used to track the progress of the training process. The `mlflow` server should is running on `http://127.0.0.1:5000` by default. The `mlflow` server can be started with the following command: `mlflow ui`. Coresponding `experiment_name`, `run_name` and runs directory `save_dir` are set in `experiment_config` field.
+
+## Plotting with `Tracker`
+
+The `Tracker` class is a simple class that can be used to track the progress of a training process. It can be used to evaluate the performance of a model during training, and to visualize the results. The `Tracker` class is defined in the `tracker.py` file. It runs on evaluation mode every `check_metrics_n_epoch`. All plots made by the `Tracker` are saved to `tracker_path` directory and can be viewed with MLFlow under `artifacts` of the model.
+
+## Dataset configuration
+
+HDF5 file loading is supported. The custom HDF5 file is made from mini-datasets (called piles). Each pile consists of a set of random events from the upstream root files. There are two separate datasets for MC and data saved in a single HDF5 file each consisting of more mini-datasets (piles).  
+
+The code loads each pile into memory (in parallel by pytorch workers) and further splits it into batches of `batch_size` events.
+
+HDF5 file is set in `files` field and should ideally be saved locally for faster loading (e.g. save it to `/data0` and not `/ceph`).
+
+Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The scaling is saved to `scaler_save_path` as a `csv` file and is loaded during training. The available scalers are [minmax](https://en.wikipedia.org/wiki/Feature_scaling#Rescaling_(min-max_normalization)) and [standard](https://en.wikipedia.org/wiki/Feature_scaling#Standardization_(Z-score_Normalization)) scaling. They are set with `minmax_norm` or `standard_norm` flags in `training_config`.
+
+Dataset partitioning (splitting into train/val/train datasets) is done per number of piles. It is set with `split_n_piles`. The `split_n_piles` is a dictionary of three string keys (`train`, `val` and `test`), where the first two are the number of piles for training and validation datasets, and the third is the number of piles for the test dataset. If `split_n_piles` is not given or is `null` there is no partitioning and the whole dataset is used for training.
+
+Features (variables) are set with `column_names`. These are the same as in `hdf_<el,mu>_config.yaml`. Note that `weights` and `el_type` become labels and are removed from the feature matrix. The dataloader will load a `WeightedBatchType` object that contains the feature matrix (`X`), data/mc labels (`y`), weights (`w`), tight/loose labels (`y_lt`) and a `reports` dictionary. Reports contain useful information on what is happening with HDF5 file loading. It contains the following keys:  
+
+- `data_pile`: current data pile string name (e.g. `data/pile_<N>`)
+- `mc_pile`: current mc pile string name (e.g. `mc/pile_<N>`)
+- `total`: total number of events in the current pile
+- `current`: current number of events loaded from the pile
+- `column_names`: column names of the feature matrix in the loaded pile
+- `use_data`: flag if data pile is used
+- `use_mc`: flag if mc pile is used
+- `use_loose`: flag if loose events are used
+- `use_tight`: flag if tight events are used
+- `data_label`: integer label for data events (0 or 1) set by `data_label` in `dataset_kwargs` field
+- `mc_label`: integer label for mc events (1 or 0) set by `mc_label` in `dataset_kwargs` field
+
+Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
+
+## Numerator/denominator training
+
+First we train the numerator (`data - MC` for tight) and denominator (`data - MC` for loose) models. Configuration is done in `num_den_config` seperatly for numerator (`num_training`) and denominator (`den_training`).
+
+Model architectur and parameters are set in `model_config`. For `MLP`:
+
+```yaml
+model_config:
+ model: MLP
+ input_dim: float
+ layers_dim: list[int]
+ act: str
+ batchnorm: bool
+ batchnorm_input: bool
+ dropout: float
+```
+
+where `input_dim` is the number of features, `layers_dim` is a list of integers representing the number of neurons in each layer, `act` is the activation function, `batchnorm` is a flag for batch normalization, `batchnorm_input` is a flag for batch normalization on the input layer and `dropout` is the dropout rate. And for `ResNet`:
+
+```yaml
+model_config:
+ model: ResNet
+ input_dim: int
+ res_layers: list[list[int]]
+ act: str
+ batchnorm: bool
+ batchnorm_input: bool
+ dropout: float
+```
+
+where `layers_dim` is changed to `res_layers`. For example `[[x, y, z], [z, y, x]]` will return a residual network with two residual blocks containing two layers (`x->y->z->z->y->x`). The rest of the parameters are the same as for `MLP`.
+
+Training parameters are set in `training_config`:
+
+```yaml
+training_config:
+  optimizer: str
+  max_epochs: int
+  early_stop_patience: int
+  lr: float
+  weight_decay: float
+  standard_norm: bool
+  minmax_norm: bool
+  scheduler: dict
+  warmup_scheduler: dict
+  use_softabs: bool
+  model_save_path: str
+  model_file_name: str
+```
+
+For available optimizer see [torch.optim](https://pytorch.org/docs/stable/optim.html#algorithms). For available schedulers see [torch.optim.lr_scheduler](https://pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate). For example:
+
+```yaml
+scheduler:
+ scheduler_name: ExponentialLR
+ interval: epoch
+ scheduler_params:
+  gamma: 0.9
+```
+
+will reduce the learning rate by a factor of 0.9 every epoch. The `warmup_scheduler` is used to warmup the learning rate. There are two available warmup schedulers: `AttentionWarmup` and `SqrtExpWarmup`. For example:
+
+```yaml
+warmup_scheduler:
+ scheduler_name: SqrtExpWarmup
+ scheduler_params:
+  lr_mul: 1.0
+  a: 2.5e-3
+  c: 0.5e-4
+  freeze_step: null
+```
+
+will warmup the learning rate with a square root exponential function. The learning rate will be multiplied by `lr_mul` and the function parameters are `a` and `c`. The learning rate will be frozen for `freeze_step` steps. If `freeze_step` is `null` the learning rate will not be frozen. Similarly for `AttentionWarmup` that uses linear ramp up until `n_warmup_steps` and then an inverse square root decay.
+
+Training is done with `max_epochs` and early stopping is done with `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive.
+
+Model is checkpointed to `model_save_path` with `model_file_name` prefix name.
+
+## Ratio training
+
+TODO
