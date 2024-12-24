@@ -211,7 +211,7 @@ class NNClassifier(Module):
             raise NotImplementedError("The model set in the params is not yet implemented!")
 
         if self.model_conf.get("compile", False):
-            self.model.compile()
+            self.model = torch.compile(self.model, mode="default")  # type: ignore
 
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)

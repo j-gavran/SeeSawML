@@ -14,7 +14,7 @@ experiment_config:
   accelerator: gpu
   device: cuda
   devices: 1
-  precision: 16
+  precision: 16-mixed
 
   log_every_n_steps: 20
   check_eval_n_epoch: 1
@@ -59,11 +59,8 @@ num_den_config:
       compile: true
       x_categ_idx: null
       x_numer_idx: [0, 1, 2]
-      # model: MLP
-      # input_dim: 3
-      # layers_dim: [512, 512, 512]
-      # batchnorm: false
-      # act: ReLU
+      attn_dropout: 0.1
+      ff_dropout: 0.1
     training_config:
       optimizer: AdamW
       max_epochs: 100
