@@ -108,7 +108,7 @@ warmup_scheduler:
   freeze_step: null
 ```
 
-will warmup the learning rate with a square root exponential function. The learning rate will be multiplied by `lr_mul` and the function parameters are `a` and `c`. The learning rate will be frozen for `freeze_step` steps. If `freeze_step` is `null` the learning rate will not be frozen. Similarly for `AttentionWarmup` that uses linear ramp up until `n_warmup_steps` and then an inverse square root decay.
+will warmup the learning rate with a square root exponential function. The learning rate will be multiplied by `lr_mul` and the function parameters are `a` and `c`. The learning rate will be frozen after `freeze_step` steps. If `freeze_step` is `null` the learning rate will not be frozen. Similarly for `AttentionWarmup` that uses linear ramp up until `n_warmup_steps` and then an inverse square root decay.
 
 Training is done with `max_epochs` and early stopping is done with `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive.
 
