@@ -326,7 +326,7 @@ class RatioClassifier(WeightedNNClassifier):
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
-        self.use_exp = self.training_conf.get("use_exp_reweighting", False)
+        self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, _, w, y_lt, reports = batch
