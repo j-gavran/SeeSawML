@@ -38,14 +38,14 @@ def setup_ft_transformer(dataset_conf: DictConfig, model_conf: DictConfig) -> FT
     )
 
 
-def build_network(dataset_conf: DictConfig, model_conf: DictConfig) -> tuple[nn.Module, str]:
+def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: int = 1) -> tuple[nn.Module, str]:
     model: nn.Module
 
     model_name = model_conf["model"]
 
     if model_name == "MLP":
         model = MLP(
-            layers_dim=[model_conf["input_dim"]] + model_conf["layers_dim"] + [1],
+            layers_dim=[model_conf["input_dim"]] + model_conf["layers_dim"] + [output_dim],
             act=model_conf["act"],
             act_out=None,
             use_batchnorm=model_conf.get("batchnorm", False),
@@ -56,7 +56,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig) -> tuple[nn.
     elif model_name == "ResNet":
         model = ResNet(
             input_dim=model_conf["input_dim"],
-            output_dim=1,
+            output_dim=output_dim,
             res_layers=model_conf["res_layers"],
             act=model_conf["act"],
             act_out=None,
