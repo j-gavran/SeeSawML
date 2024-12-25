@@ -14,7 +14,7 @@ from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
-from seesaw.fakes.nn_modules import DenNumClassifier, RatioClassifier
+from seesaw.fakes.models.fake_nets import DenNumClassifier, RatioClassifier
 from seesaw.fakes.trackers import NumDenTracker
 
 
