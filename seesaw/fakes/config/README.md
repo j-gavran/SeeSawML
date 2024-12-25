@@ -35,6 +35,7 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 - `mc_label`: integer label for mc events (1 or 0) set by `mc_label` in `dataset_kwargs` field
 - `categ_column_idx`: array of indices of categorical columns in the feature matrix
 - `numer_column_idx`: array of indices of numerical columns in the feature matrix
+- `categories`: array of categories for each categorical column
 
 Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
 

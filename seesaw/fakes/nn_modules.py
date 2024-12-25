@@ -326,6 +326,8 @@ class RatioClassifier(WeightedNNClassifier):
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
+        self.use_exp = self.training_conf.get("use_exp_reweighting", False)
+
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, _, w, y_lt, reports = batch
 
@@ -348,9 +350,9 @@ class RatioClassifier(WeightedNNClassifier):
         tight_reweighted = get_num_den_weights(
             self.num_model,
             tight,
-            mc_label=reports["mc_label"],
-            data_label=reports["data_label"],
+            reports=reports,
             is_data=is_data,
+            use_exp=self.use_exp,
         )
         tight_reweighted = tight_reweighted.flatten()
         tight_w = tight_reweighted * w[tight_mask]
@@ -365,9 +367,9 @@ class RatioClassifier(WeightedNNClassifier):
         loose_reweighted = get_num_den_weights(
             self.den_model,
             loose,
-            mc_label=reports["mc_label"],
-            data_label=reports["data_label"],
+            reports=reports,
             is_data=is_data,
+            use_exp=self.use_exp,
         )
         loose_reweighted = loose_reweighted.flatten()
         loose_w = loose_reweighted * w[loose_mask]
