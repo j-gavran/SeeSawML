@@ -15,6 +15,7 @@ class NumDenTracker(Tracker):
     def __init__(
         self,
         experiment_conf: DictConfig,
+        dataset_conf: DictConfig,
         plotting_conf: DictConfig,
         tracker_path: str,
         num_den: str,
@@ -23,6 +24,7 @@ class NumDenTracker(Tracker):
         if num_den not in ["num", "den"]:
             raise ValueError("num_den should be either 'num' or 'den'")
 
+        self.dataset_conf = dataset_conf
         self.plotting_conf = plotting_conf
         self.num_den = num_den
         self.tracker_epoch = -1
@@ -117,8 +119,9 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X[data_mask], X[mc_mask]
         w_data, w_mc = w[data_mask], w[mc_mask]
 
-        w_nn_data = get_num_den_weights(self.module, X_data, is_data=True, mc_label=mc_label, data_label=data_label)
-        w_nn_mc = get_num_den_weights(self.module, X_mc, is_data=False, mc_label=mc_label, data_label=data_label)
+        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+        w_nn_data = get_num_den_weights(self.module, X_data, reports=reports, is_data=True, use_exp=use_exp)
+        w_nn_mc = get_num_den_weights(self.module, X_mc, reports=reports, is_data=False, use_exp=use_exp)
 
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
 

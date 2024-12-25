@@ -13,9 +13,7 @@ from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.models.ft_transformer import FTTransformer
-from seesaw.fakes.models.mlp import MLP
-from seesaw.fakes.models.res_net import ResNet
+from seesaw.fakes.models.utils import build_network
 from seesaw.fakes.utils import get_num_den_weights, softabs
 from seesaw.fakes.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
@@ -115,7 +113,7 @@ class Module(ABC, L.LightningModule):
             return super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
 
     @abstractmethod
-    def forward(self, batch: Any) -> torch.Tensor:
+    def forward(self, *args: Any, **kwargs: Any) -> torch.Tensor:
         pass
 
     @abstractmethod
@@ -138,41 +136,6 @@ class Module(ABC, L.LightningModule):
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
 
 
-def setup_ft_transformer(model_conf: DictConfig) -> FTTransformer:
-    categories = model_conf.get("categories", [])
-    x_categ_idx = model_conf.get("x_categ_idx", None)
-    x_numer_idx = model_conf.get("x_numer_idx", None)
-
-    if x_categ_idx is None and type(x_numer_idx) is int:
-        x_numer_idx = [i for i in range(x_numer_idx)]
-
-    if type(categories) is not list:
-        raise ValueError("categories must be a list!")
-
-    if x_categ_idx is not None and type(x_categ_idx) is list:
-        x_categ_idx = torch.Tensor(x_categ_idx).to(torch.int64)
-
-        if len(categories) != len(x_categ_idx):
-            raise ValueError("categories and x_categ_idx must have the same length!")
-
-    if x_numer_idx is not None and type(x_numer_idx) is list:
-        x_numer_idx = torch.Tensor(x_numer_idx).to(torch.int64)
-
-    return FTTransformer(
-        categories=categories,
-        x_categ_idx=x_categ_idx,
-        x_numer_idx=x_numer_idx,
-        embedding_dim=model_conf.get("embedding_dim", 32),
-        transformer_depth=model_conf.get("transformer_depth", 6),
-        ff_hidden_mult=model_conf.get("ff_hidden_mult", 4),
-        heads=model_conf.get("heads", 8),
-        dim_head=model_conf.get("dim_head", 16),
-        dim_out=1,
-        attn_dropout=model_conf.get("attn_dropout", 0.0),
-        ff_dropout=model_conf.get("ff_dropout", 0.0),
-    )
-
-
 class NNClassifier(Module):
     def __init__(
         self,
@@ -182,36 +145,7 @@ class NNClassifier(Module):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
-
-        if self.model_conf["model"] == "MLP":
-            self.model = MLP(
-                layers_dim=[self.model_conf["input_dim"]] + self.model_conf["layers_dim"] + [1],
-                act=self.model_conf["act"],
-                act_out=None,
-                use_batchnorm=self.model_conf.get("batchnorm", False),
-                use_batchnorm_input=self.model_conf.get("batchnorm_input", False),
-                dropout=self.model_conf.get("dropout", 0.0),
-                **self.model_conf.get("act_kwargs", {}),
-            )
-        elif self.model_conf["model"] == "ResNet":
-            self.model = ResNet(
-                input_dim=self.model_conf["input_dim"],
-                output_dim=1,
-                res_layers=self.model_conf["res_layers"],
-                act=self.model_conf["act"],
-                act_out=None,
-                use_batchnorm=self.model_conf.get("batchnorm", False),
-                use_batchnorm_input=self.model_conf.get("batchnorm_input", False),
-                dropout=self.model_conf.get("dropout", 0.0),
-                **self.model_conf.get("act_kwargs", {}),
-            )
-        elif self.model_conf["model"] == "FTTransformer":
-            self.model = setup_ft_transformer(model_conf)
-        else:
-            raise NotImplementedError("The model set in the params is not yet implemented!")
-
-        if self.model_conf.get("compile", False):
-            self.model = torch.compile(self.model, mode="default")  # type: ignore
+        self.model, self.model_name = build_network(dataset_conf, model_conf)
 
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)
@@ -240,11 +174,18 @@ class WeightedNNClassifier(NNClassifier):
 
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
+        categ_columns = dataset_conf.get("categ_columns", None)
+        if categ_columns is not None:
+            ignore_columns = list(categ_columns.keys())
+        else:
+            ignore_columns = []
+
         if self.training_conf.get("standard_norm", False):
             mu, std = get_seesaw_scalers(
                 ntuple_hdf5_file=dataset_conf["files"],
                 scale_type="standard",
                 column_names=dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
                 save_path=dataset_conf["scaler_save_path"],
             )
             self.mu, self.std = torch.tensor(mu), torch.tensor(std)
@@ -257,6 +198,7 @@ class WeightedNNClassifier(NNClassifier):
                 ntuple_hdf5_file=dataset_conf["files"],
                 scale_type="minmax",
                 column_names=dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
                 save_path=dataset_conf["scaler_save_path"],
             )
             self.min, self.max = torch.tensor(min_), torch.tensor(max_)
@@ -274,23 +216,40 @@ class WeightedNNClassifier(NNClassifier):
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
 
-    def forward(self, X: torch.Tensor) -> torch.Tensor:
+    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
+        categ_column_idx, numer_column_idx = reports["categ_column_idx"], reports["numer_column_idx"]
+
+        if categ_column_idx is not None:
+            X_categ = X[:, categ_column_idx].to(torch.int64)
+        else:
+            X_categ = None
+
+        if numer_column_idx is not None:
+            X_numer = X[:, numer_column_idx]
+        else:
+            X_numer = None
+
         if self.standard_norm:
             if self.device != self.mu.device:
                 self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
 
-            X = (X - self.mu) / self.std
+            X_numer = (X_numer - self.mu) / self.std
 
         if self.minmax_norm:
             if self.device != self.min.device:
                 self.min, self.max = self.min.to(self.device), self.max.to(self.device)
 
-            X = (X - self.min) / (self.max - self.min)
+            X_numer = (X_numer - self.min) / (self.max - self.min)
+
+        if self.model_name == "FTTransformer":
+            model_pred = self.model(X_categ, X_numer)
+        else:
+            model_pred = self.model(X_numer)
 
         if self.use_softabs:
-            return softabs(self.model(X))
-        else:
-            return self.model(X)
+            model_pred = softabs(model_pred)
+
+        return model_pred
 
     @abstractmethod
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
@@ -346,7 +305,7 @@ class DenNumClassifier(WeightedNNClassifier):
         if reports["use_data"] is False or reports["use_mc"] is False:
             raise RuntimeError("Invalid data/mc configuration!")
 
-        y_hat = self(X).flatten()
+        y_hat = self(X, reports).flatten()
 
         loss = torch.mean(w * self.loss_func(y_hat, y))
 
@@ -415,7 +374,7 @@ class RatioClassifier(WeightedNNClassifier):
 
         w[loose_idx] = loose_w
 
-        y_hat = self(X).flatten()
+        y_hat = self(X, reports).flatten()
 
         loss = torch.mean(w * self.loss_func(y_hat, y_lt))
 

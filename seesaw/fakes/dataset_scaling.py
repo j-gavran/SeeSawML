@@ -238,10 +238,14 @@ def get_seesaw_scalers(
     ntuple_hdf5_file: str,
     scale_type: str,
     column_names: list[str],
+    ignore_columns: list[str] | None = None,
     save_path: str = "seesaw/fakes/data",
 ) -> tuple[np.ndarray, np.ndarray]:
     if scale_type not in ["minmax", "standard"]:
         raise ValueError(f"Invalid scale type: {scale_type}!")
+
+    if ignore_columns is None:
+        ignore_columns = []
 
     save_basename = os.path.basename(ntuple_hdf5_file).replace(".hdf5", "")
 
@@ -257,7 +261,7 @@ def get_seesaw_scalers(
 
     column_index = copy.deepcopy(list(scaler_df.index))
     for c in scaler_df.index:
-        if c not in column_names:
+        if c not in column_names or c in ignore_columns:
             column_index.remove(c)
 
     for c in column_index:

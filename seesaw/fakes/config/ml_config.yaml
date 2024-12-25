@@ -14,7 +14,7 @@ experiment_config:
   accelerator: gpu
   device: cuda
   devices: 1
-  precision: 16-mixed
+  precision: 32-true
 
   log_every_n_steps: 20
   check_eval_n_epoch: 1
@@ -39,9 +39,13 @@ dataset_config:
     - el_caloCluster_eta
     - weights
     - el_type
+    - el_charge
+  categ_columns:
+    el_charge: 2
   column_names_rescale:
     el_pt: 1.0e-3 # MeV to GeV
     met: 1.0e-3 # MeV to GeV
+  use_exp_reweighting: true
 
 num_den_config:
   # dataloader config
@@ -55,12 +59,13 @@ num_den_config:
   # numerator training config
   num_training:
     model_config:
-      model: FTTransformer
-      compile: true
-      x_categ_idx: null
-      x_numer_idx: [0, 1, 2]
-      attn_dropout: 0.1
-      ff_dropout: 0.1
+      model: MLP
+      input_dim: 3
+      layers_dim: [256, 256, 256]
+      act: ReLU
+      batchnorm: false
+      batchnorm_input: false
+      dropout: 0.0
     training_config:
       optimizer: AdamW
       max_epochs: 100
@@ -70,11 +75,11 @@ num_den_config:
       standard_norm: true
       minmax_norm: false
       warmup_scheduler:
-        scheduler_name: AttentionWarmup
+        scheduler_name: SqrtExpWarmup
         scheduler_params:
-          d_model: 32
           lr_mul: 1.0
-          n_warmup_steps: 4000
+          a: 2.5e-3
+          c: 0.5e-4
           freeze_step: null
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model

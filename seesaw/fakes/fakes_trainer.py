@@ -4,6 +4,7 @@ import time
 
 import hydra
 import lightning as L
+import torch
 from f9ml.training.trackers import Tracker
 from f9ml.utils.loggers import setup_logger
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
@@ -60,6 +61,13 @@ def get_trainer(
     logger: MLFlowLogger,
     callbacks: list[L.Callback],
 ) -> L.Trainer:
+
+    precision = str(experiment_conf.get("precision", "32-true"))
+
+    if "32" in precision:
+        float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")
+        torch.set_float32_matmul_precision(float32_matmul_precision)
+
     trainer = L.Trainer(
         max_epochs=training_conf["max_epochs"],
         accelerator=experiment_conf["accelerator"],
@@ -69,7 +77,7 @@ def get_trainer(
         num_sanity_val_steps=experiment_conf["num_sanity_val_steps"],
         logger=logger,
         callbacks=callbacks,
-        precision=experiment_conf["precision"],
+        precision=experiment_conf.get("precision", "32-true"),
     )
     return trainer
 
@@ -138,12 +146,14 @@ def num_den_trainer(
     if not disable_trackers:
         num_tracker = NumDenTracker(
             experiment_conf,
+            dataset_conf,
             num_den_conf["plotting_config"],
             os.path.join(experiment_conf["tracker_path"], "numerator"),
             "num",
         )
         den_tracker = NumDenTracker(
             experiment_conf,
+            dataset_conf,
             num_den_conf["plotting_config"],
             os.path.join(experiment_conf["tracker_path"], "denominator"),
             "den",
@@ -190,6 +200,7 @@ def num_den_trainer(
             num_workers=dataset_conf["num_workers"],
             column_names=dataset_conf["column_names"],
             column_names_rescale=dataset_conf.get("column_names_rescale", None),
+            categ_columns=dataset_conf.get("categ_columns", None),
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=num_den_conf["dataloader_config"],
         )

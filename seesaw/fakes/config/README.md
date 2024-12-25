@@ -33,8 +33,31 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 - `use_tight`: flag if tight events are used
 - `data_label`: integer label for data events (0 or 1) set by `data_label` in `dataset_kwargs` field
 - `mc_label`: integer label for mc events (1 or 0) set by `mc_label` in `dataset_kwargs` field
+- `categ_column_idx`: array of indices of categorical columns in the feature matrix
+- `numer_column_idx`: array of indices of numerical columns in the feature matrix
 
 Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
+
+Features can further be split into categorical (discrete) and numerical features (continious). This is done with the `categ_columns` field in the `dataset_config`. For example:
+
+```yaml
+dataset_config:
+  column_names:
+    - el_pt
+    - met
+    - el_caloCluster_eta
+    - weights
+    - el_type
+    - el_charge
+  categ_columns:
+    el_charge: 2
+```
+
+`categ_columns` is a dictionary where the keys are the column names and the values are the number of categories (number of possible values this variable can take, e.g. +-1 for charge gives 2). The `categ_columns` field is optional. If not given, all columns are treated as numerical. This will then internally propagate categorical and numerical array of indices to the reports dictionary.
+
+`use_exp_reweighting` is a flag to use exponential reweighting. This will assume that the density ratio is given by `exp` of model logits. If not set, the density ratio is given by the `f/(1-f)` where `f` is the model output after the sigmoid function. In both scenarios `BCEWithLogitsLoss` is used as the loss function (see [here](https://pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html)).
+
+Training precision can be set with the `precsision` field in `experiment_config`. It can be `32-true` (default), `16-mixed`, `16-true`, `bf16-mixed`, `bf16-true` or `64-true`.
 
 ## Numerator/denominator training
 
@@ -67,6 +90,22 @@ model_config:
 ```
 
 where `layers_dim` is changed to `res_layers`. For example `[[x, y, z], [z, y, x]]` will return a residual network with two residual blocks containing two layers (`x->y->z->z->y->x`). The rest of the parameters are the same as for `MLP`.
+
+For feature tokenzier transformer the configuration is:
+
+```yaml
+model_config:
+  model: FTTransformer
+  embedding_dim: int
+  transformer_depth: int
+  ff_hidden_mult: int
+  heads: int
+  dim_head: int
+  attn_dropout: float
+  ff_dropout: float
+```
+
+Additionally all `model_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](../models/utils.py).
 
 Training parameters are set in `training_config`:
 

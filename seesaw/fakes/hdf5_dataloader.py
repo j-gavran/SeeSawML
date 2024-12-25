@@ -26,7 +26,6 @@ class SeesawHdf5Iterator:
         column_names: list[str],
         rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
-        drop_last: bool = True,
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
         self.data_start_entry, self.data_stop_entry = data_start_entry, data_stop_entry
@@ -46,7 +45,10 @@ class SeesawHdf5Iterator:
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
-        self.drop_last = drop_last
+        self.categ_column_idx = dataset_kwargs["categ_column_idx"]
+        self.numer_column_idx = dataset_kwargs["numer_column_idx"]
+
+        self.drop_last = dataset_kwargs["drop_last"]
 
         self.total, self.current = 0, 0
 
@@ -83,6 +85,8 @@ class SeesawHdf5Iterator:
             "use_tight": self.use_tight,
             "data_label": self.data_label,
             "mc_label": self.mc_label,
+            "categ_column_idx": self.categ_column_idx,
+            "numer_column_idx": self.numer_column_idx,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
@@ -229,6 +233,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         stage: str | None = None,
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
+        categ_columns: dict[str, int] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -259,9 +264,13 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         self.dataset_kwargs: dict[str, Any]
         self.used_column_names: list[str]
         self.rescale_column_values: np.ndarray
+        self.categ_column_idx: np.ndarray | None
+        self.categories: np.ndarray | None
+        self.numer_column_idx: np.ndarray | None
 
-        self._set_dataset_kwargs(dataset_kwargs)
         self._set_used_column_names(column_names, column_names_rescale)
+        self._set_categ_numer_idx(categ_columns)
+        self._set_dataset_kwargs(dataset_kwargs)
 
     def _set_split_n_piles(self, split_n_piles) -> None:
         if split_n_piles is None:
@@ -300,6 +309,10 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "use_tight": True,
             "data_label": 0,
             "mc_label": 1,
+            "categ_column_idx": self.categ_column_idx,
+            "numer_column_idx": self.numer_column_idx,
+            "categories": self.categories,
+            "drop_last": True,
         }
 
         if dataset_kwargs is None:
@@ -354,6 +367,42 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         if column_names_rescale is not None:
             logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
+
+    def _set_categ_numer_idx(self, categ_columns: dict[str, int] | None) -> None:
+        if categ_columns is None:
+            self.categ_column_idx, self.categories = None, None
+            self.numer_column_idx = np.arange(len(self.used_column_names) - 2)
+            return None
+        else:
+            categ_column_names, numer_column_names = list(categ_columns.keys()), []
+            categ_num = list(categ_columns.values())
+
+            j, categ_column_idx, numer_column_idx, categories = 0, [], [], []
+            for column_name in self.used_column_names:
+                if column_name.endswith("_type") or column_name == "weights":
+                    continue
+
+                if column_name in categ_column_names:
+                    categ_column_idx.append(j)
+                    categories.append(categ_num[categ_column_names.index(column_name)])
+                else:
+                    numer_column_idx.append(j)
+                    numer_column_names.append(column_name)
+
+                j += 1
+
+        if len(categ_column_idx) == 0:
+            raise ValueError("No categorical columns found!")
+        else:
+            logging.info(f"Categorical columns: {categ_column_names}.")
+            self.categ_column_idx = np.array(categ_column_idx)
+            self.categories = np.array(categories)
+
+        if len(numer_column_idx) == 0:
+            self.numer_column_idx = None
+        else:
+            logging.info(f"Numerical columns: {numer_column_names}.")
+            self.numer_column_idx = np.array(numer_column_idx)
 
     def _setup_piles(self) -> None:
         piles_metadata: dict[str, dict[str, Any]] = {}

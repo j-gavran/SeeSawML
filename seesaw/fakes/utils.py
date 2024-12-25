@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import torch
 
@@ -14,11 +16,20 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
     return cpu_numpy_tensors
 
 
-def nn_reweight(model: torch.nn.Module, X: torch.Tensor) -> torch.Tensor:
+def nn_reweight(
+    model: torch.nn.Module,
+    X: torch.Tensor,
+    reports: dict[str, Any],
+    use_exp: bool = False,
+) -> torch.Tensor:
     with torch.no_grad():
-        f = model(X)
-        f = torch.sigmoid(f)
-        weights = f / (1.0 - f)
+        f = model(X, reports)
+
+        if use_exp:
+            weights = torch.exp(f)
+        else:
+            f = torch.sigmoid(f)
+            weights = f / (1.0 - f)
 
     return weights
 
@@ -26,22 +37,24 @@ def nn_reweight(model: torch.nn.Module, X: torch.Tensor) -> torch.Tensor:
 def get_num_den_weights(
     model: torch.nn.Module,
     X: torch.Tensor,
+    reports: dict[str, Any],
     is_data: bool = True,
-    mc_label: int = 1,
-    data_label: int = 0,
+    use_exp: bool = False,
 ) -> torch.Tensor:
+
+    data_label, mc_label = reports["data_label"], reports["mc_label"]
 
     if mc_label == 1 and data_label == 0:
         if is_data:
-            w = 1.0 - nn_reweight(model, X)
+            w = 1.0 - nn_reweight(model, X, reports, use_exp)
         else:
-            w = 1.0 / nn_reweight(model, X) - 1.0
+            w = 1.0 / nn_reweight(model, X, reports, use_exp) - 1.0
 
     elif mc_label == 0 and data_label == 1:
         if is_data:
-            w = 1.0 - 1.0 / nn_reweight(model, X)
+            w = 1.0 - 1.0 / nn_reweight(model, X, reports, use_exp)
         else:
-            w = nn_reweight(model, X) - 1.0
+            w = nn_reweight(model, X, reports, use_exp) - 1.0
 
     else:
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")

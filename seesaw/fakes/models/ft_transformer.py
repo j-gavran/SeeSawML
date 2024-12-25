@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
@@ -108,8 +109,7 @@ class FTTransformer(nn.Module):
     def __init__(
         self,
         categories: list[int],
-        x_categ_idx: torch.Tensor | None,
-        x_numer_idx: torch.Tensor | None,
+        num_continuous: int,
         embedding_dim: int = 32,
         transformer_depth: int = 6,
         ff_hidden_mult: int = 4,
@@ -129,10 +129,8 @@ class FTTransformer(nn.Module):
         ----------
         categories : list[int]
             List containing the number of unique values within each category.
-        x_categ_idx : torch.Tensor | None
-            Indices for categorical features. If None, no categorical features are used.
-        x_numer_idx : torch.Tensor | None
-            Indices for numerical features. If None, no numerical features are used.
+        num_continuous : int
+            Number of continuous features.
         embedding_dim : int
             Embedding dimension, paper set at 32.
         transformer_depth : int
@@ -153,12 +151,7 @@ class FTTransformer(nn.Module):
             Feed forward dropout, by default 0.0.
         """
         super().__init__()
-
-        if x_numer_idx is None:
-            self.num_continuous = 0
-        else:
-            self.num_continuous = len(x_numer_idx)
-
+        self.num_continuous = num_continuous
         self.num_categories = len(categories)
         self.num_unique_categories = sum(categories)
 
@@ -167,19 +160,6 @@ class FTTransformer(nn.Module):
 
         if not len(categories) + self.num_continuous > 0:
             raise ValueError("You must have at least one continuous or categorical feature.")
-
-        if self.num_categories == 0 and x_categ_idx is not None:
-            raise ValueError("You passed in categorical indices but no categories.")
-
-        if x_categ_idx is None and self.num_categories > 0:
-            raise ValueError("You passed in categories but no categorical indices.")
-
-        if x_categ_idx is not None and self.num_categories != len(x_categ_idx):
-            raise ValueError("Number of categories must match the number of passed in categorical indices.")
-
-        # store indices for categorical and numerical features
-        self.x_categ_idx = x_categ_idx
-        self.x_numer_idx = x_numer_idx
 
         # categories related calculations
         num_special_tokens = 2
@@ -220,15 +200,14 @@ class FTTransformer(nn.Module):
             nn.Linear(embedding_dim, dim_out),
         )
 
-    def forward(self, x: torch.Tensor, return_attn: bool = False) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        if self.x_categ_idx is not None:
-            x_categ = x[:, self.x_categ_idx]
-            x_categ = x_categ.to(torch.int64)
+    def forward(
+        self,
+        x_categ: torch.Tensor | None,
+        x_numer: torch.Tensor | None,
+        return_attn: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
 
-        if self.x_numer_idx is not None:
-            x_numer = x[:, self.x_numer_idx]
-
-        xs: list[torch.Tensor] = []
+        xs = []
 
         if self.num_categories > 0:
             x_categ = x_categ + self.categories_offset
@@ -241,7 +220,7 @@ class FTTransformer(nn.Module):
             xs.append(x_numer)
 
         # concat categorical and numerical
-        x = torch.cat(xs, dim=1)
+        x = torch.cat(xs, dim=1)  # type: ignore
 
         # append cls tokens
         b = x.shape[0]
@@ -274,8 +253,7 @@ if __name__ == "__main__":
 
     model = FTTransformer(
         categories=[10, 5, 6, 5, 8],
-        x_categ_idx=x_categ_idx,
-        x_numer_idx=x_numer_idx,
+        num_continuous=10,
         embedding_dim=32,
         dim_out=1,
         transformer_depth=6,
@@ -284,4 +262,8 @@ if __name__ == "__main__":
         ff_dropout=0.1,
     )
 
-    pred = model(x)  # (1, 1)
+    categ_idx = np.arange(5)
+    numer_idx = np.arange(5, 15)
+
+    pred = model(x, categ_idx, numer_idx)  # (1, 1)
+    print(pred)
