@@ -13,6 +13,7 @@ from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.models.ft_transformer import FTTransformer
 from seesaw.fakes.models.mlp import MLP
 from seesaw.fakes.models.res_net import ResNet
 from seesaw.fakes.utils import get_num_den_weights, softabs
@@ -137,6 +138,41 @@ class Module(ABC, L.LightningModule):
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
 
 
+def setup_ft_transformer(model_conf: DictConfig) -> FTTransformer:
+    categories = model_conf.get("categories", [])
+    x_categ_idx = model_conf.get("x_categ_idx", None)
+    x_numer_idx = model_conf.get("x_numer_idx", None)
+
+    if x_categ_idx is None and type(x_numer_idx) is int:
+        x_numer_idx = [i for i in range(x_numer_idx)]
+
+    if type(categories) is not list:
+        raise ValueError("categories must be a list!")
+
+    if x_categ_idx is not None and type(x_categ_idx) is list:
+        x_categ_idx = torch.Tensor(x_categ_idx).to(torch.int64)
+
+        if len(categories) != len(x_categ_idx):
+            raise ValueError("categories and x_categ_idx must have the same length!")
+
+    if x_numer_idx is not None and type(x_numer_idx) is list:
+        x_numer_idx = torch.Tensor(x_numer_idx).to(torch.int64)
+
+    return FTTransformer(
+        categories=categories,
+        x_categ_idx=x_categ_idx,
+        x_numer_idx=x_numer_idx,
+        embedding_dim=model_conf.get("embedding_dim", 32),
+        transformer_depth=model_conf.get("transformer_depth", 6),
+        ff_hidden_mult=model_conf.get("ff_hidden_mult", 4),
+        heads=model_conf.get("heads", 8),
+        dim_head=model_conf.get("dim_head", 16),
+        dim_out=1,
+        attn_dropout=model_conf.get("attn_dropout", 0.0),
+        ff_dropout=model_conf.get("ff_dropout", 0.0),
+    )
+
+
 class NNClassifier(Module):
     def __init__(
         self,
@@ -169,8 +205,13 @@ class NNClassifier(Module):
                 dropout=self.model_conf.get("dropout", 0.0),
                 **self.model_conf.get("act_kwargs", {}),
             )
+        elif self.model_conf["model"] == "FTTransformer":
+            self.model = setup_ft_transformer(model_conf)
         else:
             raise NotImplementedError("The model set in the params is not yet implemented!")
+
+        if self.model_conf.get("compile", False):
+            self.model = torch.compile(self.model, mode="default")  # type: ignore
 
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)
