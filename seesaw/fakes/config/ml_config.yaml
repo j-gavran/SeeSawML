@@ -3,6 +3,8 @@ min_logging_level: info
 train_num_den: true
 train_ratio: true
 
+use_toy_dataset: false
+
 experiment_config:
   experiment_name: null
   run_name: null
@@ -21,14 +23,28 @@ experiment_config:
   num_sanity_val_steps: 0
   check_metrics_n_epoch: 1
 
+  use_toy_dataset: false
+
+toy_dataset_config:
+  name: toyPt
+  data_file: seesaw/fakes/data/toys/toy_data.npy
+  mc_file: seesaw/fakes/data/toys/toy_mc.npy
+  num_workers: -1
+  dataset_kwargs:
+    data_label: 0
+    mc_label: 1
+    train_split: 0.7
+    val_split: 0.5
+  use_exp_reweighting: true
+
 dataset_config:
   name: seesawElectrons
-  files: /data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
+  files: seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
   scaler_save_path: seesaw/fakes/data
   split_n_piles:
-    train: 20
-    val: 20
-    test: 20
+    train: 100
+    val: 100
+    test: 100
   num_workers: -1
   dataset_kwargs:
     data_label: 0
@@ -61,14 +77,16 @@ num_den_config:
       layers_dim: [256, 256, 256]
       act: ReLU
       batchnorm: false
+      batchnorm_input: false
+      layernorm_input: true
       dropout: 0.0
     training_config:
       optimizer: AdamW
       max_epochs: 100
       early_stop_patience: 10
-      lr: 1.0e-4
+      lr: 1.0e-3
       weight_decay: 1.0e-4
-      standard_norm: true
+      standard_norm: false
       minmax_norm: false
       warmup_scheduler:
         scheduler_name: SqrtExpWarmup
@@ -84,7 +102,7 @@ num_den_config:
   den_training:
     model_config:
       model: MLP
-      input_dim: 3
+      input_dim: 1
       layers_dim: [256, 256, 256]
       act: ReLU
       batchnorm: false
@@ -95,7 +113,7 @@ num_den_config:
       early_stop_patience: 10
       lr: 1.0e-4
       weight_decay: 1.0e-4
-      standard_norm: true
+      standard_norm: false
       minmax_norm: false
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: den_nn_model
@@ -107,12 +125,12 @@ num_den_config:
       nbins: 300
       logx: true
       logy: true
-    met:
-      x_min: 10
-      x_max: 1000
-      nbins: 300
-      logx: true
-      logy: true
+    # met:
+    #   x_min: 10
+    #   x_max: 1000
+    #   nbins: 300
+    #   logx: true
+    #   logy: true
 
 # ratio training config
 

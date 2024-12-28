@@ -15,6 +15,7 @@ from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.models.fake_nets import DenNumClassifier, RatioClassifier
+from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.trackers import NumDenTracker
 
 
@@ -186,6 +187,29 @@ def num_den_trainer(
         },
     }
 
+    use_toy_dataset = True if "toy" in dataset_conf["name"].lower() else False
+
+    if use_toy_dataset:
+        num_den_dataset["num"]["train_split"] = dataset_conf["dataset_kwargs"]["train_split"]
+        num_den_dataset["num"]["val_split"] = dataset_conf["dataset_kwargs"]["val_split"]
+
+        standard_norm = num_den_conf["num_training"]["training_config"].get("standard_norm", False)
+        num_den_dataset["num"]["standard_norm"] = standard_norm
+
+        minmax_norm = num_den_conf["num_training"]["training_config"].get("minmax_norm", False)
+        num_den_dataset["num"]["minmax_norm"] = minmax_norm
+
+        num_den_dataset["den"]["train_split"] = dataset_conf["dataset_kwargs"]["train_split"]
+        num_den_dataset["den"]["val_split"] = dataset_conf["dataset_kwargs"]["val_split"]
+
+        standard_norm = num_den_conf["den_training"]["training_config"].get("standard_norm", False)
+        num_den_dataset["den"]["standard_norm"] = standard_norm
+
+        minmax_norm = num_den_conf["den_training"]["training_config"].get("minmax_norm", False)
+        num_den_dataset["den"]["minmax_norm"] = minmax_norm
+
+    dm: ToyNpDataModule | SeesawHdf5DataModule
+
     num_den_dm = {}
     for k, dataset_kwargs in num_den_dataset.items():
         if k == "num" and num_model_load:
@@ -194,18 +218,30 @@ def num_den_trainer(
         if k == "den" and den_model_load:
             continue
 
-        dm = SeesawHdf5DataModule(
-            f"{dataset_conf['name']}Numerator" if k == "num" else f"{dataset_conf['name']}Denominator",
-            files=dataset_conf["files"],
-            batch_size=num_den_conf["training_config"]["batch_size"],
-            split_n_piles=dataset_conf["split_n_piles"],
-            num_workers=dataset_conf["num_workers"],
-            column_names=dataset_conf["column_names"],
-            column_names_rescale=dataset_conf.get("column_names_rescale", None),
-            categ_columns=dataset_conf.get("categ_columns", None),
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=num_den_conf["dataloader_config"],
-        )
+        if use_toy_dataset:
+            dm = ToyNpDataModule(
+                f"{dataset_conf['name']}Numerator" if k == "num" else f"{dataset_conf['name']}Denominator",
+                data_file=dataset_conf["data_file"],
+                mc_file=dataset_conf["mc_file"],
+                num_workers=dataset_conf["num_workers"],
+                dataset_kwargs=dataset_kwargs,
+                dataloader_kwargs=dict(num_den_conf["dataloader_config"])
+                | {"batch_size": num_den_conf["training_config"]["batch_size"]},
+            )
+        else:
+            dm = SeesawHdf5DataModule(
+                f"{dataset_conf['name']}Numerator" if k == "num" else f"{dataset_conf['name']}Denominator",
+                files=dataset_conf["files"],
+                batch_size=num_den_conf["training_config"]["batch_size"],
+                split_n_piles=dataset_conf["split_n_piles"],
+                num_workers=dataset_conf["num_workers"],
+                column_names=dataset_conf["column_names"],
+                column_names_rescale=dataset_conf.get("column_names_rescale", None),
+                categ_columns=dataset_conf.get("categ_columns", None),
+                dataset_kwargs=dataset_kwargs,
+                dataloader_kwargs=num_den_conf["dataloader_config"],
+            )
+
         num_den_dm[k] = dm
 
     num_den_trainer = {}
@@ -256,16 +292,30 @@ def fake_trainer(config: DictConfig):
 
     experiment_conf = config["experiment_config"]
 
-    dataset_conf = config["dataset_config"]
     num_den_conf = config["num_den_config"]
     ratio_conf = config["ratio_config"]
 
     L.seed_everything(experiment_conf["seed"], workers=True)
 
-    if train_num_den:
-        num_den_model_dct = num_den_trainer(experiment_conf, dataset_conf, num_den_conf, disable_trackers=False)
+    use_toy_dataset = config["use_toy_dataset"]
+
+    if use_toy_dataset:
+        dataset_conf = config["toy_dataset_config"]
     else:
-        num_den_model_dct, _, _ = get_num_den_models(dataset_conf, num_den_conf)
+        dataset_conf = config["dataset_config"]
+
+    if train_num_den:
+        num_den_model_dct = num_den_trainer(
+            experiment_conf,
+            dataset_conf,
+            num_den_conf,
+            disable_trackers=False,
+        )
+    else:
+        num_den_model_dct, _, _ = get_num_den_models(
+            dataset_conf,
+            num_den_conf,
+        )
 
 
 if __name__ == "__main__":

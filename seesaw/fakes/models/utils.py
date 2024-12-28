@@ -50,6 +50,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             act_out=None,
             use_batchnorm=model_conf.get("batchnorm", False),
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
+            use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
             **model_conf.get("act_kwargs", {}),
         )
@@ -62,6 +63,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             act_out=None,
             use_batchnorm=model_conf.get("batchnorm", False),
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
+            use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
             **model_conf.get("act_kwargs", {}),
         )

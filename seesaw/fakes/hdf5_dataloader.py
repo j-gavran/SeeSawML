@@ -11,6 +11,8 @@ import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
 
+from seesaw.fakes.utils import handle_fakes_dataset
+
 IteratorReturnType = tuple[
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
     dict[str, Any],
@@ -105,69 +107,36 @@ class SeesawHdf5Iterator:
         return self
 
     def _on_iter_start_setup(self) -> None:
-        # handle data and mc combinations
+        # load data and/or mc
         if self.use_data and self.use_mc:
             data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
             mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
 
-            data, mc = data.astype(np.float32), mc.astype(np.float32)
-
-            self.X = np.concatenate([data, mc], axis=0)
-            self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
-
         elif self.use_data and not self.use_mc:
             data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-
-            data = data.astype(np.float32)
-
-            self.X = data
-            self.y = self.data_label * np.ones(len(data))
+            mc = None
 
         elif not self.use_data and self.use_mc:
             mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
-
-            mc = mc.astype(np.float32)
-
-            self.X = mc
-            self.y = self.mc_label * np.ones(len(mc))
+            data = None
 
         else:
             raise ValueError("Need one or both of data or mc!")
 
-        # rescale all column values by user defined float values
-        self.X = self.X * self.rescale_column_values
-
-        # handle loose and tight combinations
-        if self.use_loose and self.use_tight:
-            self.y_lt = self.X[:, self.type_idx]
-            self.y_lt[self.y_lt == 2] = 0  # loose
-            self.y_lt[self.y_lt == 0] = 1  # tight
-
-        elif self.use_loose and not self.use_tight:
-            loose_idx = np.where(self.X[:, self.type_idx] == 2)[0]
-            self.X = self.X[loose_idx]
-            self.y = self.y[loose_idx]
-            self.y_lt = np.zeros(len(loose_idx))
-
-        elif not self.use_loose and self.use_tight:
-            tight_idx = np.where(self.X[:, self.type_idx] == 0)[0]
-            self.X = self.X[tight_idx]
-            self.y = self.y[tight_idx]
-            self.y_lt = np.ones(len(tight_idx))
-
-        else:
-            raise ValueError("Need one or both of loose or tight!")
-
-        # get weights
-        self.w = self.X[:, self.weight_idx]
-
-        # remove weight and type columns
-        self.X = np.delete(self.X, [self.weight_idx, self.type_idx], axis=1)
-
-        # shuffle pile
-        shuffle_idx = np.random.permutation(len(self.y))
-        self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
-        self.w, self.y_lt = self.w[shuffle_idx], self.y_lt[shuffle_idx]
+        # handle data and mc combinations
+        self.X, self.y, self.w, self.y_lt = handle_fakes_dataset(
+            data,
+            mc,
+            use_data=self.use_data,
+            use_mc=self.use_mc,
+            use_loose=self.use_loose,
+            use_tight=self.use_tight,
+            data_label=self.data_label,
+            mc_label=self.mc_label,
+            type_idx=self.type_idx,
+            weight_idx=self.weight_idx,
+            rescale_column_values=self.rescale_column_values,
+        )
 
         # total number of events after cuts
         self.total = len(self.X)

@@ -1,3 +1,4 @@
+import logging
 from abc import ABC, abstractmethod
 from typing import Any, Callable
 
@@ -46,7 +47,15 @@ class BaseLightningModule(ABC, L.LightningModule):
         if self.tracker is not None:
             self.tracker = self.tracker(self)
 
-        categ_columns = dataset_conf.get("categ_columns", None)
+        self._setup_norm()
+
+    def _setup_norm(self) -> None:
+        if "scaler_save_path" not in self.dataset_conf:
+            logging.info("No scaler_save_path provided. Skipping normalization!")
+            self.standard_norm, self.minmax_norm = False, False
+            return None
+
+        categ_columns = self.dataset_conf.get("categ_columns", None)
         if categ_columns is not None:
             ignore_columns = list(categ_columns.keys())
         else:
@@ -54,26 +63,30 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         if self.training_conf.get("standard_norm", False):
             mu, std = get_seesaw_scalers(
-                ntuple_hdf5_file=dataset_conf["files"],
+                ntuple_hdf5_file=self.dataset_conf["files"],
                 scale_type="standard",
-                column_names=dataset_conf["column_names"],
+                column_names=self.dataset_conf["column_names"],
                 ignore_columns=ignore_columns,
-                save_path=dataset_conf["scaler_save_path"],
+                save_path=self.dataset_conf["scaler_save_path"],
             )
             self.mu, self.std = torch.Tensor(mu), torch.Tensor(std)
+
+            logging.info(f"mu: {self.mu}, std: {self.std}.")
             self.standard_norm = True
         else:
             self.standard_norm = False
 
         if self.training_conf.get("minmax_norm", False):
             min_, max_ = get_seesaw_scalers(
-                ntuple_hdf5_file=dataset_conf["files"],
+                ntuple_hdf5_file=self.dataset_conf["files"],
                 scale_type="minmax",
-                column_names=dataset_conf["column_names"],
+                column_names=self.dataset_conf["column_names"],
                 ignore_columns=ignore_columns,
-                save_path=dataset_conf["scaler_save_path"],
+                save_path=self.dataset_conf["scaler_save_path"],
             )
             self.min, self.max = torch.Tensor(min_), torch.Tensor(max_)
+
+            logging.info(f"min: {self.min}, max: {self.max}.")
             self.minmax_norm = True
         else:
             self.minmax_norm = False

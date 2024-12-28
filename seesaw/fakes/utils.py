@@ -1,8 +1,90 @@
 from typing import Any
 
-import lightning as L
 import numpy as np
 import torch
+
+
+def handle_fakes_dataset(
+    data: np.ndarray | None,
+    mc: np.ndarray | None,
+    use_data: bool,
+    use_mc: bool,
+    use_loose: bool,
+    use_tight: bool,
+    data_label: int,
+    mc_label: int,
+    type_idx: int,
+    weight_idx: int,
+    rescale_column_values: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+
+    # handle data and mc combinations
+    if use_data and use_mc:
+        if data is None or mc is None:
+            raise RuntimeError("Data or MC is None!")
+
+        data, mc = data.astype(np.float32), mc.astype(np.float32)
+
+        X = np.concatenate([data, mc], axis=0)
+        y = np.concatenate([data_label * np.ones(len(data)), mc_label * np.ones(len(mc))])
+
+    elif use_data and not use_mc:
+        if data is None:
+            raise RuntimeError("Data is None!")
+
+        data = data.astype(np.float32)
+
+        X = data
+        y = data_label * np.ones(len(data))
+
+    elif not use_data and use_mc:
+        if mc is None:
+            raise RuntimeError("MC is None!")
+
+        mc = mc.astype(np.float32)
+
+        X = mc
+        y = mc_label * np.ones(len(mc))
+    else:
+        raise ValueError("Need one or both of data or mc!")
+
+    # rescale all column values by user defined float values
+    if rescale_column_values is not None:
+        X = X * rescale_column_values
+
+    # handle loose and tight combinations
+    if use_loose and use_tight:
+        y_lt = X[:, type_idx]
+        y_lt[y_lt == 2] = 0  # loose
+        y_lt[y_lt == 0] = 1  # tight
+
+    elif use_loose and not use_tight:
+        loose_idx = np.where(X[:, type_idx] == 2)[0]
+        X = X[loose_idx]
+        y = y[loose_idx]
+        y_lt = np.zeros(len(loose_idx))
+
+    elif not use_loose and use_tight:
+        tight_idx = np.where(X[:, type_idx] == 0)[0]
+        X = X[tight_idx]
+        y = y[tight_idx]
+        y_lt = np.ones(len(tight_idx))
+
+    else:
+        raise ValueError("Need one or both of loose or tight!")
+
+    # get weights
+    w = X[:, weight_idx]
+
+    # remove weight and type columns
+    X = np.delete(X, [weight_idx, type_idx], axis=1)
+
+    # shuffle
+    shuffle_idx = np.random.permutation(len(y))
+    X, y = X[shuffle_idx], y[shuffle_idx]
+    w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
+
+    return X, y, w, y_lt
 
 
 def get_log_binning(x_min, x_max, nbins):

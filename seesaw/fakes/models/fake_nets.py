@@ -59,7 +59,8 @@ class WeightedNNClassifier(NNClassifier):
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
 
     def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
-        categ_column_idx, numer_column_idx = reports["categ_column_idx"], reports["numer_column_idx"]
+        categ_column_idx = reports.get("categ_column_idx", None)
+        numer_column_idx = reports.get("numer_column_idx", None)
 
         if categ_column_idx is not None:
             X_categ = X[:, categ_column_idx].to(torch.int64)
@@ -71,6 +72,9 @@ class WeightedNNClassifier(NNClassifier):
             X_numer = self._norm(X_numer)
         else:
             X_numer = None
+
+        if X_numer is None and X_categ is None:
+            X_numer = X
 
         if self.model_name == "FTTransformer":
             model_pred = self.model(X_categ, X_numer)
