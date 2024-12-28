@@ -18,14 +18,6 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
 
 
 @torch.no_grad()
-def bridge_density(model: torch.nn.Module, X: torch.Tensor):
-    model_preds = torch.exp(torch.cat(model(X), dim=1))
-    density = torch.prod(model_preds, dim=1)
-
-    return density
-
-
-@torch.no_grad()
 def classifier_density(
     model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], use_exp: bool = False
 ) -> torch.Tensor:
@@ -45,13 +37,7 @@ def nn_reweight(
     model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], use_exp: bool = False
 ) -> torch.Tensor:
 
-    use_waymarks = reports.get("use_waymarks", False)
-
-    if use_waymarks:
-        weights = bridge_density(model, X)
-    else:
-        weights = classifier_density(model, X, reports, use_exp)
-
+    weights = classifier_density(model, X, reports, use_exp)
     weights = torch.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
 
     return weights

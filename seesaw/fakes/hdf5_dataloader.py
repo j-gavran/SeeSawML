@@ -61,7 +61,6 @@ class SeesawHdf5Iterator:
         self.numer_column_idx = dataset_kwargs["numer_column_idx"]
 
         self.drop_last = dataset_kwargs["drop_last"]
-        self.use_waymarks = dataset_kwargs["use_waymarks"]
 
         self.total, self.current = 0, 0
 
@@ -100,7 +99,6 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
-            "use_waymarks": self.use_waymarks,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
@@ -266,7 +264,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
         categ_columns: dict[str, int] | None = None,
-        use_waymarks: bool = False,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -291,7 +288,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
         self.batch_size = batch_size
-        self.use_waymarks = use_waymarks
 
         self.split_n_piles: dict[str, list[int]] | None
         self.total_split_n_piles: int | None
@@ -347,7 +343,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "numer_column_idx": self.numer_column_idx,
             "categories": self.categories,
             "drop_last": True,
-            "use_waymarks": self.use_waymarks,
         }
 
         if dataset_kwargs is None:

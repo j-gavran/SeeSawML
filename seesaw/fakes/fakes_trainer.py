@@ -14,7 +14,7 @@ from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
-from seesaw.fakes.models.fake_nets import DenNumClassifier, DensityBridgeClassifier, RatioClassifier
+from seesaw.fakes.models.fake_nets import DenNumClassifier, RatioClassifier
 from seesaw.fakes.trackers import NumDenTracker
 
 
@@ -87,7 +87,7 @@ def get_num_den_models(
     num_den_conf: DictConfig,
     num_tracker: Tracker | None = None,
     den_tracker: Tracker | None = None,
-) -> tuple[dict[str, DenNumClassifier | DensityBridgeClassifier], bool, bool]:
+) -> tuple[dict[str, DenNumClassifier], bool, bool]:
     num_model_save_path = num_den_conf["num_training"]["training_config"]["model_save_path"]
     den_model_save_path = num_den_conf["den_training"]["training_config"]["model_save_path"]
 
@@ -107,52 +107,25 @@ def get_num_den_models(
     else:
         den_model_load = False
 
-    use_waymarks = dataset_conf.get("use_waymarks", False)
-
-    if use_waymarks:
-        num_shared_model_conf = num_den_conf["num_training"]["model_config"]["shared_model"]
-        num_task_model_conf = num_den_conf["num_training"]["model_config"]["task_model"]
-
-        den_shared_model_conf = num_den_conf["den_training"]["model_config"]["shared_model"]
-        den_task_model_conf = num_den_conf["den_training"]["model_config"]["task_model"]
-
-    num_den_model: dict[str, DenNumClassifier | DensityBridgeClassifier] = {}
+    num_den_model: dict[str, DenNumClassifier] = {}
     for k in ["num", "den"]:
         if k == "num":
-            if use_waymarks:
-                num_den_model[k] = DensityBridgeClassifier(
-                    dataset_conf=dataset_conf,
-                    shared_model_conf=num_shared_model_conf,
-                    task_model_conf=num_task_model_conf,
-                    training_conf=num_den_conf["num_training"]["training_config"],
-                    tracker=num_tracker,
-                )
-            else:
-                num_den_model[k] = DenNumClassifier(
-                    dataset_conf=dataset_conf,
-                    model_conf=num_den_conf["num_training"]["model_config"],
-                    training_conf=num_den_conf["num_training"]["training_config"],
-                    tracker=num_tracker,
-                )
+            num_den_model[k] = DenNumClassifier(
+                dataset_conf=dataset_conf,
+                model_conf=num_den_conf["num_training"]["model_config"],
+                training_conf=num_den_conf["num_training"]["training_config"],
+                tracker=num_tracker,
+            )
 
             if num_model_load:
                 num_den_model[k].load_from_checkpoint(num_model_save_path)
         else:
-            if use_waymarks:
-                num_den_model[k] = DensityBridgeClassifier(
-                    dataset_conf=dataset_conf,
-                    shared_model_conf=den_shared_model_conf,
-                    task_model_conf=den_task_model_conf,
-                    training_conf=num_den_conf["den_training"]["training_config"],
-                    tracker=den_tracker,
-                )
-            else:
-                num_den_model[k] = DenNumClassifier(
-                    dataset_conf=dataset_conf,
-                    model_conf=num_den_conf["den_training"]["model_config"],
-                    training_conf=num_den_conf["den_training"]["training_config"],
-                    tracker=den_tracker,
-                )
+            num_den_model[k] = DenNumClassifier(
+                dataset_conf=dataset_conf,
+                model_conf=num_den_conf["den_training"]["model_config"],
+                training_conf=num_den_conf["den_training"]["training_config"],
+                tracker=den_tracker,
+            )
 
             if den_model_load:
                 num_den_model[k].load_from_checkpoint(den_model_save_path)
@@ -165,7 +138,7 @@ def num_den_trainer(
     dataset_conf: DictConfig,
     num_den_conf: DictConfig,
     disable_trackers: bool = False,
-) -> dict[str, DenNumClassifier | DensityBridgeClassifier]:
+) -> dict[str, DenNumClassifier]:
     run_name = time.asctime(time.localtime())
     run_name = run_name.replace(" ", "_").replace(":", "_")
 
@@ -230,7 +203,6 @@ def num_den_trainer(
             column_names=dataset_conf["column_names"],
             column_names_rescale=dataset_conf.get("column_names_rescale", None),
             categ_columns=dataset_conf.get("categ_columns", None),
-            use_waymarks=dataset_conf.get("use_waymarks", False),
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=num_den_conf["dataloader_config"],
         )

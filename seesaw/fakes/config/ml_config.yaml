@@ -43,8 +43,6 @@ dataset_config:
     el_pt: 1.0e-3 # MeV to GeV
     met: 1.0e-3 # MeV to GeV
   use_exp_reweighting: true
-  use_waymarks: true
-  n_tasks: 3
 
 num_den_config:
   # dataloader config
@@ -58,20 +56,12 @@ num_den_config:
   # numerator training config
   num_training:
     model_config:
-      shared_model:
-        model: MLP
-        input_dim: 3
-        layers_dim: [256, 256, 256]
-        act: ReLU
-        batchnorm: false
-        dropout: 0.0
-      task_model:
-        model: MLP
-        input_dim: 256
-        layers_dim: [256, 256, 256]
-        act: ReLU
-        batchnorm: false
-        dropout: 0.0
+      model: MLP
+      input_dim: 3
+      layers_dim: [256, 256, 256]
+      act: ReLU
+      batchnorm: false
+      dropout: 0.0
     training_config:
       optimizer: AdamW
       max_epochs: 100
@@ -80,33 +70,25 @@ num_den_config:
       weight_decay: 1.0e-4
       standard_norm: true
       minmax_norm: false
-      # warmup_scheduler:
-      #   scheduler_name: SqrtExpWarmup
-      #   scheduler_params:
-      #     lr_mul: 1.0
-      #     a: 2.5e-3
-      #     c: 0.5e-4
-      #     freeze_step: null
+      warmup_scheduler:
+        scheduler_name: SqrtExpWarmup
+        scheduler_params:
+          lr_mul: 1.0
+          a: 2.5e-3
+          c: 0.5e-4
+          freeze_step: null
       model_save_path: seesaw/fakes/models/el_fakes/
       model_file_name: num_nn_model
 
   # denominator training config
   den_training:
     model_config:
-      shared_model:
-        model: MLP
-        input_dim: 3
-        layers_dim: [256, 256, 256]
-        act: ReLU
-        batchnorm: false
-        dropout: 0.0
-      task_model:
-        model: MLP
-        input_dim: 256
-        layers_dim: [256, 256, 256]
-        act: ReLU
-        batchnorm: false
-        dropout: 0.0
+      model: MLP
+      input_dim: 3
+      layers_dim: [256, 256, 256]
+      act: ReLU
+      batchnorm: false
+      dropout: 0.0
     training_config:
       optimizer: AdamW
       max_epochs: 100
