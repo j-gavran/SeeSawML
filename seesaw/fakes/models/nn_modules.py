@@ -11,7 +11,7 @@ from omegaconf import DictConfig
 from torch.optim import Optimizer
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
-from seesaw.fakes.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
+from seesaw.fakes.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
 
 class BaseLightningModule(ABC, L.LightningModule):
