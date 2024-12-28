@@ -52,13 +52,14 @@ class ResidualFeedforwardLayer(nn.Module):
 
 
 class ResNetInput(nn.Module):
-    def __init__(self, n_in: int, n_out: int, use_batchnorm_input: bool) -> None:
+    def __init__(self, n_in: int, n_out: int, use_batchnorm_input: bool, use_layernorm_input: bool) -> None:
         super().__init__()
         self.input_layer = FeedforwardLayer(
             n_in=n_in,
             n_out=n_out,
             act=None,
             use_batchnorm=use_batchnorm_input,
+            use_layernorm=use_layernorm_input,
             dropout=0.0,
         )
 
@@ -106,6 +107,7 @@ class ResNet(nn.Module):
         act_out: str | None = None,
         use_batchnorm: bool = True,
         use_batchnorm_input: bool = False,
+        use_layernorm_input: bool = False,
         dropout: float = 0.0,
         **act_kwargs: Any,
     ) -> None:
@@ -134,6 +136,8 @@ class ResNet(nn.Module):
             Whether to use batch normalization, by default True.
         use_batchnorm_input : bool, optional
             Whether to use batch normalization in the input layer, by default False.
+        use_layernorm_input : bool, optional
+            Whether to use feature layer normalization in the input layer, by default False.
         dropout : float, optional
             The dropout probability, by default 0.0.
         act_kwargs : Any, optional
@@ -146,12 +150,17 @@ class ResNet(nn.Module):
 
         """
         super().__init__()
+
+        if use_batchnorm_input and use_layernorm_input:
+            raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
+
         self.layers = nn.ModuleList()
 
         input_layer = ResNetInput(
             n_in=input_dim,
             n_out=res_layers[0][0],
             use_batchnorm_input=use_batchnorm_input,
+            use_layernorm_input=use_layernorm_input,
         )
 
         output_layer = ResNetPrediction(
