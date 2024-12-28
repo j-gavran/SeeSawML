@@ -18,6 +18,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
         categ_columns: dict[str, int] | None = None,
+        use_waymarks: bool = False,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
     ) -> None:
@@ -30,6 +31,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         self.column_names = column_names
         self.column_names_rescale = column_names_rescale
         self.categ_columns = categ_columns
+        self.use_waymarks = use_waymarks
 
         if dataset_kwargs is None:
             self.dataset_kwargs = {}
@@ -75,6 +77,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
             column_names=self.column_names,
             column_names_rescale=self.column_names_rescale,
             categ_columns=self.categ_columns,
+            use_waymarks=self.use_waymarks,
             dataset_kwargs=self.dataset_kwargs,
         )
 

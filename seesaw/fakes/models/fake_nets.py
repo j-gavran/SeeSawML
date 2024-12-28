@@ -7,9 +7,9 @@ from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
-from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.models.nn_modules import BaseLightningModule
+from seesaw.fakes.models.tre import DimensionMixingWaymarkBuilder, HardSharingNetwork, WaymarkDatasetType
 from seesaw.fakes.models.utils import build_network
 from seesaw.fakes.utils import get_num_den_weights, softabs
 
@@ -52,43 +52,6 @@ class WeightedNNClassifier(NNClassifier):
 
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
-        categ_columns = dataset_conf.get("categ_columns", None)
-        if categ_columns is not None:
-            ignore_columns = list(categ_columns.keys())
-        else:
-            ignore_columns = []
-
-        if self.training_conf.get("standard_norm", False):
-            mu, std = get_seesaw_scalers(
-                ntuple_hdf5_file=dataset_conf["files"],
-                scale_type="standard",
-                column_names=dataset_conf["column_names"],
-                ignore_columns=ignore_columns,
-                save_path=dataset_conf["scaler_save_path"],
-            )
-            self.mu, self.std = torch.tensor(mu), torch.tensor(std)
-            self.standard_norm = True
-        else:
-            self.standard_norm = False
-
-        if self.training_conf.get("minmax_norm", False):
-            min_, max_ = get_seesaw_scalers(
-                ntuple_hdf5_file=dataset_conf["files"],
-                scale_type="minmax",
-                column_names=dataset_conf["column_names"],
-                ignore_columns=ignore_columns,
-                save_path=dataset_conf["scaler_save_path"],
-            )
-            self.min, self.max = torch.tensor(min_), torch.tensor(max_)
-            self.minmax_norm = True
-        else:
-            self.minmax_norm = False
-
-        if self.standard_norm and self.minmax_norm:
-            raise ValueError("Both standard and minmax normalization cannot be used together!")
-
-        self.use_softabs = self.training_conf.get("use_softabs", False)
-
         if self.use_softabs:
             dataset_kwargs = self.dataset_conf["dataset_kwargs"]
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
@@ -104,20 +67,9 @@ class WeightedNNClassifier(NNClassifier):
 
         if numer_column_idx is not None:
             X_numer = X[:, numer_column_idx]
+            X_numer = self._norm(X_numer)
         else:
             X_numer = None
-
-        if self.standard_norm:
-            if self.device != self.mu.device:
-                self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
-
-            X_numer = (X_numer - self.mu) / self.std
-
-        if self.minmax_norm:
-            if self.device != self.min.device:
-                self.min, self.max = self.min.to(self.device), self.max.to(self.device)
-
-            X_numer = (X_numer - self.min) / (self.max - self.min)
 
         if self.model_name == "FTTransformer":
             model_pred = self.model(X_categ, X_numer)
@@ -259,3 +211,97 @@ class RatioClassifier(WeightedNNClassifier):
         loss = torch.mean(w * self.loss_func(y_hat, y_lt))
 
         return loss, y_hat
+
+
+class DensityBridgeClassifier(BaseLightningModule):
+    def __init__(
+        self,
+        dataset_conf: DictConfig,
+        shared_model_conf: DictConfig,
+        task_model_conf: DictConfig,
+        training_conf: DictConfig,
+        tracker: Tracker | None = None,
+    ) -> None:
+        super().__init__(dataset_conf, {}, training_conf, tracker)  # type: ignore
+        self.shared_model_conf = shared_model_conf
+        self.task_model_conf = task_model_conf
+
+        n_tasks = dataset_conf["n_tasks"]
+        self.waymark_builder = DimensionMixingWaymarkBuilder(n_tasks)
+        self.n_tasks = n_tasks
+
+        self.model = HardSharingNetwork(shared_model_conf, task_model_conf, n_tasks=self.n_tasks)
+
+        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
+
+        self.save_hyperparameters(ignore=["tracker", "loss_func"])
+
+    def forward(self, batch: WeightedBatchType | torch.Tensor) -> list[torch.Tensor] | WaymarkDatasetType:
+        X_waymarks: list[torch.Tensor] | torch.Tensor
+
+        if type(batch) is torch.Tensor:
+            X_waymarks = batch
+        else:
+            X, y, w, _, _ = batch
+            waymark_dataset = self.waymark_builder.from_weighted_batch(X, y, w)
+            X_waymarks, y_waymarks, w_waymarks = waymark_dataset
+
+        model_preds = []
+        for task_idx in range(self.n_tasks):
+            if type(batch) is torch.Tensor:
+                X = self._norm(X_waymarks)  # type: ignore
+                model_pred = self.model(X, task_idx)
+            else:
+                X = X_waymarks[task_idx]
+                X = self._norm(X)
+                model_pred = self.model(X, task_idx)
+
+            model_preds.append(model_pred)
+
+        if type(batch) is torch.Tensor:
+            return model_preds
+        else:
+            return model_preds, y_waymarks, w_waymarks
+
+    def get_loss(self, batch: WeightedBatchType):
+        model_preds, y_waymarks, w_waymarks = self(batch)
+
+        task_loss = torch.empty((self.n_tasks), dtype=torch.float32, device=self.device)
+        for idx in range(self.n_tasks):
+            model_pred, y, w = model_preds[idx].flatten(), y_waymarks[idx], w_waymarks[idx]
+
+            logistic_loss = self.loss_func(model_pred, y)
+            weighted_loss = torch.mean(w * logistic_loss)
+
+            task_loss[idx] = weighted_loss
+
+        task_loss = torch.mean(task_loss)
+
+        return task_loss
+
+    def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
+        loss = self.get_loss(batch)
+        self.log("train_loss", loss, batch_size=batch[0][0].size()[0])
+        return loss
+
+    def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
+        loss = self.get_loss(batch)
+        self.log("val_loss", loss, batch_size=batch[0][0].size()[0])
+
+        if self.tracker:
+            self.tracker.compute(batch, stage="val")
+
+    def on_validation_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="val")
+
+    def test_step(self, batch: WeightedBatchType, *args: Any) -> None:
+        loss = self.get_loss(batch)
+        self.log("test_loss", loss, batch_size=batch[0][0].size()[0])
+
+        if self.tracker:
+            self.tracker.compute(batch, stage="test")
+
+    def on_test_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="test")

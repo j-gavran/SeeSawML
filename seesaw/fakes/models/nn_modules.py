@@ -9,6 +9,7 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
 from torch.optim import Optimizer
 
+from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
 
@@ -24,6 +25,8 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         Parameters
         ----------
+        dataset_conf : dict
+            Dataset configuration.
         model_conf : dict
             Model configuration.
         training_conf : dict
@@ -42,6 +45,56 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         if self.tracker is not None:
             self.tracker = self.tracker(self)
+
+        categ_columns = dataset_conf.get("categ_columns", None)
+        if categ_columns is not None:
+            ignore_columns = list(categ_columns.keys())
+        else:
+            ignore_columns = []
+
+        if self.training_conf.get("standard_norm", False):
+            mu, std = get_seesaw_scalers(
+                ntuple_hdf5_file=dataset_conf["files"],
+                scale_type="standard",
+                column_names=dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
+                save_path=dataset_conf["scaler_save_path"],
+            )
+            self.mu, self.std = torch.Tensor(mu), torch.Tensor(std)
+            self.standard_norm = True
+        else:
+            self.standard_norm = False
+
+        if self.training_conf.get("minmax_norm", False):
+            min_, max_ = get_seesaw_scalers(
+                ntuple_hdf5_file=dataset_conf["files"],
+                scale_type="minmax",
+                column_names=dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
+                save_path=dataset_conf["scaler_save_path"],
+            )
+            self.min, self.max = torch.Tensor(min_), torch.Tensor(max_)
+            self.minmax_norm = True
+        else:
+            self.minmax_norm = False
+
+        if self.standard_norm and self.minmax_norm:
+            raise ValueError("Both standard and minmax normalization cannot be used together!")
+
+    def _norm(self, X: torch.Tensor) -> torch.Tensor:
+        if self.standard_norm:
+            if self.device != self.mu.device:
+                self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
+
+            X = (X - self.mu) / self.std
+
+        if self.minmax_norm:
+            if self.device != self.min.device:
+                self.min, self.max = self.min.to(self.device), self.max.to(self.device)
+
+            X = (X - self.min) / (self.max - self.min)
+
+        return X
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         get_optimizer = getattr(torch.optim, self.training_conf["optimizer"])
@@ -107,11 +160,11 @@ class BaseLightningModule(ABC, L.LightningModule):
             return super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
 
     @abstractmethod
-    def forward(self, *args: Any, **kwargs: Any) -> torch.Tensor:
+    def forward(self, *args: Any, **kwargs: Any) -> Any:
         pass
 
     @abstractmethod
-    def get_loss(self, batch: Any) -> tuple[torch.Tensor, torch.Tensor]:
+    def get_loss(self, batch: Any) -> Any:
         pass
 
     @abstractmethod

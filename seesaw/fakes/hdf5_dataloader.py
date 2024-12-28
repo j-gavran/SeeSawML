@@ -11,6 +11,18 @@ import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
 
+IteratorReturnType = tuple[
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    dict[str, Any],
+]
+WeightedBatchType = tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    dict[str, Any],
+]
+
 
 class SeesawHdf5Iterator:
     def __init__(
@@ -49,6 +61,7 @@ class SeesawHdf5Iterator:
         self.numer_column_idx = dataset_kwargs["numer_column_idx"]
 
         self.drop_last = dataset_kwargs["drop_last"]
+        self.use_waymarks = dataset_kwargs["use_waymarks"]
 
         self.total, self.current = 0, 0
 
@@ -87,71 +100,87 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
+            "use_waymarks": self.use_waymarks,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
         return self
 
-    def __next__(self) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], dict[str, Any]]:
+    def _on_iter_start_setup(self) -> None:
+        # handle data and mc combinations
+        if self.use_data and self.use_mc:
+            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+
+            data, mc = data.astype(np.float32), mc.astype(np.float32)
+
+            self.X = np.concatenate([data, mc], axis=0)
+            self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
+
+        elif self.use_data and not self.use_mc:
+            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+
+            data = data.astype(np.float32)
+
+            self.X = data
+            self.y = self.data_label * np.ones(len(data))
+
+        elif not self.use_data and self.use_mc:
+            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+
+            mc = mc.astype(np.float32)
+
+            self.X = mc
+            self.y = self.mc_label * np.ones(len(mc))
+
+        else:
+            raise ValueError("Need one or both of data or mc!")
+
+        # rescale all column values by user defined float values
+        self.X = self.X * self.rescale_column_values
+
+        # handle loose and tight combinations
+        if self.use_loose and self.use_tight:
+            self.y_lt = self.X[:, self.type_idx]
+            self.y_lt[self.y_lt == 2] = 0  # loose
+            self.y_lt[self.y_lt == 0] = 1  # tight
+
+        elif self.use_loose and not self.use_tight:
+            loose_idx = np.where(self.X[:, self.type_idx] == 2)[0]
+            self.X = self.X[loose_idx]
+            self.y = self.y[loose_idx]
+            self.y_lt = np.zeros(len(loose_idx))
+
+        elif not self.use_loose and self.use_tight:
+            tight_idx = np.where(self.X[:, self.type_idx] == 0)[0]
+            self.X = self.X[tight_idx]
+            self.y = self.y[tight_idx]
+            self.y_lt = np.ones(len(tight_idx))
+
+        else:
+            raise ValueError("Need one or both of loose or tight!")
+
+        # get weights
+        self.w = self.X[:, self.weight_idx]
+
+        # remove weight and type columns
+        self.X = np.delete(self.X, [self.weight_idx, self.type_idx], axis=1)
+
+        # shuffle pile
+        shuffle_idx = np.random.permutation(len(self.y))
+        self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
+        self.w, self.y_lt = self.w[shuffle_idx], self.y_lt[shuffle_idx]
+
+        # total number of events after cuts
+        self.total = len(self.X)
+
+        # set batch size to total if batch size is larger than total
+        if self.batch_size > self.total:
+            self.batch_size = self.total
+
+    def __next__(self) -> IteratorReturnType:
         if self.current == 0:
-            # handle data and mc combinations
-            if self.use_data and self.use_mc:
-                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
-
-                self.X = np.concatenate([data, mc], axis=0)
-                self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
-
-            elif self.use_data and not self.use_mc:
-                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-
-                self.X = data
-                self.y = self.data_label * np.ones(len(data))
-
-            else:
-                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
-
-                self.X = mc
-                self.y = self.mc_label * np.ones(len(mc))
-
-            # rescale all column values by user defined float values
-            self.X = self.X * self.rescale_column_values
-
-            # handle loose and tight combinations
-            if self.use_loose and self.use_tight:
-                self.y_lt = self.X[:, self.type_idx]
-                self.y_lt[self.y_lt == 2] = 0
-                self.y_lt[self.y_lt == 0] = 1
-
-            elif self.use_loose and not self.use_tight:
-                loose_idx = np.where(self.X[:, self.type_idx] == 2)[0]
-                self.X = self.X[loose_idx]
-                self.y = self.y[loose_idx]
-                self.y_lt = np.zeros(len(loose_idx))
-
-            else:
-                tight_idx = np.where(self.X[:, self.type_idx] == 0)[0]
-                self.X = self.X[tight_idx]
-                self.y = self.y[tight_idx]
-                self.y_lt = np.ones(len(tight_idx))
-
-            # get weights
-            self.w = self.X[:, self.weight_idx]
-
-            # remove weight and type columns
-            self.X = np.delete(self.X, [self.weight_idx, self.type_idx], axis=1)
-
-            # shuffle pile
-            shuffle_idx = np.random.permutation(len(self.y))
-            self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
-            self.w, self.y_lt = self.w[shuffle_idx], self.y_lt[shuffle_idx]
-
-            # total number of events after cuts
-            self.total = len(self.X)
-
-            # set batch size to total if batch size is larger than total
-            if self.batch_size > self.total:
-                self.batch_size = self.total
+            self._on_iter_start_setup()
 
         if self.current == self.total:
             self.close()
@@ -173,7 +202,10 @@ class SeesawHdf5Iterator:
 
         reports = self._make_report()
 
-        return (X, y, w, y_lt), reports
+        X_t, y_t = torch.Tensor(X), torch.Tensor(y)
+        w_t, y_lt_t = torch.Tensor(w), torch.Tensor(y_lt)
+
+        return (X_t, y_t, w_t, y_lt_t), reports
 
 
 class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
@@ -234,6 +266,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
         categ_columns: dict[str, int] | None = None,
+        use_waymarks: bool = False,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -258,6 +291,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
         self.batch_size = batch_size
+        self.use_waymarks = use_waymarks
 
         self.split_n_piles: dict[str, list[int]] | None
         self.total_split_n_piles: int | None
@@ -313,6 +347,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "numer_column_idx": self.numer_column_idx,
             "categories": self.categories,
             "drop_last": True,
+            "use_waymarks": self.use_waymarks,
         }
 
         if dataset_kwargs is None:
@@ -530,16 +565,8 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         )
 
 
-WeightedBatchType = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]
-
-
 def tensor_collate_fn(batch) -> WeightedBatchType:
     X, y, w, y_lt = batch[0]
     reports = batch[1]
-
-    X = torch.tensor(X, dtype=torch.float32)
-    y = torch.tensor(y, dtype=torch.float32)
-    w = torch.tensor(w, dtype=torch.float32)
-    y_lt = torch.tensor(y_lt, dtype=torch.float32)
 
     return X, y, w, y_lt, reports

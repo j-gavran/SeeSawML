@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 import numpy as np
 import torch
@@ -9,9 +10,9 @@ from seesaw.fakes.models.utils import build_network
 
 
 class SharedNetwork(nn.Module):
-    def __init__(self, model_conf: DictConfig, output_dim: int):
+    def __init__(self, model_conf: DictConfig, output_dim: int, n_tasks: int):
         super().__init__()
-        self.shared_network, _ = build_network({}, model_conf, output_dim=output_dim)  # type: ignore
+        self.shared_network, _ = build_network({}, model_conf, output_dim=output_dim * n_tasks)  # type: ignore
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.shared_network(x)
@@ -49,6 +50,7 @@ class HardSharingNetwork(nn.Module):
         super().__init__()
         shared_model_name = shared_network_conf["model"]
         task_model_name = task_network_conf["model"]
+        self.n_tasks = n_tasks
 
         if shared_model_name not in ["MLP", "ResNet"]:
             raise ValueError(f"Model {shared_model_name} not supported!")
@@ -61,17 +63,118 @@ class HardSharingNetwork(nn.Module):
         else:
             shared_output_dim = task_network_conf["input_dim"]
 
-        self.shared_model = SharedNetwork(shared_network_conf, shared_output_dim)
-        self.task_model = TaskNetwork(task_network_conf, n_tasks)
+        self.shared_model, _ = build_network({}, shared_network_conf, output_dim=shared_output_dim * n_tasks)  # type: ignore
 
-    def forward(self, x: torch.Tensor, task_idx: int) -> tuple[torch.Tensor, int]:
+        self.task_model = nn.ModuleList()
+
+        for _ in range(n_tasks):
+            task_model, _ = build_network({}, task_network_conf, output_dim=1)  # type: ignore
+            self.task_model.append(task_model)
+
+    def forward(self, x: torch.Tensor, task_idx: int) -> torch.Tensor:
         shared_output = self.shared_model(x)
-        task_output = self.task_model(shared_output, task_idx)
+        chunks = torch.chunk(shared_output, self.n_tasks, dim=1)
 
-        return task_output, task_idx
+        task_chunk = chunks[task_idx]
+        task_network = self.task_model[task_idx]
+        task_output = task_network(task_chunk)
+
+        return task_output
 
 
-class WaymarkBuilder:
+WaymarkDatasetType = tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor]]
+
+
+class LinearCombninationWaymarkBuilder:
+    def __init__(self, m: int, p: float = 1.0, symmetrised: bool = False, renormalize: bool = False) -> None:
+        if m % 2 != 0:
+            raise ValueError("m should be an even number!")
+
+        self.m = m
+        self.renormalize = renormalize
+        self.alpha_0, self.alpha_m = self._get_linear_coeff(m, p, symmetrised)
+
+    @staticmethod
+    def _get_linear_coeff(m: int, p: float, symmetrised: bool) -> tuple[np.ndarray, np.ndarray]:
+        k = np.arange(0, m + 1)
+
+        if symmetrised:
+            k_1 = k[k <= m // 2]
+            k_2 = k[k > m // 2]
+
+            alpha_1 = (k_1 / m) ** p
+            alpha_2 = 1 - ((m - k_2) / m) ** p
+
+            alpha = np.concatenate([alpha_1, alpha_2])
+        else:
+            alpha = (k / m) ** p
+
+        return np.sqrt(1 - alpha**2), alpha
+
+    def make_waymarks(
+        self, x_0: torch.Tensor, x_m: torch.Tensor, renormalize: bool = False, has_weights: bool = True
+    ) -> list[torch.Tensor]:
+        dim_0, dim_m = len(x_0), len(x_m)
+        diff_dim = abs(dim_0 - dim_m)
+
+        if diff_dim != 0:
+            if dim_0 > dim_m:
+                sampling_idx = torch.randint(0, dim_m, (diff_dim,))
+                sampled = x_m[sampling_idx]
+                x_m = torch.cat([x_m, sampled])
+
+            if dim_0 < dim_m:
+                sampling_idx = torch.randint(0, dim_0, (diff_dim,))
+                sampled = x_0[sampling_idx]
+                x_0 = torch.cat([x_0, sampled])
+
+        waymarks = []
+        for k in range(self.m + 1):
+            waymark = self.alpha_0[k] * x_0 + self.alpha_m[k] * x_m
+
+            if renormalize:
+                if has_weights:
+                    mu, std = torch.mean(waymark[:, :-1], dim=0), torch.std(waymark[:, :-1], dim=0)
+                    waymark[:, :-1] = (waymark[:, :-1] - mu) / std
+                else:
+                    mu, std = torch.mean(waymark, dim=0), torch.std(waymark, dim=0)
+                    waymark = (waymark - mu) / std
+
+            waymarks.append(waymark)
+
+        return waymarks
+
+    def make_waymark_dataset(self, x_waymarks: list[torch.Tensor]) -> WaymarkDatasetType:
+        Xs, ys, ws = [], [], []
+
+        for i in range(self.m):
+            x_0, x_m = x_waymarks[i], x_waymarks[i + 1]
+            x_0, x_m = x_0[:, :-1], x_m[:, :-1]
+            w_0, w_m = x_0[:, -1], x_m[:, -1]
+            y_0, y_m = torch.ones_like(w_0), torch.zeros_like(w_m)
+
+            Xs.append(torch.cat([x_0, x_m]))
+            ys.append(torch.cat([y_0, y_m]))
+            ws.append(torch.cat([w_0, w_m]))
+
+        return Xs, ys, ws
+
+    def from_weighted_batch(self, X: torch.Tensor, y: torch.Tensor, w: torch.Tensor) -> WaymarkDatasetType:
+        X_w = torch.cat([X, w.reshape(-1, 1)], dim=1)
+
+        x_m_label_mask = y == 0
+        x_0_label_mask = y == 1
+
+        x_m, x_0 = X_w[x_m_label_mask], X_w[x_0_label_mask]
+
+        x_waymarks = self.make_waymarks(x_0, x_m, renormalize=self.renormalize, has_weights=True)
+
+        waymark_dataset = self.make_waymark_dataset(x_waymarks)
+
+        return waymark_dataset
+
+
+class DimensionMixingWaymarkBuilder:
     def __init__(self, m: int) -> None:
         """Waymark dataset builder for telescoping density-ratio estimation.
 
@@ -84,20 +187,7 @@ class WaymarkBuilder:
         """
         self.m = m
 
-    def split_to_sub_xs(self, x: np.ndarray) -> list[np.ndarray]:
-        d = x.shape[0]
-
-        if d % self.m != 0:
-            logging.warning("Using uneven split!")
-
-        sub_x_ranges = np.array_split(np.arange(d), self.m)
-
-        sub_xs = []
-        for sub_x_range in sub_x_ranges:
-            sub_x = x[sub_x_range]
-            sub_xs.append(sub_x)
-
-        return sub_xs
+        self.k_ms, self.k_0s = self.get_waymark_splits()
 
     def get_waymark_splits(self) -> tuple[list[list[int]], list[list[int]]]:
         k_ms: list[list[int]] = []
@@ -115,43 +205,61 @@ class WaymarkBuilder:
 
         return k_ms, k_0s
 
-    @staticmethod
-    def make_waymarks(
-        sub_xms: list[np.ndarray],
-        sub_x0s: list[np.ndarray],
-        k_ms: list[list[int]],
-        k_0s: list[list[int]],
-        shuffle: bool = True,
-    ) -> list[np.ndarray]:
-        if not all([len(sub_xms), len(sub_x0s), len(k_ms), len(k_0s)]):
-            raise ValueError("Wrong dimensions found for waymark construction!")
+    def make_dim_mixing_waymarks(self, x_0, x_m, w_0, w_m) -> WaymarkDatasetType:
+        waymarks, ys, ws = [], [], []
 
-        waymarks = []
+        for k in range(self.m + 1):
+            k_0, k_m = self.k_0s[k], self.k_ms[k]
 
-        for k_m_idx, k_0_idx in zip(k_ms, k_0s):
-            waymark_m = []
-            for k_m in k_m_idx:
-                waymark_m.append(sub_xms[k_m])
+            waymark_0 = x_0[:, k_0]
+            waymark_m = x_m[:, k_m]
 
-            waymark_0 = []
-            for k_0 in k_0_idx:
-                waymark_0.append(sub_x0s[k_0])
+            if waymark_0.shape[1] == 0:
+                waymarks.append(waymark_m)
+                ys.append(torch.zeros_like(waymark_m))
+                ws.append(w_m)
 
-            waymark = np.concatenate(waymark_m + waymark_0)
+            elif waymark_m.shape[1] == 0:
+                waymarks.append(waymark_0)
+                ys.append(torch.ones_like(waymark_0))
+                ws.append(w_0)
 
-            if shuffle:
-                np.random.shuffle(waymark)
+            else:
+                len_0, len_m = len(waymark_0), len(waymark_m)
+                diff_dim = abs(len_0 - len_m)
 
-            waymarks.append(waymark)
+                if diff_dim != 0:
+                    zero_w_padding = torch.zeros(diff_dim, device=w_0.device)
 
-        return waymarks
+                    if len_0 > len_m:
+                        zero_padding = torch.zeros(diff_dim, waymark_m.shape[1], device=waymark_0.device)
+                        waymark_m = torch.cat([waymark_m, zero_padding])
+                        w_m = torch.cat([w_m, zero_w_padding])
+                    else:
+                        zero_padding = torch.zeros(diff_dim, waymark_0.shape[1], device=waymark_0.device)
+                        waymark_0 = torch.cat([waymark_0, zero_padding])
+                        w_0 = torch.cat([w_0, zero_w_padding])
 
-    def __call__(self, x_m: np.ndarray, x_0: np.ndarray) -> list[np.ndarray]:
-        sub_xms = self.split_to_sub_xs(x_m)
-        sub_x0s = self.split_to_sub_xs(x_0)
+                    waymarks.append(torch.cat([waymark_0, waymark_m], dim=1))
+                    ys.append(torch.cat([torch.ones_like(waymark_0), torch.zeros_like(waymark_m)]))
+                    ws.append(torch.cat([w_0, w_m]))
+                else:
+                    waymarks.append(torch.cat([waymark_0, waymark_m]))
+                    ys.append(torch.cat([torch.ones_like(waymark_0), torch.zeros_like(waymark_m)]))
+                    ws.append(torch.cat([w_0, w_m]))
 
-        k_ms, k_0s = self.get_waymark_splits()
+        return waymarks, ys, ws
 
-        waymarks = self.make_waymarks(sub_xms, sub_x0s, k_ms, k_0s)
+    def from_weighted_batch(self, X: torch.Tensor, y: torch.Tensor, w: torch.Tensor) -> WaymarkDatasetType:
+        if self.m != X.shape[1]:
+            raise RuntimeError(f"Number of waymarks {self.m} does not match with number of features {X.shape[1]}!")
 
-        return waymarks
+        x_m_label_mask = y == 0
+        x_0_label_mask = y == 1
+
+        x_m, x_0 = X[x_m_label_mask], X[x_0_label_mask]
+        w_m, w_0 = w[x_m_label_mask], w[x_0_label_mask]
+
+        waymarks, ys, ws = self.make_dim_mixing_waymarks(x_0, x_m, w_0, w_m)
+
+        return waymarks, ys, ws
