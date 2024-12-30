@@ -3,12 +3,13 @@ from typing import Any
 
 import hist
 import numpy as np
+import torch
 from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.plotting import plot_num_den_hists, plot_num_den_weights
-from seesaw.fakes.utils import get_log_binning, get_num_den_weights, to_cpu_numpy
+from seesaw.fakes.plotting import plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
+from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
 
 
 class NumDenTracker(Tracker):
@@ -187,5 +188,111 @@ class NumDenTracker(Tracker):
             save_dir=self.plotting_dirs["hists"],
             save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
         )
+
+        return True
+
+
+class RatioTracker(Tracker):
+    def __init__(
+        self,
+        experiment_conf: DictConfig,
+        dataset_conf: DictConfig,
+        plotting_conf: DictConfig,
+        tracker_path: str,
+    ) -> None:
+        super().__init__(experiment_conf, tracker_path)
+
+        self.dataset_conf = dataset_conf
+        self.plotting_conf = plotting_conf
+        self.tracker_epoch = -1
+
+        self.plot_2d_density = True
+        self.nbins: list[int]
+        self.mesh: np.ndarray
+        self.density: np.ndarray
+
+    def make_plotting_dirs(self) -> dict[str, str]:
+        return {"plots": f"{self.base_dir}/plots/"}
+
+    def create_dirs(self) -> None:
+        self.plotting_dirs = self.make_plotting_dirs()
+
+        for d in list(self.plotting_dirs.values()):
+            os.makedirs(d, exist_ok=True)
+
+    def get_density_predictions(self, reports: dict[str, Any]) -> None:
+        column_names = reports["column_names"]
+
+        if len(column_names) != 3:
+            self.plot_2d_density = False
+            return None
+
+        plotting_vars = [str(k) for k in self.plotting_conf.keys()]
+
+        bins_lst, self.nbins = [], []
+
+        for plotting_var in column_names:
+            if plotting_var not in plotting_vars:
+                raise RuntimeError(f"Column name {plotting_var} not found plotting config!")
+
+            x_min, x_max = self.plotting_conf[plotting_var]["x_min"], self.plotting_conf[plotting_var]["x_max"]
+            nbins = self.plotting_conf[plotting_var]["nbins"]
+            logx = self.plotting_conf[plotting_var].get("logx", False)
+
+            self.nbins.append(nbins)
+
+            if logx:
+                bins = get_log_binning(x_min, x_max, nbins).astype(np.float32)
+            else:
+                bins = np.linspace(x_min, x_max, nbins).astype(np.float32)
+
+            bins_lst.append(bins)
+
+        meshes = list(np.meshgrid(*bins_lst, indexing="ij"))
+        meshes = [m.flatten() for m in meshes]
+
+        self.mesh = np.column_stack(meshes)
+
+        X = torch.from_numpy(self.mesh).to(self.module.device)
+
+        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+
+        density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
+        self.density = density.cpu().numpy()
+
+        pass
+
+    def get_predictions(self, batch: WeightedBatchType) -> None:
+        pass
+
+    def compute(self, batch: WeightedBatchType, stage: str) -> bool:
+        self.stage, self.current_epoch = stage, self.module.current_epoch
+
+        if self.current_epoch == 0:
+            self.on_first_epoch()
+
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+            return False
+
+        if self.current_epoch != self.tracker_epoch:
+            self.get_density_predictions(batch[-1])
+            self.tracker_epoch = self.current_epoch
+
+        return True
+
+    def plot(self, stage: str):
+        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
+
+        plotting_vars = [str(k) for k in self.plotting_conf.keys()]
+
+        if self.plot_2d_density:
+            plot_2d_density_ratio(
+                self.mesh,
+                self.density,
+                self.nbins,
+                plotting_vars,
+                save_dir=self.plotting_dirs["plots"],
+                save_prefix=f"{stage}_{self.current_epoch}_",
+            )
 
         return True

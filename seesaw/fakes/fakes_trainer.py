@@ -14,9 +14,9 @@ from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
-from seesaw.fakes.models.fake_nets import DenNumClassifier, RatioClassifier
+from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.trackers import NumDenTracker
+from seesaw.fakes.trackers import NumDenTracker, RatioTracker
 
 
 class InvalidConfigError(Exception):
@@ -172,11 +172,11 @@ def get_data_module(
 
 def build_num_den_model(
     model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
-) -> DenNumClassifier:
+) -> NumDenClassifier:
 
     logging.info(f"Building {model_conf.name}.")
 
-    return DenNumClassifier(
+    return NumDenClassifier(
         dataset_conf=dataset_conf,
         model_conf=model_conf.architecture_config,
         training_conf=model_conf.training_config,
@@ -184,13 +184,10 @@ def build_num_den_model(
     )
 
 
-def load_num_den_model(model_conf: DictConfig, dataset_conf: DictConfig) -> DenNumClassifier:
-    load_checkpoint = model_conf.load_checkpoint
+def load_num_den_model(model_conf: DictConfig) -> NumDenClassifier:
+    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    model = build_num_den_model(model_conf, dataset_conf, tracker=None)
-    model.load_from_checkpoint(load_checkpoint)
-
-    return model
+    return NumDenClassifier.load_from_checkpoint(load_checkpoint)
 
 
 def build_ratio_model(
@@ -201,16 +198,8 @@ def build_ratio_model(
 
     num_conf, den_conf = model_conf.num_config, model_conf.den_config
 
-    load_num_checkpoint, load_den_checkpoint = num_conf.load_checkpoint, den_conf.load_checkpoint
-
-    if not load_num_checkpoint or not load_den_checkpoint:
-        raise ValueError("numModel and denModel must be loaded for ratioModel!")
-
-    num_model = build_num_den_model(num_conf, dataset_conf, tracker)
-    den_model = build_num_den_model(den_conf, dataset_conf, tracker)
-
-    num_model.load_from_checkpoint(load_num_checkpoint)
-    den_model.load_from_checkpoint(load_den_checkpoint)
+    num_model = load_num_den_model(num_conf)
+    den_model = load_num_den_model(den_conf)
 
     return RatioClassifier(
         dataset_conf=dataset_conf,
@@ -222,13 +211,10 @@ def build_ratio_model(
     )
 
 
-def load_ratio_model(model_conf: DictConfig, dataset_conf: DictConfig) -> RatioClassifier:
-    load_checkpoint = model_conf.load_checkpoint
+def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
+    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    model = build_ratio_model(model_conf, dataset_conf, tracker=None)
-    model.load_from_checkpoint(load_checkpoint)
-
-    return model
+    return RatioClassifier.load_from_checkpoint(load_checkpoint)
 
 
 def set_run_name(experiment_conf: DictConfig) -> DictConfig:
@@ -280,26 +266,31 @@ def fake_trainer(config: DictConfig):
 
     dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
 
-    model: DenNumClassifier | RatioClassifier
+    model: NumDenClassifier | RatioClassifier
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
-            return load_num_den_model(model_config, dataset_config)
+            return load_num_den_model(model_config)
 
         tracker = NumDenTracker(
             experiment_config,
             dataset_config,
             config.plotting_config,
-            os.path.join(experiment_config.tracker_path, model_name),
-            "num" if model_name == "numModel" else "den",
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            num_den="num" if model_name == "numModel" else "den",
         )
 
         model = build_num_den_model(model_config, dataset_config, tracker)
     else:
         if load_checkpoint:
-            return load_ratio_model(model_config, dataset_config)
+            return load_ratio_model(model_config)
 
-        tracker = None
+        tracker = RatioTracker(
+            experiment_config,
+            dataset_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
 
         model = build_ratio_model(model_config, dataset_config, tracker)
 
@@ -316,5 +307,4 @@ def fake_trainer(config: DictConfig):
 
 
 if __name__ == "__main__":
-    # terminal command to track training: mlflow ui
     fake_trainer()

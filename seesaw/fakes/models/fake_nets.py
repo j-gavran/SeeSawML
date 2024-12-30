@@ -124,7 +124,7 @@ class WeightedNNClassifier(NNClassifier):
             self.tracker.plot(stage="test")
 
 
-class DenNumClassifier(WeightedNNClassifier):
+class NumDenClassifier(WeightedNNClassifier):
     def __init__(
         self,
         dataset_conf: DictConfig,

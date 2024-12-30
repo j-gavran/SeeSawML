@@ -13,20 +13,20 @@ architecture_config:
   dropout: 0.0
 
 dataloader_config:
-  prefetch_factor: 2
+  prefetch_factor: 100
   batch_size: 16384
 
 training_config:
   optimizer: AdamW
   optimizer_params:
-    lr: 1.0e-3
+    lr: 1.0e-4
     weight_decay: 1.0e-4
   max_epochs: 100
-  early_stop_patience: 10
+  early_stop_patience: 100
   monitor: val_loss
   scheduler: null
   warmup_scheduler: null
-  model_save_path: seesaw/fakes/models/el_fakes/
+  model_save_path: checkpoints/
   model_name: ratio_mc_nn_model
 
 defaults:

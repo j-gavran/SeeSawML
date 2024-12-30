@@ -1,12 +1,18 @@
 el_pt:
   x_min: 10
   x_max: 1000
-  nbins: 300
+  nbins: 100
   logx: true
   logy: true
-# met:
-#   x_min: 10
-#   x_max: 1000
-#   nbins: 300
-#   logx: true
-#   logy: true
+met:
+  x_min: 10
+  x_max: 1000
+  nbins: 100
+  logx: true
+  logy: true
+el_caloCluster_eta:
+  x_min: -2.5
+  x_max: 2.5
+  nbins: 4
+  logx: false
+  logy: true

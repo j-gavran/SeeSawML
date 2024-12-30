@@ -8,7 +8,6 @@ from f9columnar.utils.helpers import handle_plot_exception, set_default_font_fam
 from plothist import plot_hist
 from uncertainties import unumpy as unp
 
-plt.style.use(hep.style.ATLAS)
 set_default_font_family()
 
 
@@ -34,6 +33,8 @@ def atlas_label(
 
 @handle_plot_exception
 def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str):
+    plt.style.use(hep.style.ATLAS)
+
     fig, axs = plt.subplots(2, 3, figsize=(20, 12))
     axs = axs.flatten()
 
@@ -62,6 +63,8 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
 
 
 def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str) -> None:
+    plt.style.use(hep.style.ATLAS)
+
     for k, h_dct in hists.items():
         data_h, mc_h = h_dct["data"], h_dct["mc"]
         data_reweighted_h, mc_reweighted_h = h_dct["data_reweighted"], h_dct["mc_reweighted"]
@@ -119,3 +122,66 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
 
         save_str = f"{save_dir}/{save_prefix}{k}_nn_reweighted"
         save_plot(fig, f"{save_str}.png", use_format="png", dpi=300)
+
+
+def plot_1d_density_ratio(
+    mesh: np.ndarray,
+    density: np.ndarray,
+    column_names: list[str],
+    save_dir: str,
+    save_prefix: str = "",
+) -> None:
+    pass
+
+
+def plot_2d_density_ratio(
+    mesh: np.ndarray,
+    density: np.ndarray,
+    nbins: list[int],
+    column_names: list[str],
+    save_dir: str,
+    save_prefix: str = "",
+) -> None:
+
+    idx = {}
+    for i, name in enumerate(column_names):
+        if "pt" in name:
+            idx["pt"] = i
+        elif "met" in name:
+            idx["met"] = i
+        elif "eta" in name:
+            idx["eta"] = i
+        else:
+            raise RuntimeError("Unknown column name!")
+
+    if len(idx) != 3:
+        raise RuntimeError("Need pt, met, and eta columns!")
+
+    pt, met, eta = mesh[:, idx["pt"]], mesh[:, idx["met"]], mesh[:, idx["eta"]]
+    pt_bins, met_bins = nbins[idx["pt"]], nbins[idx["met"]]
+
+    eta_unique, eta_sliced_densities = np.unique(eta), []
+
+    for eta_slice in eta_unique:
+        mask = eta == eta_slice
+        pt_slice, met_slice, density_slice = pt[mask], met[mask], density[mask]
+        eta_sliced_densities.append(np.array([pt_slice, met_slice, density_slice]).T)
+
+    for eta_slice, density_slice in zip(eta_unique, eta_sliced_densities):
+        fig, ax = plt.subplots(1, 1, figsize=(8, 7))
+
+        pt_slice, met_slice, density_slice = density_slice[:, 0], density_slice[:, 1], density_slice[:, 2]
+
+        pt_slice, met_slice = pt_slice.reshape((pt_bins, met_bins)), met_slice.reshape((pt_bins, met_bins))
+        density_slice = density_slice.reshape((pt_bins, met_bins))
+
+        heatmap = ax.pcolor(pt_slice, met_slice, density_slice)
+        ax.set_xlabel(r"$p_{\mathrm{T}}$")
+        ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+
+        eta_slice_str = f"{eta_slice:.2f}"
+
+        cbar = plt.colorbar(heatmap, ax=ax)
+        cbar.set_label(r"Density at $\eta = " + eta_slice_str + r"$")
+
+        save_plot(fig, f"{save_dir}/{save_prefix}density_eta_{eta_slice_str}.png", use_format="png", dpi=200)
