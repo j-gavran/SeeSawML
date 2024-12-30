@@ -1,12 +1,36 @@
-# ML config
+# Configuration
 
-## Using MLFlow
+## How to run
 
-The `mlflow` library is used to track the progress of the training process. The `mlflow` server can be started with the following command: `mlflow ui`. The `mlflow` server should be running on `http://127.0.0.1:5000` by default. Coresponding `experiment_name`, `run_name` and runs directory `save_dir` are set in `experiment_config` field.
+### Using Hydra
+
+Parameter configuration is handled by [Hydra](https://hydra.cc/). It can be invoked with the following command from the top level directory:
+
+```bash
+python seesaw/fakes/fakes_trainer.py <config>
+```
+
+where `<config>` are the configuration settings passed to the main script from the `config` directory. For example, to run the numerator training on the Seesaw fakes dataset use:
+
+```bash
+python seesaw/fakes/fakes_trainer.py dataset_config=seesaw_dataset model_config=num
+```
+
+All the parameters can be changed from the command line. For example, to change the number of epochs to 10, use:
+
+```bash
+python seesaw/fakes/fakes_trainer.py model_config.training_config.max_epochs=10
+```
+
+Alternativly, you can also modify the `.yaml` configuration files directly.
+
+### Using MLFlow
+
+[MLFlow](https://mlflow.org/) is used to track the progress of training. `mlflow` server can be started with the following command: `mlflow ui`. The `mlflow` server is running on `http://127.0.0.1:5000` by default. Coresponding `experiment_name` and runs directory `save_dir` are set in `experiment_config` field.
 
 ## Plotting with `Tracker`
 
-The `Tracker` class is a simple class that can be used to track the progress of a training process. It can be used to evaluate the performance of a model during training, and to visualize the results. The `Tracker` class is defined in the `tracker.py` file. It runs on evaluation mode every `check_metrics_n_epoch`. All plots made by the `Tracker` are saved to `tracker_path` directory and can be viewed with MLFlow under `artifacts` of the model.
+The `Tracker` class is a simple class that can be used to track progress of training. It can be used to evaluate the performance of a model during training, and to visualize the results. The `Tracker` class is defined in the `tracker.py` file. It runs on evaluation mode every `check_metrics_n_epoch`. All plots made by the `Tracker` are saved to `tracker_path` directory and can be viewed with MLFlow under `artifacts` of the model.
 
 ## Dataset configuration
 
@@ -16,7 +40,7 @@ The code loads each pile into memory (in parallel by pytorch workers) and furthe
 
 HDF5 file is set in `files` field and should ideally be saved locally for faster loading (e.g. save it to `/data0` and not `/ceph`).
 
-Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The scaling is saved to `scaler_save_path` as a `csv` file and is loaded during training. The available scalers are [minmax](https://en.wikipedia.org/wiki/Feature_scaling#Rescaling_(min-max_normalization)) and [standard](https://en.wikipedia.org/wiki/Feature_scaling#Standardization_(Z-score_Normalization)) scaling. They are set with `minmax_norm` or `standard_norm` flags in `training_config`.
+Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The scaling is saved to `scaler_save_path` as a `csv` file and is loaded during training. The available scalers are [minmax](https://en.wikipedia.org/wiki/Feature_scaling#Rescaling_(min-max_normalization)) and [standard](https://en.wikipedia.org/wiki/Feature_scaling#Standardization_(Z-score_Normalization)) scaling. They are set with `minmax_norm` or `standard_norm` flags in `dataset_kwargs`.
 
 Dataset partitioning (splitting into train/val/train datasets) is done per number of piles. It is set with `split_n_piles`. The `split_n_piles` is a dictionary of three string keys (`train`, `val` and `test`), where the first two are the number of piles for training and validation datasets, and the third is the number of piles for the test dataset. If `split_n_piles` is not given or is `null` there is no partitioning and the whole dataset is used for training.
 
@@ -39,19 +63,18 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 
 Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
 
-Features can further be split into categorical (discrete) and numerical features (continious). This is done with the `categ_columns` field in the `dataset_config`. For example:
+Features can further be split into categorical (discrete) and numerical features (continious). This is done with the `categ_columns` field. For example:
 
 ```yaml
-dataset_config:
-  column_names:
-    - el_pt
-    - met
-    - el_caloCluster_eta
-    - weights
-    - el_type
-    - el_charge
-  categ_columns:
-    el_charge: 2
+column_names:
+  - el_pt
+  - met
+  - el_caloCluster_eta
+  - weights
+  - el_type
+  - el_charge
+categ_columns:
+  el_charge: 2
 ```
 
 `categ_columns` is a dictionary where the keys are the column names and the values are the number of categories (number of possible values this variable can take, e.g. +-1 for charge gives 2). The `categ_columns` field is optional. If not given, all columns are treated as numerical. This will then internally propagate categorical and numerical array of indices to the reports dictionary.
@@ -62,12 +85,12 @@ Training precision can be set with the `precsision` field in `experiment_config`
 
 ## Numerator/denominator training
 
-First we train the numerator (`data - MC` for tight) and denominator (`data - MC` for loose) models. Configuration is done in `num_den_config` seperatly for numerator (`num_training`) and denominator (`den_training`).
+First we train the numerator (`data - MC` for tight) and denominator (`data - MC` for loose) models. Configuration is done in `num.yaml` and `den.yaml` files.
 
-Model architectur and parameters are set in `model_config`. For `MLP`:
+Model architecture is set in `architecture_config`. For `MLP`:
 
 ```yaml
-model_config:
+architecture_config:
  model: MLP
  input_dim: float
  layers_dim: list[int]
@@ -80,7 +103,7 @@ model_config:
 where `input_dim` is the number of features, `layers_dim` is a list of integers representing the number of neurons in each layer, `act` is the activation function, `batchnorm` is a flag for batch normalization, `batchnorm_input` is a flag for batch normalization on the input layer and `dropout` is the dropout rate. And for `ResNet`:
 
 ```yaml
-model_config:
+architecture_config:
  model: ResNet
  input_dim: int
  res_layers: list[list[int]]
@@ -95,7 +118,7 @@ where `layers_dim` is changed to `res_layers`. For example `[[x, y, z], [z, y, x
 For feature tokenzier transformer the configuration is:
 
 ```yaml
-model_config:
+architecture_config:
   model: FTTransformer
   embedding_dim: int
   transformer_depth: int
@@ -106,24 +129,25 @@ model_config:
   ff_dropout: float
 ```
 
-Additionally all `model_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](../models/utils.py).
+Additionally all `architecture_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](../models/utils.py).
 
 Training parameters are set in `training_config`:
 
 ```yaml
 training_config:
   optimizer: str
+  optimizer_params:
+    lr: float
+    weight_decay: float
   max_epochs: int
   early_stop_patience: int
-  lr: float
-  weight_decay: float
   standard_norm: bool
   minmax_norm: bool
-  scheduler: dict
-  warmup_scheduler: dict
+  scheduler: dict | null
+  warmup_scheduler: dict | null
   use_softabs: bool
   model_save_path: str
-  model_file_name: str
+  model_name: str
 ```
 
 For available optimizer see [torch.optim](https://pytorch.org/docs/stable/optim.html#algorithms). For available schedulers see [torch.optim.lr_scheduler](https://pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate). For example:
@@ -152,7 +176,7 @@ will warmup the learning rate with a square root exponential function. The learn
 
 Training is done for `max_epochs` and early stopping is done at `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive.
 
-Model is checkpointed to `model_save_path` with `model_file_name` prefix name.
+Model is checkpointed to `model_save_path` with `model_name` prefix name.
 
 ## Ratio training
 

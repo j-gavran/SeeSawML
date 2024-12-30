@@ -1,0 +1,12 @@
+el_pt:
+  x_min: 10
+  x_max: 1000
+  nbins: 300
+  logx: true
+  logy: true
+# met:
+#   x_min: 10
+#   x_max: 1000
+#   nbins: 300
+#   logx: true
+#   logy: true

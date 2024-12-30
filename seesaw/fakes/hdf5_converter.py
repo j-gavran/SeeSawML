@@ -30,7 +30,7 @@ class BranchesProcessor(Processor):
         self.branch_name = list(set(input_data_branches + input_mc_branches))
 
     def _get_hdf_inputs(self) -> tuple[list[str], list[str]]:
-        config = load_yaml(f"{self.analysis_dir}/config/hdf_{self.particle_type}_config.yaml")
+        config = load_yaml(f"{self.analysis_dir}/config/hdf5_config/hdf_{self.particle_type}_config.yaml")
 
         input_data_branches = config["data"]
         input_mc_branches = config["mc"]
@@ -175,7 +175,7 @@ def build_hdf_writer_analysis(
         file_path=output_file,
         n_piles=1000,
         chunk_shape=1000,
-        mc_column_names=load_yaml(f"{analysis_dir}/config/hdf_{particle_type}_config.yaml")["output"],
+        mc_column_names=load_yaml(f"{analysis_dir}/config/hdf5_config/hdf_{particle_type}_config.yaml")["output"],
         save_node="output",
     )
 

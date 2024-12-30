@@ -61,7 +61,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         else:
             ignore_columns = []
 
-        if self.training_conf.get("standard_norm", False):
+        if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
             mu, std = get_seesaw_scalers(
                 ntuple_hdf5_file=self.dataset_conf["files"],
                 scale_type="standard",
@@ -76,7 +76,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         else:
             self.standard_norm = False
 
-        if self.training_conf.get("minmax_norm", False):
+        if self.dataset_conf["dataset_kwargs"].get("minmax_norm", False):
             min_, max_ = get_seesaw_scalers(
                 ntuple_hdf5_file=self.dataset_conf["files"],
                 scale_type="minmax",
@@ -93,6 +93,9 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         if self.standard_norm and self.minmax_norm:
             raise ValueError("Both standard and minmax normalization cannot be used together!")
+
+        if not self.standard_norm and not self.minmax_norm:
+            logging.warning("Normalization will not be used!")
 
     def _norm(self, X: torch.Tensor) -> torch.Tensor:
         if self.standard_norm:

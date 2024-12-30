@@ -319,7 +319,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         else:
             for k in dataset_kwargs.keys():
                 if k not in default_dataset_kwargs:
-                    raise ValueError(f"Unknown dataset_kwargs key {k}!")
+                    logging.info(f"Unknown dataset_kwargs key {k} will be ignored in reports!")
 
             for k, v in default_dataset_kwargs.items():
                 if k not in dataset_kwargs:

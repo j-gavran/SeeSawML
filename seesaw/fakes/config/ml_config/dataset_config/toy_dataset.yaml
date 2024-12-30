@@ -1,0 +1,13 @@
+name: toyPt
+data_file: seesaw/fakes/data/toys/toy_data.npy
+mc_file: seesaw/fakes/data/toys/toy_mc.npy
+num_workers: -1
+dataset_kwargs:
+  data_label: 0
+  mc_label: 1
+  train_split: 0.7
+  val_split: 0.5
+  standard_norm: false
+  minmax_norm: false
+use_exp_reweighting: true
+use_data_in_ratio: true

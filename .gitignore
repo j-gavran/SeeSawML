@@ -166,6 +166,8 @@ logs/
 cache/
 outputs/
 mlruns/
+metrics/
+checkpoints/
 
 # plots
 *.png

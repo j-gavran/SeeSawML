@@ -74,7 +74,7 @@ class WeightedNNClassifier(NNClassifier):
             X_numer = None
 
         if X_numer is None and X_categ is None:
-            X_numer = X
+            X_numer = self._norm(X)
 
         if self.model_name == "FTTransformer":
             model_pred = self.model(X_categ, X_numer)

@@ -1,0 +1,30 @@
+name: denModel
+
+load_checkpoint: null
+
+architecture_config:
+  model: MLP
+  input_dim: 3
+  layers_dim: [256, 256, 256]
+  act: ReLU
+  batchnorm: false
+  batchnorm_input: false
+  layernorm_input: false
+  dropout: 0.0
+
+dataloader_config:
+  prefetch_factor: 2
+  batch_size: 16384
+
+training_config:
+  optimizer: AdamW
+  optimizer_params:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4
+  max_epochs: 100
+  early_stop_patience: 10
+  monitor: val_loss
+  scheduler: null
+  warmup_scheduler: null
+  model_save_path: seesaw/fakes/models/el_fakes/
+  model_name: den_nn_model
