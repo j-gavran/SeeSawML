@@ -132,6 +132,8 @@ class ToyWeightsDataset(Dataset):
             type_idx=self.type_idx,
             weight_idx=self.weight_idx,
             rescale_column_values=self.rescale_column_values,
+            tight_label=1,
+            loose_label=0,
         )
 
         if self.standard_norm:

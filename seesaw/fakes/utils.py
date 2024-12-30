@@ -16,6 +16,8 @@ def handle_fakes_dataset(
     type_idx: int,
     weight_idx: int,
     rescale_column_values: np.ndarray | None = None,
+    tight_label: int = 0,
+    loose_label: int = 2,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
 
     # handle data and mc combinations
@@ -55,17 +57,17 @@ def handle_fakes_dataset(
     # handle loose and tight combinations
     if use_loose and use_tight:
         y_lt = X[:, type_idx]
-        y_lt[y_lt == 2] = 0  # loose
-        y_lt[y_lt == 0] = 1  # tight
+        y_lt[y_lt == tight_label] = 1  # tight
+        y_lt[y_lt == loose_label] = 0  # loose
 
     elif use_loose and not use_tight:
-        loose_idx = np.where(X[:, type_idx] == 2)[0]
+        loose_idx = np.where(X[:, type_idx] == loose_label)[0]
         X = X[loose_idx]
         y = y[loose_idx]
         y_lt = np.zeros(len(loose_idx))
 
     elif not use_loose and use_tight:
-        tight_idx = np.where(X[:, type_idx] == 0)[0]
+        tight_idx = np.where(X[:, type_idx] == tight_label)[0]
         X = X[tight_idx]
         y = y[tight_idx]
         y_lt = np.ones(len(tight_idx))
