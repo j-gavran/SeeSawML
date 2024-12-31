@@ -3,7 +3,7 @@ min_logging_level: info
 defaults:
   - _self_
   - dataset_config: seesaw_dataset
-  - model_config: num
+  - model_config: ratio
   - plotting_config: basic
 
 experiment_config:

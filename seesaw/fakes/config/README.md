@@ -48,6 +48,7 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 
 - `data_pile`: current data pile string name (e.g. `data/pile_<N>`)
 - `mc_pile`: current mc pile string name (e.g. `mc/pile_<N>`)
+- `batch_size`: expected number of events in the current batch (can be less)
 - `total`: total number of events in the current pile
 - `current`: current number of events loaded from the pile
 - `column_names`: column names of the feature matrix in the loaded pile
@@ -180,4 +181,4 @@ Model is checkpointed to `model_save_path` with `model_name` prefix name.
 
 ## Ratio training
 
-TODO
+After numerator and denominator models are trained and saved, the ratio model can be trained. Configuration is done in `ratio.yaml` file. It needs the numerator and denominator checkpoint paths that can be set by `load_checkpoint` in `num.yaml` and `den.yaml` respectively. Other parameters are the same as previously described. To change data weighting to MC weighting use `use_data_in_ratio` in dataset config.

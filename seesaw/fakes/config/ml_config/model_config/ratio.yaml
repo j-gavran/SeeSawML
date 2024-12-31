@@ -2,15 +2,34 @@ name: ratioModel
 
 load_checkpoint: null
 
+# architecture_config:
+#   model: MLP
+#   input_dim: 3
+#   layers_dim: [512, 512, 512]
+#   act: ReLU
+#   batchnorm: false
+#   batchnorm_input: false
+#   layernorm_input: false
+#   dropout: 0.1
+
 architecture_config:
-  model: MLP
-  input_dim: 3
-  layers_dim: [256, 256, 256]
-  act: ReLU
-  batchnorm: false
-  batchnorm_input: false
-  layernorm_input: false
-  dropout: 0.0
+ model: ResNet
+ input_dim: 3
+ res_layers: [[512, 512, 512], [512, 512, 512]]
+ act: ReLU
+ batchnorm: false
+ batchnorm_input: false
+ dropout: 0.1
+
+# architecture_config:
+#   model: FTTransformer
+#   embedding_dim: 32
+#   transformer_depth: 6
+#   ff_hidden_mult: 4
+#   heads: 8
+#   dim_head: 16
+#   attn_dropout: 0.1
+#   ff_dropout: 0.1
 
 dataloader_config:
   prefetch_factor: 100
@@ -20,12 +39,18 @@ training_config:
   optimizer: AdamW
   optimizer_params:
     lr: 1.0e-4
-    weight_decay: 1.0e-4
+    weight_decay: 1.0e-3
   max_epochs: 100
   early_stop_patience: 100
   monitor: val_loss
   scheduler: null
-  warmup_scheduler: null
+  # warmup_scheduler:
+  #   scheduler_name: AttentionWarmup
+  #   scheduler_params:
+  #     lr_mul: 1.0
+  #     d_model: 1024
+  #     n_warmup_steps: 200
+  #     freeze_step: null
   model_save_path: checkpoints/
   model_name: ratio_mc_nn_model
 

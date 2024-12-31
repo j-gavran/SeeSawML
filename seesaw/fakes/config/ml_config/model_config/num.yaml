@@ -1,6 +1,6 @@
 name: numModel
 
-load_checkpoint: null
+load_checkpoint: num_nn_model_Mon_Dec_30_19_33_53_2024_epoch=6_val_loss=0.469.ckpt
 
 architecture_config:
   model: MLP
