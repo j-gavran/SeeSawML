@@ -176,8 +176,16 @@ def plot_2d_density_ratio(
         density_slice = density_slice.reshape((pt_bins, met_bins))
 
         heatmap = ax.pcolor(pt_slice, met_slice, density_slice)
-        ax.set_xlabel(r"$p_{\mathrm{T}}$")
-        ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+
+        if idx["pt"] == 0:
+            ax.set_xlabel(r"$p_{\mathrm{T}}$")
+            ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+        else:
+            ax.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+            ax.set_ylabel(r"$p_{\mathrm{T}}$")
+
+        ax.set_xscale("log")
+        ax.set_yscale("log")
 
         eta_slice_str = f"{eta_slice:.2f}"
 

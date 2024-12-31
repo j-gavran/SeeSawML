@@ -248,7 +248,7 @@ class RatioTracker(Tracker):
 
             bins_lst.append(bins)
 
-        meshes = list(np.meshgrid(*bins_lst, indexing="ij"))
+        meshes = list(np.meshgrid(*bins_lst, indexing="xy"))
         meshes = [m.flatten() for m in meshes]
 
         self.mesh = np.column_stack(meshes)
