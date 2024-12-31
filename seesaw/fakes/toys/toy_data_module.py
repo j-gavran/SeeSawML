@@ -20,10 +20,12 @@ class ToyWeightsDataset(Dataset):
         self,
         data_file: str,
         mc_file: str,
+        batch_size: int,
         dataset_kwargs: dict[str, Any],
         stage: str,
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
+        self.batch_size = batch_size
 
         self.train_split, self.val_split = dataset_kwargs["train_split"], dataset_kwargs["val_split"]
         self.stage = stage
@@ -150,6 +152,7 @@ class ToyWeightsDataset(Dataset):
         return {
             "data_file": self.data_file,
             "mc_file": self.mc_file,
+            "batch_size": self.batch_size,
             "column_names": self.column_names,
             "use_data": self.use_data,
             "use_mc": self.use_mc,
@@ -244,7 +247,13 @@ class ToyNpDataModule(L.LightningDataModule):
         return None
 
     def _get_dataset(self, stage: str):
-        return ToyWeightsDataset(self.data_file, self.mc_file, self.dataset_kwargs, stage)
+        return ToyWeightsDataset(
+            data_file=self.data_file,
+            mc_file=self.mc_file,
+            batch_size=self.dataloader_kwargs["batch_size"],
+            dataset_kwargs=self.dataset_kwargs,
+            stage=stage,
+        )
 
     def setup(self, stage: str | None = None) -> None:
         if stage == "fit" or stage is None:

@@ -1,6 +1,6 @@
 import logging
 from abc import abstractmethod
-from typing import Any
+from typing import Any, Iterator
 
 import torch
 from f9ml.training.trackers import Tracker
@@ -29,8 +29,9 @@ class NNClassifier(BaseLightningModule):
 
         self.save_hyperparameters(ignore=["tracker", "loss_func"])
 
-    def get_accuracy(self, y_hat, y):
-        return self.binary_acc(y_hat, y)
+    @abstractmethod
+    def get_accuracy(self, y_hat, batch) -> torch.Tensor:
+        pass
 
 
 class WeightedNNClassifier(NNClassifier):
@@ -90,16 +91,64 @@ class WeightedNNClassifier(NNClassifier):
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         pass
 
-    def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
-        loss, _ = self.get_loss(batch)
-        self.log("train_loss", loss, batch_size=batch[0].size()[0])
+    @staticmethod
+    def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):
+        X_cat, y_cat = torch.cat((X_cat, X), dim=0), torch.cat((y_cat, y), dim=0)
+        w_cat, y_lt_cat = torch.cat((w_cat, w), dim=0), torch.cat((y_lt_cat, y_lt), dim=0)
+
+        return X_cat, y_cat, w_cat, y_lt_cat
+
+    @staticmethod
+    def _cut_batch(X_cat, y_cat, w_cat, y_lt_cat, cut):
+        X_cat, y_cat = X_cat[:cut], y_cat[:cut]
+        w_cat, y_lt_cat = w_cat[:cut], y_lt_cat[:cut]
+
+        return X_cat, y_cat, w_cat, y_lt_cat
+
+    def training_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore
+        batch: WeightedBatchType
+
+        current_batch_size = 0
+        while True:
+            try:
+                batch, _, _ = next(dataloader_iter)
+            except StopIteration:
+                return None
+
+            X, y, w, y_lt, reports = batch
+            actual_batch_size, expected_batch_size = len(X), reports["batch_size"]
+
+            if current_batch_size == 0:
+                X_cat, y_cat, w_cat, y_lt_cat = X, y, w, y_lt
+
+                if actual_batch_size == expected_batch_size:
+                    break
+            else:
+                X_cat, y_cat, w_cat, y_lt_cat = self._cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat)
+
+            current_batch_size += actual_batch_size
+
+            if current_batch_size == expected_batch_size:
+                break
+
+            if current_batch_size > expected_batch_size:
+                X_cat, y_cat, w_cat, y_lt_cat = self._cut_batch(X_cat, y_cat, w_cat, y_lt_cat, expected_batch_size)
+                break
+
+        X_cat, y_cat = X_cat.to(self.device), y_cat.to(self.device)
+        w_cat, y_lt_cat = w_cat.to(self.device), y_lt_cat.to(self.device)
+
+        cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
+
+        loss, _ = self.get_loss(cat_batch)
+        self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
         return loss
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
         loss, y_hat = self.get_loss(batch)
         self.log("val_loss", loss, batch_size=batch[0].size()[0])
 
-        val_acc = self.get_accuracy(y_hat, batch[1])
+        val_acc = self.get_accuracy(y_hat, batch)
         self.log("val_accuracy", val_acc, batch_size=batch[0].size()[0])
 
         if self.tracker:
@@ -113,7 +162,7 @@ class WeightedNNClassifier(NNClassifier):
         loss, y_hat = self.get_loss(batch)
         self.log("test_loss", loss, batch_size=batch[0].size()[0])
 
-        test_acc = self.get_accuracy(y_hat, batch[1])
+        test_acc = self.get_accuracy(y_hat, batch)
         self.log("test_accuracy", test_acc, batch_size=batch[0].size()[0])
 
         if self.tracker:
@@ -133,6 +182,9 @@ class NumDenClassifier(WeightedNNClassifier):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
+
+    def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        return self.binary_acc(y_hat, batch[1])
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, _, reports = batch
@@ -162,6 +214,9 @@ class RatioClassifier(WeightedNNClassifier):
         self.den_model = den_model.eval()
 
         self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+
+    def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        return self.binary_acc(y_hat, batch[3])
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, _, w, y_lt, reports = batch

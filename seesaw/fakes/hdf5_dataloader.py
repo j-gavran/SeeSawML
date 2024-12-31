@@ -51,7 +51,7 @@ class SeesawHdf5Iterator:
         self.data_handle = h5py.File(self.data_file, "r")
         self.mc_handle = h5py.File(self.mc_file, "r")
 
-        self.batch_size = batch_size
+        self.batch_size, self.requested_batch_size = batch_size, batch_size
         self.column_idx = column_idx
         self.rescale_column_values = rescale_column_values
 
@@ -90,6 +90,7 @@ class SeesawHdf5Iterator:
         return {
             "data_pile": self.data_pile,
             "mc_pile": self.mc_pile,
+            "batch_size": self.requested_batch_size,
             "total": self.total,
             "current": self.current,
             "column_names": self.column_names,
