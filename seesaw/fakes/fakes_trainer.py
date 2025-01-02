@@ -219,7 +219,7 @@ def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
 
 def set_run_name(experiment_conf: DictConfig) -> DictConfig:
     run_name = time.asctime(time.localtime())
-    run_name = run_name.replace(" ", "_").replace(":", "_")
+    run_name = run_name.replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     with open_dict(experiment_conf):
         experiment_conf.run_name = run_name

@@ -1,18 +1,33 @@
-el_pt:
-  x_min: 10
-  x_max: 1000
-  nbins: 100
-  logx: true
-  logy: true
-met:
-  x_min: 10
-  x_max: 1000
-  nbins: 100
-  logx: true
-  logy: true
-el_caloCluster_eta:
-  x_min: -2.5
-  x_max: 2.5
-  nbins: 4
-  logx: false
-  logy: true
+subtraction_plot:
+  variables:
+    el_pt:
+      x_min: 10
+      x_max: 1000
+      nbins: 100
+      logx: true
+      logy: true
+
+density_plot:
+  variables:
+    el_pt:
+      x_min: 10
+      x_max: 1000
+      nbins: 100
+      logx: true
+      logy: true
+    met:
+      x_min: 10
+      x_max: 1000
+      nbins: 100
+      logx: true
+      logy: true
+    el_caloCluster_eta:
+      x_min: -2.5
+      x_max: 2.5
+      nbins: 4
+      logx: false
+      logy: true
+
+  const_variables:
+    met_const: [10.0, 15.0, 20.0, 30.0, 50.0, 100.0, 500.0]
+    eta_const: [-0.7, -1.37, -2.01, -2.47, 0.0, 0.7, 1.37, 2.01, 2.47]

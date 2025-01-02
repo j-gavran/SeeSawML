@@ -125,40 +125,61 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
 
 
 def plot_1d_density_ratio(
-    mesh: np.ndarray,
-    density: np.ndarray,
-    column_names: list[str],
+    mesh: list[np.ndarray],
+    density: list[np.ndarray],
+    met_const_bins: list[float],
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
-    pass
+    plt.style.use(hep.style.ATLAS)
+    set_default_font_family()
+
+    if len(mesh) != len(density):
+        raise RuntimeError("Mesh and density arrays must have the same length!")
+
+    axs_dct = {}
+    for met_const_bin in met_const_bins:
+        axs_dct[met_const_bin] = plt.subplots(figsize=(8, 7))
+
+    for m, d in zip(mesh, density):
+        pt, met, eta = m[:, 0], m[:, 1], m[:, 2]
+        met_const, eta_const = np.unique(met), np.unique(eta)
+
+        if len(met_const) != 1 or len(eta_const) != 1:
+            raise RuntimeError("Need constant met and eta slices!")
+        else:
+            met_const, eta_const = met_const[0], eta_const[0]
+
+        _, ax = axs_dct[met_const]
+        ax.plot(pt, d, label=rf"$\eta=$ {eta_const:.2f}", lw=2)
+
+    for k, fig_ax in axs_dct.items():
+        fig, ax = fig_ax
+
+        ax.set_title(r"$E_{\mathrm{T}}^{\mathrm{miss}}$ = " + f"{int(k)} GeV", fontsize=14)
+        ax.set_xlabel(r"$p_{\mathrm{T}}$")
+        ax.set_ylabel("Density")
+        ax.set_xscale("log")
+        ax.legend(fontsize=12, loc="upper right")
+
+        ax.xaxis.set_tick_params(labelsize=16)
+        ax.yaxis.set_tick_params(labelsize=16)
+
+        save_plot(fig, f"{save_dir}/{save_prefix}density_met_{int(k)}.png", use_format="png", dpi=200)
 
 
 def plot_2d_density_ratio(
     mesh: np.ndarray,
     density: np.ndarray,
     nbins: list[int],
-    column_names: list[str],
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
+    plt.style.use("default")
+    set_default_font_family()
 
-    idx = {}
-    for i, name in enumerate(column_names):
-        if "pt" in name:
-            idx["pt"] = i
-        elif "met" in name:
-            idx["met"] = i
-        elif "eta" in name:
-            idx["eta"] = i
-        else:
-            raise RuntimeError("Unknown column name!")
-
-    if len(idx) != 3:
-        raise RuntimeError("Need pt, met, and eta columns!")
-
-    pt, met, eta = mesh[:, idx["pt"]], mesh[:, idx["met"]], mesh[:, idx["eta"]]
-    pt_bins, met_bins = nbins[idx["pt"]], nbins[idx["met"]]
+    pt, met, eta = mesh[:, 0], mesh[:, 1], mesh[:, 2]
+    pt_bins, met_bins = nbins[0], nbins[1]
 
     eta_unique, eta_sliced_densities = np.unique(eta), []
 
@@ -168,7 +189,7 @@ def plot_2d_density_ratio(
         eta_sliced_densities.append(np.array([pt_slice, met_slice, density_slice]).T)
 
     for eta_slice, density_slice in zip(eta_unique, eta_sliced_densities):
-        fig, ax = plt.subplots(1, 1, figsize=(8, 7))
+        fig, ax = plt.subplots(figsize=(6, 5))
 
         pt_slice, met_slice, density_slice = density_slice[:, 0], density_slice[:, 1], density_slice[:, 2]
 
@@ -177,12 +198,8 @@ def plot_2d_density_ratio(
 
         heatmap = ax.pcolor(pt_slice, met_slice, density_slice)
 
-        if idx["pt"] == 0:
-            ax.set_xlabel(r"$p_{\mathrm{T}}$")
-            ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
-        else:
-            ax.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
-            ax.set_ylabel(r"$p_{\mathrm{T}}$")
+        ax.set_xlabel(r"$p_{\mathrm{T}}$")
+        ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
 
         ax.set_xscale("log")
         ax.set_yscale("log")

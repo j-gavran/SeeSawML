@@ -8,7 +8,7 @@ from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.plotting import plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
+from seesaw.fakes.plotting import plot_1d_density_ratio, plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
 
 
@@ -55,7 +55,7 @@ class NumDenTracker(Tracker):
             self.weights_hists[h_name] = h
 
     def _data_mc_reweighted(self, plot_column: str, column_names: list[str]) -> None:
-        plot_conf = self.plotting_conf[plot_column]
+        plot_conf = self.plotting_conf["subtraction_plot"]["variables"][plot_column]
 
         x_min, x_max, nbins = plot_conf["x_min"], plot_conf["x_max"], plot_conf["nbins"]
 
@@ -90,7 +90,7 @@ class NumDenTracker(Tracker):
         self.hists, self.hists_info = {}, {}
 
         column_names = reports["column_names"]
-        plot_columns = list(self.plotting_conf.keys())
+        plot_columns = list(self.plotting_conf["subtraction_plot"]["variables"].keys())
 
         for plot_column in plot_columns:
             plot_column = str(plot_column)
@@ -206,13 +206,14 @@ class RatioTracker(Tracker):
         self.plotting_conf = plotting_conf
         self.tracker_epoch = -1
 
-        self.plot_2d_density = True
+        self.plot_1d_density: bool
+        self.plot_2d_density: bool
         self.nbins: list[int]
         self.mesh: np.ndarray
         self.density: np.ndarray
 
     def make_plotting_dirs(self) -> dict[str, str]:
-        return {"plots": f"{self.base_dir}/plots/"}
+        return {"density1d": f"{self.base_dir}/density1d/", "density2d": f"{self.base_dir}/density2d/"}
 
     def create_dirs(self) -> None:
         self.plotting_dirs = self.make_plotting_dirs()
@@ -220,24 +221,84 @@ class RatioTracker(Tracker):
         for d in list(self.plotting_dirs.values()):
             os.makedirs(d, exist_ok=True)
 
-    def get_density_predictions(self, reports: dict[str, Any]) -> None:
+    def _check_density_valid(self, column_names: list[str]) -> bool:
+        if len(column_names) != 3:
+            return False
+
+        plotting_vars = [str(k) for k in self.plotting_conf["density_plot"]["variables"].keys()]
+
+        for name in column_names:
+            if name not in plotting_vars:
+                return False
+
+            if not any(k in name for k in ["pt", "met", "eta"]):
+                return False
+
+        return True
+
+    def get_1d_density_predictions(self, reports: dict[str, Any]) -> None:
+        self.plot_1d_density = True
         column_names = reports["column_names"]
 
-        if len(column_names) != 3:
+        if not self._check_density_valid(column_names):
+            self.plot_1d_density = False
+            return None
+
+        met_const_bins = self.plotting_conf["density_plot"]["const_variables"]["met_const"]
+        eta_const_bins = self.plotting_conf["density_plot"]["const_variables"]["eta_const"]
+
+        plotting_pt_conf = self.plotting_conf["density_plot"]["variables"]["el_pt"]
+        x_min, x_max = plotting_pt_conf["x_min"], plotting_pt_conf["x_max"]
+        nbins, logx = plotting_pt_conf["nbins"], plotting_pt_conf.get("logx", False)
+
+        if logx:
+            pt_bins = get_log_binning(x_min, x_max, nbins).astype(np.float32)
+        else:
+            pt_bins = np.linspace(x_min, x_max, nbins).astype(np.float32)
+
+        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+
+        self.const_mesh, self.const_density = [], []
+        for met_bin in met_const_bins:
+            for eta_bin in eta_const_bins:
+                met_const_arr = np.full(nbins, met_bin, dtype=np.float32)
+                eta_const_arr = np.full(nbins, eta_bin, dtype=np.float32)
+
+                _X = np.column_stack([pt_bins, met_const_arr, eta_const_arr])
+                self.const_mesh.append(_X)
+                X = torch.from_numpy(_X).to(self.module.device)
+
+                density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
+                self.const_density.append(density.cpu().numpy())
+
+    def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
+        self.plot_2d_density = True
+        column_names = reports["column_names"]
+
+        if not self._check_density_valid(column_names):
             self.plot_2d_density = False
             return None
 
-        plotting_vars = [str(k) for k in self.plotting_conf.keys()]
-
         bins_lst, self.nbins = [], []
 
-        for plotting_var in column_names:
-            if plotting_var not in plotting_vars:
-                raise RuntimeError(f"Column name {plotting_var} not found plotting config!")
+        order_dct = {}
+        for c in column_names:
+            if "pt" in c:
+                order_dct["pt"] = c
+            elif "met" in c:
+                order_dct["met"] = c
+            elif "eta" in c:
+                order_dct["eta"] = c
+            else:
+                raise RuntimeError(f"Unknown column name {c}!")
 
-            x_min, x_max = self.plotting_conf[plotting_var]["x_min"], self.plotting_conf[plotting_var]["x_max"]
-            nbins = self.plotting_conf[plotting_var]["nbins"]
-            logx = self.plotting_conf[plotting_var].get("logx", False)
+        plotting_column_names = [order_dct["pt"], order_dct["met"], order_dct["eta"]]
+
+        for plotting_var in plotting_column_names:
+            plotting_var_conf = self.plotting_conf["density_plot"]["variables"][plotting_var]
+
+            x_min, x_max = plotting_var_conf["x_min"], plotting_var_conf["x_max"]
+            nbins, logx = plotting_var_conf["nbins"], plotting_var_conf.get("logx", False)
 
             self.nbins.append(nbins)
 
@@ -260,8 +321,6 @@ class RatioTracker(Tracker):
         density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
         self.density = density.cpu().numpy()
 
-        pass
-
     def get_predictions(self, batch: WeightedBatchType) -> None:
         pass
 
@@ -275,7 +334,8 @@ class RatioTracker(Tracker):
             return False
 
         if self.current_epoch != self.tracker_epoch:
-            self.get_density_predictions(batch[-1])
+            self.get_1d_density_predictions(batch[-1])
+            self.get_2d_density_predictions(batch[-1])
             self.tracker_epoch = self.current_epoch
 
         return True
@@ -283,15 +343,21 @@ class RatioTracker(Tracker):
     def plot(self, stage: str):
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
 
-        plotting_vars = [str(k) for k in self.plotting_conf.keys()]
+        if self.plot_1d_density:
+            plot_1d_density_ratio(
+                self.const_mesh,
+                self.const_density,
+                self.plotting_conf["density_plot"]["const_variables"]["met_const"],
+                save_dir=self.plotting_dirs["density1d"],
+                save_prefix=f"{stage}_{self.current_epoch}_",
+            )
 
         if self.plot_2d_density:
             plot_2d_density_ratio(
                 self.mesh,
                 self.density,
                 self.nbins,
-                plotting_vars,
-                save_dir=self.plotting_dirs["plots"],
+                save_dir=self.plotting_dirs["density2d"],
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )
 
