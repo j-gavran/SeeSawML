@@ -1,0 +1,192 @@
+from typing import Any
+
+import torch
+import torch.nn as nn
+
+from seesaw.fakes.models.activations import get_activation
+from seesaw.fakes.models.mlp import FeedforwardLayer
+
+
+class ResidualFeedforwardLayer(nn.Module):
+    def __init__(
+        self,
+        layers_dim: list[int],
+        act: str | None,
+        use_batchnorm: bool = True,
+        dropout: float = 0.0,
+        **act_kwargs: Any,
+    ) -> None:
+        super().__init__()
+
+        self.layers = nn.ModuleList()
+
+        for i in range(len(layers_dim) - 2):
+            _n_in, _n_out = layers_dim[i], layers_dim[i + 1]
+
+            layer = FeedforwardLayer(
+                n_in=_n_in,
+                n_out=_n_out,
+                act=act,
+                use_batchnorm=use_batchnorm,
+                dropout=dropout,
+                **act_kwargs,
+            )
+            self.layers.add_module(f"layer{i}", layer)
+
+        output_layer = FeedforwardLayer(
+            n_in=layers_dim[-2],
+            n_out=layers_dim[-1],
+            act=None,
+            use_batchnorm=False,
+            dropout=dropout,
+            **act_kwargs,
+        )
+
+        self.layers.add_module("output_layer", output_layer)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        z = x
+        for layer in self.layers:
+            x = layer(x)
+        return x + z
+
+
+class ResNetInput(nn.Module):
+    def __init__(self, n_in: int, n_out: int, use_batchnorm_input: bool, use_layernorm_input: bool) -> None:
+        super().__init__()
+        self.input_layer = FeedforwardLayer(
+            n_in=n_in,
+            n_out=n_out,
+            act=None,
+            use_batchnorm=use_batchnorm_input,
+            use_layernorm=use_layernorm_input,
+            dropout=0.0,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.input_layer(x)
+
+
+class ResNetPrediction(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        act: str = "ReLU",
+        act_out: str | None = None,
+        use_batchnorm: bool = True,
+        **act_kwargs: Any,
+    ) -> None:
+        super().__init__()
+        self.layers = nn.ModuleList()
+
+        if use_batchnorm:
+            self.layers.append(nn.BatchNorm1d(input_dim))
+
+        act_func = get_activation(act, **act_kwargs)
+        self.layers.append(act_func)
+
+        self.layers.append(nn.Linear(input_dim, output_dim))
+
+        act_out_func = get_activation(act_out)
+        self.layers.append(act_out_func)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        for layer in self.layers:
+            x = layer(x)
+        return x
+
+
+class ResNet(nn.Module):
+    def __init__(
+        self,
+        input_dim: int,
+        output_dim: int,
+        res_layers: list[list[int]],
+        act: str = "ReLU",
+        act_out: str | None = None,
+        use_batchnorm: bool = True,
+        use_batchnorm_input: bool = False,
+        use_layernorm_input: bool = False,
+        dropout: float = 0.0,
+        **act_kwargs: Any,
+    ) -> None:
+        """Implementation of ResNet model.
+
+        This module implements the following:
+
+        ResNet(x) = Prediction(ResNetBlock(...(ResNetBlock(Linear(x)))))
+        ResNetBlock(x) = x + Dropout(Linear(Dropout(Act(Linear(BatchNorm(x))))))
+        Prediction(x) = Linear(Act(BatchNorm(x)))
+
+        Parameters
+        ----------
+        input_dim : int
+            The number of input features.
+        output_dim : int
+            The number of output features.
+        res_layers : list[list[int]]
+            The dimensions of the residual layers. For example [[x, y, z], [z, y, x]] will create two residual layers,
+            or 4 blocks, with the given dimensions: x -> y -> z -> y -> x.
+        act : str, optional
+            The activation function to use in the hidden layers, by default "ReLU".
+        act_out : str, optional
+            The activation function to use in the output layer, by default "Identity".
+        use_batchnorm : bool, optional
+            Whether to use batch normalization, by default True.
+        use_batchnorm_input : bool, optional
+            Whether to use batch normalization in the input layer, by default False.
+        use_layernorm_input : bool, optional
+            Whether to use feature layer normalization in the input layer, by default False.
+        dropout : float, optional
+            The dropout probability, by default 0.0.
+        act_kwargs : Any, optional
+            Additional arguments to pass to the activation function. Does not apply to the output layer.
+
+        References
+        ----------
+        [1] - Identity Mappings in Deep Residual Networks: https://arxiv.org/abs/1603.05027.
+        [2] - Revisiting Deep Learning Models for Tabular Data: https://arxiv.org/abs/2106.11959v2
+
+        """
+        super().__init__()
+
+        if use_batchnorm_input and use_layernorm_input:
+            raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
+
+        self.layers = nn.ModuleList()
+
+        input_layer = ResNetInput(
+            n_in=input_dim,
+            n_out=res_layers[0][0],
+            use_batchnorm_input=use_batchnorm_input,
+            use_layernorm_input=use_layernorm_input,
+        )
+
+        output_layer = ResNetPrediction(
+            input_dim=res_layers[-1][-1],
+            output_dim=output_dim,
+            act=act,
+            act_out=act_out,
+            use_batchnorm=use_batchnorm,
+            **act_kwargs,
+        )
+
+        self.layers.add_module("input_layer", input_layer)
+
+        for i, layers_dim in enumerate(res_layers):
+            res_layer = ResidualFeedforwardLayer(
+                layers_dim=layers_dim,
+                act=act,
+                use_batchnorm=use_batchnorm,
+                dropout=dropout,
+                **act_kwargs,
+            )
+            self.layers.add_module(f"res_layer{i}", res_layer)
+
+        self.layers.add_module("output_layer", output_layer)
+
+    def forward(self, x):
+        for layer in self.layers:
+            x = layer(x)
+        return x

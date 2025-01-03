@@ -10,7 +10,20 @@ import pandas as pd
 import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
-from torch.utils.data import DataLoader
+
+from seesaw.fakes.utils import handle_fakes_dataset
+
+IteratorReturnType = tuple[
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    dict[str, Any],
+]
+WeightedBatchType = tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    dict[str, Any],
+]
 
 
 class SeesawHdf5Iterator:
@@ -25,6 +38,7 @@ class SeesawHdf5Iterator:
         batch_size: int,
         column_idx: np.ndarray,
         column_names: list[str],
+        rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
@@ -37,18 +51,20 @@ class SeesawHdf5Iterator:
         self.data_handle = h5py.File(self.data_file, "r")
         self.mc_handle = h5py.File(self.mc_file, "r")
 
-        self.batch_size = batch_size
+        self.batch_size, self.requested_batch_size = batch_size, batch_size
         self.column_idx = column_idx
+        self.rescale_column_values = rescale_column_values
 
         self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
-        self.total = self.data_stop_entry - self.data_start_entry + self.mc_stop_entry - self.mc_start_entry
-        self.current = 0
+        self.categ_column_idx = dataset_kwargs["categ_column_idx"]
+        self.numer_column_idx = dataset_kwargs["numer_column_idx"]
 
-        if self.batch_size > self.total:
-            self.batch_size = self.total
+        self.drop_last = dataset_kwargs["drop_last"]
+
+        self.total, self.current = 0, 0
 
         _column_names = []
         for i, column_name in enumerate(column_names):
@@ -74,6 +90,7 @@ class SeesawHdf5Iterator:
         return {
             "data_pile": self.data_pile,
             "mc_pile": self.mc_pile,
+            "batch_size": self.requested_batch_size,
             "total": self.total,
             "current": self.current,
             "column_names": self.column_names,
@@ -83,83 +100,80 @@ class SeesawHdf5Iterator:
             "use_tight": self.use_tight,
             "data_label": self.data_label,
             "mc_label": self.mc_label,
+            "categ_column_idx": self.categ_column_idx,
+            "numer_column_idx": self.numer_column_idx,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
         return self
 
-    def __next__(self) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], dict[str, Any]]:
+    def _on_iter_start_setup(self) -> None:
+        # load data and/or mc
+        if self.use_data and self.use_mc:
+            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+
+        elif self.use_data and not self.use_mc:
+            data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
+            mc = None
+
+        elif not self.use_data and self.use_mc:
+            mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
+            data = None
+
+        else:
+            raise ValueError("Need one or both of data or mc!")
+
+        # handle data and mc combinations
+        self.X, self.y, self.w, self.y_lt = handle_fakes_dataset(
+            data,
+            mc,
+            use_data=self.use_data,
+            use_mc=self.use_mc,
+            use_loose=self.use_loose,
+            use_tight=self.use_tight,
+            data_label=self.data_label,
+            mc_label=self.mc_label,
+            type_idx=self.type_idx,
+            weight_idx=self.weight_idx,
+            rescale_column_values=self.rescale_column_values,
+        )
+
+        # total number of events after cuts
+        self.total = len(self.X)
+
+        # set batch size to total if batch size is larger than total
+        if self.batch_size > self.total:
+            self.batch_size = self.total
+
+    def __next__(self) -> IteratorReturnType:
+        if self.current == 0:
+            self._on_iter_start_setup()
+
         if self.current == self.total:
             self.close()
             raise StopIteration
-
-        if self.current == 0:
-            # handle data and mc combinations
-            if self.use_data and self.use_mc:
-                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
-
-                self.X = np.concatenate([data, mc], axis=0)
-                self.y = np.concatenate([self.data_label * np.ones(len(data)), self.mc_label * np.ones(len(mc))])
-
-            elif self.use_data and not self.use_mc:
-                data = self.data_handle[self.data_pile][self.data_start_entry : self.data_stop_entry, self.column_idx]
-
-                self.X = data
-                self.y = self.data_label * np.ones(len(data))
-
-            else:
-                mc = self.mc_handle[self.mc_pile][self.mc_start_entry : self.mc_stop_entry, self.column_idx]
-
-                self.X = mc
-                self.y = self.mc_label * np.ones(len(mc))
-
-            # handle loose and tight combinations
-            if self.use_loose and self.use_tight:
-                self.y_lt = self.X[:, self.type_idx]
-                self.y_lt[self.y_lt == 2] = 0
-                self.y_lt[self.y_lt == 0] = 1
-
-            elif self.use_loose and not self.use_tight:
-                loose_idx = np.where(self.X[:, self.type_idx] == 2)[0]
-                self.X = self.X[loose_idx]
-                self.y = self.y[loose_idx]
-                self.y_lt = np.zeros(len(loose_idx))
-
-            else:
-                tight_idx = np.where(self.X[:, self.type_idx] == 0)[0]
-                self.X = self.X[tight_idx]
-                self.y = self.y[tight_idx]
-                self.y_lt = np.ones(len(tight_idx))
-
-            # get weights
-            self.w = self.X[:, self.weight_idx]
-
-            # remove weight and type columns
-            self.X = np.delete(self.X, [self.weight_idx, self.type_idx], axis=1)
-
-            # shuffle pile
-            shuffle_idx = np.random.permutation(len(self.y))
-            self.X, self.y = self.X[shuffle_idx], self.y[shuffle_idx]
-            self.w, self.y_lt = self.w[shuffle_idx], self.y_lt[shuffle_idx]
 
         next_current = self.current + self.batch_size
         if next_current >= self.total:
             next_current = self.total
 
+        if self.drop_last:
+            if next_current - self.current < self.batch_size:
+                self.close()
+                raise StopIteration
+
         X, y = self.X[self.current : next_current], self.y[self.current : next_current]
         w, y_lt = self.w[self.current : next_current], self.y_lt[self.current : next_current]
-
-        # shuffle batch
-        shuffle_idx = np.random.permutation(len(y))
-        X, y = X[shuffle_idx], y[shuffle_idx]
-        w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
 
         self.current = next_current
 
         reports = self._make_report()
 
-        return (X, y, w, y_lt), reports
+        X_t, y_t = torch.Tensor(X), torch.Tensor(y)
+        w_t, y_lt_t = torch.Tensor(w), torch.Tensor(y_lt)
+
+        return (X_t, y_t, w_t, y_lt_t), reports
 
 
 class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
@@ -171,12 +185,14 @@ class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
         batch_size: int,
         column_idx: np.ndarray,
         column_names: list[str],
+        rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
     ) -> None:
         super().__init__(name, iterators_df, worker_id, processors=None)
         self.batch_size = batch_size
         self.column_idx = column_idx
         self.column_names = column_names
+        self.rescale_column_values = rescale_column_values
         self.dataset_kwargs = dataset_kwargs
 
         self.data_iterators_df = self.iterators_df[self.iterators_df["is_data"] == True]
@@ -201,6 +217,7 @@ class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
             self.batch_size,
             self.column_idx,
             self.column_names,
+            self.rescale_column_values,
             self.dataset_kwargs,
         )
 
@@ -212,9 +229,11 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         files: str | list[str],
         num_workers: int,
         batch_size: int,
-        split_n_piles: dict[str, list[int]] | None = None,
+        split_n_piles: dict[str, list[int] | int] | None = None,
         stage: str | None = None,
         column_names: list[str] | None = None,
+        column_names_rescale: dict[str, float] | None = None,
+        categ_columns: dict[str, int] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -234,14 +253,53 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if split_n_piles is not None and stage not in split_n_piles:
             raise ValueError(f"stage {stage} not found in split_n_piles!")
 
-        self.split_n_piles = split_n_piles
+        self._set_split_n_piles(split_n_piles)
         self.stage = stage
 
         super().__init__(name, files, dataset_names=["data", "mc"], num_workers=num_workers, use_piles=True)
         self.batch_size = batch_size
 
+        self.split_n_piles: dict[str, list[int]] | None
+        self.total_split_n_piles: int | None
+        self.dataset_kwargs: dict[str, Any]
+        self.used_column_names: list[str]
+        self.rescale_column_values: np.ndarray
+        self.categ_column_idx: np.ndarray | None
+        self.categories: np.ndarray | None
+        self.numer_column_idx: np.ndarray | None
+
+        self._set_used_column_names(column_names, column_names_rescale)
+        self._set_categ_numer_idx(categ_columns)
         self._set_dataset_kwargs(dataset_kwargs)
-        self._set_used_column_names(column_names)
+
+    def _set_split_n_piles(self, split_n_piles) -> None:
+        if split_n_piles is None:
+            self.split_n_piles = None
+            self.total_split_n_piles = None
+            return None
+
+        check_types = []
+        for k in split_n_piles.keys():
+            check_types.append(type(split_n_piles[k]))
+
+        if len(set(check_types)) != 1:
+            raise ValueError("All values in split_n_piles must be of the same type!")
+
+        is_of_type = check_types[0]
+
+        if is_of_type is list:
+            self.split_n_piles = split_n_piles
+            self.total_split_n_piles = sum([len(v) for v in split_n_piles.values()])
+            return None
+
+        _split_n_piles, current_idx = {}, 0
+        for k in split_n_piles.keys():
+            _split_n_piles[k] = [i for i in range(current_idx, current_idx + split_n_piles[k])]
+            current_idx += split_n_piles[k]
+
+        self.split_n_piles = _split_n_piles
+        self.total_split_n_piles = sum([len(v) for v in _split_n_piles.values()])
+        return None
 
     def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
         default_dataset_kwargs = {
@@ -251,6 +309,10 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "use_tight": True,
             "data_label": 0,
             "mc_label": 1,
+            "categ_column_idx": self.categ_column_idx,
+            "numer_column_idx": self.numer_column_idx,
+            "categories": self.categories,
+            "drop_last": True,
         }
 
         if dataset_kwargs is None:
@@ -258,7 +320,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         else:
             for k in dataset_kwargs.keys():
                 if k not in default_dataset_kwargs:
-                    raise ValueError(f"Unknown dataset_kwargs key {k}!")
+                    logging.info(f"Unknown dataset_kwargs key {k} will be ignored in reports!")
 
             for k, v in default_dataset_kwargs.items():
                 if k not in dataset_kwargs:
@@ -272,7 +334,11 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if self.dataset_kwargs["use_loose"] is False and self.dataset_kwargs["use_tight"] is False:
             raise ValueError("use_loose and use_tight cannot be both False!")
 
-    def _set_used_column_names(self, column_names: list[str] | None) -> None:
+    def _set_used_column_names(
+        self,
+        column_names: list[str] | None,
+        column_names_rescale: dict[str, float] | None,
+    ) -> None:
         for f in self.files:
             metadata = self._get_piles_metadata(f)
             data_columns, mc_columns = metadata["data_columns"], metadata["mc_columns"]
@@ -283,10 +349,60 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if column_names is None:
             self.column_idx = np.arange(len(data_columns))
         else:
-            self.column_idx = np.array([data_columns.index(c) for c in column_names])
+            self.column_idx = np.sort(np.array([data_columns.index(c) for c in column_names]))
 
         self.used_column_names = [data_columns[i] for i in self.column_idx]
+
+        self.rescale_column_values = np.ones(len(self.used_column_names))
+
+        if column_names_rescale is not None:
+            for k, rescale_value in column_names_rescale.items():
+                if k not in self.used_column_names:
+                    raise ValueError(f"Column {k} not found in used columns!")
+
+                idx = self.used_column_names.index(k)
+                self.rescale_column_values[idx] = rescale_value
+
         logging.info(f"Using columns: {self.used_column_names}")
+
+        if column_names_rescale is not None:
+            logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
+
+    def _set_categ_numer_idx(self, categ_columns: dict[str, int] | None) -> None:
+        if categ_columns is None:
+            self.categ_column_idx, self.categories = None, None
+            self.numer_column_idx = np.arange(len(self.used_column_names) - 2)
+            return None
+        else:
+            categ_column_names, numer_column_names = list(categ_columns.keys()), []
+            categ_num = list(categ_columns.values())
+
+            j, categ_column_idx, numer_column_idx, categories = 0, [], [], []
+            for column_name in self.used_column_names:
+                if column_name.endswith("_type") or column_name == "weights":
+                    continue
+
+                if column_name in categ_column_names:
+                    categ_column_idx.append(j)
+                    categories.append(categ_num[categ_column_names.index(column_name)])
+                else:
+                    numer_column_idx.append(j)
+                    numer_column_names.append(column_name)
+
+                j += 1
+
+        if len(categ_column_idx) == 0:
+            raise ValueError("No categorical columns found!")
+        else:
+            logging.info(f"Categorical columns: {categ_column_names}.")
+            self.categ_column_idx = np.array(categ_column_idx)
+            self.categories = np.array(categories)
+
+        if len(numer_column_idx) == 0:
+            self.numer_column_idx = None
+        else:
+            logging.info(f"Numerical columns: {numer_column_names}.")
+            self.numer_column_idx = np.array(numer_column_idx)
 
     def _setup_piles(self) -> None:
         piles_metadata: dict[str, dict[str, Any]] = {}
@@ -328,6 +444,10 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             raise ValueError("Number of data and mc piles do not match!")
         else:
             n_piles = len(data_keys)
+
+        if self.total_split_n_piles is not None:
+            if self.total_split_n_piles > n_piles:
+                raise ValueError("Number of split_n_piles exceeds the number of data and mc piles!")
 
         if self.stage is not None and self.split_n_piles is not None:
             idx = self.split_n_piles[self.stage]
@@ -405,64 +525,13 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             self.batch_size,
             self.column_idx,
             self.used_column_names,
+            self.rescale_column_values,
             self.dataset_kwargs,
         )
 
 
-def tensor_collate(batch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]:
+def tensor_collate_fn(batch) -> WeightedBatchType:
     X, y, w, y_lt = batch[0]
     reports = batch[1]
 
-    X = torch.tensor(X, dtype=torch.float32)
-    y = torch.tensor(y, dtype=torch.float32)
-    w = torch.tensor(w, dtype=torch.float32)
-    y_lt = torch.tensor(y_lt, dtype=torch.float32)
-
     return X, y, w, y_lt, reports
-
-
-if __name__ == "__main__":
-    from f9columnar.utils.loggers import setup_logger
-    from tqdm import tqdm
-
-    setup_logger()
-
-    ntuple_hdf5_file = "/data0/jang/SeeSawML/seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5"
-
-    dataset_kwargs = {
-        "use_data": True,
-        "use_mc": True,
-        "use_loose": True,
-        "use_tight": True,
-        "data_label": 0,
-        "mc_label": 1,
-    }
-
-    hdf5_dataset = SeesawHdf5IterableDataset(
-        "seesawElectrons",
-        files=ntuple_hdf5_file,
-        num_workers=24,
-        batch_size=1024,
-        # split_n_piles={"train": [0, 1, 2, 3, 4, 5], "val": [6], "test": [7]},
-        # stage="train",
-        dataset_kwargs=dataset_kwargs,
-    )
-    num_events = hdf5_dataset.shape[0]
-
-    hdf5_dataloader: DataLoader = DataLoader(
-        hdf5_dataset,
-        batch_size=None,
-        num_workers=24,
-        collate_fn=tensor_collate,
-        prefetch_factor=1000,
-    )
-
-    p_bar = tqdm(total=num_events, desc="Loading", leave=False)
-    total = 0
-    for batch in hdf5_dataloader:
-        X, y, w, y_lt, reports = batch
-        total += len(y)
-        p_bar.update(len(y))
-
-    p_bar.close()
-    logging.info(f"Total: {total}/{num_events}")

@@ -1,0 +1,36 @@
+name: numModel
+
+load_checkpoint: num_nn_model_Mon_Dec_30_19_33_53_2024_epoch=6_val_loss=0.469.ckpt
+
+architecture_config:
+  model: MLP
+  input_dim: 3
+  layers_dim: [256, 256, 256]
+  act: ReLU
+  batchnorm: false
+  batchnorm_input: false
+  layernorm_input: false
+  dropout: 0.0
+
+dataloader_config:
+  prefetch_factor: 100
+  batch_size: 16384
+
+training_config:
+  optimizer: AdamW
+  optimizer_params:
+    lr: 1.0e-3
+    weight_decay: 1.0e-4
+  max_epochs: 10
+  early_stop_patience: 10
+  monitor: val_loss
+  scheduler: null
+  warmup_scheduler:
+    scheduler_name: SqrtExpWarmup
+    scheduler_params:
+      lr_mul: 1.0
+      a: 2.5e-3
+      c: 0.5e-4
+      freeze_step: null
+  model_save_path: checkpoints/
+  model_name: num_nn_model
