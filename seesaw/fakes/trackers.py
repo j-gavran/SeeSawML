@@ -236,6 +236,20 @@ class RatioTracker(Tracker):
 
         return True
 
+    def _get_column_names_order(self, column_names: list[str]) -> tuple[dict[str, int], dict[str, str]]:
+        order_dct, full_name_dct = {}, {}
+        for i, c in enumerate(column_names):
+            if "pt" in c:
+                order_dct["pt"], full_name_dct["pt"] = i, c
+            elif "met" in c:
+                order_dct["met"], full_name_dct["met"] = i, c
+            elif "eta" in c:
+                order_dct["eta"], full_name_dct["eta"] = i, c
+            else:
+                raise RuntimeError(f"Unknown column name {c}!")
+
+        return order_dct, full_name_dct
+
     def get_1d_density_predictions(self, reports: dict[str, Any]) -> None:
         self.plot_1d_density = True
         column_names = reports["column_names"]
@@ -258,15 +272,21 @@ class RatioTracker(Tracker):
 
         use_exp = self.dataset_conf.get("use_exp_reweighting", False)
 
+        self.order_dct, _ = self._get_column_names_order(column_names)
+
         self.const_mesh, self.const_density = [], []
         for met_bin in met_const_bins:
             for eta_bin in eta_const_bins:
                 met_const_arr = np.full(nbins, met_bin, dtype=np.float32)
                 eta_const_arr = np.full(nbins, eta_bin, dtype=np.float32)
 
-                _X = np.column_stack([pt_bins, met_const_arr, eta_const_arr])
-                self.const_mesh.append(_X)
-                X = torch.from_numpy(_X).to(self.module.device)
+                columns = np.empty((nbins, 3), dtype=np.float32)
+                columns[:, self.order_dct["pt"]] = pt_bins
+                columns[:, self.order_dct["met"]] = met_const_arr
+                columns[:, self.order_dct["eta"]] = eta_const_arr
+
+                self.const_mesh.append(columns)
+                X = torch.from_numpy(columns).to(self.module.device)
 
                 density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
                 self.const_density.append(density.cpu().numpy())
@@ -281,18 +301,10 @@ class RatioTracker(Tracker):
 
         bins_lst, self.nbins = [], []
 
-        order_dct = {}
-        for c in column_names:
-            if "pt" in c:
-                order_dct["pt"] = c
-            elif "met" in c:
-                order_dct["met"] = c
-            elif "eta" in c:
-                order_dct["eta"] = c
-            else:
-                raise RuntimeError(f"Unknown column name {c}!")
+        self.order_dct, full_name_dct = self._get_column_names_order(column_names)
+        idx, names = self.order_dct.values(), list(full_name_dct.values())
 
-        plotting_column_names = [order_dct["pt"], order_dct["met"], order_dct["eta"]]
+        plotting_column_names = [names[i] for i in idx]
 
         for plotting_var in plotting_column_names:
             plotting_var_conf = self.plotting_conf["density_plot"]["variables"][plotting_var]
@@ -345,18 +357,20 @@ class RatioTracker(Tracker):
 
         if self.plot_1d_density:
             plot_1d_density_ratio(
-                self.const_mesh,
-                self.const_density,
-                self.plotting_conf["density_plot"]["const_variables"]["met_const"],
+                mesh=self.const_mesh,
+                density=self.const_density,
+                met_const_bins=self.plotting_conf["density_plot"]["const_variables"]["met_const"],
+                order_dct=self.order_dct,
                 save_dir=self.plotting_dirs["density1d"],
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )
 
         if self.plot_2d_density:
             plot_2d_density_ratio(
-                self.mesh,
-                self.density,
-                self.nbins,
+                mesh=self.mesh,
+                density=self.density,
+                nbins=self.nbins,
+                order_dct=self.order_dct,
                 save_dir=self.plotting_dirs["density2d"],
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )

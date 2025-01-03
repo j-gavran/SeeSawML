@@ -128,6 +128,7 @@ def plot_1d_density_ratio(
     mesh: list[np.ndarray],
     density: list[np.ndarray],
     met_const_bins: list[float],
+    order_dct: dict[str, int],
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
@@ -142,7 +143,7 @@ def plot_1d_density_ratio(
         axs_dct[met_const_bin] = plt.subplots(figsize=(8, 7))
 
     for m, d in zip(mesh, density):
-        pt, met, eta = m[:, 0], m[:, 1], m[:, 2]
+        pt, met, eta = m[:, order_dct["pt"]], m[:, order_dct["met"]], m[:, order_dct["eta"]]
         met_const, eta_const = np.unique(met), np.unique(eta)
 
         if len(met_const) != 1 or len(eta_const) != 1:
@@ -172,21 +173,22 @@ def plot_2d_density_ratio(
     mesh: np.ndarray,
     density: np.ndarray,
     nbins: list[int],
+    order_dct: dict[str, int],
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
     plt.style.use("default")
     set_default_font_family()
 
-    pt, met, eta = mesh[:, 0], mesh[:, 1], mesh[:, 2]
-    pt_bins, met_bins = nbins[0], nbins[1]
+    pt, met, eta = mesh[:, order_dct["pt"]], mesh[:, order_dct["met"]], mesh[:, order_dct["eta"]]
+    pt_bins, met_bins = nbins[order_dct["pt"]], nbins[order_dct["met"]]
 
     eta_unique, eta_sliced_densities = np.unique(eta), []
 
     for eta_slice in eta_unique:
         mask = eta == eta_slice
         pt_slice, met_slice, density_slice = pt[mask], met[mask], density[mask]
-        eta_sliced_densities.append(np.array([pt_slice, met_slice, density_slice]).T)
+        eta_sliced_densities.append(np.column_stack([pt_slice, met_slice, density_slice]))
 
     for eta_slice, density_slice in zip(eta_unique, eta_sliced_densities):
         fig, ax = plt.subplots(figsize=(6, 5))
