@@ -214,6 +214,7 @@ class RatioClassifier(WeightedNNClassifier):
         self.den_model = den_model.eval()
 
         self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "num_model", "den_model"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])

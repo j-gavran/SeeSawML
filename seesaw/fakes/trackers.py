@@ -7,6 +7,7 @@ import torch
 from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
+from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.plotting import plot_1d_density_ratio, plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
@@ -208,6 +209,9 @@ class RatioTracker(Tracker):
 
         self.plot_1d_density: bool
         self.plot_2d_density: bool
+        self.order_dct: dict[str, int]
+        self.const_mesh: list[np.ndarray]
+        self.const_density: list[np.ndarray]
         self.nbins: list[int]
         self.mesh: np.ndarray
         self.density: np.ndarray
@@ -334,7 +338,7 @@ class RatioTracker(Tracker):
         self.density = density.cpu().numpy()
 
     def get_predictions(self, batch: WeightedBatchType) -> None:
-        pass
+        return None
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
@@ -346,8 +350,9 @@ class RatioTracker(Tracker):
             return False
 
         if self.current_epoch != self.tracker_epoch:
-            self.get_1d_density_predictions(batch[-1])
-            self.get_2d_density_predictions(batch[-1])
+            reports = batch[-1]
+            self.get_1d_density_predictions(reports)
+            self.get_2d_density_predictions(reports)
             self.tracker_epoch = self.current_epoch
 
         return True

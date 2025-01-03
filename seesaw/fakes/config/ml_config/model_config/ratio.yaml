@@ -1,6 +1,6 @@
 name: ratioModel
 
-load_checkpoint: null
+load_checkpoint: ratio_nn_model_Fri_Jan_3_12_26_39_2025_epoch=32_val_loss=666.102.ckpt
 
 # architecture_config:
 #   model: MLP
@@ -52,7 +52,7 @@ training_config:
       n_warmup_steps: 1000
       freeze_step: null
   model_save_path: checkpoints/
-  model_name: ratio_mc_nn_model
+  model_name: ratio_nn_model
 
 defaults:
   - _self_

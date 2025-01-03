@@ -182,3 +182,9 @@ Model is checkpointed to `model_save_path` with `model_name` prefix name.
 ## Ratio training
 
 After numerator and denominator models are trained and saved, the ratio model can be trained. Configuration is done in `ratio.yaml` file. It needs the numerator and denominator checkpoint paths that can be set by `load_checkpoint` in `num.yaml` and `den.yaml` respectively. Other parameters are the same as previously described. To change data weighting to MC weighting use `use_data_in_ratio` in dataset config.
+
+To do a histogram closure test with the trained ratio model on the test data, run:
+
+```bash
+python seesaw/fakes/ratio_closure.py
+```

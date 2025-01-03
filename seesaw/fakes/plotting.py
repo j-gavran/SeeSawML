@@ -62,6 +62,7 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
     save_plot(fig, f"{save_str}.png", use_format="png", dpi=100)
 
 
+@handle_plot_exception
 def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str) -> None:
     plt.style.use(hep.style.ATLAS)
 
@@ -124,6 +125,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
         save_plot(fig, f"{save_str}.png", use_format="png", dpi=300)
 
 
+@handle_plot_exception
 def plot_1d_density_ratio(
     mesh: list[np.ndarray],
     density: list[np.ndarray],
@@ -169,6 +171,7 @@ def plot_1d_density_ratio(
         save_plot(fig, f"{save_dir}/{save_prefix}density_met_{int(k)}.png", use_format="png", dpi=200)
 
 
+@handle_plot_exception
 def plot_2d_density_ratio(
     mesh: np.ndarray,
     density: np.ndarray,
