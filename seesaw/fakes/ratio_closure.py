@@ -91,7 +91,7 @@ def get_closure_hists(
     closure_hists["nn_weight"]["loose_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
     closure_hists["nn_weight"]["tight_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
 
-    for batch in tqdm(iter(dl)):
+    for batch in tqdm(iter(dl), desc="Processing batches"):
         X, y, w, y_lt, reports = batch
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()

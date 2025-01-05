@@ -59,6 +59,7 @@ def get_callbacks(training_conf: DictConfig, run_name: str, monitor: str = "val_
             mode="min",
             monitor=monitor,
             save_top_k=1,
+            save_last=True,
         ),
         TQDMProgressBar(refresh_rate=10),
     ]
@@ -258,11 +259,14 @@ def fake_trainer(config: DictConfig):
 
     load_checkpoint = model_config.load_checkpoint
 
-    if load_checkpoint is not None and not os.path.exists(load_checkpoint):
-        logging.warning(f"Checkpoint {load_checkpoint} does not exist! Training from scratch.")
-        load_checkpoint = None
-    else:
-        logging.info(f"Will load from checkpoint {load_checkpoint}.")
+    if load_checkpoint is not None:
+        model_save_file = os.path.join(model_config.training_config.model_save_path, load_checkpoint)
+
+        if not os.path.exists(model_save_file):
+            logging.warning(f"Checkpoint {load_checkpoint} does not exist! Training from scratch.")
+            load_checkpoint = None
+        else:
+            logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
     dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
 
@@ -302,6 +306,17 @@ def fake_trainer(config: DictConfig):
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
     trainer.fit(model, dm)
+
+    checkpoint_dir = model_config.training_config.model_save_path
+    last_checkpoint_name = f"{model_config.training_config.model_name}_{experiment_config.run_name}_last.ckpt"
+
+    try:
+        os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, last_checkpoint_name))
+        logging.info(f"Renamed last.ckpt to {last_checkpoint_name}.")
+    except FileNotFoundError:
+        logging.info(f"No last.ckpt file found in {checkpoint_dir}. Skipping renaming.")
+
+    logging.info("[green]Done! Returning model.")
 
     return model
 
