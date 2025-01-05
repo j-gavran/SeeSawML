@@ -1,6 +1,6 @@
 name: ratioModel
 
-load_checkpoint: ratio_nn_model_Fri_Jan_3_12_26_39_2025_epoch=32_val_loss=666.102.ckpt
+load_checkpoint: ratio_nn_model_Sun_Jan_5_19_19_08_2025_last.ckpt
 
 # architecture_config:
 #   model: MLP
@@ -40,8 +40,8 @@ training_config:
   optimizer_params:
     lr: 1.0e-4
     weight_decay: 1.0e-3
-  max_epochs: 150
-  early_stop_patience: 150
+  max_epochs: 100
+  early_stop_patience: 30
   monitor: val_loss
   scheduler: null
   warmup_scheduler:

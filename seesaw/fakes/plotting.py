@@ -85,7 +85,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
                 fmt="o",
                 color="green",
                 linestyle="None",
-                markersize=1,
+                markersize=2,
                 linewidth=1,
                 label="Data - MC",
             )
@@ -98,7 +98,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN data reweighted"],
             marker="o",
-            markersize=1,
+            markersize=2,
         )
 
         hep.histplot(
@@ -109,7 +109,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN MC reweighted"],
             marker="o",
-            markersize=1,
+            markersize=2,
         )
 
         for ax in axs:
