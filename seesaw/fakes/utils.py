@@ -28,7 +28,8 @@ def handle_fakes_dataset(
         data, mc = data.astype(np.float32), mc.astype(np.float32)
 
         X = np.concatenate([data, mc], axis=0)
-        y = np.concatenate([data_label * np.ones(len(data)), mc_label * np.ones(len(mc))])
+        y_data, y_mc = np.full(len(data), data_label, dtype=np.float32), np.full(len(mc), mc_label, dtype=np.float32)
+        y = np.concatenate([y_data, y_mc], axis=0)
 
     elif use_data and not use_mc:
         if data is None:
@@ -37,7 +38,7 @@ def handle_fakes_dataset(
         data = data.astype(np.float32)
 
         X = data
-        y = data_label * np.ones(len(data))
+        y = np.full(len(data), data_label, dtype=np.float32)
 
     elif not use_data and use_mc:
         if mc is None:
@@ -46,13 +47,14 @@ def handle_fakes_dataset(
         mc = mc.astype(np.float32)
 
         X = mc
-        y = mc_label * np.ones(len(mc))
+        y = np.full(len(mc), mc_label, dtype=np.float32)
+
     else:
         raise ValueError("Need one or both of data or mc!")
 
     # rescale all column values by user defined float values
     if rescale_column_values is not None:
-        X = X * rescale_column_values
+        X = X * rescale_column_values.astype(np.float32)
 
     # handle loose and tight combinations
     if use_loose and use_tight:
@@ -64,13 +66,13 @@ def handle_fakes_dataset(
         loose_idx = np.where(X[:, type_idx] == loose_label)[0]
         X = X[loose_idx]
         y = y[loose_idx]
-        y_lt = np.zeros(len(loose_idx))
+        y_lt = np.zeros(len(loose_idx), dtype=np.float32)
 
     elif not use_loose and use_tight:
         tight_idx = np.where(X[:, type_idx] == tight_label)[0]
         X = X[tight_idx]
         y = y[tight_idx]
-        y_lt = np.ones(len(tight_idx))
+        y_lt = np.ones(len(tight_idx), dtype=np.float32)
 
     else:
         raise ValueError("Need one or both of loose or tight!")
