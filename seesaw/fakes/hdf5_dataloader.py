@@ -29,6 +29,7 @@ WeightedBatchType = tuple[
 class SeesawHdf5Iterator:
     def __init__(
         self,
+        worker_id: int,
         data_file: str,
         mc_file: str,
         data_start_entry: int,
@@ -41,6 +42,8 @@ class SeesawHdf5Iterator:
         rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
     ) -> None:
+        self.worker_id = worker_id
+
         self.data_file, self.mc_file = data_file, mc_file
         self.data_start_entry, self.data_stop_entry = data_start_entry, data_stop_entry
         self.mc_start_entry, self.mc_stop_entry = mc_start_entry, mc_stop_entry
@@ -88,6 +91,7 @@ class SeesawHdf5Iterator:
 
     def _make_report(self) -> dict[str, Any]:
         return {
+            "worker_id": self.worker_id,
             "data_pile": self.data_pile,
             "mc_pile": self.mc_pile,
             "batch_size": self.requested_batch_size,
@@ -170,8 +174,8 @@ class SeesawHdf5Iterator:
 
         reports = self._make_report()
 
-        X_t, y_t = torch.Tensor(X), torch.Tensor(y)
-        w_t, y_lt_t = torch.Tensor(w), torch.Tensor(y_lt)
+        X_t, y_t = torch.from_numpy(X), torch.from_numpy(y)
+        w_t, y_lt_t = torch.from_numpy(w), torch.from_numpy(y_lt)
 
         return (X_t, y_t, w_t, y_lt_t), reports
 
@@ -208,6 +212,7 @@ class SeesawHdf5LoaderIterator(Hdf5LoaderIterator):
         data_df, mc_df = self.data_iterators_df.iloc[idx], self.mc_iterators_df.iloc[idx]
 
         return SeesawHdf5Iterator(
+            self.worker_id,
             data_df["file"],
             mc_df["file"],
             data_df["start"],
