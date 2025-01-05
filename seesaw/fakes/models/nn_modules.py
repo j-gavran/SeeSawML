@@ -1,6 +1,6 @@
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import lightning as L
 import torch
@@ -11,7 +11,9 @@ from omegaconf import DictConfig
 from torch.optim import Optimizer
 
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
+from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
+from seesaw.fakes.utils import softabs
 
 
 class BaseLightningModule(ABC, L.LightningModule):
@@ -46,71 +48,6 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         if self.tracker is not None:
             self.tracker = self.tracker(self)
-
-        self._setup_norm()
-
-    def _setup_norm(self) -> None:
-        if "scaler_save_path" not in self.dataset_conf:
-            logging.info("No scaler_save_path provided. Skipping normalization!")
-            self.standard_norm, self.minmax_norm = False, False
-            return None
-
-        categ_columns = self.dataset_conf.get("categ_columns", None)
-        if categ_columns is not None:
-            ignore_columns = list(categ_columns.keys())
-        else:
-            ignore_columns = []
-
-        if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
-            mu, std = get_seesaw_scalers(
-                ntuple_hdf5_file=self.dataset_conf["files"],
-                scale_type="standard",
-                column_names=self.dataset_conf["column_names"],
-                ignore_columns=ignore_columns,
-                save_path=self.dataset_conf["scaler_save_path"],
-            )
-            self.mu, self.std = torch.Tensor(mu), torch.Tensor(std)
-
-            logging.info(f"mu: {self.mu}, std: {self.std}.")
-            self.standard_norm = True
-        else:
-            self.standard_norm = False
-
-        if self.dataset_conf["dataset_kwargs"].get("minmax_norm", False):
-            min_, max_ = get_seesaw_scalers(
-                ntuple_hdf5_file=self.dataset_conf["files"],
-                scale_type="minmax",
-                column_names=self.dataset_conf["column_names"],
-                ignore_columns=ignore_columns,
-                save_path=self.dataset_conf["scaler_save_path"],
-            )
-            self.min, self.max = torch.Tensor(min_), torch.Tensor(max_)
-
-            logging.info(f"min: {self.min}, max: {self.max}.")
-            self.minmax_norm = True
-        else:
-            self.minmax_norm = False
-
-        if self.standard_norm and self.minmax_norm:
-            raise ValueError("Both standard and minmax normalization cannot be used together!")
-
-        if not self.standard_norm and not self.minmax_norm:
-            logging.warning("Normalization will not be used!")
-
-    def _norm(self, X: torch.Tensor) -> torch.Tensor:
-        if self.standard_norm:
-            if self.device != self.mu.device:
-                self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
-
-            X = (X - self.mu) / self.std
-
-        if self.minmax_norm:
-            if self.device != self.min.device:
-                self.min, self.max = self.min.to(self.device), self.max.to(self.device)
-
-            X = (X - self.min) / (self.max - self.min)
-
-        return X
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         get_optimizer = getattr(torch.optim, self.training_conf["optimizer"])
@@ -197,3 +134,158 @@ class BaseLightningModule(ABC, L.LightningModule):
 
     def on_train_start(self) -> None:
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
+
+
+class WeightedBatchLightningModule(BaseLightningModule):
+    def __init__(
+        self,
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
+        tracker: Tracker | None = None,
+    ) -> None:
+        super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        self.standard_norm, self.minmax_norm = False, False
+
+    def _setup_norm(self) -> None:
+        if "scaler_save_path" not in self.dataset_conf:
+            logging.info("No scaler_save_path provided. Skipping normalization!")
+            return None
+
+        categ_columns = self.dataset_conf.get("categ_columns", None)
+        if categ_columns is not None:
+            ignore_columns = list(categ_columns.keys())
+        else:
+            ignore_columns = []
+
+        if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
+            mu, std = get_seesaw_scalers(
+                ntuple_hdf5_file=self.dataset_conf["files"],
+                scale_type="standard",
+                column_names=self.dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
+                save_path=self.dataset_conf["scaler_save_path"],
+            )
+            self.mu, self.std = torch.Tensor(mu), torch.Tensor(std)
+
+            logging.info("Using standard normalization.")
+            self.standard_norm = True
+
+        if self.dataset_conf["dataset_kwargs"].get("minmax_norm", False):
+            min_, max_ = get_seesaw_scalers(
+                ntuple_hdf5_file=self.dataset_conf["files"],
+                scale_type="minmax",
+                column_names=self.dataset_conf["column_names"],
+                ignore_columns=ignore_columns,
+                save_path=self.dataset_conf["scaler_save_path"],
+            )
+            self.min, self.max = torch.Tensor(min_), torch.Tensor(max_)
+
+            logging.info("Using minmax normalization.")
+            self.minmax_norm = True
+
+        if self.standard_norm and self.minmax_norm:
+            raise ValueError("Both standard and minmax normalization cannot be used together!")
+
+        if not self.standard_norm and not self.minmax_norm:
+            logging.warning("Normalization will not be used!")
+
+    def _norm(self, X: torch.Tensor) -> torch.Tensor:
+        if self.standard_norm:
+            if self.device != self.mu.device:
+                self.mu, self.std = self.mu.to(self.device), self.std.to(self.device)
+
+            X = (X - self.mu) / self.std
+
+        if self.minmax_norm:
+            if self.device != self.min.device:
+                self.min, self.max = self.min.to(self.device), self.max.to(self.device)
+
+            X = (X - self.min) / (self.max - self.min)
+
+        return X
+
+    @abstractmethod
+    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+        pass
+
+    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
+        categ_column_idx = reports.get("categ_column_idx", None)
+        numer_column_idx = reports.get("numer_column_idx", None)
+
+        if categ_column_idx is not None:
+            X_categ = X[:, categ_column_idx].to(torch.int64)
+        else:
+            X_categ = None
+
+        if numer_column_idx is not None:
+            X_numer = X[:, numer_column_idx]
+            X_numer = self._norm(X_numer)
+        else:
+            X_numer = None
+
+        if X_numer is None and X_categ is None:
+            X_numer = self._norm(X)
+
+        if self.model_name == "FTTransformer":
+            model_pred = self.model(X_categ, X_numer)
+        else:
+            model_pred = self.model(X_numer)
+
+        if self.use_softabs:
+            model_pred = softabs(model_pred)
+
+        return model_pred
+
+    @staticmethod
+    def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):
+        X_cat, y_cat = torch.cat((X_cat, X), dim=0), torch.cat((y_cat, y), dim=0)
+        w_cat, y_lt_cat = torch.cat((w_cat, w), dim=0), torch.cat((y_lt_cat, y_lt), dim=0)
+
+        return X_cat, y_cat, w_cat, y_lt_cat
+
+    @staticmethod
+    def _cut_batch(X_cat, y_cat, w_cat, y_lt_cat, cut):
+        X_cat, y_cat = X_cat[:cut], y_cat[:cut]
+        w_cat, y_lt_cat = w_cat[:cut], y_lt_cat[:cut]
+
+        return X_cat, y_cat, w_cat, y_lt_cat
+
+    def training_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore
+        batch: WeightedBatchType
+
+        current_batch_size = 0
+        while True:
+            try:
+                batch, _, _ = next(dataloader_iter)
+            except StopIteration:
+                return None
+
+            X, y, w, y_lt, reports = batch
+            actual_batch_size, expected_batch_size = len(X), reports["batch_size"]
+
+            if current_batch_size == 0:
+                X_cat, y_cat, w_cat, y_lt_cat = X, y, w, y_lt
+
+                if actual_batch_size == expected_batch_size:
+                    break
+            else:
+                X_cat, y_cat, w_cat, y_lt_cat = self._cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat)
+
+            current_batch_size += actual_batch_size
+
+            if current_batch_size == expected_batch_size:
+                break
+
+            if current_batch_size > expected_batch_size:
+                X_cat, y_cat, w_cat, y_lt_cat = self._cut_batch(X_cat, y_cat, w_cat, y_lt_cat, expected_batch_size)
+                break
+
+        X_cat, y_cat = X_cat.to(self.device), y_cat.to(self.device)
+        w_cat, y_lt_cat = w_cat.to(self.device), y_lt_cat.to(self.device)
+
+        cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
+
+        loss, _ = self.get_loss(cat_batch)
+        self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
+        return loss

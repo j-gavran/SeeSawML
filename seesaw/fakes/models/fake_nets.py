@@ -1,6 +1,6 @@
 import logging
 from abc import abstractmethod
-from typing import Any, Iterator
+from typing import Any
 
 import torch
 from f9ml.training.trackers import Tracker
@@ -8,12 +8,12 @@ from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.models.nn_modules import BaseLightningModule
+from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.utils import build_network
-from seesaw.fakes.utils import get_num_den_weights, softabs
+from seesaw.fakes.utils import get_num_den_weights
 
 
-class NNClassifier(BaseLightningModule):
+class NNClassifier(WeightedBatchLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -27,7 +27,7 @@ class NNClassifier(BaseLightningModule):
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)
 
-        self.save_hyperparameters(ignore=["tracker", "loss_func"])
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
 
     @abstractmethod
     def get_accuracy(self, y_hat, batch) -> torch.Tensor:
@@ -58,91 +58,6 @@ class WeightedNNClassifier(NNClassifier):
             dataset_kwargs = self.dataset_conf["dataset_kwargs"]
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
-
-    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
-        categ_column_idx = reports.get("categ_column_idx", None)
-        numer_column_idx = reports.get("numer_column_idx", None)
-
-        if categ_column_idx is not None:
-            X_categ = X[:, categ_column_idx].to(torch.int64)
-        else:
-            X_categ = None
-
-        if numer_column_idx is not None:
-            X_numer = X[:, numer_column_idx]
-            X_numer = self._norm(X_numer)
-        else:
-            X_numer = None
-
-        if X_numer is None and X_categ is None:
-            X_numer = self._norm(X)
-
-        if self.model_name == "FTTransformer":
-            model_pred = self.model(X_categ, X_numer)
-        else:
-            model_pred = self.model(X_numer)
-
-        if self.use_softabs:
-            model_pred = softabs(model_pred)
-
-        return model_pred
-
-    @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
-        pass
-
-    @staticmethod
-    def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):
-        X_cat, y_cat = torch.cat((X_cat, X), dim=0), torch.cat((y_cat, y), dim=0)
-        w_cat, y_lt_cat = torch.cat((w_cat, w), dim=0), torch.cat((y_lt_cat, y_lt), dim=0)
-
-        return X_cat, y_cat, w_cat, y_lt_cat
-
-    @staticmethod
-    def _cut_batch(X_cat, y_cat, w_cat, y_lt_cat, cut):
-        X_cat, y_cat = X_cat[:cut], y_cat[:cut]
-        w_cat, y_lt_cat = w_cat[:cut], y_lt_cat[:cut]
-
-        return X_cat, y_cat, w_cat, y_lt_cat
-
-    def training_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore
-        batch: WeightedBatchType
-
-        current_batch_size = 0
-        while True:
-            try:
-                batch, _, _ = next(dataloader_iter)
-            except StopIteration:
-                return None
-
-            X, y, w, y_lt, reports = batch
-            actual_batch_size, expected_batch_size = len(X), reports["batch_size"]
-
-            if current_batch_size == 0:
-                X_cat, y_cat, w_cat, y_lt_cat = X, y, w, y_lt
-
-                if actual_batch_size == expected_batch_size:
-                    break
-            else:
-                X_cat, y_cat, w_cat, y_lt_cat = self._cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat)
-
-            current_batch_size += actual_batch_size
-
-            if current_batch_size == expected_batch_size:
-                break
-
-            if current_batch_size > expected_batch_size:
-                X_cat, y_cat, w_cat, y_lt_cat = self._cut_batch(X_cat, y_cat, w_cat, y_lt_cat, expected_batch_size)
-                break
-
-        X_cat, y_cat = X_cat.to(self.device), y_cat.to(self.device)
-        w_cat, y_lt_cat = w_cat.to(self.device), y_lt_cat.to(self.device)
-
-        cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
-
-        loss, _ = self.get_loss(cat_batch)
-        self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
-        return loss
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
         loss, y_hat = self.get_loss(batch)
@@ -182,6 +97,7 @@ class NumDenClassifier(WeightedNNClassifier):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        self._setup_norm()
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
@@ -210,11 +126,13 @@ class RatioClassifier(WeightedNNClassifier):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        self._setup_norm()
+
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
         self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "num_model", "den_model"])
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "num_model", "den_model", "model"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])
