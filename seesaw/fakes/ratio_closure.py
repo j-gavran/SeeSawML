@@ -88,8 +88,8 @@ def get_closure_hists(
     bins = np.linspace(nn_weight_conf.x_min, nn_weight_conf.x_max, nn_weight_conf.nbins)
 
     closure_hists["nn_weight"] = {}
-    closure_hists["nn_weight"]["loose_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
-    closure_hists["nn_weight"]["tight_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
+    closure_hists["nn_weight"]["loose_data_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
+    closure_hists["nn_weight"]["loose_mc_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
 
     for batch in tqdm(iter(dl), desc="Processing batches"):
         X, y, w, y_lt, reports = batch
@@ -118,8 +118,8 @@ def get_closure_hists(
         loose_data_nn_w = nn_reweight(model, _loose_data, reports, use_exp=use_exp).cpu().numpy().flatten()
         loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, use_exp=use_exp).cpu().numpy().flatten()
 
-        closure_hists["nn_weight"]["loose_weight"].fill(loose_data_nn_w)
-        closure_hists["nn_weight"]["tight_weight"].fill(loose_mc_nn_w)
+        closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
+        closure_hists["nn_weight"]["loose_mc_weight"].fill(loose_mc_nn_w)
 
         column_names = reports["column_names"]
 
@@ -143,14 +143,14 @@ def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_con
 
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    tight_weight_h = closure_hists["nn_weight"]["tight_weight"]
-    loose_weight_h = closure_hists["nn_weight"]["loose_weight"]
+    data_weight_h = closure_hists["nn_weight"]["loose_data_weight"]
+    mc_weight_h = closure_hists["nn_weight"]["loose_mc_weight"]
 
     hep.histplot(
-        [tight_weight_h, loose_weight_h],
+        [data_weight_h, mc_weight_h],
         ax=ax,
         histtype="step",
-        label=["Tight", "Loose"],
+        label=["Loose data", "Loose MC"],
         density=True,
         lw=2,
     )
