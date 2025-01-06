@@ -213,9 +213,9 @@ def scale_seesaw_dataset(
     scaler: MinmaxBatchScaler | StandardBatchScaler
 
     if scale_type == "minmax":
-        scaler = NpMinmaxBatchScaler()
+        scaler = TorchMinmaxBatchScaler(device="cpu")
     elif scale_type == "standard":
-        scaler = NpStandardBatchScaler()
+        scaler = TorchStandardBatchScaler(device="cpu")
     else:
         raise ValueError(f"Invalid scale type: {scale_type}!")
 
@@ -287,9 +287,9 @@ if __name__ == "__main__":
 
     save_path = "seesaw/fakes/data"
 
-    config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config.yaml"))
-    ntuple_hdf5_file = config["dataset_config"]["files"]
-    column_names_rescale = config["dataset_config"]["column_names_rescale"]
+    config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config/dataset_config/seesaw_dataset.yaml"))
+    ntuple_hdf5_file = config["files"]
+    column_names_rescale = config["column_names_rescale"]
 
     save_basename = os.path.basename(ntuple_hdf5_file).replace(".hdf5", "")
 
@@ -306,8 +306,8 @@ if __name__ == "__main__":
 
     min_values, max_values = minmax_scaler.combine()
 
-    min_dct = {col: min_ for col, min_ in zip(column_names, min_values)}
-    max_dct = {col: max_ for col, max_ in zip(column_names, max_values)}
+    min_dct = {col: min_.item() for col, min_ in zip(column_names, min_values)}
+    max_dct = {col: max_.item() for col, max_ in zip(column_names, max_values)}
     minmax_dct = {"min": min_dct, "max": max_dct}
 
     minmax_df = pd.DataFrame(minmax_dct)
@@ -329,8 +329,8 @@ if __name__ == "__main__":
     mu_values, var_values = standard_scaler.combine()
     std_values = np.sqrt(var_values)
 
-    mu_dct = {col: mu for col, mu in zip(column_names, mu_values)}
-    std_dct = {col: std for col, std in zip(column_names, std_values)}
+    mu_dct = {col: mu.item() for col, mu in zip(column_names, mu_values)}
+    std_dct = {col: std.item() for col, std in zip(column_names, std_values)}
     standard_dct = {"mu": mu_dct, "std": std_dct}
 
     standard_df = pd.DataFrame(standard_dct)
