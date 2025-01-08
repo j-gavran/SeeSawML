@@ -17,6 +17,8 @@ class FlowBuilder:
     def build(self) -> nf.NormalizingFlow:
         if self.flow_type == "real_nvp":
             return self.make_real_nvp()
+        elif self.flow_type == "maf":
+            return self.make_maf()
         elif self.flow_type == "nsf":
             return self.make_nsf()
         else:
@@ -41,6 +43,29 @@ class FlowBuilder:
 
             flows.append(nf.flows.AffineCouplingBlock(param_map))
             flows.append(nf.flows.Permute(model_config.input_dim, mode="swap"))
+
+        return nf.NormalizingFlow(base, flows)
+
+    def make_maf(self):
+        model_config = self.model_conf[self.flow_type]
+
+        base = nf.distributions.base.DiagGaussian(model_config.input_dim)
+
+        flows = []
+        for _ in range(model_config.num_flows):
+            block = nf.flows.MaskedAffineAutoregressive(
+                model_config.input_dim,
+                model_config.hidden_dim,
+                num_blocks=model_config.hidden_layers,
+                use_batch_norm=model_config.get("use_batchnorm", False),
+                dropout_probability=model_config.get("dropout", 0.0),
+            )
+            flows.append(block)
+
+            if model_config.use_lu:
+                flows.append(nf.flows.LULinearPermute(model_config.input_dim))
+            else:
+                flows.append(nf.flows.Permute(model_config.input_dim, mode="swap"))
 
         return nf.NormalizingFlow(base, flows)
 
@@ -86,11 +111,16 @@ class NormalizingFlow(WeightedBatchLightningModule):
         X_numer, _ = self.get_X(X, reports)
         return self.model.forward(X_numer)
 
+    def inverse(self, X, reports) -> torch.Tensor:
+        X_numer, _ = self.get_X(X, reports)
+        return self.model.inverse(X_numer)
+
     def log_prob(self, X) -> torch.Tensor:
         return self.model.log_prob(X)
 
     def sample(self, num_samples) -> torch.Tensor:
-        return self.model.sample(num_samples)
+        samples, _ = self.model.sample(num_samples)
+        return samples
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
         X, _, _, _, reports = batch

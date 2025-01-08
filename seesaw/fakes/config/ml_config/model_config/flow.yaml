@@ -8,23 +8,32 @@ real_nvp:
   input_dim: 3
   layers_dim: [256, 256, 256]
 
+maf:
+  num_flows: 10
+  input_dim: 3
+  hidden_layers: 4
+  hidden_dim: 128
+  use_batchnorm: false
+  use_lu: false
+
 nsf:
   num_flows: 10
   input_dim: 3
   hidden_layers: 2
-  hidden_dim: 256
-  num_bins: 8
-  use_lu: false
+  hidden_dim: 128
+  num_bins: 32
+  tail_bound: 10.0
+  use_lu: true
 
 dataloader_config:
   prefetch_factor: 100
   batch_size: 16384
 
 training_config:
-  optimizer: AdamW
+  optimizer: Adam
   optimizer_params:
-    lr: 1.0e-4
-    weight_decay: 1.0e-4
+    lr: 1.0e-3
+    weight_decay: 0.0
   max_epochs: 15
   early_stop_patience: 15
   monitor: val_loss

@@ -17,6 +17,16 @@ def save_plot(fig: plt.Figure, save_path: str, use_format: str = "pdf", dpi: flo
     plt.close(fig)
 
 
+def make_subplots_grid(n_plots: int, ratio: float = 1 / 1.618) -> tuple[int, int]:
+    n_cols = int(np.sqrt(n_plots / ratio))
+    n_rows = int(n_plots / n_cols)
+
+    if n_cols * n_rows < n_plots:
+        n_rows += 1
+
+    return n_rows, n_cols
+
+
 def atlas_label(
     ax: plt.Axes, loc: int = 0, llabel: str = "Internal", rlabel: str = "", fontsize: int = 12, **kwargs: Any
 ) -> None:
@@ -215,3 +225,77 @@ def plot_2d_density_ratio(
         cbar.set_label(r"Density at $\eta = " + eta_slice_str + r"$")
 
         save_plot(fig, f"{save_dir}/{save_prefix}density_eta_{eta_slice_str}.png", use_format="png", dpi=200)
+
+
+@handle_plot_exception
+def plot_flow_latent_space(
+    batch_input: list[np.ndarray],
+    batch_latent_space: list[np.ndarray],
+    column_namnes: list[str],
+    save_dir: str,
+    save_prefix: str,
+) -> None:
+    plt.style.use(hep.style.ATLAS)
+
+    X_input = np.concatenate(batch_input, axis=0)
+    X_latent = np.concatenate(batch_latent_space, axis=0)
+
+    n_rows, n_cols = make_subplots_grid(X_input.shape[1], ratio=1.0)
+
+    fig, axs = plt.subplots(n_cols, n_rows, figsize=(n_rows * 6, n_cols * 5))
+    axs = axs.flatten()
+
+    for i, column_name in enumerate(column_namnes):
+        ax = axs[i]
+
+        _, bins, _ = ax.hist(X_latent[:, i], bins=100, histtype="step", lw=2, color="C1")
+        ax.hist(X_input[:, i], bins=bins, histtype="step", lw=2, color="C0")
+
+        ax.set_yscale("log")
+
+        ax.set_xlabel(column_name)
+        ax.set_ylabel("Events")
+
+        if i == 0:
+            ax.legend(["Latent space", "Input"])
+
+    save_str = f"{save_dir}/{save_prefix}latent_space"
+
+    save_plot(fig, f"{save_str}.pdf")
+
+
+@handle_plot_exception
+def plot_flow_samples(
+    batch_input: list[np.ndarray],
+    samples: list[np.ndarray],
+    column_namnes: list[str],
+    save_dir: str,
+    save_prefix: str,
+) -> None:
+    plt.style.use(hep.style.ATLAS)
+
+    X_input = np.concatenate(batch_input, axis=0)
+    X_samples = np.concatenate(samples, axis=0)
+
+    n_rows, n_cols = make_subplots_grid(X_input.shape[1], ratio=1.0)
+
+    fig, axs = plt.subplots(n_cols, n_rows, figsize=(n_rows * 6, n_cols * 5))
+    axs = axs.flatten()
+
+    for i, column_name in enumerate(column_namnes):
+        ax = axs[i]
+
+        _, bins, _ = ax.hist(X_samples[:, i], bins=100, histtype="step", lw=2, color="C1", zorder=1)
+        ax.hist(X_input[:, i], bins=bins, histtype="step", lw=2, color="C0", zorder=0)
+
+        ax.set_yscale("log")
+
+        ax.set_xlabel(column_name)
+        ax.set_ylabel("Events")
+
+        if i == 0:
+            ax.legend(["Samples", "Input"])
+
+    save_str = f"{save_dir}/{save_prefix}samples"
+
+    save_plot(fig, f"{save_str}.pdf")

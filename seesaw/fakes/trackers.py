@@ -11,7 +11,14 @@ import torch
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.plotting import plot_1d_density_ratio, plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
+from seesaw.fakes.plotting import (
+    plot_1d_density_ratio,
+    plot_2d_density_ratio,
+    plot_flow_latent_space,
+    plot_flow_samples,
+    plot_num_den_hists,
+    plot_num_den_weights,
+)
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
 
 
@@ -450,7 +457,10 @@ class FlowTracker(Tracker):
         self.plotting_conf = plotting_conf
         self.tracker_epoch = -1
 
-        self.batch_latent_space: list[torch.Tensor]
+        self.column_names: list[str]
+        self.batch_input: list[np.ndarray]
+        self.batch_latent_space: list[np.ndarray]
+        self.samples: list[np.ndarray]
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"samples": f"{self.base_dir}/samples/", "inverse": f"{self.base_dir}/inverse/"}
@@ -461,27 +471,36 @@ class FlowTracker(Tracker):
         for d in list(self.plotting_dirs.values()):
             os.makedirs(d, exist_ok=True)
 
-    def on_new_epoch(self) -> None:
+    def on_new_epoch(self, reports: dict[str, Any]) -> None:
+        self.column_names = reports["column_names"]
+        self.batch_input = []
+        self.samples = []
         self.batch_latent_space = []
 
     def get_latent_space(self, batch, n_batches=2) -> None:
         if len(self.batch_latent_space) > n_batches:
             return None
 
-        batch_latent_space = self.module(batch[0], batch[-1])
+        inputs = self.module._norm(batch[0]).cpu().numpy()
+        self.batch_input.append(inputs)
+
+        samples = self.module.sample(len(batch[0])).cpu().numpy()
+        self.samples.append(samples)
+
+        batch_latent_space = self.module.inverse(batch[0], batch[-1]).cpu().numpy()
         self.batch_latent_space.append(batch_latent_space)
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.current_epoch == -1:
+        if self.tracker_epoch == -1:
             self.on_first_epoch()
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
             return False
 
         if self.current_epoch != self.tracker_epoch:
-            self.on_new_epoch()
+            self.on_new_epoch(batch[-1])
             self.tracker_epoch = self.current_epoch
 
         self.get_latent_space(batch)
@@ -490,5 +509,21 @@ class FlowTracker(Tracker):
 
     def plot(self, stage: str):
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+
+        plot_flow_samples(
+            self.batch_input,
+            self.samples,
+            self.column_names,
+            save_dir=self.plotting_dirs["samples"],
+            save_prefix=f"{stage}_{self.current_epoch}_",
+        )
+
+        plot_flow_latent_space(
+            self.batch_input,
+            self.batch_latent_space,
+            self.column_names,
+            save_dir=self.plotting_dirs["inverse"],
+            save_prefix=f"{stage}_{self.current_epoch}_",
+        )
 
         return True
