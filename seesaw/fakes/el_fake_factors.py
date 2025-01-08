@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import hist_to_unumpy, load_pickle, set_default_font_family
-from f9ml.utils.loggers import setup_logger
+from f9columnar.utils.loggers import setup_logger
 from hist import Hist
 from plothist import get_color_palette
 from uncertainties import unumpy

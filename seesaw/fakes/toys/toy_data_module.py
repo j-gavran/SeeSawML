@@ -7,12 +7,11 @@ import lightning as L
 import numpy as np
 import torch
 from f9columnar.utils.helpers import dump_pickle, load_pickle
-from f9ml.data_utils.data_modules import get_splits
 from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 from seesaw.fakes.hdf5_dataloader import IteratorReturnType, WeightedBatchType
-from seesaw.fakes.utils import handle_fakes_dataset
+from seesaw.fakes.utils import get_splits, handle_fakes_dataset
 
 
 class ToyWeightsDataset(Dataset):

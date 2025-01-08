@@ -3,38 +3,17 @@ from abc import abstractmethod
 from typing import Any
 
 import torch
-from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.utils import build_network
-from seesaw.fakes.utils import get_num_den_weights
+from seesaw.fakes.trackers import Tracker
+from seesaw.fakes.utils import get_num_den_weights, softabs
 
 
-class NNClassifier(WeightedBatchLightningModule):
-    def __init__(
-        self,
-        dataset_conf: DictConfig,
-        model_conf: DictConfig,
-        training_conf: DictConfig,
-        tracker: Tracker | None = None,
-    ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker)
-        self.model, self.model_name = build_network(dataset_conf, model_conf)
-
-        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
-        self.binary_acc = BinaryAccuracy().to(self.device)
-
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
-
-    @abstractmethod
-    def get_accuracy(self, y_hat, batch) -> torch.Tensor:
-        pass
-
-
-class WeightedNNClassifier(NNClassifier):
+class WeightedNNClassifier(WeightedBatchLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -52,12 +31,36 @@ class WeightedNNClassifier(NNClassifier):
 
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
+        self.model, self.model_name = build_network(dataset_conf, model_conf)
+
+        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
+        self.binary_acc = BinaryAccuracy().to(self.device)
+
         self.use_softabs = self.dataset_conf.get("use_softabs", False)
 
         if self.use_softabs:
             dataset_kwargs = self.dataset_conf["dataset_kwargs"]
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
+
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
+
+    @abstractmethod
+    def get_accuracy(self, y_hat, batch) -> torch.Tensor:
+        pass
+
+    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
+        X_numer, X_categ = self.get_X(X, reports)
+
+        if self.model_name == "FTTransformer":
+            model_pred = self.model(X_categ, X_numer)
+        else:
+            model_pred = self.model(X_numer)
+
+        if self.use_softabs:
+            model_pred = softabs(model_pred)
+
+        return model_pred
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
         loss, y_hat = self.get_loss(batch)

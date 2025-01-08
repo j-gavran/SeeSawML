@@ -18,7 +18,7 @@ from f9columnar.processors import (
 )
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_pickle, set_default_font_family
-from f9ml.utils.loggers import setup_logger
+from f9columnar.utils.loggers import setup_logger
 from plothist import plot_error_hist, plot_hist
 
 

@@ -9,7 +9,7 @@ import mplhep as hep
 import numpy as np
 import torch
 from f9columnar.histograms import HistogramProcessor
-from f9ml.utils.loggers import setup_logger
+from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig, open_dict
 from plothist import plot_error_hist
 from torch.utils.data import DataLoader

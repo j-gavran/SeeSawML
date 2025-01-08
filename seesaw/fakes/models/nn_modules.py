@@ -4,7 +4,6 @@ from typing import Any, Callable, Iterator
 
 import lightning as L
 import torch
-from f9ml.training.trackers import Tracker
 from lightning.pytorch.core.optimizer import LightningOptimizer
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
@@ -13,7 +12,7 @@ from torch.optim import Optimizer
 from seesaw.fakes.dataset_scaling import get_seesaw_scalers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
-from seesaw.fakes.utils import softabs
+from seesaw.fakes.trackers import Tracker
 
 
 class BaseLightningModule(ABC, L.LightningModule):
@@ -206,10 +205,10 @@ class WeightedBatchLightningModule(BaseLightningModule):
         return X
 
     @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
         pass
 
-    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
+    def get_X(self, X: torch.Tensor, reports: dict[str, Any]) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         categ_column_idx = reports.get("categ_column_idx", None)
         numer_column_idx = reports.get("numer_column_idx", None)
 
@@ -227,15 +226,7 @@ class WeightedBatchLightningModule(BaseLightningModule):
         if X_numer is None and X_categ is None:
             X_numer = self._norm(X)
 
-        if self.model_name == "FTTransformer":
-            model_pred = self.model(X_categ, X_numer)
-        else:
-            model_pred = self.model(X_numer)
-
-        if self.use_softabs:
-            model_pred = softabs(model_pred)
-
-        return model_pred
+        return X_numer, X_categ
 
     @staticmethod
     def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):

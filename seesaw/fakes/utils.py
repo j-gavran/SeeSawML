@@ -2,6 +2,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from sklearn.model_selection import train_test_split
 
 
 def handle_fakes_dataset(
@@ -89,6 +90,30 @@ def handle_fakes_dataset(
     w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
 
     return X, y, w, y_lt
+
+
+def get_splits(
+    n_data: int,
+    train_split: float,
+    val_split: float,
+    shuffle: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, list] | tuple[np.ndarray, list, list]:
+
+    idx = np.arange(n_data)
+
+    if train_split == 1.0:
+        if shuffle:
+            np.random.shuffle(idx)
+        return idx, [], []
+
+    remaining, train_idx = train_test_split(idx, test_size=train_split, shuffle=shuffle)
+
+    if val_split is None:
+        return train_idx, remaining, []
+    else:
+        test_idx, val_idx = train_test_split(idx[remaining], test_size=val_split, shuffle=shuffle)
+
+    return train_idx, val_idx, test_idx
 
 
 def get_log_binning(x_min, x_max, nbins):
