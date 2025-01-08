@@ -1,0 +1,34 @@
+name: flowModel
+flow_type: nsf
+
+load_checkpoint: null
+
+real_nvp:
+  num_flows: 10
+  input_dim: 3
+  layers_dim: [256, 256, 256]
+
+nsf:
+  num_flows: 10
+  input_dim: 3
+  hidden_layers: 2
+  hidden_dim: 256
+  num_bins: 8
+  use_lu: false
+
+dataloader_config:
+  prefetch_factor: 100
+  batch_size: 16384
+
+training_config:
+  optimizer: AdamW
+  optimizer_params:
+    lr: 1.0e-4
+    weight_decay: 1.0e-4
+  max_epochs: 15
+  early_stop_patience: 15
+  monitor: val_loss
+  scheduler: null
+  warmup_scheduler: null
+  model_save_path: checkpoints/
+  model_name: flow_nn_model

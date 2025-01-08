@@ -1,16 +1,72 @@
+from __future__ import annotations
+
 import os
+from abc import ABC, abstractmethod
 from typing import Any
 
 import hist
+import lightning as L
 import numpy as np
 import torch
-from f9ml.training.trackers import Tracker
 from omegaconf import DictConfig
 
-from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.plotting import plot_1d_density_ratio, plot_2d_density_ratio, plot_num_den_hists, plot_num_den_weights
 from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
+
+
+class Tracker(ABC):
+    def __init__(self, experiment_conf: DictConfig, tracker_path: str) -> None:
+        self.experiment_conf = experiment_conf
+        self.tracker_path = tracker_path
+
+        self.module: L.LightningModule
+
+        self.current_epoch: int
+        self.plotting_dirs: dict[str, str]
+        self.stage: str
+
+        self.base_dir = f"{self.tracker_path}/{self.experiment_conf['run_name']}/"
+
+    def __call__(self, module: L.LightningModule) -> Tracker:
+        self.module = module
+        return self
+
+    def on_first_epoch(self) -> None:
+        self.create_dirs()
+
+    def create_dirs(self) -> None:
+        self.plotting_dirs = self.make_plotting_dirs()
+
+        for d in list(self.plotting_dirs.values()):
+            if not os.path.exists(d):
+                os.makedirs(d)
+
+    @abstractmethod
+    def make_plotting_dirs(self) -> dict[str, str]:
+        pass
+
+    def get_predictions(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    @abstractmethod
+    def compute(self, batch: Any, stage: str) -> bool:
+        self.stage, self.current_epoch = stage, self.module.current_epoch
+
+        if self.current_epoch == 0:
+            self.on_first_epoch()
+
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and self.stage != "test":
+            return False
+
+        self.get_predictions(stage)
+
+        return True
+
+    @abstractmethod
+    def plot(self, stage: str) -> bool:
+        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        return True
 
 
 class NumDenTracker(Tracker):
@@ -159,7 +215,7 @@ class NumDenTracker(Tracker):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.current_epoch == 0:
+        if self.tracker_epoch == -1:
             self.on_first_epoch()
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
@@ -174,7 +230,7 @@ class NumDenTracker(Tracker):
         return True
 
     def plot(self, stage: str) -> bool:
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
+        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
             return False
@@ -337,13 +393,10 @@ class RatioTracker(Tracker):
         density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
         self.density = density.cpu().numpy()
 
-    def get_predictions(self, batch: WeightedBatchType) -> None:
-        return None
-
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.current_epoch == 0:
+        if self.tracker_epoch == -1:
             self.on_first_epoch()
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
@@ -358,7 +411,7 @@ class RatioTracker(Tracker):
         return True
 
     def plot(self, stage: str):
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)
+        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
         if self.plot_1d_density:
             plot_1d_density_ratio(
@@ -379,5 +432,63 @@ class RatioTracker(Tracker):
                 save_dir=self.plotting_dirs["density2d"],
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )
+
+        return True
+
+
+class FlowTracker(Tracker):
+    def __init__(
+        self,
+        experiment_conf: DictConfig,
+        dataset_conf: DictConfig,
+        plotting_conf: DictConfig,
+        tracker_path: str,
+    ) -> None:
+        super().__init__(experiment_conf, tracker_path)
+
+        self.dataset_conf = dataset_conf
+        self.plotting_conf = plotting_conf
+        self.tracker_epoch = -1
+
+        self.batch_latent_space: list[torch.Tensor]
+
+    def make_plotting_dirs(self) -> dict[str, str]:
+        return {"samples": f"{self.base_dir}/samples/", "inverse": f"{self.base_dir}/inverse/"}
+
+    def create_dirs(self) -> None:
+        self.plotting_dirs = self.make_plotting_dirs()
+
+        for d in list(self.plotting_dirs.values()):
+            os.makedirs(d, exist_ok=True)
+
+    def on_new_epoch(self) -> None:
+        self.batch_latent_space = []
+
+    def get_latent_space(self, batch, n_batches=2) -> None:
+        if len(self.batch_latent_space) > n_batches:
+            return None
+
+        batch_latent_space = self.module(batch[0], batch[-1])
+        self.batch_latent_space.append(batch_latent_space)
+
+    def compute(self, batch: WeightedBatchType, stage: str) -> bool:
+        self.stage, self.current_epoch = stage, self.module.current_epoch
+
+        if self.current_epoch == -1:
+            self.on_first_epoch()
+
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+            return False
+
+        if self.current_epoch != self.tracker_epoch:
+            self.on_new_epoch()
+            self.tracker_epoch = self.current_epoch
+
+        self.get_latent_space(batch)
+
+        return True
+
+    def plot(self, stage: str):
+        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
         return True

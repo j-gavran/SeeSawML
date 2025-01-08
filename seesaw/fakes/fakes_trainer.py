@@ -5,8 +5,7 @@ import time
 import hydra
 import lightning as L
 import torch
-from f9ml.training.trackers import Tracker
-from f9ml.utils.loggers import setup_logger
+from f9columnar.utils.loggers import setup_logger
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
@@ -15,8 +14,9 @@ from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
+from seesaw.fakes.models.flows import NormalizingFlow
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.trackers import NumDenTracker, RatioTracker
+from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
 
 
 class InvalidConfigError(Exception):
@@ -129,6 +129,13 @@ def get_data_module(
             "use_loose": True,
             "use_tight": True,
         }
+    elif model_name == "flowModel":
+        dataset_kwargs = {
+            "use_data": True,
+            "use_mc": True,
+            "use_loose": True,
+            "use_tight": True,
+        }
     else:
         raise InvalidConfigError
 
@@ -218,6 +225,26 @@ def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
     return RatioClassifier.load_from_checkpoint(load_checkpoint)
 
 
+def build_flow_model(
+    model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
+) -> NormalizingFlow:
+
+    logging.info(f"Building {model_conf.name}.")
+
+    return NormalizingFlow(
+        dataset_conf=dataset_conf,
+        model_conf=model_conf,
+        training_conf=model_conf.training_config,
+        tracker=tracker,
+    )
+
+
+def load_flow_model(model_conf: DictConfig) -> NormalizingFlow:
+    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+
+    return NormalizingFlow.load_from_checkpoint(load_checkpoint)
+
+
 def set_run_name(experiment_conf: DictConfig) -> DictConfig:
     run_name = time.asctime(time.localtime())
     run_name = run_name.replace("  ", "_").replace(" ", "_").replace(":", "_")
@@ -254,7 +281,7 @@ def fake_trainer(config: DictConfig):
 
     model_name = model_config.name
 
-    if model_name not in ["numModel", "denModel", "ratioModel"]:
+    if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
@@ -270,7 +297,8 @@ def fake_trainer(config: DictConfig):
 
     dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
 
-    model: NumDenClassifier | RatioClassifier
+    model: NumDenClassifier | RatioClassifier | NormalizingFlow
+    tracker: NumDenTracker | RatioTracker | FlowTracker
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
@@ -285,7 +313,7 @@ def fake_trainer(config: DictConfig):
         )
 
         model = build_num_den_model(model_config, dataset_config, tracker)
-    else:
+    elif model_name == "ratioModel":
         if load_checkpoint:
             return load_ratio_model(model_config)
 
@@ -297,6 +325,18 @@ def fake_trainer(config: DictConfig):
         )
 
         model = build_ratio_model(model_config, dataset_config, tracker)
+    else:
+        if load_checkpoint:
+            return load_flow_model(model_config)
+
+        tracker = FlowTracker(
+            experiment_config,
+            dataset_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
+
+        model = build_flow_model(model_config, dataset_config, tracker)
 
     experiment_name = f"{experiment_config.experiment_name}{model_name[0].upper() + model_name[1:]}"
     logging.info(f"[bold green]Starting experiment {experiment_name}")
