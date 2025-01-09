@@ -20,6 +20,7 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         model_conf: DictConfig,
         training_conf: DictConfig,
         tracker: Tracker | None = None,
+        flow: torch.nn.Module | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
@@ -33,6 +34,14 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
 
         self.model, self.model_name = build_network(dataset_conf, model_conf)
 
+        self.flow: torch.nn.Module | None
+
+        if flow is not None:
+            logging.info("Using flow latent space!")
+            self.flow = flow.eval()
+        else:
+            self.flow = flow
+
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)
 
@@ -43,11 +52,16 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
 
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
-
     @abstractmethod
-    def get_accuracy(self, y_hat, batch) -> torch.Tensor:
+    def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         pass
+
+    def get_X(self, X: torch.Tensor, reports: dict[str, Any]) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        if self.flow is not None:
+            X_numer, X_categ = super().get_X(X, reports)
+            return self.flow.inverse(X_numer), X_categ
+        else:
+            return super().get_X(X, reports)
 
     def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
         X_numer, X_categ = self.get_X(X, reports)
@@ -66,8 +80,9 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         loss, y_hat = self.get_loss(batch)
         self.log("val_loss", loss, batch_size=batch[0].size()[0])
 
-        val_acc = self.get_accuracy(y_hat, batch)
-        self.log("val_accuracy", val_acc, batch_size=batch[0].size()[0])
+        if y_hat is not None:
+            val_acc = self.get_accuracy(y_hat, batch)
+            self.log("val_accuracy", val_acc, batch_size=batch[0].size()[0])
 
         if self.tracker:
             self.tracker.compute(batch, stage="val")
@@ -80,8 +95,9 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         loss, y_hat = self.get_loss(batch)
         self.log("test_loss", loss, batch_size=batch[0].size()[0])
 
-        test_acc = self.get_accuracy(y_hat, batch)
-        self.log("test_accuracy", test_acc, batch_size=batch[0].size()[0])
+        if y_hat is not None:
+            test_acc = self.get_accuracy(y_hat, batch)
+            self.log("test_accuracy", test_acc, batch_size=batch[0].size()[0])
 
         if self.tracker:
             self.tracker.compute(batch, stage="test")
@@ -98,9 +114,12 @@ class NumDenClassifier(WeightedNNClassifier):
         model_conf: DictConfig,
         training_conf: DictConfig,
         tracker: Tracker | None = None,
+        flow: torch.nn.Module | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
         self._setup_norm()
+
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
@@ -127,15 +146,17 @@ class RatioClassifier(WeightedNNClassifier):
         num_model: torch.nn.Module,
         den_model: torch.nn.Module,
         tracker: Tracker | None = None,
+        flow: torch.nn.Module | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
         self._setup_norm()
 
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
         self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "num_model", "den_model", "model"])
+
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "num_model", "den_model", "model", "flow"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])

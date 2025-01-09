@@ -1,6 +1,6 @@
 name: denModel
 
-load_checkpoint: den_nn_model_Sun_Jan_5_17_36_07_2025_last.ckpt
+load_checkpoint: null #den_nn_model_Sun_Jan_5_17_36_07_2025_last.ckpt
 
 architecture_config:
   model: MLP
@@ -20,17 +20,21 @@ training_config:
   optimizer: AdamW
   optimizer_params:
     lr: 1.0e-4
-    weight_decay: 1.0e-4
+    weight_decay: 1.0e-7
   max_epochs: 15
   early_stop_patience: 15
   monitor: val_loss
   scheduler: null
-  warmup_scheduler:
-    scheduler_name: SqrtExpWarmup
-    scheduler_params:
-      lr_mul: 1.0
-      a: 2.5e-3
-      c: 2.0e-4
-      freeze_step: null
+  warmup_scheduler: null
+    # scheduler_name: SqrtExpWarmup
+    # scheduler_params:
+    #   lr_mul: 1.0
+    #   a: 2.5e-3
+    #   c: 2.0e-4
+    #   freeze_step: null
   model_save_path: checkpoints/
   model_name: den_nn_model
+
+defaults:
+  - _self_
+  - flow@flow_config

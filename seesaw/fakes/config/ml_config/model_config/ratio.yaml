@@ -58,3 +58,4 @@ defaults:
   - _self_
   - num@num_config
   - den@den_config
+  - flow@flow_config

@@ -1,7 +1,7 @@
 name: flowModel
 flow_type: nsf
 
-load_checkpoint: null
+load_checkpoint: flow_nn_model_Thu_Jan_9_10_01_37_2025_epoch=1_val_loss=2.958.ckpt
 
 real_nvp:
   num_flows: 10
@@ -17,13 +17,13 @@ maf:
   use_lu: false
 
 nsf:
-  num_flows: 10
+  num_flows: 6
   input_dim: 3
   hidden_layers: 2
   hidden_dim: 128
-  num_bins: 32
+  num_bins: 8
   tail_bound: 10.0
-  use_lu: true
+  use_lu: false
 
 dataloader_config:
   prefetch_factor: 100
@@ -32,10 +32,10 @@ dataloader_config:
 training_config:
   optimizer: Adam
   optimizer_params:
-    lr: 1.0e-3
+    lr: 3.0e-4
     weight_decay: 0.0
-  max_epochs: 15
-  early_stop_patience: 15
+  max_epochs: 3
+  early_stop_patience: 3
   monitor: val_loss
   scheduler: null
   warmup_scheduler: null
