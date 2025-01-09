@@ -13,6 +13,8 @@ dataset_kwargs:
   standard_norm: true
   minmax_norm: false
 
+use_flow_latent_space: true
+
 column_names:
   - el_pt
   - met

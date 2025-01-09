@@ -5,8 +5,7 @@ import time
 import hydra
 import lightning as L
 import torch
-from f9ml.training.trackers import Tracker
-from f9ml.utils.loggers import setup_logger
+from f9columnar.utils.loggers import setup_logger
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
@@ -15,8 +14,9 @@ from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
+from seesaw.fakes.models.flows import NormalizingFlow
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.trackers import NumDenTracker, RatioTracker
+from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
 
 
 class InvalidConfigError(Exception):
@@ -34,8 +34,18 @@ class InvalidConfigError(Exception):
         return base_message
 
 
-def get_callbacks(training_conf: DictConfig, run_name: str, monitor: str = "val_loss") -> list[L.Callback]:
-    file_name = training_conf.model_name + "_" + run_name + "_{epoch}_{val_loss:.3f}"
+def get_callbacks(
+    training_conf: DictConfig,
+    run_name: str,
+    monitor: str = "val_loss",
+    has_flow: bool = False,
+) -> list[L.Callback]:
+
+    if has_flow:
+        file_name = training_conf.model_name + "_flow_latent_" + run_name + "_{epoch}_{val_loss:.3f}"
+    else:
+        file_name = training_conf.model_name + "_" + run_name + "_{epoch}_{val_loss:.3f}"
+
     model_save_path = training_conf.model_save_path
 
     os.makedirs(model_save_path, exist_ok=True)
@@ -129,6 +139,13 @@ def get_data_module(
             "use_loose": True,
             "use_tight": True,
         }
+    elif model_name == "flowModel":
+        dataset_kwargs = {
+            "use_data": True,
+            "use_mc": True,
+            "use_loose": True,
+            "use_tight": True,
+        }
     else:
         raise InvalidConfigError
 
@@ -172,16 +189,23 @@ def get_data_module(
 
 
 def build_num_den_model(
-    model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
+    model_conf: DictConfig,
+    dataset_conf: DictConfig,
+    tracker: Tracker | None = None,
+    flow: torch.nn.Module | None = None,
 ) -> NumDenClassifier:
 
-    logging.info(f"Building {model_conf.name}.")
+    if flow is not None:
+        logging.info(f"Building {model_conf.name} with flow.")
+    else:
+        logging.info(f"Building {model_conf.name}.")
 
     return NumDenClassifier(
         dataset_conf=dataset_conf,
         model_conf=model_conf.architecture_config,
         training_conf=model_conf.training_config,
         tracker=tracker,
+        flow=flow,
     )
 
 
@@ -216,6 +240,26 @@ def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
     return RatioClassifier.load_from_checkpoint(load_checkpoint)
+
+
+def build_flow_model(
+    model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
+) -> NormalizingFlow:
+
+    logging.info(f"Building {model_conf.name}.")
+
+    return NormalizingFlow(
+        dataset_conf=dataset_conf,
+        model_conf=model_conf,
+        training_conf=model_conf.training_config,
+        tracker=tracker,
+    )
+
+
+def load_flow_model(model_conf: DictConfig) -> NormalizingFlow:
+    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+
+    return NormalizingFlow.load_from_checkpoint(load_checkpoint)
 
 
 def set_run_name(experiment_conf: DictConfig) -> DictConfig:
@@ -254,7 +298,7 @@ def fake_trainer(config: DictConfig):
 
     model_name = model_config.name
 
-    if model_name not in ["numModel", "denModel", "ratioModel"]:
+    if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
@@ -270,7 +314,13 @@ def fake_trainer(config: DictConfig):
 
     dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
 
-    model: NumDenClassifier | RatioClassifier
+    model: NumDenClassifier | RatioClassifier | NormalizingFlow
+    tracker: NumDenTracker | RatioTracker | FlowTracker
+
+    use_flow_latent_space = dataset_config.use_flow_latent_space
+
+    if use_flow_latent_space and model_name != "flowModel":
+        flow_model = load_flow_model(config.model_config.flow_config)
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
@@ -284,8 +334,13 @@ def fake_trainer(config: DictConfig):
             num_den="num" if model_name == "numModel" else "den",
         )
 
-        model = build_num_den_model(model_config, dataset_config, tracker)
-    else:
+        model = build_num_den_model(
+            model_config,
+            dataset_config,
+            tracker,
+            flow=flow_model if use_flow_latent_space else None,
+        )
+    elif model_name == "ratioModel":
         if load_checkpoint:
             return load_ratio_model(model_config)
 
@@ -297,22 +352,42 @@ def fake_trainer(config: DictConfig):
         )
 
         model = build_ratio_model(model_config, dataset_config, tracker)
+    else:
+        if load_checkpoint:
+            return load_flow_model(model_config)
+
+        tracker = FlowTracker(
+            experiment_config,
+            dataset_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
+
+        model = build_flow_model(model_config, dataset_config, tracker)
 
     experiment_name = f"{experiment_config.experiment_name}{model_name[0].upper() + model_name[1:]}"
     logging.info(f"[bold green]Starting experiment {experiment_name}")
 
-    callbacks = get_callbacks(model_config.training_config, experiment_config.run_name)
+    callbacks = get_callbacks(
+        model_config.training_config,
+        experiment_config.run_name,
+        has_flow=use_flow_latent_space if model_name != "flowModel" else False,
+    )
     logger = get_logger(experiment_name, experiment_config.run_name, experiment_config.save_dir)
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
     trainer.fit(model, dm)
 
     checkpoint_dir = model_config.training_config.model_save_path
-    last_checkpoint_name = f"{model_config.training_config.model_name}_{experiment_config.run_name}_last.ckpt"
+
+    if use_flow_latent_space and model_name != "flowModel":
+        rename = f"{model_config.training_config.model_name}_flow_latent_{experiment_config.run_name}_last.ckpt"
+    else:
+        rename = f"{model_config.training_config.model_name}_{experiment_config.run_name}_last.ckpt"
 
     try:
-        os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, last_checkpoint_name))
-        logging.info(f"Renamed last.ckpt to {last_checkpoint_name}.")
+        os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, rename))
+        logging.info(f"Renamed last.ckpt to {rename}.")
     except FileNotFoundError:
         logging.info(f"No last.ckpt file found in {checkpoint_dir}. Skipping renaming.")
 

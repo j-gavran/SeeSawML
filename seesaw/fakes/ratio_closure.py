@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 
@@ -7,14 +8,17 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 import torch
-from f9ml.utils.loggers import setup_logger
+from f9columnar.histograms import HistogramProcessor
+from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig, open_dict
 from plothist import plot_error_hist
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+from uncertainties import unumpy as unp
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.fakes_trainer import load_ratio_model, reset_loggers
+from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.plotting import atlas_label, save_plot
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 
@@ -30,6 +34,8 @@ def get_data_module(dataset_conf: DictConfig, model_conf: DictConfig) -> SeesawH
     dataset_kwargs = dataset_kwargs | dict(dataset_conf["dataset_kwargs"])
 
     logging.info("Setting up closure data module.")
+
+    model_conf = copy.deepcopy(model_conf)
 
     with open_dict(model_conf):
         batch_size = model_conf.dataloader_config.pop("batch_size")
@@ -50,8 +56,173 @@ def get_data_module(dataset_conf: DictConfig, model_conf: DictConfig) -> SeesawH
     return dm
 
 
+class BinnedFakesHistogram(HistogramProcessor):
+    def __init__(self):
+        super().__init__(name="binnedFakesHistogram", as_data=None, weights_field=None, auto_fill=False)
+
+        self.hist_names = ["data_tight", "data_loose", "mc_tight", "mc_loose"]
+        self.column_names_idx = {}
+
+        for hist_name in self.hist_names:
+            self.make_histNd(
+                hist_name,
+                {
+                    "pt": {"nbins": 50, "lower": 10.0, "upper": 1000.0, "overflow": True, "log": True},
+                    "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47]},
+                    "met": {"bins": [0.0, 25.0, np.inf]},
+                },
+            )
+
+    def _get_storage_type(self) -> str:
+        return "weight"
+
+    def run(self, batch: WeightedBatchType) -> None:
+        X, y, w, y_lt, reports = batch
+
+        X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()  # type: ignore
+
+        if len(self.column_names_idx) == 0:
+            column_names = reports["column_names"]
+            for i, c in enumerate(column_names):
+                if "pt" in c:
+                    self.column_names_idx["pt"] = i
+                elif "eta" in c:
+                    self.column_names_idx["eta"] = i
+                elif "met" in c:
+                    self.column_names_idx["met"] = i
+                else:
+                    self.column_names_idx[c] = i
+
+        pt = X[:, self.column_names_idx["pt"]]
+        pt_cut = (pt > 10.0) & (pt < 1000.0)
+        X, y, w, y_lt = X[pt_cut], y[pt_cut], w[pt_cut], y_lt[pt_cut]
+
+        data_label, mc_label = reports["data_label"], reports["mc_label"]
+        data_mask, mc_mask = y == data_label, y == mc_label
+        tight_mask, loose_mask = y_lt == 1, y_lt == 0
+
+        tight_data_mask = data_mask & tight_mask
+        tight_data, tight_data_w = X[tight_data_mask], w[tight_data_mask]
+
+        tight_mc_mask = mc_mask & tight_mask
+        tight_mc, tight_mc_w = X[tight_mc_mask], w[tight_mc_mask]
+
+        loose_data_mask = data_mask & loose_mask
+        loose_data, loose_data_w = X[loose_data_mask], w[loose_data_mask]
+
+        loose_mc_mask = mc_mask & loose_mask
+        loose_mc, loose_mc_w = X[loose_mc_mask], w[loose_mc_mask]
+
+        self.fill_histNd(
+            "data_tight",
+            [
+                tight_data[:, self.column_names_idx["pt"]],
+                np.abs(tight_data[:, self.column_names_idx["eta"]]),
+                tight_data[:, self.column_names_idx["met"]],
+            ],
+            weight=tight_data_w,
+        )
+        self.fill_histNd(
+            "data_loose",
+            [
+                loose_data[:, self.column_names_idx["pt"]],
+                np.abs(loose_data[:, self.column_names_idx["eta"]]),
+                loose_data[:, self.column_names_idx["met"]],
+            ],
+            weight=loose_data_w,
+        )
+        self.fill_histNd(
+            "mc_tight",
+            [
+                tight_mc[:, self.column_names_idx["pt"]],
+                np.abs(tight_mc[:, self.column_names_idx["eta"]]),
+                tight_mc[:, self.column_names_idx["met"]],
+            ],
+            weight=tight_mc_w,
+        )
+        self.fill_histNd(
+            "mc_loose",
+            [
+                loose_mc[:, self.column_names_idx["pt"]],
+                np.abs(loose_mc[:, self.column_names_idx["eta"]]),
+                loose_mc[:, self.column_names_idx["met"]],
+            ],
+            weight=loose_mc_w,
+        )
+
+
+def get_binned_closure_hists(dl: DataLoader) -> dict[str, hist.Hist]:
+    hist_processor = BinnedFakesHistogram()
+
+    for batch in tqdm(iter(dl), desc="Processing batches"):
+        hist_processor.run(batch)
+
+    return hist_processor.hists
+
+
+def get_binned_fake_factors(hists_dct: dict[str, hist.Hist]) -> tuple[unp.uarray, dict[str, np.ndarray]]:
+    data_tight_h, data_loose_h = hists_dct["data_tight"], hists_dct["data_loose"]
+    mc_tight_h, mc_loose_h = hists_dct["mc_tight"], hists_dct["mc_loose"]
+
+    data_tight_val, data_loose_val = data_tight_h.values(), data_loose_h.values()
+    mc_tight_val, mc_loose_val = mc_tight_h.values(), mc_loose_h.values()
+
+    data_loose_val[np.where(data_loose_val == 0.0)] = np.nan
+    mc_loose_val[np.where(mc_loose_val == 0.0)] = np.nan
+
+    data_tight_std, data_loose_std = np.sqrt(data_tight_h.variances()), np.sqrt(data_loose_h.variances())  # type: ignore
+    mc_tight_std, mc_loose_std = np.sqrt(mc_tight_h.variances()), np.sqrt(mc_loose_h.variances())  # type: ignore
+
+    data_loose_std[np.where(data_loose_std == 0.0)] = np.nan
+    mc_loose_std[np.where(mc_loose_std == 0.0)] = np.nan
+
+    data_tight_unp = unp.uarray(data_tight_val, data_tight_std)
+    data_loose_unp = unp.uarray(data_loose_val, data_loose_std)
+
+    mc_tight_unp = unp.uarray(mc_tight_val, mc_tight_std)
+    mc_loose_unp = unp.uarray(mc_loose_val, mc_loose_std)
+
+    ff = (data_tight_unp - mc_tight_unp) / (data_loose_unp - mc_loose_unp)
+
+    bins = {
+        "pt": data_tight_h.axes["pt"].edges,
+        "abs_eta": data_tight_h.axes["abs_eta"].edges,
+        "met": data_tight_h.axes["met"].edges,
+    }
+
+    return ff, bins
+
+
+class BinnedFakeFactorIndexer:
+    def __init__(self, ff: unp.uarray, bins: dict[str, np.ndarray]):
+        self.ff = ff
+        self.bins = bins
+
+    def get_bin_indices(
+        self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+
+        pt_idx = np.digitize(pt, self.bins["pt"]) - 1
+        abs_eta_idx = np.digitize(abs_eta, self.bins["abs_eta"]) - 1
+        met_idx = np.digitize(met, self.bins["met"]) - 1
+
+        return pt_idx, abs_eta_idx, met_idx
+
+    def get(self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray) -> unp.uarray:
+        pt_idx, abs_eta_idx, met_idx = self.get_bin_indices(pt, abs_eta, met)
+
+        ff_value = self.ff[pt_idx, abs_eta_idx, met_idx]
+        ff_nom, ff_std = unp.nominal_values(ff_value), unp.std_devs(ff_value)
+
+        return ff_nom, ff_std
+
+
 def get_closure_hists(
-    dl: DataLoader, model: torch.nn.Module, use_exp: bool, plotting_conf: DictConfig
+    dl: DataLoader,
+    model: torch.nn.Module,
+    binned_ff_idx: BinnedFakeFactorIndexer,
+    use_exp: bool,
+    plotting_conf: DictConfig,
 ) -> dict[str, dict[str, hist.Hist]]:
 
     if "nn_weight" not in plotting_conf.variables:
@@ -72,11 +243,17 @@ def get_closure_hists(
 
         closure_hists[plotting_var] = {}
 
-        tight_data_h = hist.Hist(hist.axis.Variable(bins, name="tight"), storage=hist.storage.Weight())
-        tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="tight"), storage=hist.storage.Weight())
+        binned_loose_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+        closure_hists[plotting_var]["binned_loose_data"] = binned_loose_data_h
 
-        loose_data_h = hist.Hist(hist.axis.Variable(bins, name="loose"), storage=hist.storage.Weight())
-        loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="loose"), storage=hist.storage.Weight())
+        binned_loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+        closure_hists[plotting_var]["binned_loose_mc"] = binned_loose_mc_h
+
+        tight_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+        tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+
+        loose_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+        loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
 
         closure_hists[plotting_var]["tight_data"] = tight_data_h
         closure_hists[plotting_var]["tight_mc"] = tight_mc_h
@@ -88,13 +265,31 @@ def get_closure_hists(
     bins = np.linspace(nn_weight_conf.x_min, nn_weight_conf.x_max, nn_weight_conf.nbins)
 
     closure_hists["nn_weight"] = {}
-    closure_hists["nn_weight"]["loose_data_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
-    closure_hists["nn_weight"]["loose_mc_weight"] = hist.Hist(hist.axis.Variable(bins, name="nn_weight"))
+    closure_hists["nn_weight"]["loose_data_weight"] = hist.Hist(hist.axis.Variable(bins, name="closure"))
+    closure_hists["nn_weight"]["loose_mc_weight"] = hist.Hist(hist.axis.Variable(bins, name="closure"))
+
+    column_names_idx: dict[str, int] = {}
 
     for batch in tqdm(iter(dl), desc="Processing batches"):
         X, y, w, y_lt, reports = batch
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()
+
+        if len(column_names_idx) == 0:
+            column_names = reports["column_names"]
+            for i, c in enumerate(column_names):
+                if "pt" in c:
+                    column_names_idx["pt"] = i
+                elif "eta" in c:
+                    column_names_idx["eta"] = i
+                elif "met" in c:
+                    column_names_idx["met"] = i
+                else:
+                    column_names_idx[c] = i
+
+        pt = X[:, column_names_idx["pt"]]
+        pt_cut = (pt > 10.0) & (pt < 1000.0)
+        X, y, w, y_lt = X[pt_cut], y[pt_cut], w[pt_cut], y_lt[pt_cut]
 
         data_label, mc_label = reports["data_label"], reports["mc_label"]
         data_mask, mc_mask = y == data_label, y == mc_label
@@ -112,6 +307,17 @@ def get_closure_hists(
         loose_mc_mask = mc_mask & loose_mask
         loose_mc, loose_mc_w = X[loose_mc_mask], w[loose_mc_mask]
 
+        binned_loose_data_ff, _ = binned_ff_idx.get(
+            loose_data[:, column_names_idx["pt"]],
+            np.abs(loose_data[:, column_names_idx["eta"]]),
+            loose_data[:, column_names_idx["met"]],
+        )
+        binned_loose_mc_ff, _ = binned_ff_idx.get(
+            loose_mc[:, column_names_idx["pt"]],
+            np.abs(loose_mc[:, column_names_idx["eta"]]),
+            loose_mc[:, column_names_idx["met"]],
+        )
+
         _loose_data = torch.from_numpy(loose_data).cuda()
         _loose_mc = torch.from_numpy(loose_mc).cuda()
 
@@ -127,11 +333,21 @@ def get_closure_hists(
             if column_name in closure_hists:
                 h_dct = closure_hists[column_name]
 
-                h_dct["tight_data"].fill(tight_data[:, i], weight=tight_data_w)
-                h_dct["tight_mc"].fill(tight_mc[:, i], weight=tight_mc_w)
+                loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
+                tight_data_i, tight_mc_i = tight_data[:, i], tight_mc[:, i]
 
-                h_dct["loose_data"].fill(loose_data[:, i], weight=loose_data_w * loose_data_nn_w)
-                h_dct["loose_mc"].fill(loose_mc[:, i], weight=-loose_mc_w * loose_mc_nn_w)
+                if "eta" in column_name:
+                    loose_data_i, loose_mc_i = np.abs(loose_data_i), np.abs(loose_mc_i)
+                    tight_data_i, tight_mc_i = np.abs(tight_data_i), np.abs(tight_mc_i)
+
+                h_dct["binned_loose_data"].fill(loose_data_i, weight=loose_data_w * binned_loose_data_ff)
+                h_dct["binned_loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * binned_loose_mc_ff)
+
+                h_dct["tight_data"].fill(tight_data_i, weight=tight_data_w)
+                h_dct["tight_mc"].fill(tight_mc_i, weight=tight_mc_w)
+
+                h_dct["loose_data"].fill(loose_data_i, weight=loose_data_w * loose_data_nn_w)
+                h_dct["loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * loose_mc_nn_w)
 
     return closure_hists
 
@@ -174,6 +390,7 @@ def plot_closure_hists(
     closure_hists: dict[str, dict[str, hist.Hist]],
     plotting_conf: DictConfig,
     save_dir: str,
+    is_ff_binned: bool = False,
 ) -> None:
 
     os.makedirs(save_dir, exist_ok=True)
@@ -191,39 +408,96 @@ def plot_closure_hists(
         variable_plotting_conf = plotting_conf.variables[variable_name]
 
         tight_data_h, tight_mc_h = hists["tight_data"], hists["tight_mc"]
-        loose_data_h, loose_mc_h = hists["loose_data"], hists["loose_mc"]
+
+        if is_ff_binned:
+            loose_data_h, loose_mc_h = hists["binned_loose_data"], hists["binned_loose_mc"]
+        else:
+            loose_data_h, loose_mc_h = hists["loose_data"], hists["loose_mc"]
 
         fake_counts = loose_data_h + loose_mc_h
 
-        fig, ax = plt.subplots(figsize=(8, 7))
+        fig, axs = plt.subplots(
+            nrows=2,
+            ncols=1,
+            figsize=(8, 9.5),
+            sharex=True,
+            gridspec_kw={"height_ratios": [4, 1]},
+        )
+        axs = axs.flatten()
+        ax_main, ax_ratio = axs[0], axs[1]
 
         hep.histplot(
             [tight_mc_h, fake_counts],
-            ax=ax,
+            ax=ax_main,
             stack=True,
             histtype="fill",
             label=["MC", "Fakes"],
         )
-        plot_error_hist(tight_data_h, ax=ax, color="black", label="data")
+        plot_error_hist(tight_data_h, ax=ax_main, color="black", label="data")
+
+        mc = tight_mc_h + fake_counts
+        mc_val, mc_std = mc.values(), np.sqrt(mc.variances())  # type: ignore
+
+        data_val, data_std = tight_data_h.values(), np.sqrt(tight_data_h.variances())  # type: ignore
+
+        mc_val[np.where(data_val == 0.0)[0]] = np.nan
+        mc_std[np.where(data_std == 0.0)[0]] = np.nan
+
+        mc_unp, data_unp = unp.uarray(mc_val, mc_std), unp.uarray(data_val, data_std)
+
+        ratio = data_unp / mc_unp
+        raio_val, ratio_std = unp.nominal_values(ratio), unp.std_devs(ratio)
+
+        ax_ratio.errorbar(
+            mc.axes[0].centers,
+            raio_val,
+            yerr=ratio_std,
+            fmt="o",
+            ms=4,
+            color="black",
+        )
+
+        ax_ratio.axhline(1.0, color="black", linestyle="--", lw=1, alpha=0.2)
 
         if "pt" in variable_name:
-            ax.set_xlabel(r"$p_{\mathrm{T}}$")
+            ax_ratio.set_ylim(0.5, 1.5)
         else:
-            ax.set_xlabel("Variable")
+            ax_ratio.set_ylim(0.0, 2.5)
 
-        ax.set_ylabel("Events")
+        ax_ratio.set_ylabel(r"$\mathrm{Data}/\mathrm{MC}$")
 
-        ax.legend()
+        if "pt" in variable_name:
+            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$")
+        elif "eta" in variable_name:
+            ax_ratio.set_xlabel(r"$|\eta|$")
+        elif "met" in variable_name:
+            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+        else:
+            ax_ratio.set_xlabel(variable_name)
+
+        ax_main.set_ylabel("Events")
+        ax_main.set_xlabel("")
+
+        ax_main.legend()
 
         if variable_plotting_conf.get("logx", False):
-            ax.set_xscale("log")
+            ax_main.set_xscale("log")
+            ax_ratio.set_xscale("log")
 
         if variable_plotting_conf.get("logy", False):
-            ax.set_yscale("log")
+            ax_main.set_yscale("log")
 
-        atlas_label(ax, loc=0)
+        if is_ff_binned:
+            ax_main.set_title("Binned fake factors", fontsize=14)
+        else:
+            ax_main.set_title("ML fake factors", fontsize=14)
 
-        save_plot(fig, f"{save_dir}/ratio_closure_{variable_name}.pdf")
+        atlas_label(ax_main, loc=0)
+
+        if is_ff_binned:
+            save_plot(fig, f"{save_dir}/binned_ff_closure_{variable_name}.pdf")
+        else:
+            save_plot(fig, f"{save_dir}/ml_ff_closure_{variable_name}.pdf")
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
@@ -234,21 +508,35 @@ def ratio_closure_test(config: DictConfig):
     dataset_config, model_config = config.dataset_config, config.model_config
     plotting_config = config.plotting_config["closure_plot"]
 
-    dm = get_data_module(dataset_config, model_config)
-    dm.setup(stage="test")
-
-    dl = dm.test_dataloader()
-
     if model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")
+
+    dm = get_data_module(dataset_config, model_config)
+    dm.setup(stage="fit")
+    dl = dm.train_dataloader()
+
+    logging.info("Calculating binned fake factors.")
+
+    hists_dct = get_binned_closure_hists(dl)
+    binned_ff, ff_bins = get_binned_fake_factors(hists_dct)
+
+    logging.info("Calculating closure histograms.")
+
+    binned_ff_idx = BinnedFakeFactorIndexer(binned_ff, ff_bins)
+
+    dm = get_data_module(dataset_config, model_config)
+    dm.setup(stage="test")
+    dl = dm.test_dataloader()
 
     model = load_ratio_model(model_config)
 
     use_exp = dataset_config.get("use_exp_reweighting", False)
-    closure_hists = get_closure_hists(dl, model, use_exp, plotting_config)
+    closure_hists = get_closure_hists(dl, model, binned_ff_idx, use_exp, plotting_config)
 
     plot_nn_weights(closure_hists, plotting_config, plotting_config.save_dir)
-    plot_closure_hists(closure_hists, plotting_config, plotting_config.save_dir)
+
+    plot_closure_hists(closure_hists, plotting_config, plotting_config.save_dir, is_ff_binned=True)
+    plot_closure_hists(closure_hists, plotting_config, plotting_config.save_dir, is_ff_binned=False)
 
 
 if __name__ == "__main__":

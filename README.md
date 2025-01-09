@@ -24,7 +24,7 @@ And install the requirements with:
 pip install -r requirements.txt
 ```
 
-This will install the necessary packages and make both [f9ml](https://gitlab.cern.ch/ijs-f9-ljubljana/F9ML) and [f9columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) available to you by `import`-ing.
+This will install the necessary packages and make [f9columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) available to you by `import`-ing.
 
 ### Formatting and linting
 
