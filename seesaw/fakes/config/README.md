@@ -46,6 +46,7 @@ Dataset partitioning (splitting into train/val/train datasets) is done per numbe
 
 Features (variables) are set with `column_names`. These are the same as in `hdf_<el,mu>_config.yaml`. Note that `weights` and `el_type` become labels and are removed from the feature matrix. The dataloader will load a `WeightedBatchType` object that contains the feature matrix (`X`), data/mc labels (`y`), weights (`w`), tight/loose labels (`y_lt`) and a `reports` dictionary. Reports contain useful information on what is happening with HDF5 file loading. It contains the following keys:  
 
+- `worker_id`: worker id that is loading the pile
 - `data_pile`: current data pile string name (e.g. `data/pile_<N>`)
 - `mc_pile`: current mc pile string name (e.g. `mc/pile_<N>`)
 - `batch_size`: expected number of events in the current batch (can be less)
@@ -188,3 +189,7 @@ To do a histogram closure test with the trained ratio model on the test data, ru
 ```bash
 python seesaw/fakes/ratio_closure.py
 ```
+
+## Event mapping to flow latent space
+
+To map events to the flow latent space, first train a flow model using the `flow.yaml` configuration file. After the flow is trained and saved, add a checkpoint path to the `load_checkpoint` and set `use_flow_latent_space` to `true` in the dataset config. This will then map the events to the flow Gaussian latent space before training the numerator, denominator and ratio models as a form of preprocessing.
