@@ -6,19 +6,19 @@
 
 Parameter configuration is handled by [Hydra](https://hydra.cc/). It can be invoked with the following command from the top level directory:
 
-```bash
+```shell
 python seesaw/fakes/fakes_trainer.py <config>
 ```
 
 where `<config>` are the configuration settings passed to the main script from the `config` directory. For example, to run the numerator training on the Seesaw fakes dataset use:
 
-```bash
+```shell
 python seesaw/fakes/fakes_trainer.py dataset_config=seesaw_dataset model_config=num
 ```
 
 All the parameters can be changed from the command line. For example, to change the number of epochs to 10, use:
 
-```bash
+```shell
 python seesaw/fakes/fakes_trainer.py model_config.training_config.max_epochs=10
 ```
 
@@ -186,10 +186,39 @@ After numerator and denominator models are trained and saved, the ratio model ca
 
 To do a histogram closure test with the trained ratio model on the test data, run:
 
-```bash
+```shell
 python seesaw/fakes/ratio_closure.py
 ```
 
 ## Event mapping to flow latent space
 
 To map events to the flow latent space, first train a flow model using the `flow.yaml` configuration file. After the flow is trained and saved, add a checkpoint path to the `load_checkpoint` and set `use_flow_latent_space` to `true` in the dataset config. This will then map the events to the flow Gaussian latent space before training the numerator, denominator and ratio models as a form of preprocessing.
+
+## Hyperparameter tuning
+
+Hyperparameter tuning can be done with [optuna](https://optuna.org/). The configuration is set in `optuna_config` field. For example:
+
+```yaml
+n_trials: int
+n_jobs: int
+timeout: int
+direction: minimize | maximize
+pruning: median | null
+monitor: str
+
+study_name: seesawElectrons
+storage: sqlite:///db.sqlite3
+```
+
+It can be enabled by setting `tuning_config: optuna` under `defaults` in `training_config.yaml`. For all possible values see optuna [trials](https://optuna.readthedocs.io/en/stable/reference/generated/optuna.trial.Trial.html#optuna.trial.Trial). New tuning parameters need to be implemented by hand in the `fakes_trainer.py`. Currently supported parameters are:
+
+- `lr`
+- `weight_decay`
+
+Tuning can be visualized using `optuna-dashboard` with the following command:
+
+```shell
+optuna-dashboard sqlite:///db.sqlite3
+```
+
+and can be accessed on `http://localhost:8080/` by default.
