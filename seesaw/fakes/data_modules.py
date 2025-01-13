@@ -1,6 +1,7 @@
 from typing import Any
 
 import lightning as L
+from joblib.externals.loky.backend.context import get_context
 from torch import multiprocessing
 from torch.utils.data import DataLoader
 
@@ -20,6 +21,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         categ_columns: dict[str, int] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
+        use_optuna: bool = False,
     ) -> None:
         super().__init__()
         self.name = name
@@ -30,6 +32,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         self.column_names = column_names
         self.column_names_rescale = column_names_rescale
         self.categ_columns = categ_columns
+        self.use_optuna = use_optuna
 
         if dataset_kwargs is None:
             self.dataset_kwargs = {}
@@ -96,7 +99,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         self.stage = stage
 
     def _get_dataloader(self, dataset: SeesawHdf5IterableDataset) -> DataLoader:
-        return DataLoader(
+        dl: DataLoader = DataLoader(
             dataset,
             batch_size=None,
             shuffle=None,
@@ -104,6 +107,11 @@ class SeesawHdf5DataModule(L.LightningDataModule):
             num_workers=self.num_workers,
             **self.dataloader_kwargs,
         )
+
+        if self.use_optuna:
+            dl.multiprocessing_context = get_context("loky")
+
+        return dl
 
     def train_dataloader(self) -> DataLoader:
         if self.train is not None:

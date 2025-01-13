@@ -115,7 +115,7 @@ def get_trainer(
 
 
 def get_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
+    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str, use_optuna: bool = False
 ) -> ToyNpDataModule | SeesawHdf5DataModule:
     if model_name == "numModel":
         dataset_kwargs = {
@@ -181,6 +181,7 @@ def get_data_module(
             categ_columns=dataset_conf.categ_columns,
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=model_conf.dataloader_config,
+            use_optuna=use_optuna,
         )
     else:
         raise InvalidConfigError
@@ -282,9 +283,11 @@ def reset_loggers() -> None:
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
-def fake_trainer(config: DictConfig):
+def fake_trainer(config: DictConfig) -> float | None:
     reset_loggers()
     setup_logger(config.min_logging_level)
+
+    use_optuna = config.get("use_optuna", False)
 
     experiment_config = config.experiment_config
     experiment_config = set_run_name(experiment_config)
@@ -312,7 +315,7 @@ def fake_trainer(config: DictConfig):
         else:
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
-    dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
+    dm = get_data_module(dataset_config, model_config, dataset_name, model_name, use_optuna=use_optuna)
 
     model: NumDenClassifier | RatioClassifier | NormalizingFlow
     tracker: NumDenTracker | RatioTracker | FlowTracker
@@ -324,7 +327,13 @@ def fake_trainer(config: DictConfig):
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
-            return load_num_den_model(model_config)
+            try:
+                load_num_den_model(model_config)
+                logging.info("Num/den model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = NumDenTracker(
             experiment_config,
@@ -342,7 +351,13 @@ def fake_trainer(config: DictConfig):
         )
     elif model_name == "ratioModel":
         if load_checkpoint:
-            return load_ratio_model(model_config)
+            try:
+                load_ratio_model(model_config)
+                logging.info("Ratio model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = RatioTracker(
             experiment_config,
@@ -354,7 +369,13 @@ def fake_trainer(config: DictConfig):
         model = build_ratio_model(model_config, dataset_config, tracker)
     else:
         if load_checkpoint:
-            return load_flow_model(model_config)
+            try:
+                load_flow_model(model_config)
+                logging.info("Flow model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = FlowTracker(
             experiment_config,
@@ -366,6 +387,11 @@ def fake_trainer(config: DictConfig):
         model = build_flow_model(model_config, dataset_config, tracker)
 
     experiment_name = f"{experiment_config.experiment_name}{model_name[0].upper() + model_name[1:]}"
+
+    if use_optuna:
+        logging.info("[red]Using hyperparameter tunning!")
+        experiment_name = f"sweep{experiment_name}"
+
     logging.info(f"[bold green]Starting experiment {experiment_name}")
 
     callbacks = get_callbacks(
@@ -393,7 +419,7 @@ def fake_trainer(config: DictConfig):
 
     logging.info("[green]Done! Returning model.")
 
-    return model
+    return trainer.callback_metrics["val_loss"].item()
 
 
 if __name__ == "__main__":
