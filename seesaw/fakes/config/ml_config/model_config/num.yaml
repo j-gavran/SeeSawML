@@ -13,7 +13,9 @@ architecture_config:
   dropout: 0.0
 
 dataloader_config:
-  batch_size: 1024
+  prefetch_factor: 2
+  pin_memory: true
+  batch_size: 16384
 
 training_config:
   optimizer: Adam
