@@ -1,9 +1,12 @@
+import copy
 import logging
 import os
 import time
+from typing import Any
 
 import hydra
 import lightning as L
+import optuna
 import torch
 from f9columnar.utils.loggers import setup_logger
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
@@ -11,6 +14,7 @@ from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
+from optuna.integration import PyTorchLightningPruningCallback
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
@@ -115,7 +119,7 @@ def get_trainer(
 
 
 def get_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
+    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str, use_loky_context: bool = False
 ) -> ToyNpDataModule | SeesawHdf5DataModule:
     if model_name == "numModel":
         dataset_kwargs = {
@@ -167,6 +171,7 @@ def get_data_module(
             dataloader_kwargs=model_conf.dataloader_config,
         )
     elif dataset_name == "seesawElectrons":
+        model_conf = copy.deepcopy(model_conf)
         with open_dict(model_conf):
             batch_size = model_conf.dataloader_config.pop("batch_size")
 
@@ -281,10 +286,76 @@ def reset_loggers() -> None:
         logger.removeHandler(logger.handlers[0])
 
 
-@hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
-def fake_trainer(config: DictConfig):
-    reset_loggers()
-    setup_logger(config.min_logging_level)
+def get_optuna_suggest(
+    trial: optuna.trial.Trial,
+    name: str,
+    suggest_type: str = "none",
+    low: float | int | None = None,
+    high: float | int | None = None,
+    step: int = 1,
+    log: bool = False,
+    choices: list[int] | None = None,
+) -> Any:
+    if suggest_type == "categorical":
+        if choices is None:
+            raise ValueError("choices must be provided for categorical suggest_type!")
+
+        return trial.suggest_categorical(name, choices)
+
+    if suggest_type == "int":
+        if type(low) is not int or type(high) is not int:
+            raise ValueError("low and high must be int!")
+
+        if log:
+            return trial.suggest_int(name, low, high, log=True)
+        else:
+            return trial.suggest_int(name, low, high, step=step, log=False)
+
+    if suggest_type == "float":
+        if type(low) is not float or type(high) is not float:
+            raise ValueError("low and high must be float!")
+
+        if log:
+            return trial.suggest_float(name, low, high, log=True)
+        else:
+            return trial.suggest_float(name, low, high, step=step, log=False)
+
+    elif suggest_type == "uniform":
+        if type(low) is not float or type(high) is not float:
+            raise ValueError("low and high must be float!")
+
+        return trial.suggest_uniform(name, low, high)
+
+    elif suggest_type == "loguniform":
+        if type(low) is not float or type(high) is not float:
+            raise ValueError("low and high must be float!")
+
+        return trial.suggest_float(name, low, high, log=True)
+
+    else:
+        raise ValueError("Invalid suggest_type!")
+
+
+def tune_hydra_config(config: DictConfig, trial: optuna.trial.Trial) -> DictConfig:
+    params = config.tuning_config.hyperparameters
+
+    with open_dict(config):
+        lr = params.get("lr", None)
+        if lr is not None:
+            suggest = get_optuna_suggest(trial, "lr", **lr)
+            config.model_config.training_config.optimizer_params.lr = suggest
+
+        weight_decay = params.get("weight_decay", None)
+        if weight_decay is not None:
+            suggest = get_optuna_suggest(trial, "weight_decay", **weight_decay)
+            config.model_config.training_config.optimizer_params.weight_decay = suggest
+
+    return config
+
+
+def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
+    if trial is not None:
+        config = tune_hydra_config(config, trial)
 
     experiment_config = config.experiment_config
     experiment_config = set_run_name(experiment_config)
@@ -324,7 +395,13 @@ def fake_trainer(config: DictConfig):
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
-            return load_num_den_model(model_config)
+            try:
+                load_num_den_model(model_config)
+                logging.info("Num/den model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = NumDenTracker(
             experiment_config,
@@ -342,7 +419,13 @@ def fake_trainer(config: DictConfig):
         )
     elif model_name == "ratioModel":
         if load_checkpoint:
-            return load_ratio_model(model_config)
+            try:
+                load_ratio_model(model_config)
+                logging.info("Ratio model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = RatioTracker(
             experiment_config,
@@ -354,7 +437,13 @@ def fake_trainer(config: DictConfig):
         model = build_ratio_model(model_config, dataset_config, tracker)
     else:
         if load_checkpoint:
-            return load_flow_model(model_config)
+            try:
+                load_flow_model(model_config)
+                logging.info("Flow model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
 
         tracker = FlowTracker(
             experiment_config,
@@ -366,6 +455,11 @@ def fake_trainer(config: DictConfig):
         model = build_flow_model(model_config, dataset_config, tracker)
 
     experiment_name = f"{experiment_config.experiment_name}{model_name[0].upper() + model_name[1:]}"
+
+    if trial is not None:
+        logging.info("[red]Using hyperparameter tunning!")
+        experiment_name = f"sweep{experiment_name[0].upper() + experiment_name[1:]}"
+
     logging.info(f"[bold green]Starting experiment {experiment_name}")
 
     callbacks = get_callbacks(
@@ -373,6 +467,10 @@ def fake_trainer(config: DictConfig):
         experiment_config.run_name,
         has_flow=use_flow_latent_space if model_name != "flowModel" else False,
     )
+
+    if trial is not None:
+        callbacks.append(PyTorchLightningPruningCallback(trial, monitor=config.tuning_config.monitor))
+
     logger = get_logger(experiment_name, experiment_config.run_name, experiment_config.save_dir)
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
@@ -393,8 +491,59 @@ def fake_trainer(config: DictConfig):
 
     logging.info("[green]Done! Returning model.")
 
-    return model
+    return trainer.callback_metrics["val_loss"].item()
+
+
+@hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
+def main(config: DictConfig) -> float | None:
+    reset_loggers()
+    setup_logger(config.min_logging_level)
+
+    tuning_config = config.get("tuning_config", None)
+
+    if tuning_config is not None:
+        pruner_name = tuning_config.pruning
+
+        pruner: optuna.pruners.BasePruner
+
+        if pruner_name is None:
+            pruner = optuna.pruners.NopPruner()
+        elif pruner_name == "median":
+            pruner = optuna.pruners.MedianPruner()
+        else:
+            raise NotImplementedError(f"Pruner {pruner_name} not implemented!")
+
+        study = optuna.create_study(
+            study_name=tuning_config.study_name,
+            storage=tuning_config.storage,
+            direction=tuning_config.direction,
+            pruner=pruner,
+            load_if_exists=True,
+        )
+
+        study.optimize(
+            lambda trial: fake_trainer(config, trial),  # type: ignore
+            n_trials=tuning_config.n_trials,
+            n_jobs=tuning_config.n_jobs,
+            timeout=tuning_config.timeout,
+        )
+
+        logging.info(f"Number of finished trials: {len(study.trials)}")
+
+        logging.info("Best trial:")
+        trial = study.best_trial
+
+        logging.info(f"Value: {trial.value}")
+
+        logging.info("Params:")
+        for key, value in trial.params.items():
+            logging.info(f"{key}: {value}")
+
+    else:
+        fake_trainer(config)
+
+    return None
 
 
 if __name__ == "__main__":
-    fake_trainer()
+    main()

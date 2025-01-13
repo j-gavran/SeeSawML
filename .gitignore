@@ -168,6 +168,7 @@ outputs/
 mlruns/
 metrics/
 checkpoints/
+multirun/
 
 # plots
 *.png

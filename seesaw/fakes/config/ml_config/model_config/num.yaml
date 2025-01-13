@@ -1,47 +1,32 @@
 name: numModel
 
-load_checkpoint: null #num_nn_model_Sun_Jan_5_18_20_30_2025_last.ckpt
-
-# architecture_config:
-#   model: MLP
-#   input_dim: 3
-#   layers_dim: [512, 512, 512]
-#   act: ReLU
-#   batchnorm: false
-#   batchnorm_input: false
-#   layernorm_input: false
-#   dropout: 0.1
+load_checkpoint: null
 
 architecture_config:
-  model: FTTransformer
-  embedding_dim: 32
-  transformer_depth: 6
-  ff_hidden_mult: 4
-  heads: 8
-  dim_head: 16
-  attn_dropout: 0.1
-  ff_dropout: 0.1
+  model: MLP
+  input_dim: 3
+  layers_dim: [256, 256, 256]
+  act: ReLU
+  batchnorm: false
+  batchnorm_input: false
+  layernorm_input: false
+  dropout: 0.0
 
 dataloader_config:
   prefetch_factor: 2
+  pin_memory: true
   batch_size: 16384
 
 training_config:
-  optimizer: AdamW
+  optimizer: Adam
   optimizer_params:
     lr: 1.0e-6
     weight_decay: 1.0e-2
-  max_epochs: 100
-  early_stop_patience: 100
+  max_epochs: 20
+  early_stop_patience: 10
   monitor: val_loss
   scheduler: null
   warmup_scheduler: null
-    # scheduler_name: SqrtExpWarmup
-    # scheduler_params:
-    #   lr_mul: 1.0
-    #   a: 2.5e-3
-    #   c: 0.3e-4
-    #   freeze_step: null
   model_save_path: checkpoints/
   model_name: num_nn_model
 

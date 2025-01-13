@@ -2,9 +2,9 @@ name: seesawElectrons
 files: seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
 
 split_n_piles:
-  train: 700
-  val: 200
-  test: 100
+  train: 10
+  val: 10
+  test: 800
 
 num_workers: -1
 dataset_kwargs:
@@ -13,7 +13,7 @@ dataset_kwargs:
   standard_norm: true
   minmax_norm: false
 
-use_flow_latent_space: true
+use_flow_latent_space: false
 
 column_names:
   - el_pt

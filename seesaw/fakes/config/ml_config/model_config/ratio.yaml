@@ -1,6 +1,6 @@
 name: ratioModel
 
-load_checkpoint: ratio_nn_model_Sun_Jan_5_19_19_08_2025_last.ckpt
+load_checkpoint: null
 
 # architecture_config:
 #   model: MLP
@@ -15,15 +15,15 @@ load_checkpoint: ratio_nn_model_Sun_Jan_5_19_19_08_2025_last.ckpt
 # architecture_config:
 #  model: ResNet
 #  input_dim: 3
-#  res_layers: [[512, 512, 512], [512, 512, 512]]
-#  act: ReLU
+#  res_layers: [[256, 256, 256], [256, 256, 256]]
+#  act: LeakyReLU
 #  batchnorm: false
 #  batchnorm_input: false
 #  dropout: 0.1
 
 architecture_config:
   model: FTTransformer
-  embedding_dim: 32
+  embedding_dim: 64
   transformer_depth: 6
   ff_hidden_mult: 4
   heads: 8
@@ -33,25 +33,25 @@ architecture_config:
 
 dataloader_config:
   prefetch_factor: 100
-  batch_size: 16384
+  batch_size: 16000
 
 training_config:
   optimizer: AdamW
   optimizer_params:
-    lr: 1.0e-4
-    weight_decay: 1.0e-3
-  max_epochs: 100
-  early_stop_patience: 30
+    lr: 1.0e-5
+    weight_decay: 1.0e-2
+  max_epochs: 1000
+  early_stop_patience: 1000
   monitor: val_loss
   scheduler: null
   warmup_scheduler:
     scheduler_name: AttentionWarmup
     scheduler_params:
       lr_mul: 1.0
-      d_model: 2000
-      n_warmup_steps: 1000
+      d_model: 2048
+      n_warmup_steps: 3310
       freeze_step: null
-  model_save_path: checkpoints/
+  model_save_path: checkpoints/baseline/
   model_name: ratio_nn_model
 
 defaults:
