@@ -1,6 +1,6 @@
-n_trials: 100
+n_trials: 256
 n_jobs: 1
-timeout: 600
+timeout: null
 direction: minimize
 pruning: median
 monitor: val_loss
@@ -9,11 +9,14 @@ study_name: seesawElectrons
 storage: sqlite:///db.sqlite3
 
 hyperparameters:
-  lr:
+  model_config.training_config.optimizer_params.lr:
     suggest_type: loguniform
-    low: 1e-5
+    low: 1e-8
     high: 1e-1
-  weight_decay:
+  model_config.training_config.optimizer_params.weight_decay:
     suggest_type: loguniform
-    low: 1e-5
+    low: 1e-8
     high: 1e-1
+  model_config.dataloader_config.batch_size:
+    suggest_type: categorical
+    choices: [128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]

@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import numpy as np
@@ -185,3 +186,25 @@ def get_num_den_weights(
 def softabs(x):
     """https://stackoverflow.com/questions/49982438/how-to-restrict-the-output-of-neural-network-to-be-positive-in-python-keras"""
     return torch.where(torch.abs(x) < 1, 0.5 * torch.pow(x, 2.0), torch.abs(x) - 0.5)
+
+
+class InvalidConfigError(Exception):
+    def __init__(self, message: str = "Invalid configuration!", errors: dict | None = None):
+        super().__init__(message)
+        self.errors = errors
+
+    def __str__(self):
+        base_message = super().__str__()
+
+        if self.errors:
+            detailed_errors = "\n".join(f"{key}: {value}" for key, value in self.errors.items())
+            return f"{base_message}\nDetails:\n{detailed_errors}"
+
+        return base_message
+
+
+def reset_loggers() -> None:
+    logger = logging.getLogger()
+
+    while logger.hasHandlers():
+        logger.removeHandler(logger.handlers[0])

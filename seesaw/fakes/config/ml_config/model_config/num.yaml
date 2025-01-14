@@ -14,7 +14,6 @@ architecture_config:
 
 dataloader_config:
   prefetch_factor: 2
-  pin_memory: true
   batch_size: 16384
 
 training_config:

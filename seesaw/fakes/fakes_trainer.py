@@ -2,7 +2,6 @@ import copy
 import logging
 import os
 import time
-from typing import Any
 
 import hydra
 import lightning as L
@@ -21,21 +20,8 @@ from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.flows import NormalizingFlow
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
-
-
-class InvalidConfigError(Exception):
-    def __init__(self, message: str = "Invalid configuration!", errors: dict | None = None):
-        super().__init__(message)
-        self.errors = errors
-
-    def __str__(self):
-        base_message = super().__str__()
-
-        if self.errors:
-            detailed_errors = "\n".join(f"{key}: {value}" for key, value in self.errors.items())
-            return f"{base_message}\nDetails:\n{detailed_errors}"
-
-        return base_message
+from seesaw.fakes.tuning import suggest_to_config
+from seesaw.fakes.utils import InvalidConfigError, reset_loggers
 
 
 def get_callbacks(
@@ -279,83 +265,9 @@ def set_run_name(experiment_conf: DictConfig) -> DictConfig:
     return experiment_conf
 
 
-def reset_loggers() -> None:
-    logger = logging.getLogger()
-
-    while logger.hasHandlers():
-        logger.removeHandler(logger.handlers[0])
-
-
-def get_optuna_suggest(
-    trial: optuna.trial.Trial,
-    name: str,
-    suggest_type: str = "none",
-    low: float | int | None = None,
-    high: float | int | None = None,
-    step: int = 1,
-    log: bool = False,
-    choices: list[int] | None = None,
-) -> Any:
-    if suggest_type == "categorical":
-        if choices is None:
-            raise ValueError("choices must be provided for categorical suggest_type!")
-
-        return trial.suggest_categorical(name, choices)
-
-    if suggest_type == "int":
-        if type(low) is not int or type(high) is not int:
-            raise ValueError("low and high must be int!")
-
-        if log:
-            return trial.suggest_int(name, low, high, log=True)
-        else:
-            return trial.suggest_int(name, low, high, step=step, log=False)
-
-    if suggest_type == "float":
-        if type(low) is not float or type(high) is not float:
-            raise ValueError("low and high must be float!")
-
-        if log:
-            return trial.suggest_float(name, low, high, log=True)
-        else:
-            return trial.suggest_float(name, low, high, step=step, log=False)
-
-    elif suggest_type == "uniform":
-        if type(low) is not float or type(high) is not float:
-            raise ValueError("low and high must be float!")
-
-        return trial.suggest_uniform(name, low, high)
-
-    elif suggest_type == "loguniform":
-        if type(low) is not float or type(high) is not float:
-            raise ValueError("low and high must be float!")
-
-        return trial.suggest_float(name, low, high, log=True)
-
-    else:
-        raise ValueError("Invalid suggest_type!")
-
-
-def tune_hydra_config(config: DictConfig, trial: optuna.trial.Trial) -> DictConfig:
-    params = config.tuning_config.hyperparameters
-
-    with open_dict(config):
-        lr = params.get("lr", None)
-        if lr is not None:
-            suggest = get_optuna_suggest(trial, "lr", **lr)
-            config.model_config.training_config.optimizer_params.lr = suggest
-
-        weight_decay = params.get("weight_decay", None)
-        if weight_decay is not None:
-            suggest = get_optuna_suggest(trial, "weight_decay", **weight_decay)
-            config.model_config.training_config.optimizer_params.weight_decay = suggest
-
-    return config
-
-
 def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
     if trial is not None:
-        config = tune_hydra_config(config, trial)
+        config = suggest_to_config(config, trial)
 
     experiment_config = config.experiment_config
     experiment_config = set_run_name(experiment_config)
