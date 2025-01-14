@@ -210,10 +210,23 @@ study_name: seesawElectrons
 storage: sqlite:///db.sqlite3
 ```
 
-It can be enabled by setting `tuning_config: optuna` under `defaults` in `training_config.yaml`. For all possible values see optuna [trials](https://optuna.readthedocs.io/en/stable/reference/generated/optuna.trial.Trial.html#optuna.trial.Trial). New tuning parameters need to be implemented by hand in the `fakes_trainer.py`. Currently supported parameters are:
+It can be enabled by setting `tuning_config: optuna` under `defaults` in `training_config.yaml`. For all possible values see optuna [trials](https://optuna.readthedocs.io/en/stable/reference/generated/optuna.trial.Trial.html#optuna.trial.Trial). New tuning parameters can be added by specifying the full config path under the `hyperparameters` field. For example:
 
-- `lr`
-- `weight_decay`
+```yaml
+hyperparameters:
+  model_config.training_config.optimizer_params.lr:
+    suggest_type: loguniform
+    low: 1e-5
+    high: 1e-2
+```
+
+Mutiple tuning jobs can be launched in parallel by using
+
+```shell
+python seesaw/fakes/run_tuning.py --n_jobs <n_jobs>
+```
+
+where `<n_jobs>` is the number of parallel jobs.
 
 Tuning can be visualized using `optuna-dashboard` with the following command:
 
