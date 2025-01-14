@@ -219,6 +219,24 @@ class NumDenTracker(Tracker):
                     else:
                         h.fill(X_mc[:, idx], weight=w_mc)
 
+    def get_pt_binned_chi2(self):
+        for k in self.hists.keys():
+            if "pt" in k:
+                pt_col = k
+                break
+
+        h_data, h_mc = self.hists[pt_col]["data"], self.hists[pt_col]["mc"]
+        h_data_reweighted, h_mc_reweighted = self.hists[pt_col]["data_reweighted"], self.hists[pt_col]["mc_reweighted"]
+
+        eps = 1.0e-6
+        reference_sub = h_data.values() - h_mc.values()
+        nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
+
+        chi2_data = np.sum((nn_data_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
+        chi2_mc = np.sum((nn_mc_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
+
+        return chi2_data, chi2_mc
+
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -239,7 +257,7 @@ class NumDenTracker(Tracker):
     def plot(self, stage: str) -> bool:
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+        if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
             return False
 
         plot_num_den_weights(

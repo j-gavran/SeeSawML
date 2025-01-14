@@ -275,7 +275,7 @@ n_jobs: int
 timeout: int
 direction: minimize | maximize
 pruning: median | null
-monitor: str
+monitor: val_loss | val_chi2
 
 study_name: seesawElectrons
 storage: sqlite:///db.sqlite3

@@ -136,6 +136,15 @@ class NumDenClassifier(WeightedNNClassifier):
 
         return loss, y_hat
 
+    def on_validation_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="val")
+
+            chi2_data, chi2_mc = self.tracker.get_pt_binned_chi2()  # type: ignore
+            self.log("val_chi2_data", chi2_data)
+            self.log("val_chi2_mc", chi2_mc)
+            self.log("val_chi2", chi2_data + chi2_mc)
+
 
 class RatioClassifier(WeightedNNClassifier):
     def __init__(
