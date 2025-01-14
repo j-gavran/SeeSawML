@@ -229,7 +229,7 @@ class NumDenTracker(Tracker):
         h_data_reweighted, h_mc_reweighted = self.hists[pt_col]["data_reweighted"], self.hists[pt_col]["mc_reweighted"]
 
         eps = 1.0e-6
-        reference_sub = h_data.values() - h_mc.values()
+        reference_sub = np.abs(h_data.values() - h_mc.values())
         nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
 
         chi2_data = np.sum((nn_data_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
