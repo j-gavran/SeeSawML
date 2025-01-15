@@ -9,8 +9,9 @@ dataset_kwargs:
   val_split: 0.5
   standard_norm: true
   minmax_norm: false
-use_exp_reweighting: true
+
 use_data_in_ratio: true
+balance_classes: false
 
 use_flow_latent_space: false
 

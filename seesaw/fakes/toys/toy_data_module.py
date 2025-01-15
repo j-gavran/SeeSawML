@@ -165,6 +165,21 @@ class ToyWeightsDataset(Dataset):
             else:
                 dump_pickle(f"{self.scaler_save_path}/minmax_toy.p", {"min": min_, "max": max_})
 
+        if self.stage == "norm":
+            if self.scaler_save_path is None:
+                raise ValueError("Scaler save path not provided!")
+            else:
+                dump_pickle(
+                    f"{self.scaler_save_path}/toy_class_ratios.p",
+                    {
+                        "data_tight": len(self.y[(self.y == self.data_label) & (self.y_lt == 1)]),
+                        "data_loose": len(self.y[(self.y == self.data_label) & (self.y_lt == 0)]),
+                        "mc_tight": len(self.y[(self.y == self.mc_label) & (self.y_lt == 1)]),
+                        "mc_loose": len(self.y[(self.y == self.mc_label) & (self.y_lt == 0)]),
+                        "total": len(self.y),
+                    },
+                )
+
     def _make_report(self) -> dict[str, Any]:
         return {
             "data_file": self.data_file,
@@ -361,3 +376,4 @@ if __name__ == "__main__":
     logging.info("Results:")
     logging.info(load_pickle(f"{config['scaler_save_path']}/standard_toy.p"))
     logging.info(load_pickle(f"{config['scaler_save_path']}/minmax_toy.p"))
+    logging.info(load_pickle(f"{config['scaler_save_path']}/toy_class_ratios.p"))

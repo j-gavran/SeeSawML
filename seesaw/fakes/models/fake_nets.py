@@ -40,7 +40,6 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         else:
             self.flow = flow
 
-        self.loss_func = DensityRatioLoss(self.training_conf["loss"])
         self.binary_acc = BinaryAccuracy().to(self.device)
 
         self.use_softabs = self.dataset_conf.get("use_softabs", False)
@@ -117,7 +116,30 @@ class NumDenClassifier(WeightedNNClassifier):
         super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
         self._setup_norm()
 
+        class_weight = self._get_class_weight()
+        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=class_weight)
+
         self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
+
+    def _get_class_weight(self):
+        # only implemented for toy data and num/den
+        if self.balance_classes:
+            logging.info("Balancing classes!")
+
+            if self.tracker.num_den == "num":  # type: ignore
+                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
+                    class_weight = self.class_weights["sub_data_tight"]
+                else:
+                    class_weight = self.class_weights["sub_mc_tight"]
+            else:
+                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
+                    class_weight = self.class_weights["sub_data_loose"]
+                else:
+                    class_weight = self.class_weights["sub_mc_loose"]
+        else:
+            class_weight = None
+
+        return class_weight
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
@@ -161,6 +183,7 @@ class RatioClassifier(WeightedNNClassifier):
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
+        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
         self.density_ratio = DensityRatio(self.training_conf["loss"])
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "density_ratio", "model"])

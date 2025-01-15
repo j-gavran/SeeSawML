@@ -146,6 +146,7 @@ class WeightedBatchLightningModule(BaseLightningModule):
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
         self.standard_norm, self.minmax_norm = False, False
+        self.balance_classes = False
 
     def _setup_toy_pt_norm(self):
         if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
@@ -157,6 +158,27 @@ class WeightedBatchLightningModule(BaseLightningModule):
             norm_dct = load_pickle(f"{self.dataset_conf['scaler_save_path']}/minmax_toy.p")
             self.min, self.max = torch.Tensor(norm_dct["min"]), torch.Tensor(norm_dct["max"])
             self.minmax_norm = True
+
+        if self.dataset_conf.get("balance_classes", False):
+            n_dct = load_pickle(f"{self.dataset_conf['scaler_save_path']}/toy_class_ratios.p")
+
+            sub_data_tight_w = n_dct["data_tight"] / (n_dct["data_tight"] + n_dct["mc_tight"])
+            sub_data_loose_w = n_dct["data_loose"] / (n_dct["data_loose"] + n_dct["mc_loose"])
+            r_data_tight_w = n_dct["data_tight"] / (n_dct["data_tight"] + n_dct["data_loose"])
+            r_mc_tight_w = n_dct["mc_tight"] / (n_dct["mc_tight"] + n_dct["mc_loose"])
+
+            self.class_weights = {
+                "sub_data_tight": sub_data_tight_w,
+                "sub_mc_tight": 1 - sub_data_tight_w,
+                "sub_data_loose": sub_data_loose_w,
+                "sub_mc_loose": 1 - sub_data_loose_w,
+                "r_data_tight": r_data_tight_w,
+                "r_data_loose": 1 - r_data_tight_w,
+                "r_mc_tight": r_mc_tight_w,
+                "r_mc_loose": 1 - r_mc_tight_w,
+            }
+
+            self.balance_classes = True
 
     def _setup_seesaw_norm(self):
         categ_columns = self.dataset_conf.get("categ_columns", None)

@@ -13,15 +13,15 @@ VALID_LOSSES = [
 
 
 class DensityRatioLoss:
-    def __init__(self, name: str, switch_y: bool = False) -> None:
+    def __init__(self, name: str, class_weight: float | None = None) -> None:
         """Collection of losses for density ratio estimation.
 
         Parameters
         ----------
         name : str
             Name of the loss function and its corresponding density ratio estimator.
-        switch_y : bool, optional
-            If True, the loss function is switched when y_target is 1, by default False.
+        class_weight : float, optional
+            Weight of the positive class, by default None.
 
         Note
         ----
@@ -38,7 +38,7 @@ class DensityRatioLoss:
             raise ValueError(f"Loss function {name} not supported!")
 
         self.name = name
-        self.switch_y = switch_y
+        self.class_weight = class_weight
 
     def loss(self, y_model: torch.Tensor, y_target: torch.Tensor, w: torch.Tensor | None = None) -> torch.Tensor:
         if self.name == "lsif" or self.name == "kliep":
@@ -80,10 +80,13 @@ class DensityRatioLoss:
         else:
             raise ValueError(f"Loss function {self.name} not supported!")
 
-        if self.switch_y:
-            loss = (1 - y_target) * loss1 + y_target * loss0
+        if self.class_weight is None:
+            a, b = y_target, 1 - y_target
         else:
-            loss = y_target * loss1 + (1 - y_target) * loss0
+            a = y_target / self.class_weight
+            b = (1 - y_target) / (1 - self.class_weight)
+
+        loss = a * loss1 + b * loss0
 
         return torch.mean(w * loss)
 
