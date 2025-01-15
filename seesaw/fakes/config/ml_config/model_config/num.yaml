@@ -17,13 +17,13 @@ dataloader_config:
   batch_size: 8192
 
 training_config:
-  loss: logistic
+  loss: tangent
   optimizer: Adam
   optimizer_params:
     lr: 1.0e-5
     weight_decay: 1.0e-3
-  max_epochs: 20
-  early_stop_patience: 10
+  max_epochs: 15
+  early_stop_patience: 15
   monitor: val_loss
   scheduler: null
   warmup_scheduler: null

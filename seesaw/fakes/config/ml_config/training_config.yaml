@@ -4,7 +4,7 @@ defaults:
   - _self_
   - dataset_config: seesaw_dataset
   - model_config: num
-  #- tuning_config: optuna
+  - tuning_config: optuna
   - plotting_config: basic
 
 experiment_config:

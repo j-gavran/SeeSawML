@@ -10,8 +10,8 @@ num_workers: -1
 dataset_kwargs:
   data_label: 0
   mc_label: 1
-  standard_norm: true
-  minmax_norm: false
+  standard_norm: false
+  minmax_norm: true
   pt_cut:
     min: 30.0
     max: 1000.0
