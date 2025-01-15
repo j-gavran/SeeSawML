@@ -5,8 +5,10 @@ from typing import Any
 
 import lightning as L
 import numpy as np
+import omegaconf
 import torch
 from f9columnar.utils.helpers import dump_pickle, load_pickle
+from f9columnar.utils.loggers import setup_logger
 from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
@@ -22,9 +24,11 @@ class ToyWeightsDataset(Dataset):
         batch_size: int,
         dataset_kwargs: dict[str, Any],
         stage: str,
+        scaler_save_path: str | None = None,
     ) -> None:
         self.data_file, self.mc_file = data_file, mc_file
         self.batch_size = batch_size
+        self.scaler_save_path = scaler_save_path
 
         self.train_split, self.val_split = dataset_kwargs["train_split"], dataset_kwargs["val_split"]
         self.stage = stage
@@ -36,7 +40,7 @@ class ToyWeightsDataset(Dataset):
         self.standard_norm = dataset_kwargs.get("standard_norm", False)
         self.minmax_norm = dataset_kwargs.get("minmax_norm", False)
 
-        if self.standard_norm and self.minmax_norm:
+        if self.standard_norm and self.minmax_norm and stage != "norm":
             raise ValueError("Cannot use both standard and minmax normalization!")
 
         self.weight_idx, self.type_idx = 1, 2
@@ -98,7 +102,8 @@ class ToyWeightsDataset(Dataset):
             raise ValueError("Need one or both of data or mc!")
 
         if self.use_data:
-            train_data_idx, val_data_idx, test_data_idx = self._get_split_idx(data, "data")
+            if self.stage != "norm":
+                train_data_idx, val_data_idx, test_data_idx = self._get_split_idx(data, "data")
 
             if self.stage == "train":
                 data = data[train_data_idx]
@@ -106,11 +111,14 @@ class ToyWeightsDataset(Dataset):
                 data = data[val_data_idx]
             elif self.stage == "test":
                 data = data[test_data_idx]
+            elif self.stage == "norm":
+                pass
             else:
                 raise ValueError("Invalid stage!")
 
         if self.use_mc:
-            train_mc_idx, val_mc_idx, test_mc_idx = self._get_split_idx(mc, "mc")
+            if self.stage != "norm":
+                train_mc_idx, val_mc_idx, test_mc_idx = self._get_split_idx(mc, "mc")
 
             if self.stage == "train":
                 mc = mc[train_mc_idx]
@@ -118,6 +126,8 @@ class ToyWeightsDataset(Dataset):
                 mc = mc[val_mc_idx]
             elif self.stage == "test":
                 mc = mc[test_mc_idx]
+            elif self.stage == "norm":
+                pass
             else:
                 raise ValueError("Invalid stage!")
 
@@ -137,15 +147,23 @@ class ToyWeightsDataset(Dataset):
             loose_label=0,
         )
 
-        if self.standard_norm:
+        if self.stage == "norm" and self.standard_norm:
             mu, std = np.mean(self.X, axis=0), np.std(self.X, axis=0)
-            logging.info(f"mu: {mu}, std: {std}.")
-            self.X = (self.X - mu) / std
+            logging.info("Using standard normalization.")
 
-        if self.minmax_norm:
+            if self.scaler_save_path is None:
+                raise ValueError("Scaler save path not provided!")
+            else:
+                dump_pickle(f"{self.scaler_save_path}/standard_toy.p", {"mu": mu, "std": std})
+
+        if self.stage == "norm" and self.minmax_norm:
             min_, max_ = np.min(self.X, axis=0), np.max(self.X, axis=0)
-            logging.info(f"min: {min_}, max: {max_}.")
-            self.X = (self.X - min_) / (max_ - min_)
+            logging.info("Using minmax normalization.")
+
+            if self.scaler_save_path is None:
+                raise ValueError("Scaler save path not provided!")
+            else:
+                dump_pickle(f"{self.scaler_save_path}/minmax_toy.p", {"min": min_, "max": max_})
 
     def _make_report(self) -> dict[str, Any]:
         return {
@@ -222,11 +240,13 @@ class ToyNpDataModule(L.LightningDataModule):
         num_workers: int = 0,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
+        scaler_save_path: str | None = None,
     ) -> None:
         super().__init__()
         self.name = name
         self.data_file, self.mc_file = data_file, mc_file
         self.num_workers = num_workers
+        self.scaler_save_path = scaler_save_path
 
         if dataset_kwargs is None:
             self.dataset_kwargs = {}
@@ -252,6 +272,7 @@ class ToyNpDataModule(L.LightningDataModule):
             batch_size=self.dataloader_kwargs["batch_size"],
             dataset_kwargs=self.dataset_kwargs,
             stage=stage,
+            scaler_save_path=self.scaler_save_path,
         )
 
     def setup(self, stage: str | None = None) -> None:
@@ -261,6 +282,10 @@ class ToyNpDataModule(L.LightningDataModule):
 
         if stage == "test":
             self.test = self._get_dataset("test")
+
+        if stage == "norm":
+            logging.info("Normalizing data only!")
+            self._get_dataset("norm")
 
     def teardown(self, stage: str | None = None) -> None:
         if stage == "fit" or stage is None:
@@ -310,23 +335,16 @@ class ToyNpDataModule(L.LightningDataModule):
 
 
 if __name__ == "__main__":
-    from f9columnar.utils.loggers import setup_logger
-
     setup_logger()
 
-    data_file = "seesaw/fakes/data/toys/toy_data.npy"
-    mc_file = "seesaw/fakes/data/toys/toy_mc.npy"
+    config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config/dataset_config/toy_dataset.yaml"))
 
-    dataset_kwargs = {
-        "use_data": True,
-        "use_mc": True,
-        "use_loose": False,
-        "use_tight": True,
-        "data_label": 1,
-        "mc_label": 0,
-        "train_split": 0.7,
-        "val_split": 0.5,
-    }
+    data_file = config["data_file"]
+    mc_file = config["mc_file"]
+
+    dataset_kwargs = dict(config["dataset_kwargs"])
+    dataset_kwargs = dataset_kwargs | {"use_mc": True, "use_data": True, "use_loose": True, "use_tight": True}
+    dataset_kwargs = dataset_kwargs | {"standard_norm": True, "minmax_norm": True}
 
     dataloader_kwargs = {"batch_size": 1024, "shuffle": True, "drop_last": False}
 
@@ -336,12 +354,10 @@ if __name__ == "__main__":
         mc_file,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
+        scaler_save_path=config["scaler_save_path"],
     )
-    dm.setup()
+    dm.setup(stage="norm")
 
-    dl = dm.train_dataloader()
-
-    for e in range(2):
-        for i, batch in enumerate(dl):
-            X, y, w, y_lt, reports = batch
-            print(i, X.shape)
+    logging.info("Results:")
+    logging.info(load_pickle(f"{config['scaler_save_path']}/standard_toy.p"))
+    logging.info(load_pickle(f"{config['scaler_save_path']}/minmax_toy.p"))
