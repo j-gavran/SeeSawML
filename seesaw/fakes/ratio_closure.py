@@ -19,6 +19,7 @@ from uncertainties import unumpy as unp
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.fakes_trainer import load_ratio_model, reset_loggers
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.plotting import atlas_label, save_plot
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 
@@ -221,7 +222,7 @@ def get_closure_hists(
     dl: DataLoader,
     model: torch.nn.Module,
     binned_ff_idx: BinnedFakeFactorIndexer,
-    use_exp: bool,
+    density_ratio: DensityRatio,
     plotting_conf: DictConfig,
 ) -> dict[str, dict[str, hist.Hist]]:
 
@@ -321,8 +322,8 @@ def get_closure_hists(
         _loose_data = torch.from_numpy(loose_data).cuda()
         _loose_mc = torch.from_numpy(loose_mc).cuda()
 
-        loose_data_nn_w = nn_reweight(model, _loose_data, reports, use_exp=use_exp).cpu().numpy().flatten()
-        loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, use_exp=use_exp).cpu().numpy().flatten()
+        loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()
+        loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()
 
         closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
         closure_hists["nn_weight"]["loose_mc_weight"].fill(loose_mc_nn_w)
@@ -530,8 +531,8 @@ def ratio_closure_test(config: DictConfig):
 
     model = load_ratio_model(model_config)
 
-    use_exp = dataset_config.get("use_exp_reweighting", False)
-    closure_hists = get_closure_hists(dl, model, binned_ff_idx, use_exp, plotting_config)
+    density_ratio = DensityRatio(model_config.training_config.loss)
+    closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config)
 
     plot_nn_weights(closure_hists, plotting_config, plotting_config.save_dir)
 
