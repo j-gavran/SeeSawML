@@ -36,6 +36,7 @@ dataloader_config:
   batch_size: 16000
 
 training_config:
+  loss: bce
   optimizer: AdamW
   optimizer_params:
     lr: 1.0e-5

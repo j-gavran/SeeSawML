@@ -14,13 +14,14 @@ architecture_config:
 
 dataloader_config:
   prefetch_factor: 2
-  batch_size: 16384
+  batch_size: 8192
 
 training_config:
+  loss: bce
   optimizer: Adam
   optimizer_params:
     lr: 1.0e-6
-    weight_decay: 1.0e-2
+    weight_decay: 1.0e-3
   max_epochs: 20
   early_stop_patience: 10
   monitor: val_loss

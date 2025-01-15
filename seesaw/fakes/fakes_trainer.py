@@ -155,6 +155,7 @@ def get_data_module(
             num_workers=dataset_conf.num_workers,
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=model_conf.dataloader_config,
+            scaler_save_path=dataset_conf.scaler_save_path,
         )
     elif dataset_name == "seesawElectrons":
         model_conf = copy.deepcopy(model_conf)
@@ -318,6 +319,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         tracker = NumDenTracker(
             experiment_config,
             dataset_config,
+            model_config,
             config.plotting_config,
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
             num_den="num" if model_name == "numModel" else "den",
@@ -342,6 +344,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         tracker = RatioTracker(
             experiment_config,
             dataset_config,
+            model_config,
             config.plotting_config,
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
         )

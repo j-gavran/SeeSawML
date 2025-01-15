@@ -4,6 +4,7 @@ from typing import Any, Callable, Iterator
 
 import lightning as L
 import torch
+from f9columnar.utils.helpers import load_pickle
 from lightning.pytorch.core.optimizer import LightningOptimizer
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
@@ -146,12 +147,20 @@ class WeightedBatchLightningModule(BaseLightningModule):
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
         self.standard_norm, self.minmax_norm = False, False
 
-    def _setup_norm(self) -> None:
-        if "scaler_save_path" not in self.dataset_conf:
-            logging.info("No scaler_save_path provided. Skipping normalization!")
-            return None
+    def _setup_toy_pt_norm(self):
+        if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
+            norm_dct = load_pickle(f"{self.dataset_conf["scaler_save_path"]}/standard_toy.p")
+            self.mu, self.std = torch.Tensor(norm_dct["mu"]), torch.Tensor(norm_dct["std"])
+            self.standard_norm = True
 
+        if self.dataset_conf["dataset_kwargs"].get("minmax_norm", False):
+            norm_dct = load_pickle(f"{self.dataset_conf["scaler_save_path"]}/minmax_toy.p")
+            self.min, self.max = torch.Tensor(norm_dct["min"]), torch.Tensor(norm_dct["max"])
+            self.minmax_norm = True
+
+    def _setup_seesaw_norm(self):
         categ_columns = self.dataset_conf.get("categ_columns", None)
+
         if categ_columns is not None:
             ignore_columns = list(categ_columns.keys())
         else:
@@ -182,6 +191,18 @@ class WeightedBatchLightningModule(BaseLightningModule):
 
             logging.info("Using minmax normalization.")
             self.minmax_norm = True
+
+    def _setup_norm(self) -> None:
+        if "scaler_save_path" not in self.dataset_conf:
+            logging.info("No scaler_save_path provided. Skipping normalization!")
+            return None
+
+        if self.dataset_conf["name"] == "toyPt":
+            self._setup_toy_pt_norm()
+        elif self.dataset_conf["name"] == "seesawElectrons":
+            self._setup_seesaw_norm()
+        else:
+            raise ValueError("Invalid dataset name!")
 
         if self.standard_norm and self.minmax_norm:
             raise ValueError("Both standard and minmax normalization cannot be used together!")
