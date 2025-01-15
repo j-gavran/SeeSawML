@@ -149,12 +149,12 @@ class WeightedBatchLightningModule(BaseLightningModule):
 
     def _setup_toy_pt_norm(self):
         if self.dataset_conf["dataset_kwargs"].get("standard_norm", False):
-            norm_dct = load_pickle(f"{self.dataset_conf["scaler_save_path"]}/standard_toy.p")
+            norm_dct = load_pickle(f"{self.dataset_conf['scaler_save_path']}/standard_toy.p")
             self.mu, self.std = torch.Tensor(norm_dct["mu"]), torch.Tensor(norm_dct["std"])
             self.standard_norm = True
 
         if self.dataset_conf["dataset_kwargs"].get("minmax_norm", False):
-            norm_dct = load_pickle(f"{self.dataset_conf["scaler_save_path"]}/minmax_toy.p")
+            norm_dct = load_pickle(f"{self.dataset_conf['scaler_save_path']}/minmax_toy.p")
             self.min, self.max = torch.Tensor(norm_dct["min"]), torch.Tensor(norm_dct["max"])
             self.minmax_norm = True
 
