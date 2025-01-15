@@ -187,11 +187,24 @@ def scale_seesaw_dataset(
     scale_type: str,
     ntuple_hdf5_file: str,
     column_names_rescale: dict[str, float] | None = None,
+    pt_cut: dict[str, float] | None = None,
     num_workers: int = -1,
     **dl_kwargs: Any,
 ) -> tuple[MinmaxBatchScaler | StandardBatchScaler, dict[str, Any]]:
     if num_workers == -1:
         num_workers = multiprocessing.cpu_count()
+
+    dataset_kwargs: dict[str, Any] = {
+        "use_data": True,
+        "use_mc": True,
+        "use_loose": True,
+        "use_tight": True,
+        "data_label": 0,
+        "mc_label": 1,
+    }
+
+    if pt_cut is not None:
+        dataset_kwargs["pt_cut"] = pt_cut
 
     hdf5_dataset = SeesawHdf5IterableDataset(
         "seesawDataset",
@@ -199,6 +212,7 @@ def scale_seesaw_dataset(
         num_workers=num_workers,
         batch_size=np.inf,  # type: ignore
         column_names_rescale=column_names_rescale,
+        dataset_kwargs=dataset_kwargs,
     )
     num_events = hdf5_dataset.shape[0]
 
@@ -290,6 +304,7 @@ if __name__ == "__main__":
     config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config/dataset_config/seesaw_dataset.yaml"))
     ntuple_hdf5_file = config["files"]
     column_names_rescale = config["column_names_rescale"]
+    pt_cut = config["dataset_kwargs"]["pt_cut"]
 
     save_basename = os.path.basename(ntuple_hdf5_file).replace(".hdf5", "")
 
@@ -300,6 +315,7 @@ if __name__ == "__main__":
         "minmax",
         ntuple_hdf5_file,
         column_names_rescale=column_names_rescale,
+        pt_cut=pt_cut,
     )
 
     column_names = reports["column_names"]
@@ -327,7 +343,7 @@ if __name__ == "__main__":
     column_names = reports["column_names"]
 
     mu_values, var_values = standard_scaler.combine()
-    std_values = np.sqrt(var_values)
+    std_values = torch.sqrt(var_values)
 
     mu_dct = {col: mu.item() for col, mu in zip(column_names, mu_values)}
     std_dct = {col: std.item() for col, std in zip(column_names, std_values)}
