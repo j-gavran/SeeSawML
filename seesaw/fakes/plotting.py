@@ -127,6 +127,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             ax.set_ylabel("Events")
             ax.set_xscale("log")
             ax.set_yscale("log")
+            ax.set_xlim(mc_h.axes[0].edges[0], mc_h.axes[0].edges[-1])
             ax.legend()
 
         atlas_label(axs[0], loc=0)

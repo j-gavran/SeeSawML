@@ -67,6 +67,8 @@ class SeesawHdf5Iterator:
 
         self.drop_last = dataset_kwargs["drop_last"]
 
+        self.pt_cut = dataset_kwargs.get("pt_cut", None)
+
         self.total, self.current = 0, 0
 
         _column_names = []
@@ -77,6 +79,11 @@ class SeesawHdf5Iterator:
                 self.weight_idx = i
             else:
                 _column_names.append(column_name)
+
+        if self.pt_cut is not None:
+            for i, c in enumerate(_column_names):
+                if "pt" in c:
+                    self.pt_idx = i
 
         self.column_names = _column_names
 
@@ -142,6 +149,12 @@ class SeesawHdf5Iterator:
             weight_idx=self.weight_idx,
             rescale_column_values=self.rescale_column_values,
         )
+
+        # apply pt cut if provided
+        if self.pt_cut is not None:
+            pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
+            pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
+            self.X, self.y, self.w, self.y_lt = self.X[pt_mask], self.y[pt_mask], self.w[pt_mask], self.y_lt[pt_mask]
 
         # total number of events after cuts
         self.total = len(self.X)

@@ -1,7 +1,7 @@
 subtraction_plot:
   variables:
     el_pt:
-      x_min: 10
+      x_min: 30
       x_max: 1000
       nbins: 200
       logx: true
@@ -10,7 +10,7 @@ subtraction_plot:
 density_plot:
   variables:
     el_pt:
-      x_min: 10
+      x_min: 30
       x_max: 1000
       nbins: 100
       logx: true
@@ -36,7 +36,7 @@ closure_plot:
   save_dir: metrics/closure_plots
   variables:
     el_pt:
-      x_min: 10
+      x_min: 30
       x_max: 1000
       nbins: 100
       logx: true

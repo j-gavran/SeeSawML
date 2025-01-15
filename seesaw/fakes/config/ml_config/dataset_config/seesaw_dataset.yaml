@@ -12,6 +12,9 @@ dataset_kwargs:
   mc_label: 1
   standard_norm: true
   minmax_norm: false
+  pt_cut:
+    min: 30.0
+    max: 1000.0
 
 use_flow_latent_space: false
 
@@ -26,7 +29,6 @@ column_names_rescale:
   met: 1.0e-3 # MeV to GeV
 categ_columns: null
 
-use_exp_reweighting: true
 use_data_in_ratio: true
 
 scaler_save_path: seesaw/fakes/data
