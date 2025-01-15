@@ -8,6 +8,7 @@ VALID_LOSSES = [
     "square",
     "exp",
     "savage",
+    "tangent",
     "bregman",
 ]
 
@@ -73,6 +74,10 @@ class DensityRatioLoss:
             loss1 = 1 / (1 + torch.exp(y_model)) ** 2
             loss0 = 1 / (1 + torch.exp(-y_model)) ** 2
 
+        elif self.name == "tangent":
+            loss1 = (2 * torch.arctan(y_model) - 1) ** 2
+            loss0 = (2 * torch.arctan(-y_model) - 1) ** 2
+
         elif self.name == "bregman":
             loss1 = -y_model
             loss0 = 0.5 * y_model * (torch.log(2 * y_model) - 1)
@@ -126,6 +131,10 @@ class DensityRatio:
 
         elif self.name == "savage":
             link = torch.exp(y_model) / (1 + torch.exp(y_model))
+            r = self._ratio_link(link)
+
+        elif self.name == "tangent":
+            link = torch.arctan(y_model) + 0.5
             r = self._ratio_link(link)
 
         elif self.name == "bregman":
