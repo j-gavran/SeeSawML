@@ -426,12 +426,11 @@ def main(config: DictConfig) -> float | None:
 
         if pruner_name is None:
             pruner = optuna.pruners.NopPruner()
-        elif pruner_name == "median":
-            pruner = optuna.pruners.MedianPruner()
         else:
-            raise NotImplementedError(f"Pruner {pruner_name} not implemented!")
+            pruner = getattr(optuna.pruners, pruner_name)()
 
         study = optuna.create_study(
+            sampler=getattr(optuna.samplers, tuning_config.sampler)(),
             study_name=tuning_config.study_name,
             storage=tuning_config.storage,
             direction=tuning_config.direction,
