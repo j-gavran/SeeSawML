@@ -380,6 +380,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     callbacks = get_callbacks(
         model_config.training_config,
         experiment_config.run_name,
+        monitor=config.tuning_config.monitor if trial is not None else "val_loss",
         has_flow=use_flow_latent_space if model_name != "flowModel" else False,
     )
 
@@ -407,9 +408,11 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     logging.info("[green]Done! Returning model.")
 
     if trial is not None:
-        return trainer.callback_metrics[config.tuning_config.monitor].item()
-    else:
-        return None
+        for callback in trainer.callbacks:  # type: ignore
+            if isinstance(callback, EarlyStopping):
+                return callback.best_score.item()
+
+    return None
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
