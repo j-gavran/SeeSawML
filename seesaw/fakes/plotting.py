@@ -84,6 +84,9 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
         data_h_unp = unp.uarray(data_h.values(), np.sqrt(data_h.variances()))  # type: ignore
         sub_h_unp = data_h_unp - mc_h_unp
 
+        nbins = len(mc_h.axes[0].edges) - 1
+        markersize = 100 / nbins * 4
+
         fig, axs = plt.subplots(1, 2, figsize=(16, 7))
         axs = axs.flatten()
 
@@ -95,7 +98,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
                 fmt="o",
                 color="green",
                 linestyle="None",
-                markersize=2,
+                markersize=markersize,
                 linewidth=1,
                 label="Data - MC",
             )
@@ -108,7 +111,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN data reweighted"],
             marker="o",
-            markersize=2,
+            markersize=markersize,
         )
 
         hep.histplot(
@@ -119,7 +122,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             color=["black", "blue", "red"],
             label=["Data", "MC", "NN MC reweighted"],
             marker="o",
-            markersize=2,
+            markersize=markersize,
         )
 
         for ax in axs:

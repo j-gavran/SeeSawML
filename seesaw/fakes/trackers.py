@@ -236,7 +236,7 @@ class NumDenTracker(Tracker):
         h_data, h_mc = self.hists[pt_col]["data"], self.hists[pt_col]["mc"]
         h_data_reweighted, h_mc_reweighted = self.hists[pt_col]["data_reweighted"], self.hists[pt_col]["mc_reweighted"]
 
-        eps = 1.0e-6
+        eps = 1.0e-12
         reference_sub = np.abs(h_data.values() - h_mc.values())
         nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
 
