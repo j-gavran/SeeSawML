@@ -7,8 +7,7 @@ dataset_kwargs:
   mc_label: 1
   train_split: 0.7
   val_split: 0.5
-  standard_norm: true
-  minmax_norm: false
+  norm: standard
 
 use_data_in_ratio: true
 balance_classes: false

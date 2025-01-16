@@ -275,6 +275,16 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     dataset_config, model_config = config.dataset_config, config.model_config
 
+    with open_dict(dataset_config):
+        if "norm" in dataset_config.dataset_kwargs:
+            norm_name = dataset_config.dataset_kwargs.norm
+            if norm_name == "standard":
+                dataset_config.dataset_kwargs["standard_norm"] = True
+            elif norm_name == "minmax":
+                dataset_config.dataset_kwargs["minmax_norm"] = True
+            else:
+                raise InvalidConfigError
+
     dataset_name = dataset_config.name
 
     if dataset_name not in ["toyPt", "seesawElectrons"]:
@@ -380,6 +390,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     callbacks = get_callbacks(
         model_config.training_config,
         experiment_config.run_name,
+        monitor=config.tuning_config.monitor if trial is not None else "val_loss",
         has_flow=use_flow_latent_space if model_name != "flowModel" else False,
     )
 
@@ -407,9 +418,11 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     logging.info("[green]Done! Returning model.")
 
     if trial is not None:
-        return trainer.callback_metrics[config.tuning_config.monitor].item()
-    else:
-        return None
+        for callback in trainer.callbacks:  # type: ignore
+            if isinstance(callback, EarlyStopping):
+                return callback.best_score.item()
+
+    return None
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
