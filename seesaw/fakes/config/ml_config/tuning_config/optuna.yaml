@@ -11,6 +11,11 @@ study_name: seesawElectronsNN
 storage: sqlite:///db.sqlite3
 
 hyperparameters:
+  # dataset
+  dataset_config.dataset_kwargs.norm:
+    suggest_type: categorical
+    choices: [standard, minmax]
+
   # training
   model_config.training_config.optimizer_params.lr:
     suggest_type: loguniform
@@ -24,7 +29,7 @@ hyperparameters:
   # loss
   model_config.training_config.loss:
     suggest_type: categorical
-    choices: [bce, tangent, bregman]
+    choices: [bce, tangent, exp]
 
   # model
   model_config.architecture_config.model:

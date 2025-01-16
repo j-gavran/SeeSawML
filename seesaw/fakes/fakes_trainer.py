@@ -275,6 +275,16 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     dataset_config, model_config = config.dataset_config, config.model_config
 
+    with open_dict(dataset_config):
+        if "norm" in dataset_config.dataset_kwargs:
+            norm_name = dataset_config.dataset_kwargs.norm
+            if norm_name == "standard":
+                dataset_config.dataset_kwargs["standard_norm"] = True
+            elif norm_name == "minmax":
+                dataset_config.dataset_kwargs["minmax_norm"] = True
+            else:
+                raise InvalidConfigError
+
     dataset_name = dataset_config.name
 
     if dataset_name not in ["toyPt", "seesawElectrons"]:
