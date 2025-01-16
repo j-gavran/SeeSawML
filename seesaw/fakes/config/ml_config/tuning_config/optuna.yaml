@@ -25,7 +25,7 @@ hyperparameters:
   model_config.training_config.loss:
     suggest_type: categorical
     choices: [bce, tangent, bregman]
-  
+
   # model
   model_config.architecture_config.model:
     suggest_type: categorical
