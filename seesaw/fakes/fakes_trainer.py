@@ -275,6 +275,8 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     dataset_config, model_config = config.dataset_config, config.model_config
 
+    dataset_config = copy.deepcopy(dataset_config)
+
     with open_dict(dataset_config):
         if "norm" in dataset_config.dataset_kwargs:
             norm_name = dataset_config.dataset_kwargs.norm
