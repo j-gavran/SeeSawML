@@ -2,18 +2,22 @@ name: seesawElectrons
 files: seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
 
 split_n_piles:
-  train: 10
-  val: 10
+  train: 50
+  val: 30
   test: 200
 
 num_workers: -1
 dataset_kwargs:
-  data_label: 0
-  mc_label: 1
-  standard_norm: true
-  minmax_norm: false
+  data_label: 1
+  mc_label: 0
+  standard_norm: false
+  minmax_norm: true
+  pt_cut:
+    min: 30.0
+    max: 1000.0
 
 use_flow_latent_space: false
+use_softabs: false
 
 column_names:
   - el_pt
@@ -26,7 +30,6 @@ column_names_rescale:
   met: 1.0e-3 # MeV to GeV
 categ_columns: null
 
-use_exp_reweighting: true
 use_data_in_ratio: true
 
 scaler_save_path: seesaw/fakes/data

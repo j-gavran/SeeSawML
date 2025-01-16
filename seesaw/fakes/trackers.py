@@ -11,6 +11,7 @@ import torch
 from omegaconf import DictConfig
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.plotting import (
     plot_1d_density_ratio,
     plot_2d_density_ratio,
@@ -81,6 +82,7 @@ class NumDenTracker(Tracker):
         self,
         experiment_conf: DictConfig,
         dataset_conf: DictConfig,
+        model_conf: DictConfig,
         plotting_conf: DictConfig,
         tracker_path: str,
         num_den: str,
@@ -90,9 +92,12 @@ class NumDenTracker(Tracker):
             raise ValueError("num_den should be either 'num' or 'den'")
 
         self.dataset_conf = dataset_conf
+        self.model_conf = model_conf
         self.plotting_conf = plotting_conf
         self.num_den = num_den
         self.tracker_epoch = -1
+
+        self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
 
         self.hists: dict[str, dict[str, hist.Hist]]
         self.hists_info: dict[str, dict[str, dict[str, bool | int]]]
@@ -184,9 +189,12 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X[data_mask], X[mc_mask]
         w_data, w_mc = w[data_mask], w[mc_mask]
 
-        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
-        w_nn_data = get_num_den_weights(self.module, X_data, reports=reports, is_data=True, use_exp=use_exp)
-        w_nn_mc = get_num_den_weights(self.module, X_mc, reports=reports, is_data=False, use_exp=use_exp)
+        w_nn_data = get_num_den_weights(
+            self.module, X_data, reports=reports, is_data=True, density_ratio=self.density_ratio
+        )
+        w_nn_mc = get_num_den_weights(
+            self.module, X_mc, reports=reports, is_data=False, density_ratio=self.density_ratio
+        )
 
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
 
@@ -219,6 +227,24 @@ class NumDenTracker(Tracker):
                     else:
                         h.fill(X_mc[:, idx], weight=w_mc)
 
+    def get_pt_binned_chi2(self):
+        for k in self.hists.keys():
+            if "pt" in k:
+                pt_col = k
+                break
+
+        h_data, h_mc = self.hists[pt_col]["data"], self.hists[pt_col]["mc"]
+        h_data_reweighted, h_mc_reweighted = self.hists[pt_col]["data_reweighted"], self.hists[pt_col]["mc_reweighted"]
+
+        eps = 1.0e-12
+        reference_sub = np.abs(h_data.values() - h_mc.values())
+        nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
+
+        chi2_data = np.sum((nn_data_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
+        chi2_mc = np.sum((nn_mc_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
+
+        return chi2_data, chi2_mc
+
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -239,7 +265,7 @@ class NumDenTracker(Tracker):
     def plot(self, stage: str) -> bool:
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+        if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
             return False
 
         plot_num_den_weights(
@@ -261,14 +287,18 @@ class RatioTracker(Tracker):
         self,
         experiment_conf: DictConfig,
         dataset_conf: DictConfig,
+        model_conf: DictConfig,
         plotting_conf: DictConfig,
         tracker_path: str,
     ) -> None:
         super().__init__(experiment_conf, tracker_path)
 
         self.dataset_conf = dataset_conf
+        self.model_conf = model_conf
         self.plotting_conf = plotting_conf
         self.tracker_epoch = -1
+
+        self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
 
         self.plot_1d_density: bool
         self.plot_2d_density: bool
@@ -337,8 +367,6 @@ class RatioTracker(Tracker):
         else:
             pt_bins = np.linspace(x_min, x_max, nbins).astype(np.float32)
 
-        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
-
         self.order_dct, _ = self._get_column_names_order(column_names)
 
         self.const_mesh, self.const_density = [], []
@@ -355,7 +383,7 @@ class RatioTracker(Tracker):
                 self.const_mesh.append(columns)
                 X = torch.from_numpy(columns).to(self.module.device)
 
-                density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
+                density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
                 self.const_density.append(density.cpu().numpy())
 
     def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
@@ -395,9 +423,7 @@ class RatioTracker(Tracker):
 
         X = torch.from_numpy(self.mesh).to(self.module.device)
 
-        use_exp = self.dataset_conf.get("use_exp_reweighting", False)
-
-        density = nn_reweight(self.module, X, reports=reports, use_exp=use_exp).flatten()
+        density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
         self.density = density.cpu().numpy()
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:

@@ -1,6 +1,6 @@
 name: denModel
 
-load_checkpoint: null #den_nn_model_Sun_Jan_5_17_36_07_2025_last.ckpt
+load_checkpoint: null
 
 architecture_config:
   model: MLP
@@ -17,6 +17,7 @@ dataloader_config:
   batch_size: 16384
 
 training_config:
+  loss: bce
   optimizer: AdamW
   optimizer_params:
     lr: 1.0e-4

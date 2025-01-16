@@ -155,6 +155,7 @@ def get_data_module(
             num_workers=dataset_conf.num_workers,
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=model_conf.dataloader_config,
+            scaler_save_path=dataset_conf.scaler_save_path,
         )
     elif dataset_name == "seesawElectrons":
         model_conf = copy.deepcopy(model_conf)
@@ -318,6 +319,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         tracker = NumDenTracker(
             experiment_config,
             dataset_config,
+            model_config,
             config.plotting_config,
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
             num_den="num" if model_name == "numModel" else "den",
@@ -342,6 +344,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         tracker = RatioTracker(
             experiment_config,
             dataset_config,
+            model_config,
             config.plotting_config,
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
         )
@@ -403,7 +406,10 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     logging.info("[green]Done! Returning model.")
 
-    return trainer.callback_metrics["val_loss"].item()
+    if trial is not None:
+        return trainer.callback_metrics[config.tuning_config.monitor].item()
+    else:
+        return None
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
@@ -420,12 +426,11 @@ def main(config: DictConfig) -> float | None:
 
         if pruner_name is None:
             pruner = optuna.pruners.NopPruner()
-        elif pruner_name == "median":
-            pruner = optuna.pruners.MedianPruner()
         else:
-            raise NotImplementedError(f"Pruner {pruner_name} not implemented!")
+            pruner = getattr(optuna.pruners, pruner_name)()
 
         study = optuna.create_study(
+            sampler=getattr(optuna.samplers, tuning_config.sampler)(),
             study_name=tuning_config.study_name,
             storage=tuning_config.storage,
             direction=tuning_config.direction,

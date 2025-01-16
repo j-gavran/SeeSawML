@@ -5,6 +5,8 @@ import numpy as np
 import torch
 from sklearn.model_selection import train_test_split
 
+from seesaw.fakes.models.loss import DensityRatio
+
 
 def handle_fakes_dataset(
     data: np.ndarray | None,
@@ -130,28 +132,18 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
 
 
 @torch.no_grad()
-def classifier_density(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], use_exp: bool = False
+def get_density_ratio(
+    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
 ) -> torch.Tensor:
-
     f = model(X, reports)
-
-    if use_exp:
-        density = torch.exp(f)
-    else:
-        f = torch.sigmoid(f)
-        density = f / (1.0 - f)
-
-    return density
+    return density_ratio(f)
 
 
 def nn_reweight(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], use_exp: bool = False
+    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
 ) -> torch.Tensor:
-
-    weights = classifier_density(model, X, reports, use_exp)
+    weights = get_density_ratio(model, X, reports, density_ratio)
     weights = torch.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
-
     return weights
 
 
@@ -159,23 +151,23 @@ def get_num_den_weights(
     model: torch.nn.Module,
     X: torch.Tensor,
     reports: dict[str, Any],
+    density_ratio: DensityRatio,
     is_data: bool = True,
-    use_exp: bool = False,
 ) -> torch.Tensor:
 
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
     if mc_label == 1 and data_label == 0:
         if is_data:
-            w = 1.0 - nn_reweight(model, X, reports, use_exp)
+            w = 1.0 - nn_reweight(model, X, reports, density_ratio)
         else:
-            w = 1.0 / nn_reweight(model, X, reports, use_exp) - 1.0
+            w = 1.0 / nn_reweight(model, X, reports, density_ratio) - 1.0
 
     elif mc_label == 0 and data_label == 1:
         if is_data:
-            w = 1.0 - 1.0 / nn_reweight(model, X, reports, use_exp)
+            w = 1.0 - 1.0 / nn_reweight(model, X, reports, density_ratio)
         else:
-            w = nn_reweight(model, X, reports, use_exp) - 1.0
+            w = nn_reweight(model, X, reports, density_ratio) - 1.0
 
     else:
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")

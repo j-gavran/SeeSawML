@@ -7,6 +7,7 @@ from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
+from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.utils import build_network
 from seesaw.fakes.trackers import Tracker
@@ -24,9 +25,6 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker)
 
-        if "loss" in self.training_conf:
-            logging.warning("Ignoring provided loss. Using BCEWithLogitsLoss!")
-
         if "act_out" in self.model_conf:
             logging.warning("Ignoring provided act_out. Using logits as output!")
 
@@ -42,7 +40,6 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         else:
             self.flow = flow
 
-        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
         self.binary_acc = BinaryAccuracy().to(self.device)
 
         self.use_softabs = self.dataset_conf.get("use_softabs", False)
@@ -51,6 +48,8 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
             dataset_kwargs = self.dataset_conf["dataset_kwargs"]
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
+            else:
+                logging.info("Using softabs!")
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
@@ -119,7 +118,30 @@ class NumDenClassifier(WeightedNNClassifier):
         super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
         self._setup_norm()
 
+        class_weight = self._get_class_weight()
+        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=class_weight)
+
         self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
+
+    def _get_class_weight(self):
+        # only implemented for toy data and num/den
+        if self.balance_classes:
+            logging.info("Balancing classes!")
+
+            if self.tracker.num_den == "num":  # type: ignore
+                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
+                    class_weight = self.class_weights["sub_data_tight"]
+                else:
+                    class_weight = self.class_weights["sub_mc_tight"]
+            else:
+                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
+                    class_weight = self.class_weights["sub_data_loose"]
+                else:
+                    class_weight = self.class_weights["sub_mc_loose"]
+        else:
+            class_weight = None
+
+        return class_weight
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
@@ -132,9 +154,18 @@ class NumDenClassifier(WeightedNNClassifier):
 
         y_hat = self(X, reports).flatten()
 
-        loss = torch.mean(w * self.loss_func(y_hat, y))
+        loss = self.loss_func(y_hat, y, w)
 
         return loss, y_hat
+
+    def on_validation_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="val")
+
+            chi2_data, chi2_mc = self.tracker.get_pt_binned_chi2()  # type: ignore
+            self.log("val_chi2_data", chi2_data)
+            self.log("val_chi2_mc", chi2_mc)
+            self.log("val_chi2", chi2_data + chi2_mc)
 
 
 class RatioClassifier(WeightedNNClassifier):
@@ -154,9 +185,10 @@ class RatioClassifier(WeightedNNClassifier):
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()
 
-        self.use_exp = self.dataset_conf.get("use_exp_reweighting", False)
+        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
+        self.density_ratio = DensityRatio(self.training_conf["loss"])
 
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "density_ratio", "model"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])
@@ -185,7 +217,7 @@ class RatioClassifier(WeightedNNClassifier):
             tight,
             reports=reports,
             is_data=is_data,
-            use_exp=self.use_exp,
+            density_ratio=self.density_ratio,
         )
         tight_reweighted = tight_reweighted.flatten()
         tight_w = tight_reweighted * w[tight_mask]
@@ -202,7 +234,7 @@ class RatioClassifier(WeightedNNClassifier):
             loose,
             reports=reports,
             is_data=is_data,
-            use_exp=self.use_exp,
+            density_ratio=self.density_ratio,
         )
         loose_reweighted = loose_reweighted.flatten()
         loose_w = loose_reweighted * w[loose_mask]
@@ -211,6 +243,6 @@ class RatioClassifier(WeightedNNClassifier):
 
         y_hat = self(X, reports).flatten()
 
-        loss = torch.mean(w * self.loss_func(y_hat, y_lt))
+        loss = self.loss_func(y_hat, y_lt, w)
 
         return loss, y_hat

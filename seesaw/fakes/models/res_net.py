@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import torch
@@ -102,7 +103,10 @@ class ResNet(nn.Module):
         self,
         input_dim: int,
         output_dim: int,
-        res_layers: list[list[int]],
+        num_blocks: int | None = None,
+        n_hidden: int | None = None,
+        block_size: int = 2,
+        res_layers: list[list[int]] | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
         use_batchnorm: bool = True,
@@ -125,6 +129,12 @@ class ResNet(nn.Module):
             The number of input features.
         output_dim : int
             The number of output features.
+        num_blocks : int, optional
+            The number of residual blocks, by default None.
+        n_hidden : int, optional
+            The number of hidden units in the residual blocks, by default None.
+        block_size : int, optional
+            The number of layers in each residual block, by default 2.
         res_layers : list[list[int]]
             The dimensions of the residual layers. For example [[x, y, z], [z, y, x]] will create two residual layers,
             or 4 blocks, with the given dimensions: x -> y -> z -> y -> x.
@@ -153,6 +163,15 @@ class ResNet(nn.Module):
 
         if use_batchnorm_input and use_layernorm_input:
             raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
+
+        if res_layers is None:
+            if num_blocks is None or n_hidden is None:
+                raise ValueError("num_blocks and n_hidden must be provided if res_layers is None.")
+
+            res_layers = [[n_hidden] * (block_size + 1)] * num_blocks
+        else:
+            if num_blocks is not None or n_hidden is not None:
+                logging.warning("Ignoring num_blocks and n_hidden as res_layers is provided.")
 
         self.layers = nn.ModuleList()
 
