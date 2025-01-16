@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 import torch
@@ -110,7 +111,11 @@ class FeedforwardLayer(nn.Module):
 class MLP(nn.Module):
     def __init__(
         self,
-        layers_dim: list[int],
+        input_dim: int | None = None,
+        output_dim: int | None = None,
+        n_layers: int | None = None,
+        n_hidden: int | None = None,
+        layers_dim: list[int] | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
         use_batchnorm: bool = False,
@@ -121,9 +126,22 @@ class MLP(nn.Module):
     ) -> None:
         """Multi-layer perceptron (MLP) neural network.
 
+        Note
+        ----
+        There are two ways to define the network architecture: either by specifying the input dimension, number of
+        hidden layers, and number of hidden units in each layer, or by providing a list of layer dimensions.
+
         Parameters
         ----------
-        layers_dim : list[int]
+        input_dim : int, optional
+            Dimension of the input tensor, by default None.
+        output_dim : int, optional
+            Dimension of the output tensor, by default None.
+        n_layers : int, optional
+            Number of hidden layers, by default None.
+        n_hidden : int, optional
+            Number of hidden units in each layer, by default None.
+        layers_dim : list[int], optional
             List of layer dimensions.
         act : str, optional
             Activation function, by default "ReLU". See `torch.nn` for available activations.
@@ -144,6 +162,17 @@ class MLP(nn.Module):
             raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
 
         self.layers = nn.ModuleList()
+
+        if layers_dim is None:
+            if input_dim is None or n_layers is None or n_hidden is None or output_dim is None:
+                raise ValueError(
+                    "layers_dim, input_dim, n_layers, n_hidden, and output_dim must be provided if layers_dim is None."
+                )
+
+            layers_dim = [input_dim] + [n_hidden] * n_layers + [output_dim]
+        else:
+            if input_dim is not None or n_layers is not None or n_hidden is not None:
+                logging.warning("Ignoring input_dim, n_layers, and n_hidden as layers_dim is provided.")
 
         input_layer = FeedforwardLayer(
             n_in=layers_dim[0],

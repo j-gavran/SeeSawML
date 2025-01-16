@@ -3,7 +3,7 @@ subtraction_plot:
     el_pt:
       x_min: 30
       x_max: 1000
-      nbins: 200
+      nbins: 100
       logx: true
       logy: true
 

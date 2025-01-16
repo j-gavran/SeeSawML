@@ -25,4 +25,4 @@ experiment_config:
   check_eval_n_epoch: 1
   num_sanity_val_steps: 0
   check_metrics_n_epoch: 1
-  plot_metrics_n_epoch: 2
+  plot_metrics_n_epoch: 1

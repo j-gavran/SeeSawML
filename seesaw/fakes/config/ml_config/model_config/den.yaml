@@ -1,6 +1,6 @@
 name: denModel
 
-load_checkpoint: null #den_nn_model_Sun_Jan_5_17_36_07_2025_last.ckpt
+load_checkpoint: null
 
 architecture_config:
   model: MLP

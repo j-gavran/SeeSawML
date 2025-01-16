@@ -44,8 +44,21 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
     model_name = model_conf["model"]
 
     if model_name == "MLP":
+        if model_conf.get("layers_dim", None) is None:
+            layers_dim = None
+        else:
+            layers_dim = [model_conf["input_dim"]] + model_conf["layers_dim"] + [output_dim]
+
+        input_dim = model_conf.get("input_dim", None)
+        n_layers = model_conf.get("n_layers", None)
+        n_hidden = model_conf.get("n_hidden", None)
+
         model = MLP(
-            layers_dim=[model_conf["input_dim"]] + model_conf["layers_dim"] + [output_dim],
+            input_dim=input_dim,
+            output_dim=output_dim,
+            n_layers=n_layers,
+            n_hidden=n_hidden,
+            layers_dim=layers_dim,
             act=model_conf["act"],
             act_out=None,
             use_batchnorm=model_conf.get("batchnorm", False),
@@ -55,10 +68,26 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             **model_conf.get("act_kwargs", {}),
         )
     elif model_name == "ResNet":
+        if model_conf.get("res_layers", None) is None:
+            res_layers = None
+        else:
+            res_layers = model_conf["res_layers"]
+
+        num_blocks = model_conf.get("num_blocks", None)
+        n_layers = model_conf.get("n_layers", None)
+        n_hidden = model_conf.get("n_hidden", None)
+        block_size = model_conf.get("block_size", 2)
+
+        if num_blocks is None and n_layers is not None:
+            num_blocks = n_layers
+
         model = ResNet(
             input_dim=model_conf["input_dim"],
             output_dim=output_dim,
-            res_layers=model_conf["res_layers"],
+            num_blocks=num_blocks,
+            n_hidden=n_hidden,
+            block_size=block_size,
+            res_layers=res_layers,
             act=model_conf["act"],
             act_out=None,
             use_batchnorm=model_conf.get("batchnorm", False),

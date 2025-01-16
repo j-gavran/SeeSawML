@@ -48,6 +48,8 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
             dataset_kwargs = self.dataset_conf["dataset_kwargs"]
             if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
                 raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
+            else:
+                logging.info("Using softabs!")
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
