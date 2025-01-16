@@ -10,14 +10,19 @@ This repository contains the machine learning analysis code for the SeeSaw proje
   - [Type checking](#type-checking)
   - [pre-commit setup](#pre-commit-setup)
 - [How to run](#how-to-run)
-    - [Hydra configuration](#hydra-configuration)
-    - [Using MLFlow](#using-mlflow)
-    - [Plotting with `Tracker`](#plotting-with-tracker)
-    - [Dataset configuration](#dataset-configuration)
+  - [Hydra configuration](#hydra-configuration)
+  - [Using MLFlow](#using-mlflow)
+  - [Plotting](#plotting)
+  - [Dataset configuration](#dataset-configuration)
+  - [Fake factor training](#fake-factor-training)
     - [Numerator/denominator training](#numeratordenominator-training)
     - [Ratio training](#ratio-training)
-    - [Event mapping to flow latent space](#event-mapping-to-flow-latent-space)
-    - [Hyperparameter tuning](#hyperparameter-tuning)
+    - [Models](#models)
+    - [Training parameters](#training-parameters)
+    - [Warmup schedulers](#warmup-schedulers)
+    - [Loss functions](#loss-functions)
+  - [Event mapping to flow latent space](#event-mapping-to-flow-latent-space)
+  - [Hyperparameter tuning](#hyperparameter-tuning)
 
 ## Setup
 
@@ -99,7 +104,7 @@ Alternativly, you can also modify the `.yaml` configuration files directly.
 
 [MLFlow](https://mlflow.org/) is used to track the progress of training. `mlflow` server can be started with the following command: `mlflow ui`. The `mlflow` server is running on `http://127.0.0.1:5000` by default. Coresponding `experiment_name` and runs directory `save_dir` are set in `experiment_config` field.
 
-## Plotting with `Tracker`
+## Plotting
 
 The `Tracker` class is a simple class that can be used to track progress of training. It can be used to evaluate the performance of a model during training, and to visualize the results. The `Tracker` class is defined in the `tracker.py` file. It runs on evaluation mode every `check_metrics_n_epoch`. All plots made by the `Tracker` are saved to `tracker_path` directory and can be viewed with MLFlow under `artifacts` of the model.
 
@@ -152,13 +157,25 @@ categ_columns:
 
 `categ_columns` is a dictionary where the keys are the column names and the values are the number of categories (number of possible values this variable can take, e.g. +-1 for charge gives 2). The `categ_columns` field is optional. If not given, all columns are treated as numerical. This will then internally propagate categorical and numerical array of indices to the reports dictionary.
 
-`use_exp_reweighting` is a flag to use exponential reweighting. This will assume that the density ratio is given by `exp` of model logits. If not set, the density ratio is given by the `f/(1-f)` where `f` is the model output after the sigmoid function. In both scenarios `BCEWithLogitsLoss` is used as the loss function (see [here](https://pytorch.org/docs/stable/generated/torch.nn.BCEWithLogitsLoss.html)).
-
 Training precision can be set with the `precsision` field in `experiment_config`. It can be `32-true` (default), `16-mixed`, `16-true`, `bf16-mixed`, `bf16-true` or `64-true`.
 
-## Numerator/denominator training
+## Fake factor training
+
+### Numerator/denominator training
 
 First we train the numerator (`data - MC` for tight) and denominator (`data - MC` for loose) models. Configuration is done in `num.yaml` and `den.yaml` files.
+
+### Ratio training
+
+After numerator and denominator models are trained and saved, the ratio model can be trained. Configuration is done in `ratio.yaml` file. It needs the numerator and denominator checkpoint paths that can be set by `load_checkpoint` in `num.yaml` and `den.yaml` respectively. Other parameters are the same as previously described. To change data weighting to MC weighting use `use_data_in_ratio` in dataset config.
+
+To do a histogram closure test with the trained ratio model on the test data, run:
+
+```shell
+python seesaw/fakes/ratio_closure.py
+```
+
+### Models
 
 Model architecture is set in `architecture_config`. For `MLP`:
 
@@ -177,16 +194,32 @@ where `input_dim` is the number of features, `layers_dim` is a list of integers 
 
 ```yaml
 architecture_config:
- model: ResNet
- input_dim: int
- res_layers: list[list[int]]
- act: str
- batchnorm: bool
- batchnorm_input: bool
- dropout: float
+  model: ResNet
+  input_dim: int
+  res_layers: list[list[int]]
+  act: str
+  batchnorm: bool
+  batchnorm_input: bool
+  dropout: float
 ```
 
 where `layers_dim` is changed to `res_layers`. For example `[[x, y, z], [z, y, x]]` will return a residual network with two residual blocks containing two layers (`x->y->z->z->y->x`). The rest of the parameters are the same as for `MLP`.
+
+Alternatively, `n_layers`, `n_hidden`, `num_blocks` and `block_size` can also be used to define the architecture. For example:
+
+```yaml
+architecture_config:
+  model: MLP
+  input_dim: float
+  n_layers: int
+  n_hidden: int
+  act: str
+  batchnorm: bool
+  batchnorm_input: bool
+  dropout: float
+```
+
+is the same as above for `MLP`. Note that `n_layers` acts as an alias for `num_blocks` in `ResNet` model.
 
 For feature tokenzier transformer the configuration is:
 
@@ -202,12 +235,19 @@ architecture_config:
   ff_dropout: float
 ```
 
-Additionally all `architecture_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](../models/utils.py).
+Additionally all `architecture_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](seesaw/fakes/models/utils.py).
+
+### Training parameters
+
+Training is done for `max_epochs` and early stopping is done at `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive (use with caution).
+
+Model is checkpointed to `model_save_path` with `model_name` prefix name.
 
 Training parameters are set in `training_config`:
 
 ```yaml
 training_config:
+  loss: str
   optimizer: str
   optimizer_params:
     lr: float
@@ -218,7 +258,6 @@ training_config:
   minmax_norm: bool
   scheduler: dict | null
   warmup_scheduler: dict | null
-  use_softabs: bool
   model_save_path: str
   model_name: str
 ```
@@ -233,7 +272,11 @@ scheduler:
   gamma: 0.9
 ```
 
-will reduce the learning rate by a factor of 0.9 every epoch. The `warmup_scheduler` is used to warmup the learning rate. There are two available warmup schedulers: `AttentionWarmup` and `SqrtExpWarmup`. For example:
+will reduce the learning rate by a factor of 0.9 every epoch.
+
+### Warmup schedulers
+
+The `warmup_scheduler` is used to warmup the learning rate. There are two available warmup schedulers: `AttentionWarmup` and `SqrtExpWarmup`. For example:
 
 ```yaml
 warmup_scheduler:
@@ -247,19 +290,10 @@ warmup_scheduler:
 
 will warmup the learning rate with a square root exponential function. The learning rate will be multiplied by `lr_mul` and the function parameters are `a` and `c`. The learning rate will be frozen after `freeze_step` steps. If `freeze_step` is `null` the learning rate will not be frozen. Similarly for `AttentionWarmup` that uses linear ramp up until `n_warmup_steps` and then an inverse square root decay.
 
-Training is done for `max_epochs` and early stopping is done at `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive.
+### Loss functions
 
-Model is checkpointed to `model_save_path` with `model_name` prefix name.
-
-## Ratio training
-
-After numerator and denominator models are trained and saved, the ratio model can be trained. Configuration is done in `ratio.yaml` file. It needs the numerator and denominator checkpoint paths that can be set by `load_checkpoint` in `num.yaml` and `den.yaml` respectively. Other parameters are the same as previously described. To change data weighting to MC weighting use `use_data_in_ratio` in dataset config.
-
-To do a histogram closure test with the trained ratio model on the test data, run:
-
-```shell
-python seesaw/fakes/ratio_closure.py
-```
+A loss can be set in `training_config` with `loss` field. For available loss functions see [this](seesaw/fakes/models/loss.py). Every loss has a dedicated density ratio formula that has to match the selected loss type. Available loss functions are:
+`bce`, `logistic`, `lsif`, `kliep`, `square`, `exp`, `savage`, `tangent` and `bregman`. For a good default use `bce`.
 
 ## Event mapping to flow latent space
 
@@ -274,8 +308,9 @@ n_trials: int
 n_jobs: int
 timeout: int
 direction: minimize | maximize
-pruning: median | null
-monitor: val_loss | val_chi2
+pruning: str
+sampler: str
+monitor: str
 
 study_name: seesawElectrons
 storage: sqlite:///db.sqlite3
