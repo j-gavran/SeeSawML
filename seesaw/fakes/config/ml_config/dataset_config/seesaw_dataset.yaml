@@ -2,9 +2,9 @@ name: seesawElectrons
 files: seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
 
 split_n_piles:
-  train: 50
-  val: 30
-  test: 200
+  train: 600
+  val: 100
+  test: 300
 
 num_workers: -1
 dataset_kwargs:

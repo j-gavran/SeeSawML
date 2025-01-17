@@ -31,6 +31,8 @@ def get_callbacks(
     has_flow: bool = False,
 ) -> list[L.Callback]:
 
+    logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
+
     if has_flow:
         file_name = training_conf.model_name + "_flow_latent_" + run_name + "_{epoch}_{val_loss:.3f}"
     else:
@@ -392,7 +394,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     callbacks = get_callbacks(
         model_config.training_config,
         experiment_config.run_name,
-        monitor=config.tuning_config.monitor if trial is not None else "val_loss",
+        monitor=model_config.training_config.monitor if trial is None else config.tuning_config.monitor,
         has_flow=use_flow_latent_space if model_name != "flowModel" else False,
     )
 
