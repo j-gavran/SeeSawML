@@ -136,7 +136,7 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
-            "scaler_type": self.scaler_type,
+            "scaler": self.feature_scaler,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
@@ -175,6 +175,7 @@ class SeesawHdf5Iterator:
         )
 
         # apply pt cut if provided
+        # TODO: fix an edge case where there are no events left after pt cut (scaler probably crashes)
         if self.pt_cut is not None:
             pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
             pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
