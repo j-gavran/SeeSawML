@@ -1,3 +1,45 @@
+feature_scaling_closure:
+  save_dir: metrics/scalers/
+  original_variables:
+    el_pt:
+      x_min: 30
+      x_max: 1000
+      nbins: 100
+      logx: true
+      logy: true
+    met:
+      x_min: 10
+      x_max: 1000
+      nbins: 100
+      logx: true
+      logy: true
+    el_caloCluster_eta:
+      x_min: -2.5
+      x_max: 2.5
+      nbins: 100
+      logx: false
+      logy: true
+
+  scaled_variables:
+    el_pt:
+      x_min: -5
+      x_max: 5
+      nbins: 100
+      logx: false
+      logy: true
+    met:
+      x_min: -5
+      x_max: 5
+      nbins: 100
+      logx: false
+      logy: true
+    el_caloCluster_eta:
+      x_min: -5
+      x_max: 5
+      nbins: 100
+      logx: false
+      logy: true
+
 subtraction_plot:
   variables:
     el_pt:

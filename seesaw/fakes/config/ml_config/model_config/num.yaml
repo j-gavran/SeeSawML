@@ -3,19 +3,20 @@ name: numModel
 load_checkpoint: null
 
 architecture_config:
-  model: ResNet
+  model: MLP
   input_dim: 3
-  n_layers: 9
+  n_layers: 4
   n_hidden: 256
   act: ReLU
   batchnorm: false
   batchnorm_input: false
   layernorm_input: false
-  dropout: 0.0175
+  dropout: 0.0
+
 
 dataloader_config:
-  prefetch_factor: 2
-  batch_size: 8192
+  prefetch_factor: 100
+  batch_size: 16384
 
 training_config:
   loss: bce
@@ -23,15 +24,17 @@ training_config:
   optimizer_params:
     lr: 3.0e-4
     weight_decay: 8.835e-5
-  max_epochs: 100
-  early_stop_patience: 100
+  max_epochs: 20
+  early_stop_patience: 20
   monitor: val_chi2_data
-  scheduler:
-    scheduler_name: ExponentialLR
-    interval: step
+  scheduler: null
+  warmup_scheduler:
+    scheduler_name: SqrtExpWarmup
     scheduler_params:
-      gamma: 0.999855
-  warmup_scheduler: null
+      lr_mul: 1.0
+      a: 2.5e-3
+      c: 0.3e-4
+      freeze_step: null
   model_save_path: checkpoints/
   model_name: num_nn_model
 

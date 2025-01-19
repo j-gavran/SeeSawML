@@ -8,9 +8,9 @@ split_n_piles:
 
 num_workers: -1
 dataset_kwargs:
-  data_label: 1
-  mc_label: 0
-  norm: standard
+  data_label: 0
+  mc_label: 1
+  norm: minmax
   pt_cut:
     min: 30.0
     max: 1000.0
@@ -31,4 +31,14 @@ categ_columns: null
 
 use_data_in_ratio: true
 
-scaler_save_path: seesaw/fakes/data
+feature_scaling:
+  scaler_config:
+    scale_type: standard
+    partial_fit: false
+    n_max: 1.0e7
+    save_path: seesaw/fakes/data/scalers/
+    copy: true
+  dataloader_config:
+    batch_size: null
+    prefetch_factor: 100
+  perform_closure: true

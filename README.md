@@ -1,6 +1,6 @@
 # SeeSaw Machine Learning Repository
 
-This repository contains the machine learning analysis code for the SeeSaw project.
+This repository contains machine learning analysis code for the SeeSaw project.
 
 #### Table of contents
 

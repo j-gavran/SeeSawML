@@ -23,7 +23,7 @@ load_checkpoint: null
 
 architecture_config:
   model: FTTransformer
-  embedding_dim: 64
+  embedding_dim: 32
   transformer_depth: 6
   ff_hidden_mult: 4
   heads: 8
@@ -33,16 +33,16 @@ architecture_config:
 
 dataloader_config:
   prefetch_factor: 100
-  batch_size: 16000
+  batch_size: 16384
 
 training_config:
   loss: bce
   optimizer: AdamW
   optimizer_params:
-    lr: 1.0e-5
-    weight_decay: 1.0e-2
-  max_epochs: 1000
-  early_stop_patience: 1000
+    lr: 1.0e-4
+    weight_decay: 1.0e-3
+  max_epochs: 150
+  early_stop_patience: 150
   monitor: val_loss
   scheduler: null
   warmup_scheduler:
@@ -50,9 +50,9 @@ training_config:
     scheduler_params:
       lr_mul: 1.0
       d_model: 2048
-      n_warmup_steps: 3310
+      n_warmup_steps: 1024
       freeze_step: null
-  model_save_path: checkpoints/baseline/
+  model_save_path: checkpoints/test/
   model_name: ratio_nn_model
 
 defaults:

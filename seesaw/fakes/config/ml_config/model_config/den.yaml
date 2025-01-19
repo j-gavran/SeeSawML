@@ -5,7 +5,8 @@ load_checkpoint: null
 architecture_config:
   model: MLP
   input_dim: 3
-  layers_dim: [256, 256, 256]
+  n_layers: 4
+  n_hidden: 256
   act: ReLU
   batchnorm: false
   batchnorm_input: false
@@ -18,22 +19,22 @@ dataloader_config:
 
 training_config:
   loss: bce
-  optimizer: AdamW
+  optimizer: Adam
   optimizer_params:
-    lr: 1.0e-4
-    weight_decay: 1.0e-7
-  max_epochs: 15
-  early_stop_patience: 15
-  monitor: val_loss
+    lr: 3.0e-4
+    weight_decay: 8.835e-5
+  max_epochs: 20
+  early_stop_patience: 20
+  monitor: val_chi2_data
   scheduler: null
-  warmup_scheduler: null
-    # scheduler_name: SqrtExpWarmup
-    # scheduler_params:
-    #   lr_mul: 1.0
-    #   a: 2.5e-3
-    #   c: 2.0e-4
-    #   freeze_step: null
-  model_save_path: checkpoints/
+  warmup_scheduler:
+    scheduler_name: SqrtExpWarmup
+    scheduler_params:
+      lr_mul: 1.0
+      a: 2.5e-3
+      c: 1.7e-4
+      freeze_step: null
+  model_save_path: checkpoints/fakes_models/baseline/
   model_name: den_nn_model
 
 defaults:

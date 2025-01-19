@@ -169,6 +169,7 @@ def plot_1d_density_ratio(
 
         _, ax = axs_dct[met_const]
         ax.plot(pt, d, label=rf"$\eta=$ {eta_const:.2f}", lw=2)
+        ax.set_xlim(np.min(pt), np.max(pt))
 
     for k, fig_ax in axs_dct.items():
         fig, ax = fig_ax
