@@ -33,7 +33,7 @@ use_data_in_ratio: true
 
 feature_scaling:
   scaler_config:
-    scale_type: standard
+    scaler_type: standard
     partial_fit: false
     n_max: 1.0e7
     save_path: seesaw/fakes/data/scalers/

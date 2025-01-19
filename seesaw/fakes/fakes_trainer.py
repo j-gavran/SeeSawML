@@ -141,7 +141,17 @@ def get_data_module(
     else:
         raise InvalidConfigError
 
-    dataset_kwargs = dataset_kwargs | dict(dataset_conf["dataset_kwargs"])
+    feature_scaling_config = dataset_conf.get("feature_scaling", None)
+
+    if feature_scaling_config is not None:
+        feature_scaling_kwargs = {
+            "scaler_type": feature_scaling_config.scaler_config.scaler_type,
+            "scaler_path": feature_scaling_config.scaler_config.save_path,
+        }
+    else:
+        feature_scaling_kwargs = {}
+
+    dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
 
     dm_name = f"{dataset_name}{model_name[0].upper() + model_name[1:]}DataModule"
 
@@ -276,19 +286,6 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     experiment_config = set_run_name(experiment_config)
 
     dataset_config, model_config = config.dataset_config, config.model_config
-
-    dataset_config = copy.deepcopy(dataset_config)
-
-    with open_dict(dataset_config):
-        if "norm" in dataset_config.dataset_kwargs:
-            norm_name = dataset_config.dataset_kwargs.norm
-            if norm_name == "standard":
-                dataset_config.dataset_kwargs["standard_norm"] = True
-            elif norm_name == "minmax":
-                dataset_config.dataset_kwargs["minmax_norm"] = True
-            else:
-                raise InvalidConfigError
-
     dataset_name = dataset_config.name
 
     if dataset_name not in ["toyPt", "seesawElectrons"]:
