@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+import numpy as np
+from f9columnar.utils.helpers import dump_pickle, load_pickle
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import (
+    MaxAbsScaler,
+    MinMaxScaler,
+    PowerTransformer,
+    QuantileTransformer,
+    RobustScaler,
+    StandardScaler,
+)
+
+
+class LogitTransform(BaseEstimator, TransformerMixin):
+    def __init__(self, alpha: float = 1e-6, validate: bool = True) -> None:
+        super().__init__()
+        self.alpha = alpha
+        self.validate = validate
+
+    def validate_data(self, X: np.ndarray) -> None:
+        if self.validate:
+            test = (X + self.alpha >= 0) & (X - self.alpha <= 1)
+            if not test.all():
+                raise ValueError("Input data out of bounds!")
+
+    def logistic_transform(self, x: np.ndarray) -> np.ndarray:
+        x = (x - 0.5 * self.alpha) / (1 - self.alpha)
+        return 1 / (1 + np.exp(-x))
+
+    def logit_transform(self, x: np.ndarray) -> np.ndarray:
+        x = x * (1 - self.alpha) + 0.5 * self.alpha
+        return np.log(x / (1 - x))
+
+    def fit(self, X: np.ndarray, y=None) -> LogitTransform:
+        return self
+
+    def transform(self, X: np.ndarray, y=None) -> np.ndarray:
+        self.validate_data(X)
+        return self.logit_transform(X)
+
+    def fit_transform(self, X: np.ndarray, y=None) -> np.ndarray:
+        return self.transform(X)
+
+    def inverse_transform(self, X: np.ndarray, y=None) -> np.ndarray:
+        return self.logistic_transform(X)
+
+
+class FeatureScaler:
+    def __init__(
+        self,
+        scaler_type: str | None,
+        partial_fit: bool = False,
+        n_max: int | float | None = None,
+        save_path: str | None = None,
+        **scaler_kwargs: Any,
+    ) -> None:
+        self.scaler_type = scaler_type
+        self.save_path = save_path
+        self.scaler_kwargs = scaler_kwargs
+
+        if partial_fit:
+            if self.scaler_type not in ["minmax", "maxabs", "standard"]:
+                raise ValueError(f"Invalid scale type: {self.scaler_type} for partial fit!")
+
+        self.partial_fit = partial_fit
+
+        self.n_max: int | float
+
+        if n_max is not None:
+            self.n_max = int(n_max)
+        else:
+            logging.debug("No maximum number of events provided! Using all events for scaling.")
+            self.n_max = np.inf
+
+        self.n_total, self.cat_X = 0, None
+
+        self.scaler = self._select_scaler()
+
+    def _select_scaler(self):
+        if self.scaler_type == "minmax":
+            return MinMaxScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "maxabs":
+            return MaxAbsScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "standard":
+            return StandardScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "robust":
+            return RobustScaler(**self.scaler_kwargs)
+        elif self.scaler_type == "quantile":
+            return QuantileTransformer(**self.scaler_kwargs)
+        elif self.scaler_type == "power":
+            return PowerTransformer(**self.scaler_kwargs)
+        elif self.scaler_type == "logit":
+            return Pipeline(
+                steps=[
+                    ("minmax", MinMaxScaler()),
+                    ("logit", LogitTransform()),
+                ],
+            )
+        elif self.scaler_type == "standard_logit":
+            return Pipeline(
+                steps=[
+                    ("sigmoid transform", MinMaxScaler()),
+                    ("logit transform", LogitTransform()),
+                    ("normal transform", StandardScaler()),
+                ]
+            )
+        elif self.scaler_type is None:
+            return None
+        else:
+            raise ValueError(f"Invalid scale type: {self.scaler_type}!")
+
+    def fit(self, X: np.ndarray) -> FeatureScaler | None:
+        if self.partial_fit:
+            return self._partial_fit(X)
+        else:
+            return self._accumulated_fit(X)
+
+    def _partial_fit(self, X: np.ndarray) -> FeatureScaler | None:
+        self.scaler.partial_fit(X)
+        self.n_total += X.shape[0]
+
+        if self.n_total >= self.n_max:
+            logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
+            return None
+        else:
+            return self
+
+    def _accumulated_fit(self, X: np.ndarray) -> FeatureScaler | None:
+        if self.cat_X is None:
+            self.cat_X = X  # type: ignore
+        else:
+            self.cat_X = np.concatenate([self.cat_X, X])
+
+        self.n_total += X.shape[0]
+
+        if self.n_total >= self.n_max:
+            self.scaler.fit(self.cat_X)
+            self.cat_X = None
+            logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
+            return None
+        else:
+            return self
+
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        return self.scaler.transform(X)
+
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        self.fit(X)
+        return self.transform(X)
+
+    def inverse_transform(self, X: np.ndarray) -> np.ndarray:
+        return self.scaler.inverse_transform(X)
+
+    def save(self, column_names: list[str] | None = None) -> None:
+        if self.save_path is None or self.scaler_type is None:
+            raise ValueError("No save path provided!")
+
+        os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
+
+        if column_names is not None:
+            save_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+        else:
+            save_str = f"{self.scaler_type}.p"
+
+        save_name = os.path.join(self.save_path, save_str)
+
+        logging.debug(f"Saving {self.scaler_type} scaler as {save_name}.")
+
+        dump_pickle(save_name, self.__dict__)
+
+    def load(self, column_names: list[str] | None = None) -> None:
+        if self.save_path is None:
+            raise ValueError("No save path provided!")
+
+        if column_names is not None:
+            load_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+        else:
+            load_str = f"{self.scaler_type}.p"
+
+        load_name = os.path.join(self.save_path, load_str)
+
+        logging.debug(f"Loading {self.scaler_type} scaler from {load_name}.")
+
+        self.__dict__.update(load_pickle(load_name))

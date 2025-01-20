@@ -5,14 +5,13 @@ from typing import Any
 
 import lightning as L
 import numpy as np
-import omegaconf
 import torch
 from f9columnar.utils.helpers import dump_pickle, load_pickle
-from f9columnar.utils.loggers import setup_logger
 from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 from seesaw.fakes.hdf5_dataloader import IteratorReturnType, WeightedBatchType
+from seesaw.fakes.scalers import FeatureScaler
 from seesaw.fakes.utils import get_splits, handle_fakes_dataset
 
 
@@ -37,11 +36,8 @@ class ToyWeightsDataset(Dataset):
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
-        self.standard_norm = dataset_kwargs.get("standard_norm", False)
-        self.minmax_norm = dataset_kwargs.get("minmax_norm", False)
-
-        if self.standard_norm and self.minmax_norm and stage != "norm":
-            raise ValueError("Cannot use both standard and minmax normalization!")
+        # TODO: do not do scaling on the fly, save the scaler and load it instead
+        self.scaler_type = dataset_kwargs.get("scaler_type", None)
 
         self.weight_idx, self.type_idx = 1, 2
 
@@ -147,38 +143,10 @@ class ToyWeightsDataset(Dataset):
             loose_label=0,
         )
 
-        if self.stage == "norm" and self.standard_norm:
-            mu, std = np.mean(self.X, axis=0), np.std(self.X, axis=0)
-            logging.info("Using standard normalization.")
-
-            if self.scaler_save_path is None:
-                raise ValueError("Scaler save path not provided!")
-            else:
-                dump_pickle(f"{self.scaler_save_path}/standard_toy.p", {"mu": mu, "std": std})
-
-        if self.stage == "norm" and self.minmax_norm:
-            min_, max_ = np.min(self.X, axis=0), np.max(self.X, axis=0)
-            logging.info("Using minmax normalization.")
-
-            if self.scaler_save_path is None:
-                raise ValueError("Scaler save path not provided!")
-            else:
-                dump_pickle(f"{self.scaler_save_path}/minmax_toy.p", {"min": min_, "max": max_})
-
-        if self.stage == "norm":
-            if self.scaler_save_path is None:
-                raise ValueError("Scaler save path not provided!")
-            else:
-                dump_pickle(
-                    f"{self.scaler_save_path}/toy_class_ratios.p",
-                    {
-                        "data_tight": len(self.y[(self.y == self.data_label) & (self.y_lt == 1)]),
-                        "data_loose": len(self.y[(self.y == self.data_label) & (self.y_lt == 0)]),
-                        "mc_tight": len(self.y[(self.y == self.mc_label) & (self.y_lt == 1)]),
-                        "mc_loose": len(self.y[(self.y == self.mc_label) & (self.y_lt == 0)]),
-                        "total": len(self.y),
-                    },
-                )
+        if self.scaler_type is not None:
+            # TODO: add scaler kwargs if needed
+            feature_scaler = FeatureScaler(scaler_type=self.scaler_type)
+            self.X = feature_scaler.fit_transform(self.X)
 
     def _make_report(self) -> dict[str, Any]:
         return {
@@ -192,6 +160,7 @@ class ToyWeightsDataset(Dataset):
             "use_tight": self.use_tight,
             "data_label": self.data_label,
             "mc_label": self.mc_label,
+            "scaler_type": self.scaler_type,
         }
 
     def __len__(self) -> int:
@@ -347,33 +316,3 @@ class ToyNpDataModule(L.LightningDataModule):
             return self._get_dataloader(self.test)
         else:
             raise ValueError("Test dataset is not defined.")
-
-
-if __name__ == "__main__":
-    setup_logger()
-
-    config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config/dataset_config/toy_dataset.yaml"))
-
-    data_file = config["data_file"]
-    mc_file = config["mc_file"]
-
-    dataset_kwargs = dict(config["dataset_kwargs"])
-    dataset_kwargs = dataset_kwargs | {"use_mc": True, "use_data": True, "use_loose": True, "use_tight": True}
-    dataset_kwargs = dataset_kwargs | {"standard_norm": True, "minmax_norm": True}
-
-    dataloader_kwargs = {"batch_size": 1024, "shuffle": True, "drop_last": False}
-
-    dm = ToyNpDataModule(
-        "toy",
-        data_file,
-        mc_file,
-        dataset_kwargs=dataset_kwargs,
-        dataloader_kwargs=dataloader_kwargs,
-        scaler_save_path=config["scaler_save_path"],
-    )
-    dm.setup(stage="norm")
-
-    logging.info("Results:")
-    logging.info(load_pickle(f"{config['scaler_save_path']}/standard_toy.p"))
-    logging.info(load_pickle(f"{config['scaler_save_path']}/minmax_toy.p"))
-    logging.info(load_pickle(f"{config['scaler_save_path']}/toy_class_ratios.p"))

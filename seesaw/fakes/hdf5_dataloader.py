@@ -11,6 +11,7 @@ import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
 
+from seesaw.fakes.scalers import FeatureScaler
 from seesaw.fakes.utils import handle_fakes_dataset
 
 IteratorReturnType = tuple[
@@ -42,6 +43,7 @@ class SeesawHdf5Iterator:
         rescale_column_values: np.ndarray,
         dataset_kwargs: dict[str, Any],
     ) -> None:
+        # hdf5 iterator setup
         self.worker_id = worker_id
 
         self.data_file, self.mc_file = data_file, mc_file
@@ -54,21 +56,23 @@ class SeesawHdf5Iterator:
         self.data_handle = h5py.File(self.data_file, "r")
         self.mc_handle = h5py.File(self.mc_file, "r")
 
+        # batch setup
         self.batch_size, self.requested_batch_size = batch_size, batch_size
         self.column_idx = column_idx
         self.rescale_column_values = rescale_column_values
+        self.drop_last = dataset_kwargs["drop_last"]
 
+        # physics setup
         self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
-        self.categ_column_idx = dataset_kwargs["categ_column_idx"]
-        self.numer_column_idx = dataset_kwargs["numer_column_idx"]
-
-        self.drop_last = dataset_kwargs["drop_last"]
-
         self.pt_cut = dataset_kwargs.get("pt_cut", None)
 
+        self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
+        self.numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
+
+        # internal setup
         self.total, self.current = 0, 0
 
         _column_names = []
@@ -87,6 +91,25 @@ class SeesawHdf5Iterator:
 
         self.column_names = _column_names
 
+        # feature scaling
+        scaler_type = dataset_kwargs.get("scaler_type", None)
+        scaler_path = dataset_kwargs.get("scaler_path", None)
+
+        self.feature_scaler: FeatureScaler | None
+
+        if scaler_type is not None and scaler_path is not None:
+            self.feature_scaler = FeatureScaler(scaler_type=scaler_type, save_path=scaler_path)
+            try:
+                self.feature_scaler.load(self.column_names)
+            except Exception as e:
+                logging.error(f"Failed to load scaler, will not scale! Raised error: {e}. Did you run dataset scaling?")
+                self.feature_scaler, scaler_type = None, None
+        else:
+            self.feature_scaler = None
+
+        self.scaler_type = scaler_type
+
+        # internal data types
         self.X: np.ndarray
         self.y: np.ndarray
         self.w: np.ndarray
@@ -113,6 +136,7 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
+            "scaler": self.feature_scaler,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
@@ -151,10 +175,15 @@ class SeesawHdf5Iterator:
         )
 
         # apply pt cut if provided
+        # TODO: fix an edge case where there are no events left after pt cut (scaler probably crashes)
         if self.pt_cut is not None:
             pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
             pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
             self.X, self.y, self.w, self.y_lt = self.X[pt_mask], self.y[pt_mask], self.w[pt_mask], self.y_lt[pt_mask]
+
+        # feature scaling
+        if self.feature_scaler is not None:
+            self.X = self.feature_scaler.transform(self.X)
 
         # total number of events after cuts
         self.total = len(self.X)

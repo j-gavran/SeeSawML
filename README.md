@@ -1,6 +1,6 @@
 # SeeSaw Machine Learning Repository
 
-This repository contains the machine learning analysis code for the SeeSaw project.
+This repository contains machine learning analysis code for the SeeSaw project.
 
 #### Table of contents
 
@@ -116,7 +116,7 @@ The code loads each pile into memory (in parallel by pytorch workers) and furthe
 
 HDF5 file is set in `files` field and should ideally be saved locally for faster loading (e.g. save it to `/data0` and not `/ceph`).
 
-Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The scaling is saved to `scaler_save_path` as a `csv` file and is loaded during training. The available scalers are [minmax](https://en.wikipedia.org/wiki/Feature_scaling#Rescaling_(min-max_normalization)) and [standard](https://en.wikipedia.org/wiki/Feature_scaling#Standardization_(Z-score_Normalization)) scaling. They are set with `minmax_norm` or `standard_norm` flags in `dataset_kwargs`.
+Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The script will save the scaling parameters to a `.p` file that is loaded by the dataloader. Feature scaling parameters can be set in the `feature_scaling` field of the dataset config. See [this](https://scikit-learn.org/stable/api/sklearn.preprocessing.html) for more information on scalers.
 
 Dataset partitioning (splitting into train/val/train datasets) is done per number of piles. It is set with `split_n_piles`. The `split_n_piles` is a dictionary of three string keys (`train`, `val` and `test`), where the first two are the number of piles for training and validation datasets, and the third is the number of piles for the test dataset. If `split_n_piles` is not given or is `null` there is no partitioning and the whole dataset is used for training.
 
@@ -138,6 +138,7 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 - `categ_column_idx`: array of indices of categorical columns in the feature matrix
 - `numer_column_idx`: array of indices of numerical columns in the feature matrix
 - `categories`: array of categories for each categorical column
+- `scaler`: `FeatureScaler` object with the the `sklearn` scaler object
 
 Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
 

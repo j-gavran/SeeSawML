@@ -3,7 +3,7 @@ n_jobs: 1
 timeout: null
 direction: minimize
 pruning: MedianPruner
-sampler: RandomSampler
+sampler: TPESampler
 
 monitor: val_chi2_data
 
@@ -17,24 +17,24 @@ hyperparameters:
     choices: [standard, minmax]
 
   # training
-  model_config.training_config.optimizer_params.lr:
-    suggest_type: loguniform
-    low: 1e-8
-    high: 1e-3
+  model_config.training_config.scheduler.scheduler_params.gamma:
+    suggest_type: uniform
+    low: 0.999
+    high: 0.99999
   model_config.training_config.optimizer_params.weight_decay:
     suggest_type: loguniform
     low: 1e-8
-    high: 1e-2
+    high: 1e-1
 
   # loss
-  model_config.training_config.loss:
-    suggest_type: categorical
-    choices: [bce, tangent, exp]
+  # model_config.training_config.loss:
+  #   suggest_type: categorical
+  #   choices: [bce, tangent, exp]
 
   # model
-  model_config.architecture_config.model:
-    suggest_type: categorical
-    choices: [MLP, ResNet]
+  # model_config.architecture_config.model:
+  #   suggest_type: categorical
+  #   choices: [MLP, ResNet]
   model_config.architecture_config.dropout:
     suggest_type: uniform
     low: 0.0

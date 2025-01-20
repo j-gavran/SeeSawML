@@ -116,10 +116,8 @@ class NumDenClassifier(WeightedNNClassifier):
         flow: torch.nn.Module | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
-        self._setup_norm()
 
-        class_weight = self._get_class_weight()
-        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=class_weight)
+        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
 
@@ -180,7 +178,6 @@ class RatioClassifier(WeightedNNClassifier):
         flow: torch.nn.Module | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
-        self._setup_norm()
 
         self.num_model = num_model.eval()
         self.den_model = den_model.eval()

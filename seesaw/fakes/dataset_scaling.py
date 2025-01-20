@@ -1,243 +1,215 @@
+from __future__ import annotations
+
 import copy
 import logging
 import os
-from abc import ABC, abstractmethod
 from typing import Any
 
+import hist
+import hydra
+import matplotlib.pyplot as plt
+import mplhep as hep
 import numpy as np
-import omegaconf
-import pandas as pd
-import torch
 from f9columnar.utils.loggers import setup_logger
+from omegaconf import DictConfig, open_dict
 from torch import multiprocessing
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from seesaw.fakes.hdf5_dataloader import SeesawHdf5IterableDataset
+from seesaw.fakes.hdf5_dataloader import IteratorReturnType, SeesawHdf5IterableDataset
+from seesaw.fakes.plotting import atlas_label, make_subplots_grid, save_plot
+from seesaw.fakes.scalers import FeatureScaler
+from seesaw.fakes.utils import get_log_binning, reset_loggers
 
 
-class MinmaxBatchScaler(ABC):
-    def __init__(self) -> None:
-        self.mins: list
-        self.maxs: list
+class FeatureScalingClosure:
+    def __init__(
+        self,
+        column_names: list[str],
+        scaler_type: str,
+        save_path: str,
+        plotting_config: DictConfig,
+        n_max: int | float | None = None,
+    ) -> None:
+        _column_names = []
+        for column_name in column_names:
+            if column_name.endswith("_type") or column_name == "weights":
+                continue
+            else:
+                _column_names.append(column_name)
 
-    @abstractmethod
-    def combine(self):
-        pass
+        self.scaler_type = scaler_type
 
-    def cleanup(self) -> None:
-        self.mins, self.maxs = [], []
+        self.feature_scaler = FeatureScaler(scaler_type=self.scaler_type, save_path=save_path)
+        self.feature_scaler.load(column_names=_column_names)
 
-    @abstractmethod
-    def add(self, X: Any) -> None:
-        pass
+        self.plotting_config = plotting_config
 
+        self.n_max: int | float
 
-class NpMinmaxBatchScaler(MinmaxBatchScaler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.mins: list[np.ndarray] = []
-        self.maxs: list[np.ndarray] = []
+        if n_max is not None:
+            self.n_max = int(n_max)
+        else:
+            logging.info("No maximum number of events provided! Using all events for closure plotting.")
+            self.n_max = np.inf
 
-    def combine(self) -> tuple[np.ndarray, np.ndarray]:
-        min_array, max_array = np.array(self.mins), np.array(self.maxs)
+        self.total = 0
 
-        min_combined = np.min(min_array, axis=0)
-        max_combined = np.max(max_array, axis=0)
+        self._make_hists()
 
-        return min_combined, max_combined
+    def _make_hists(self) -> None:
+        self.original_hists, self.scaled_hists = {}, {}
 
-    def add(self, X: np.ndarray) -> None:
-        self.mins.append(np.min(X, axis=0))
-        self.maxs.append(np.max(X, axis=0))
+        for h_type in ["original", "scaled"]:
+            if h_type == "original":
+                config = self.plotting_config.original_variables
+            else:
+                config = self.plotting_config.scaled_variables
 
+            for name, var_config in config.items():
+                x_min, x_max, nbins = var_config.x_min, var_config.x_max, var_config.nbins
+                logx = var_config.logx
 
-class TorchMinmaxBatchScaler(MinmaxBatchScaler):
-    def __init__(self, device) -> None:
-        super().__init__()
-        self.device = device
+                if logx:
+                    bins = get_log_binning(x_min, x_max, nbins)
+                else:
+                    bins = np.linspace(x_min, x_max, nbins)
 
-        self.mins: list[torch.Tensor] = []
-        self.maxs: list[torch.Tensor] = []
+                h = hist.Hist(hist.axis.Variable(bins, name=name), storage=hist.storage.Weight())
 
-    def combine(self) -> tuple[torch.Tensor, torch.Tensor]:
-        min_tensor, max_tensor = torch.stack(self.mins), torch.stack(self.maxs)
+                if h_type == "original":
+                    self.original_hists[name] = h
+                else:
+                    self.scaled_hists[name] = h
 
-        min_tensor.to(self.device)
-        max_tensor.to(self.device)
+    def fill(self, X: np.ndarray, w: np.ndarray, column_names: list[str]) -> FeatureScalingClosure | None:
+        X_scaled = self.feature_scaler.transform(X)
 
-        min_combined = torch.min(min_tensor, dim=0).values
-        max_combined = torch.max(max_tensor, dim=0).values
+        for column_name in column_names:
+            idx = column_names.index(column_name)
 
-        return min_combined, max_combined
+            self.original_hists[column_name].fill(X[:, idx], weight=w)
+            self.scaled_hists[column_name].fill(X_scaled[:, idx], weight=w)
 
-    def add(self, X: torch.Tensor) -> None:
-        self.mins.append(torch.min(X, dim=0).values)
-        self.maxs.append(torch.max(X, dim=0).values)
+        self.total += X.shape[0]
 
+        if self.total >= self.n_max:
+            logging.info(f"Reached maximum number of events: {self.total}/{self.n_max}!")
+            return None
+        else:
+            return self
 
-class StandardBatchScaler(ABC):
-    def __init__(self) -> None:
-        """https://math.stackexchange.com/questions/2971315/how-do-i-combine-standard-deviations-of-two-groups"""
-        self.mus: list
-        self.vars: list
-        self.ns: list
+    def plot(self):
+        h_names = list(self.original_hists.keys())
 
-    @abstractmethod
-    def combine_sample_mean(self, mu, n):
-        pass
+        for h_type in ["original", "scaled"]:
+            if h_type == "original":
+                plotting_config = self.plotting_config.original_variables
+            else:
+                plotting_config = self.plotting_config.scaled_variables
 
-    @abstractmethod
-    def combine_sample_variance(self, mu, combined_mu, var, n):
-        pass
+            n_rows, n_cols = make_subplots_grid(len(h_names), ratio=1.0)
 
-    @abstractmethod
-    def combine(self):
-        pass
+            fig, axs = plt.subplots(n_cols, n_rows, figsize=(n_rows * 5.5, n_cols * 5))
+            axs = axs.flatten()
 
-    def cleanup(self) -> None:
-        self.mus, self.vars, self.ns = [], [], []
+            for i, h_name in enumerate(h_names):
+                var_config = plotting_config[h_name]
+                ax = axs[i]
 
-    @abstractmethod
-    def add(self, X: Any) -> None:
-        pass
+                if h_type == "original":
+                    h = self.original_hists[h_name]
+                else:
+                    h = self.scaled_hists[h_name]
 
+                hep.histplot(h, ax=ax, histtype="step", color=f"C{i}", lw=1.2)
 
-class NpStandardBatchScaler(StandardBatchScaler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.mus: list[np.ndarray] = []
-        self.vars: list[np.ndarray] = []
-        self.ns: list[int] = []
+                if var_config.logx:
+                    ax.set_xscale("log")
 
-    def combine_sample_mean(self, mu: np.ndarray, n: np.ndarray) -> np.ndarray:
-        return np.sum(mu * n, axis=0) / np.sum(n)
+                if var_config.logy:
+                    ax.set_yscale("log")
 
-    def combine_sample_variance(
-        self, mu: np.ndarray, mu_combined: np.ndarray, var: np.ndarray, n: np.ndarray
-    ) -> np.ndarray:
-        mean_of_var = np.sum(var * n, axis=0) / np.sum(n)
-        var_of_means = np.sum(n * (mu - mu_combined) ** 2, axis=0) / np.sum(n)
-        return mean_of_var + var_of_means
+                ax.set_xlabel(h_name)
+                ax.set_ylabel("Events")
 
-    def combine(self) -> tuple[np.ndarray, np.ndarray]:
-        var_array, mu_array, n_array = (
-            np.array(self.vars),
-            np.array(self.mus),
-            np.array(self.ns).reshape(-1, 1),
-        )
+                if i == 0:
+                    atlas_label(ax)
 
-        mu_combined = self.combine_sample_mean(mu_array, n_array)
-        var_combined = self.combine_sample_variance(mu_array, mu_combined, var_array, n_array)
+            os.makedirs(self.plotting_config.save_dir, exist_ok=True)
 
-        return mu_combined, var_combined
-
-    def add(self, X: np.ndarray) -> None:
-        self.mus.append(np.mean(X, axis=0))
-        self.vars.append(np.var(X, axis=0))
-        self.ns.append(X.shape[0])
+            save_path = os.path.join(self.plotting_config.save_dir, f"{self.scaler_type}_{h_type}_closure.pdf")
+            save_plot(fig, save_path)
 
 
-class TorchStandardBatchScaler(StandardBatchScaler):
-    def __init__(self, device) -> None:
-        super().__init__()
-        self.device = device
-
-        self.mus: list[torch.Tensor] = []
-        self.vars: list[torch.Tensor] = []
-        self.ns: list[int] = []
-
-    def combine_sample_mean(self, mu: torch.Tensor, n: torch.Tensor) -> torch.Tensor:
-        return torch.sum(mu * n, dim=0) / torch.sum(n)
-
-    def combine_sample_variance(
-        self, mu: torch.Tensor, mu_combined: torch.Tensor, var: torch.Tensor, n: torch.Tensor
-    ) -> torch.Tensor:
-        mean_of_var = torch.sum(var * n, dim=0) / torch.sum(n)
-        var_of_means = torch.sum(n * (mu - mu_combined) ** 2, dim=0) / torch.sum(n)
-        return mean_of_var + var_of_means
-
-    def combine(self) -> tuple[torch.Tensor, torch.Tensor]:
-        var_tensor, mu_tensor, n_tensor = (
-            torch.stack(self.vars),
-            torch.stack(self.mus),
-            torch.Tensor(self.ns).reshape(-1, 1),
-        )
-
-        var_tensor.to(self.device)
-        mu_tensor.to(self.device)
-        n_tensor.to(self.device)
-
-        mu_combined = self.combine_sample_mean(mu_tensor, n_tensor)
-        var_combined = self.combine_sample_variance(mu_tensor, mu_combined, var_tensor, n_tensor)
-
-        return mu_combined, var_combined
-
-    def add(self, X: torch.Tensor) -> None:
-        self.mus.append(torch.mean(X, dim=0))
-        self.vars.append(torch.var(X, dim=0, correction=0))
-        self.ns.append(X.shape[0])
-
-
-def X_collate_fn(batch: list[Any]) -> tuple[np.ndarray, dict[str, Any]]:
-    return batch[0][0], batch[1]
+def X_collate_fn(batch: IteratorReturnType) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    return batch[0][0].numpy(), batch[0][2].numpy(), batch[1]
 
 
 def scale_seesaw_dataset(
-    scale_type: str,
-    ntuple_hdf5_file: str,
-    column_names_rescale: dict[str, float] | None = None,
-    pt_cut: dict[str, float] | None = None,
-    num_workers: int = -1,
-    **dl_kwargs: Any,
-) -> tuple[MinmaxBatchScaler | StandardBatchScaler, dict[str, Any]]:
-    if num_workers == -1:
+    dataset_config: DictConfig,
+    dataloader_config: DictConfig,
+    feature_scaler: FeatureScaler | None = None,
+    feature_closure: FeatureScalingClosure | None = None,
+) -> None:
+    if dataset_config.num_workers == -1:
         num_workers = multiprocessing.cpu_count()
 
-    dataset_kwargs: dict[str, Any] = {
+    dataset_kwargs: dict[Any, Any] = {
         "use_data": True,
         "use_mc": True,
         "use_loose": True,
         "use_tight": True,
-        "data_label": 0,
-        "mc_label": 1,
     }
 
-    if pt_cut is not None:
-        dataset_kwargs["pt_cut"] = pt_cut
+    dataset_kwargs = dict(dataset_config.dataset_kwargs) | dataset_kwargs
+
+    column_names = dataset_config.column_names
+    categ_column_names = dataset_config.categ_columns
+
+    if categ_column_names is None:
+        categ_column_names = []
+
+    cont_column_names = [c for c in column_names if c not in categ_column_names]
 
     hdf5_dataset = SeesawHdf5IterableDataset(
-        "seesawDataset",
-        files=ntuple_hdf5_file,
+        "seesawDatasetScaling",
+        files=dataset_config.files,
         num_workers=num_workers,
-        batch_size=np.inf,  # type: ignore
-        column_names_rescale=column_names_rescale,
+        batch_size=np.inf if dataloader_config.batch_size is None else dataloader_config.batch_size,  # type: ignore
+        split_n_piles=None,
+        column_names=cont_column_names,
+        column_names_rescale=dataset_config.column_names_rescale,
+        categ_columns=None,
         dataset_kwargs=dataset_kwargs,
     )
-    num_events = hdf5_dataset.shape[0]
 
-    hdf5_dataloader: DataLoader = DataLoader(
+    dataloader_config = copy.deepcopy(dataloader_config)
+    with open_dict(dataloader_config):
+        dataloader_config.batch_size = None
+
+    hdf5_dataloader = DataLoader(  # type: ignore
         hdf5_dataset,
-        batch_size=None,
         num_workers=num_workers,
-        collate_fn=X_collate_fn,
-        **dl_kwargs,
+        collate_fn=X_collate_fn,  # type: ignore
+        **dataloader_config,
     )
 
-    scaler: MinmaxBatchScaler | StandardBatchScaler
-
-    if scale_type == "minmax":
-        scaler = TorchMinmaxBatchScaler(device="cpu")
-    elif scale_type == "standard":
-        scaler = TorchStandardBatchScaler(device="cpu")
-    else:
-        raise ValueError(f"Invalid scale type: {scale_type}!")
-
-    p_bar = tqdm(total=num_events, desc="Iterating", leave=False)
-    total = 0
+    p_bar, total = tqdm(desc="Feature scaling", leave=False), 0
     for batch in hdf5_dataloader:
-        X, reports = batch
-        scaler.add(X)
+        X, w, reports = batch
+
+        if feature_scaler is not None:
+            fit_result = feature_scaler.fit(X)
+
+            if fit_result is None:
+                break
+
+        if feature_closure is not None:
+            closure_result = feature_closure.fill(X, w, reports["column_names"])
+
+            if closure_result is None:
+                break
 
         n = X.shape[0]
         total += n
@@ -245,111 +217,45 @@ def scale_seesaw_dataset(
 
     p_bar.close()
 
-    return scaler, reports
+    if feature_scaler is not None:
+        feature_scaler.save(column_names=reports["column_names"])
+
+    if feature_closure is not None:
+        feature_closure.plot()
 
 
-def get_seesaw_scalers(
-    ntuple_hdf5_file: str,
-    scale_type: str,
-    column_names: list[str],
-    ignore_columns: list[str] | None = None,
-    save_path: str = "seesaw/fakes/data",
-) -> tuple[np.ndarray, np.ndarray]:
-    if scale_type not in ["minmax", "standard"]:
-        raise ValueError(f"Invalid scale type: {scale_type}!")
+@hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
+def run_scaling(config: DictConfig) -> None:
+    reset_loggers()
+    setup_logger(config.min_logging_level)
 
-    if ignore_columns is None:
-        ignore_columns = []
+    dataset_config = config.dataset_config
 
-    save_basename = os.path.basename(ntuple_hdf5_file).replace(".hdf5", "")
+    feature_scaling_config = dataset_config.feature_scaling.scaler_config
+    dataloader_config = dataset_config.feature_scaling.dataloader_config
 
-    scaler_csv_file = f"{save_path}/{save_basename}_{scale_type}_scaling.csv"
+    perform_closure = dataset_config.feature_scaling.perform_closure
 
-    if not os.path.exists(scaler_csv_file):
-        raise FileNotFoundError(f"Scaler file {scaler_csv_file} does not exist! Run dataset_scaling.py first.")
-
-    scaler_df = pd.read_csv(scaler_csv_file, index_col=0)
-
-    min_values, max_values = [], []
-    mu_values, std_values = [], []
-
-    column_index = copy.deepcopy(list(scaler_df.index))
-    for c in scaler_df.index:
-        if c not in column_names or c in ignore_columns:
-            column_index.remove(c)
-
-    for c in column_index:
-        values = scaler_df.loc[c]
-
-        if scale_type == "minmax":
-            min_value, max_value = values["min"], values["max"]
-            min_values.append(min_value)
-            max_values.append(max_value)
-        else:
-            mu_value, std_value = values["mu"], values["std"]
-            mu_values.append(mu_value)
-            std_values.append(std_value)
-
-    if scale_type == "minmax":
-        return np.array(min_values).astype(np.float32), np.array(max_values).astype(np.float32)
+    if not perform_closure:
+        feature_scaler = FeatureScaler(**feature_scaling_config)
+        feature_closure = None
     else:
-        return np.array(mu_values).astype(np.float32), np.array(std_values).astype(np.float32)
+        feature_closure = FeatureScalingClosure(
+            dataset_config.column_names,
+            feature_scaling_config.scaler_type,
+            feature_scaling_config.save_path,
+            config.plotting_config.feature_scaling_closure,
+            n_max=feature_scaling_config.n_max,
+        )
+        feature_scaler = None
+
+    scale_seesaw_dataset(
+        dataset_config,
+        dataloader_config,
+        feature_scaler=feature_scaler,
+        feature_closure=feature_closure,
+    )
 
 
 if __name__ == "__main__":
-    setup_logger()
-
-    save_path = "seesaw/fakes/data"
-
-    config = dict(omegaconf.OmegaConf.load("seesaw/fakes/config/ml_config/dataset_config/seesaw_dataset.yaml"))
-    ntuple_hdf5_file = config["files"]
-    column_names_rescale = config["column_names_rescale"]
-    pt_cut = config["dataset_kwargs"]["pt_cut"]
-
-    save_basename = os.path.basename(ntuple_hdf5_file).replace(".hdf5", "")
-
-    # scale dataset with minmax scaler
-
-    logging.info("Scaling dataset with minmax scaler.")
-    minmax_scaler, reports = scale_seesaw_dataset(
-        "minmax",
-        ntuple_hdf5_file,
-        column_names_rescale=column_names_rescale,
-        pt_cut=pt_cut,
-    )
-
-    column_names = reports["column_names"]
-
-    min_values, max_values = minmax_scaler.combine()
-
-    min_dct = {col: min_.item() for col, min_ in zip(column_names, min_values)}
-    max_dct = {col: max_.item() for col, max_ in zip(column_names, max_values)}
-    minmax_dct = {"min": min_dct, "max": max_dct}
-
-    minmax_df = pd.DataFrame(minmax_dct)
-    minmax_df.to_csv(f"{save_path}/{save_basename}_minmax_scaling.csv", index=True)
-
-    minmax_scaler.cleanup()
-
-    # scale dataset with standard scaler
-
-    logging.info("Scaling dataset with standard scaler.")
-    standard_scaler, reports = scale_seesaw_dataset(
-        "standard",
-        ntuple_hdf5_file,
-        column_names_rescale=column_names_rescale,
-    )
-
-    column_names = reports["column_names"]
-
-    mu_values, var_values = standard_scaler.combine()
-    std_values = torch.sqrt(var_values)
-
-    mu_dct = {col: mu.item() for col, mu in zip(column_names, mu_values)}
-    std_dct = {col: std.item() for col, std in zip(column_names, std_values)}
-    standard_dct = {"mu": mu_dct, "std": std_dct}
-
-    standard_df = pd.DataFrame(standard_dct)
-    standard_df.to_csv(f"{save_path}/{save_basename}_standard_scaling.csv", index=True)
-
-    standard_scaler.cleanup()
+    run_scaling()
