@@ -116,7 +116,7 @@ The code loads each pile into memory (in parallel by pytorch workers) and furthe
 
 HDF5 file is set in `files` field and should ideally be saved locally for faster loading (e.g. save it to `/data0` and not `/ceph`).
 
-Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The script will save the scaling parameters to a `.p` file that is loaded by the dataloader. Feature scaling parameters can be set in the `feature_scaling` field of the dataset config. See [this](https://scikit-learn.org/stable/api/sklearn.preprocessing.html) for more information on scalers.
+Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The script will save the scaling parameters to a `.p` file that is loaded by the dataloader. This script needs to run before training. Feature scaling parameters can be set in the `feature_scaling` field of the dataset config. See [this](https://scikit-learn.org/stable/api/sklearn.preprocessing.html) for more information on scalers. To plot the scaling results use the `closure` flag and run the script again.
 
 Dataset partitioning (splitting into train/val/train datasets) is done per number of piles. It is set with `split_n_piles`. The `split_n_piles` is a dictionary of three string keys (`train`, `val` and `test`), where the first two are the number of piles for training and validation datasets, and the third is the number of piles for the test dataset. If `split_n_piles` is not given or is `null` there is no partitioning and the whole dataset is used for training.
 
@@ -273,7 +273,16 @@ scheduler:
   gamma: 0.9
 ```
 
-will reduce the learning rate by a factor of 0.9 every epoch.
+will reduce the learning rate by a factor of 0.9 every epoch. Additionaly some schedulers can also use `reduce_lr_on_epoch` parameter that will multiply the learning rate by this factor every epoch. For example:
+
+```yaml
+scheduler:
+  scheduler_name: CosineAnnealingWarmRestarts
+  interval: step
+  scheduler_params:
+    T_0: 1330
+  reduce_lr_on_epoch: 0.8
+```
 
 ### Warmup schedulers
 
