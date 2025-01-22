@@ -1,12 +1,12 @@
 name: denModel
 
-load_checkpoint: null
+load_checkpoint: null # den_nn_model_Wed_Jan_22_09_05_18_2025_epoch=6_val_loss=1.206.ckpt
 
 architecture_config:
   model: MLP
   input_dim: 3
   n_layers: 4
-  n_hidden: 256
+  n_hidden: 512
   act: ReLU
   batchnorm: false
   batchnorm_input: false
@@ -19,12 +19,12 @@ dataloader_config:
 
 training_config:
   loss: bce
-  optimizer: Adam
+  optimizer: AdamW
   optimizer_params:
     lr: 3.0e-4
     weight_decay: 8.835e-5
-  max_epochs: 20
-  early_stop_patience: 20
+  max_epochs: 50
+  early_stop_patience: 50
   monitor: val_chi2_data
   scheduler: null
   warmup_scheduler:
@@ -34,7 +34,7 @@ training_config:
       a: 2.5e-3
       c: 1.7e-4
       freeze_step: null
-  model_save_path: checkpoints/fakes_models/baseline/
+  model_save_path: checkpoints/
   model_name: den_nn_model
 
 defaults:
