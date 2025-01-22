@@ -35,6 +35,7 @@ def setup_ft_transformer(dataset_conf: DictConfig, model_conf: DictConfig) -> FT
         dim_out=1,
         attn_dropout=model_conf.get("attn_dropout", 0.0),
         ff_dropout=model_conf.get("ff_dropout", 0.0),
+        reset_last_layer=model_conf.get("reset_last_layer", False),
     )
 
 
@@ -65,6 +66,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
             use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
+            reset_last_layer=model_conf.get("reset_last_layer", False),
             **model_conf.get("act_kwargs", {}),
         )
     elif model_name == "ResNet":
@@ -94,6 +96,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
             use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
+            reset_last_layer=model_conf.get("reset_last_layer", False),
             **model_conf.get("act_kwargs", {}),
         )
     elif model_name == "FTTransformer":
