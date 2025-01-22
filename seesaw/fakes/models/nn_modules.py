@@ -17,7 +17,6 @@ class BaseLightningModule(ABC, L.LightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
-        model_conf: DictConfig,
         training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
@@ -27,8 +26,6 @@ class BaseLightningModule(ABC, L.LightningModule):
         ----------
         dataset_conf : dict
             Dataset configuration.
-        model_conf : dict
-            Model configuration.
         training_conf : dict
             Training configuration.
         tracker : object or None, optional
@@ -36,8 +33,7 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         """
         super().__init__()
-        self.dataset_conf, self.model_conf, self.training_conf = dataset_conf, model_conf, training_conf
-        self.output_dim = model_conf.get("output_dim", None)
+        self.dataset_conf, self.training_conf = dataset_conf, training_conf
         self.tracker = tracker
 
         self.loss_func: Callable[..., torch.Tensor]
@@ -132,19 +128,24 @@ class BaseLightningModule(ABC, L.LightningModule):
     def on_train_start(self) -> None:
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
 
+    def on_train_epoch_end(self) -> None:
+        if self.training_conf.get("scheduler", False):
+            reduce_lr_on_epoch = self.training_conf["scheduler"].get("reduce_lr_on_epoch", None)
+            if reduce_lr_on_epoch is not None:
+                self.lr_schedulers().base_lrs = [self.lr_schedulers().base_lrs[0] * reduce_lr_on_epoch]  # type: ignore
+
 
 class WeightedBatchLightningModule(BaseLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
-        model_conf: DictConfig,
         training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker)
+        super().__init__(dataset_conf, training_conf, tracker)
 
     @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def get_loss(self, batch: WeightedBatchType) -> Any:
         pass
 
     def get_X(self, X: torch.Tensor, reports: dict[str, Any]) -> tuple[torch.Tensor | None, torch.Tensor | None]:
@@ -215,6 +216,11 @@ class WeightedBatchLightningModule(BaseLightningModule):
 
         cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
 
-        loss, _ = self.get_loss(cat_batch)
+        loss, extra = self.get_loss(cat_batch)
         self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
+
+        if type(extra) is dict:
+            for key, value in extra.items():
+                self.log(f"train_{key}", value, batch_size=cat_batch[0].size()[0])
+
         return loss
