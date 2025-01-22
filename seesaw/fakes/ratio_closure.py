@@ -23,8 +23,13 @@ from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.plotting import atlas_label, save_plot
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 
+PT_MIN, PT_MAX = 10.0, 1000.0  # TODO: fix hardcoding
 
-def get_data_module(dataset_conf: DictConfig, model_conf: DictConfig) -> SeesawHdf5DataModule:
+
+def get_data_module(
+    dataset_conf: DictConfig, model_conf: DictConfig, disable_scaling: bool = False
+) -> SeesawHdf5DataModule:
+
     dataset_kwargs = {
         "use_data": True,
         "use_mc": True,
@@ -32,7 +37,18 @@ def get_data_module(dataset_conf: DictConfig, model_conf: DictConfig) -> SeesawH
         "use_tight": True,
     }
 
-    dataset_kwargs = dataset_kwargs | dict(dataset_conf["dataset_kwargs"])
+    feature_scaling_config = dataset_conf.get("feature_scaling", None)
+
+    if not disable_scaling and feature_scaling_config is not None:
+        feature_scaling_kwargs = {
+            "scaler_type": feature_scaling_config.scaler_config.scaler_type,
+            "scaler_path": feature_scaling_config.scaler_config.save_path,
+        }
+    else:
+        logging.info("Feature scaling is disabled.")
+        feature_scaling_kwargs = {}
+
+    dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
 
     logging.info("Setting up closure data module.")
 
@@ -44,7 +60,7 @@ def get_data_module(dataset_conf: DictConfig, model_conf: DictConfig) -> SeesawH
     dm = SeesawHdf5DataModule(
         "closureDataModule",
         files=dataset_conf.files,
-        batch_size=batch_size,
+        batch_size=batch_size,  # type: ignore
         split_n_piles=dataset_conf.split_n_piles,
         num_workers=dataset_conf.num_workers,
         column_names=dataset_conf.column_names,
@@ -68,7 +84,7 @@ class BinnedFakesHistogram(HistogramProcessor):
             self.make_histNd(
                 hist_name,
                 {
-                    "pt": {"nbins": 50, "lower": 10.0, "upper": 1000.0, "overflow": True, "log": True},
+                    "pt": {"nbins": 50, "lower": PT_MIN, "upper": PT_MAX, "overflow": True, "log": True},
                     "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47]},
                     "met": {"bins": [0.0, 25.0, np.inf]},
                 },
@@ -276,6 +292,11 @@ def get_closure_hists(
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()
 
+        scaler = reports["scaler"]
+
+        if scaler is not None:
+            X = scaler.inverse_transform(X)
+
         if len(column_names_idx) == 0:
             column_names = reports["column_names"]
             for i, c in enumerate(column_names):
@@ -289,7 +310,7 @@ def get_closure_hists(
                     column_names_idx[c] = i
 
         pt = X[:, column_names_idx["pt"]]
-        pt_cut = (pt > 10.0) & (pt < 1000.0)
+        pt_cut = (pt > PT_MIN) & (pt < PT_MAX)
         X, y, w, y_lt = X[pt_cut], y[pt_cut], w[pt_cut], y_lt[pt_cut]
 
         data_label, mc_label = reports["data_label"], reports["mc_label"]
@@ -319,8 +340,12 @@ def get_closure_hists(
             loose_mc[:, column_names_idx["met"]],
         )
 
-        _loose_data = torch.from_numpy(loose_data).cuda()
-        _loose_mc = torch.from_numpy(loose_mc).cuda()
+        if scaler is not None:
+            _loose_data = torch.from_numpy(scaler.transform(loose_data)).cuda()
+            _loose_mc = torch.from_numpy(scaler.transform(loose_mc)).cuda()
+        else:
+            _loose_data = torch.from_numpy(loose_data).cuda()
+            _loose_mc = torch.from_numpy(loose_mc).cuda()
 
         loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()
         loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()
@@ -512,11 +537,11 @@ def ratio_closure_test(config: DictConfig):
     if model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")
 
-    dm = get_data_module(dataset_config, model_config)
+    logging.info("Calculating binned fake factors.")
+
+    dm = get_data_module(dataset_config, model_config, disable_scaling=True)
     dm.setup(stage="fit")
     dl = dm.train_dataloader()
-
-    logging.info("Calculating binned fake factors.")
 
     hists_dct = get_binned_closure_hists(dl)
     binned_ff, ff_bins = get_binned_fake_factors(hists_dct)
@@ -525,7 +550,7 @@ def ratio_closure_test(config: DictConfig):
 
     binned_ff_idx = BinnedFakeFactorIndexer(binned_ff, ff_bins)
 
-    dm = get_data_module(dataset_config, model_config)
+    dm = get_data_module(dataset_config, model_config, disable_scaling=False)
     dm.setup(stage="test")
     dl = dm.test_dataloader()
 
