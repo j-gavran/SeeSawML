@@ -359,6 +359,8 @@ class RatioTracker(Tracker):
         self.plot_1d_density = True
         column_names = reports["column_names"]
 
+        scaler = reports["scaler"]
+
         if not self._check_density_valid(column_names):
             self.plot_1d_density = False
             return None
@@ -389,7 +391,11 @@ class RatioTracker(Tracker):
                 columns[:, self.order_dct["eta"]] = eta_const_arr
 
                 self.const_mesh.append(columns)
-                X = torch.from_numpy(columns).to(self.module.device)
+
+                if scaler is not None:
+                    X = torch.from_numpy(scaler.transform(columns)).to(self.module.device)
+                else:
+                    X = torch.from_numpy(columns).to(self.module.device)
 
                 density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
                 self.const_density.append(density.cpu().numpy())
@@ -397,6 +403,8 @@ class RatioTracker(Tracker):
     def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
         self.plot_2d_density = True
         column_names = reports["column_names"]
+
+        scaler = reports["scaler"]
 
         if not self._check_density_valid(column_names):
             self.plot_2d_density = False
@@ -430,6 +438,11 @@ class RatioTracker(Tracker):
         self.mesh = np.column_stack(meshes)
 
         X = torch.from_numpy(self.mesh).to(self.module.device)
+
+        if scaler is not None:
+            X = torch.from_numpy(scaler.transform(self.mesh)).to(self.module.device)
+        else:
+            X = torch.from_numpy(self.mesh).to(self.module.device)
 
         density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
         self.density = density.cpu().numpy()

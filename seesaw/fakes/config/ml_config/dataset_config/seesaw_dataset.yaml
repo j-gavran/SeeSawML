@@ -10,9 +10,10 @@ num_workers: -1
 dataset_kwargs:
   data_label: 0
   mc_label: 1
-  pt_cut:
-    min: 30.0
-    max: 1000.0
+  # enable pt cut here
+  # pt_cut:
+  #   min: 30.0
+  #   max: 1000.0
 
 use_flow_latent_space: false
 use_softabs: false
@@ -30,14 +31,15 @@ categ_columns: null
 
 use_data_in_ratio: true
 
+# run dataset_scaling.py before training to create the scaler object
 feature_scaling:
   scaler_config:
-    scaler_type: robust
-    partial_fit: false
-    n_max: 1.0e8
+    scaler_type: standard # standard should be default and a good baseline
+    partial_fit: true
+    n_max: null
     save_path: seesaw/fakes/data/scalers/
     copy: true
   dataloader_config:
     batch_size: null
     prefetch_factor: 100
-  perform_closure: true
+  perform_closure: false # after scaling set to true to check if scaling is correct (makes plots in metrics)

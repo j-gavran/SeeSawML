@@ -2,25 +2,6 @@ name: ratioModel
 
 load_checkpoint: null
 
-# architecture_config:
-#   model: MLP
-#   input_dim: 3
-#   layers_dim: [512, 512, 512]
-#   act: ReLU
-#   batchnorm: false
-#   batchnorm_input: false
-#   layernorm_input: false
-#   dropout: 0.1
-
-# architecture_config:
-#  model: ResNet
-#  input_dim: 3
-#  res_layers: [[256, 256, 256], [256, 256, 256]]
-#  act: LeakyReLU
-#  batchnorm: false
-#  batchnorm_input: false
-#  dropout: 0.1
-
 architecture_config:
   model: FTTransformer
   embedding_dim: 32
@@ -49,14 +30,13 @@ training_config:
     scheduler_name: AttentionWarmup
     scheduler_params:
       lr_mul: 1.0
-      d_model: 2048
-      n_warmup_steps: 1024
+      d_model: 2000
+      n_warmup_steps: 1000
       freeze_step: null
-  model_save_path: checkpoints/test/
+  model_save_path: checkpoints/
   model_name: ratio_nn_model
 
 defaults:
   - _self_
   - num@num_config
   - den@den_config
-  - flow@flow_config
