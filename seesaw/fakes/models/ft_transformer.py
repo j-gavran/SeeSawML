@@ -118,6 +118,7 @@ class FTTransformer(nn.Module):
         dim_out: int = 1,
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
+        reset_last_layer: bool = False,
     ) -> None:
         """Feature Tokenizer Transformer model.
 
@@ -149,6 +150,8 @@ class FTTransformer(nn.Module):
             Post-attention dropout, by default 0.0.
         ff_dropout : float, optional
             Feed forward dropout, by default 0.0.
+        reset_last_layer : bool, optional
+            If True will set weights to 1 and bias to 0 in the output layer, by default False.
         """
         super().__init__()
         self.num_continuous = num_continuous
@@ -199,6 +202,14 @@ class FTTransformer(nn.Module):
             nn.ReLU(),
             nn.Linear(embedding_dim, dim_out),
         )
+
+        self.reset_last_layer = reset_last_layer
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        if self.reset_last_layer:
+            self.to_logits[-1].weight.data.fill_(1.0)
+            self.to_logits[-1].bias.data.fill_(0.0)
 
     def forward(
         self,

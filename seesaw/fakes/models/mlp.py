@@ -122,6 +122,7 @@ class MLP(nn.Module):
         use_batchnorm_input: bool = False,
         use_layernorm_input: bool = False,
         dropout: float = 0.0,
+        reset_last_layer: bool = False,
         **act_kwargs: Any,
     ) -> None:
         """Multi-layer perceptron (MLP) neural network.
@@ -153,6 +154,8 @@ class MLP(nn.Module):
             Whether to use batch normalization in the input layer, by default False.
         dropout : float, optional
             Dropout rate, by default 0.0.
+        reset_last_layer : bool, optional
+            If True will set weights to 1 and bias to 0 in the output layer, by default False.
         act_kwargs : Any, optional
             Additional arguments to pass to the activation function. Does not apply to the output layer.
         """
@@ -207,6 +210,14 @@ class MLP(nn.Module):
             self.layers.add_module(f"layer{i}", layer)
 
         self.layers.add_module("output_layer", output_layer)
+
+        self.reset_last_layer = reset_last_layer
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        if self.reset_last_layer:
+            self.layers.output_layer.layers[0].weight.data.fill_(1.0)
+            self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         for layer in self.layers:

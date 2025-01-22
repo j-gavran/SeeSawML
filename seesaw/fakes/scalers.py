@@ -149,7 +149,10 @@ class FeatureScaler:
             return self
 
     def transform(self, X: np.ndarray) -> np.ndarray:
-        return self.scaler.transform(X)
+        if X.shape[0] == 0:
+            return X
+        else:
+            return self.scaler.transform(X)
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         self.fit(X)

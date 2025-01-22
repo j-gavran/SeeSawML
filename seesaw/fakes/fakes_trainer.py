@@ -16,8 +16,9 @@ from omegaconf import DictConfig, open_dict
 from optuna.integration import PyTorchLightningPruningCallback
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
-from seesaw.fakes.models.fake_nets import NumDenClassifier, RatioClassifier
+from seesaw.fakes.models.fake_nets import MultiTaskFakeNetwork, NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.flows import NormalizingFlow
+from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
 from seesaw.fakes.tuning import suggest_to_config
@@ -60,7 +61,7 @@ def get_callbacks(
             save_weights_only=True,
             mode="min",
             monitor=monitor,
-            save_top_k=1,
+            save_top_k=3,
             save_last=True,
         ),
         TQDMProgressBar(refresh_rate=10),
@@ -107,7 +108,7 @@ def get_trainer(
 
 
 def get_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str, use_loky_context: bool = False
+    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
 ) -> ToyNpDataModule | SeesawHdf5DataModule:
     if model_name == "numModel":
         dataset_kwargs = {
@@ -131,7 +132,7 @@ def get_data_module(
             "use_loose": True,
             "use_tight": True,
         }
-    elif model_name == "flowModel":
+    elif model_name == "multiTaskModel" or model_name == "flowModel":
         dataset_kwargs = {
             "use_data": True,
             "use_mc": True,
@@ -149,6 +150,7 @@ def get_data_module(
             "scaler_path": feature_scaling_config.scaler_config.save_path,
         }
     else:
+        logging.warning("Feature scaling is disabled!")
         feature_scaling_kwargs = {}
 
     dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
@@ -246,6 +248,32 @@ def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
     return RatioClassifier.load_from_checkpoint(load_checkpoint)
 
 
+def build_multi_task_model(
+    model_conf: DictConfig,
+    dataset_conf: DictConfig,
+    tracker: Tracker | None = None,
+) -> MultiTaskFakeNetwork:
+
+    logging.info("Building multiTaskModel.")
+
+    num_conf, den_conf, ratio_conf = model_conf.num_config, model_conf.den_config, model_conf
+
+    return MultiTaskFakeNetwork(
+        dataset_conf=dataset_conf,
+        num_model_conf=num_conf.architecture_config,
+        den_model_conf=den_conf.architecture_config,
+        ratio_model_conf=ratio_conf.architecture_config,
+        training_conf=model_conf.training_config,
+        tracker=tracker,
+    )
+
+
+def load_multi_task_model(model_conf: DictConfig) -> MultiTaskFakeNetwork:
+    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+
+    return MultiTaskFakeNetwork.load_from_checkpoint(load_checkpoint)
+
+
 def build_flow_model(
     model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
 ) -> NormalizingFlow:
@@ -293,7 +321,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     model_name = model_config.name
 
-    if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
+    if model_name not in ["numModel", "denModel", "ratioModel", "multiTaskModel", "flowModel"]:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
@@ -309,8 +337,8 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
 
-    model: NumDenClassifier | RatioClassifier | NormalizingFlow
-    tracker: NumDenTracker | RatioTracker | FlowTracker
+    model: WeightedBatchLightningModule
+    tracker: Tracker
 
     use_flow_latent_space = dataset_config.use_flow_latent_space
 
@@ -342,6 +370,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
             tracker,
             flow=flow_model if use_flow_latent_space else None,
         )
+
     elif model_name == "ratioModel":
         if load_checkpoint:
             try:
@@ -361,6 +390,27 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         )
 
         model = build_ratio_model(model_config, dataset_config, tracker)
+
+    elif model_name == "multiTaskModel":
+        if load_checkpoint:
+            try:
+                load_multi_task_model(model_config)
+                logging.info("Multi-task model is ready to be used.")
+            except Exception as e:
+                logging.error(f"Error loading model: {e}")
+
+            return None
+
+        tracker = RatioTracker(
+            experiment_config,
+            dataset_config,
+            model_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
+
+        model = build_multi_task_model(model_config, dataset_config, tracker)
+
     else:
         if load_checkpoint:
             try:

@@ -1,6 +1,6 @@
 name: denModel
 
-load_checkpoint: null # den_nn_model_Wed_Jan_22_09_05_18_2025_epoch=6_val_loss=1.206.ckpt
+load_checkpoint: null #den_nn_model_Wed_Jan_22_09_05_18_2025_epoch=6_val_loss=1.206.ckpt
 
 architecture_config:
   model: MLP

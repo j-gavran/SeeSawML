@@ -102,8 +102,7 @@ class NormalizingFlow(WeightedBatchLightningModule):
         training_conf: DictConfig,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker)
-        self._setup_norm()
+        super().__init__(dataset_conf, training_conf, tracker)
 
         self.model = FlowBuilder(model_conf.flow_type, model_conf).build()
 
