@@ -1,6 +1,6 @@
 name: ratioModel
 
-load_checkpoint: null
+load_checkpoint: null # ratio_nn_model_Wed_Jan_22_19_52_19_2025_epoch=17_val_loss=667.077.ckpt
 
 architecture_config:
   model: FTTransformer
@@ -12,9 +12,21 @@ architecture_config:
   attn_dropout: 0.1
   ff_dropout: 0.1
 
+# architecture_config:
+#   model: MLP
+#   input_dim: 3
+#   n_layers: 4
+#   n_hidden: 512
+#   act: LeakyReLU
+#   batchnorm: false
+#   batchnorm_input: false
+#   layernorm_input: false
+#   dropout: 0.1
+#   reset_last_layer: true
+
 dataloader_config:
   prefetch_factor: 100
-  batch_size: 16384
+  batch_size: 8192
 
 training_config:
   loss: bce
