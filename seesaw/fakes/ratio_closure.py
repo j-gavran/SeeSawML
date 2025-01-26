@@ -23,8 +23,6 @@ from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.plotting import atlas_label, save_plot
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 
-PT_MIN, PT_MAX = 10.0, 1000.0  # TODO: fix hardcoding
-
 
 def get_data_module(
     dataset_conf: DictConfig, model_conf: DictConfig, disable_scaling: bool = False
@@ -74,17 +72,21 @@ def get_data_module(
 
 
 class BinnedFakesHistogram(HistogramProcessor):
-    def __init__(self):
+    def __init__(self, pt_cut: dict[str, float] | None = None) -> None:
         super().__init__(name="binnedFakesHistogram", as_data=None, weights_field=None, auto_fill=False)
 
+        if pt_cut is None:
+            logging.warning("Using default pt cut values.")
+            pt_cut = {"min": 10.0, "max": 1000.0}
+
         self.hist_names = ["data_tight", "data_loose", "mc_tight", "mc_loose"]
-        self.column_names_idx = {}
+        self.column_names_idx: dict[str, int] = {}
 
         for hist_name in self.hist_names:
             self.make_histNd(
                 hist_name,
                 {
-                    "pt": {"nbins": 50, "lower": PT_MIN, "upper": PT_MAX, "overflow": True, "log": True},
+                    "pt": {"nbins": 50, "lower": pt_cut["min"], "upper": pt_cut["max"], "overflow": True, "log": True},
                     "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47]},
                     "met": {"bins": [0.0, 25.0, np.inf]},
                 },
@@ -168,8 +170,8 @@ class BinnedFakesHistogram(HistogramProcessor):
         )
 
 
-def get_binned_closure_hists(dl: DataLoader) -> dict[str, hist.Hist]:
-    hist_processor = BinnedFakesHistogram()
+def get_binned_closure_hists(dl: DataLoader, pt_cut: dict[str, float] | None = None) -> dict[str, hist.Hist]:
+    hist_processor = BinnedFakesHistogram(pt_cut)
 
     for batch in tqdm(iter(dl), desc="Processing batches"):
         hist_processor.run(batch)
@@ -184,14 +186,12 @@ def get_binned_fake_factors(hists_dct: dict[str, hist.Hist]) -> tuple[unp.uarray
     data_tight_val, data_loose_val = data_tight_h.values(), data_loose_h.values()
     mc_tight_val, mc_loose_val = mc_tight_h.values(), mc_loose_h.values()
 
-    data_loose_val[np.where(data_loose_val == 0.0)] = np.nan
-    mc_loose_val[np.where(mc_loose_val == 0.0)] = np.nan
-
     data_tight_std, data_loose_std = np.sqrt(data_tight_h.variances()), np.sqrt(data_loose_h.variances())  # type: ignore
     mc_tight_std, mc_loose_std = np.sqrt(mc_tight_h.variances()), np.sqrt(mc_loose_h.variances())  # type: ignore
 
-    data_loose_std[np.where(data_loose_std == 0.0)] = np.nan
-    mc_loose_std[np.where(mc_loose_std == 0.0)] = np.nan
+    ff_den = data_loose_val - mc_loose_val
+    data_loose_val[np.where(ff_den == 0.0)] = np.nan
+    mc_loose_val[np.where(ff_den == 0.0)] = np.nan
 
     data_tight_unp = unp.uarray(data_tight_val, data_tight_std)
     data_loose_unp = unp.uarray(data_loose_val, data_loose_std)
@@ -240,10 +240,15 @@ def get_closure_hists(
     binned_ff_idx: BinnedFakeFactorIndexer,
     density_ratio: DensityRatio,
     plotting_conf: DictConfig,
+    pt_cut: dict[str, float] | None = None,
 ) -> dict[str, dict[str, hist.Hist]]:
 
     if "nn_weight" not in plotting_conf.variables:
         raise ValueError("nn_weight should be present in the plotting config variables!")
+
+    if pt_cut is None:
+        logging.warning("Using default pt cut values.")
+        pt_cut = {"min": 10.0, "max": 1000.0}
 
     closure_hists: dict[str, dict[str, hist.Hist]] = {}
 
@@ -310,8 +315,8 @@ def get_closure_hists(
                     column_names_idx[c] = i
 
         pt = X[:, column_names_idx["pt"]]
-        pt_cut = (pt > PT_MIN) & (pt < PT_MAX)
-        X, y, w, y_lt = X[pt_cut], y[pt_cut], w[pt_cut], y_lt[pt_cut]
+        pt_mask = (pt > pt_cut["min"]) & (pt < pt_cut["max"])
+        X, y, w, y_lt = X[pt_mask], y[pt_mask], w[pt_mask], y_lt[pt_mask]
 
         data_label, mc_label = reports["data_label"], reports["mc_label"]
         data_mask, mc_mask = y == data_label, y == mc_label
@@ -466,8 +471,8 @@ def plot_closure_hists(
 
         data_val, data_std = tight_data_h.values(), np.sqrt(tight_data_h.variances())  # type: ignore
 
-        mc_val[np.where(data_val == 0.0)[0]] = np.nan
-        mc_std[np.where(data_std == 0.0)[0]] = np.nan
+        mc_val[np.where(mc_val == 0.0)[0]] = np.nan
+        mc_std[np.where(mc_std == 0.0)[0]] = np.nan
 
         mc_unp, data_unp = unp.uarray(mc_val, mc_std), unp.uarray(data_val, data_std)
 
@@ -513,6 +518,11 @@ def plot_closure_hists(
         if variable_plotting_conf.get("logy", False):
             ax_main.set_yscale("log")
 
+        x_min, x_max = variable_plotting_conf["x_min"], variable_plotting_conf["x_max"]
+
+        ax_main.set_xlim(x_min, x_max)
+        ax_ratio.set_xlim(x_min, x_max)
+
         if is_ff_binned:
             ax_main.set_title("Binned fake factors", fontsize=14)
         else:
@@ -537,13 +547,15 @@ def ratio_closure_test(config: DictConfig):
     if model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")
 
+    pt_cut = dataset_config.dataset_kwargs.get("pt_cut", None)
+
     logging.info("Calculating binned fake factors.")
 
     dm = get_data_module(dataset_config, model_config, disable_scaling=True)
     dm.setup(stage="fit")
     dl = dm.train_dataloader()
 
-    hists_dct = get_binned_closure_hists(dl)
+    hists_dct = get_binned_closure_hists(dl, pt_cut)
     binned_ff, ff_bins = get_binned_fake_factors(hists_dct)
 
     logging.info("Calculating closure histograms.")
@@ -557,7 +569,7 @@ def ratio_closure_test(config: DictConfig):
     model = load_ratio_model(model_config)
 
     density_ratio = DensityRatio(model_config.training_config.loss)
-    closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config)
+    closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config, pt_cut)
 
     plot_nn_weights(closure_hists, plotting_config, plotting_config.save_dir)
 
