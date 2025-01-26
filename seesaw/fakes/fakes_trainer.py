@@ -16,8 +16,9 @@ from omegaconf import DictConfig, open_dict
 from optuna.integration import PyTorchLightningPruningCallback
 
 from seesaw.fakes.data_modules import SeesawHdf5DataModule
-from seesaw.fakes.models.fake_nets import MultiTaskFakeNetwork, NumDenClassifier, RatioClassifier
+from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.flows import NormalizingFlow
+from seesaw.fakes.models.mtl import MultiTaskFakeNetwork
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
