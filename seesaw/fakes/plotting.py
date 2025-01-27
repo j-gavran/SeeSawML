@@ -5,10 +5,12 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import handle_plot_exception, set_default_font_family
-from plothist import plot_hist
+from plothist import get_color_palette, plot_hist
 from uncertainties import unumpy as unp
 
 set_default_font_family()
+
+CMAP = "cubehelix"
 
 
 def save_plot(fig: plt.Figure, save_path: str, use_format: str = "pdf", dpi: float = 300.0) -> None:
@@ -57,9 +59,11 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
         "mc_reweighted": "MC reweighted",
     }
 
+    colors = get_color_palette(CMAP, len(labels))
+
     for i, (k, h) in enumerate(weights_hists.items()):
         ax, label = axs[i], labels[k]
-        plot_hist(h, ax=ax, label=label, histtype="step", lw=2, color=f"C{i}")
+        plot_hist(h, ax=ax, label=label, histtype="step", lw=2, color=colors[i])
 
         ax.set_xlabel("Weights")
         ax.set_ylabel("Events")
@@ -75,6 +79,8 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
 @handle_plot_exception
 def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str) -> None:
     plt.style.use(hep.style.ATLAS)
+
+    colors = get_color_palette(CMAP, 4)
 
     for k, h_dct in hists.items():
         data_h, mc_h = h_dct["data"], h_dct["mc"]
@@ -96,7 +102,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
                 y=unp.nominal_values(sub_h_unp),
                 yerr=unp.std_devs(sub_h_unp),
                 fmt="o",
-                color="green",
+                color=colors[3],
                 linestyle="None",
                 markersize=markersize,
                 linewidth=1,
@@ -108,7 +114,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             ax=axs[0],
             stack=False,
             histtype="errorbar",
-            color=["black", "blue", "red"],
+            color=[colors[0], colors[1], colors[2]],
             label=["Data", "MC", "NN data reweighted"],
             marker="o",
             markersize=markersize,
@@ -119,14 +125,14 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             ax=axs[1],
             stack=False,
             histtype="errorbar",
-            color=["black", "blue", "red"],
+            color=[colors[0], colors[1], colors[2]],
             label=["Data", "MC", "NN MC reweighted"],
             marker="o",
             markersize=markersize,
         )
 
         for ax in axs:
-            ax.set_xlabel("Variable [GeV]")
+            ax.set_xlabel(f"{k}")
             ax.set_ylabel("Events")
             ax.set_xscale("log")
             ax.set_yscale("log")
@@ -158,7 +164,7 @@ def plot_1d_density_ratio(
     for met_const_bin in met_const_bins:
         axs_dct[met_const_bin] = plt.subplots(figsize=(8, 7))
 
-    for m, d in zip(mesh, density):
+    for i, (m, d) in enumerate(zip(mesh, density)):
         pt, met, eta = m[:, order_dct["pt"]], m[:, order_dct["met"]], m[:, order_dct["eta"]]
         met_const, eta_const = np.unique(met), np.unique(eta)
 
@@ -182,6 +188,8 @@ def plot_1d_density_ratio(
 
         ax.xaxis.set_tick_params(labelsize=16)
         ax.yaxis.set_tick_params(labelsize=16)
+
+        atlas_label(ax, loc=0)
 
         save_plot(fig, f"{save_dir}/{save_prefix}density_met_{int(k)}.png", use_format="png", dpi=200)
 
@@ -228,6 +236,8 @@ def plot_2d_density_ratio(
 
         cbar = plt.colorbar(heatmap, ax=ax)
         cbar.set_label(r"Density at $\eta = " + eta_slice_str + r"$")
+
+        atlas_label(ax, loc=0)
 
         save_plot(fig, f"{save_dir}/{save_prefix}density_eta_{eta_slice_str}.png", use_format="png", dpi=200)
 

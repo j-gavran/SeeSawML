@@ -2,6 +2,7 @@ import torch
 
 VALID_LOSSES = [
     "bce",
+    "mse",
     "logistic",
     "lsif",
     "kliep",
@@ -48,6 +49,10 @@ class DensityRatioLoss:
 
         if self.name == "bce":
             loss = torch.nn.BCEWithLogitsLoss(reduction="none")(y_model, y_target)
+            return torch.mean(w * loss)
+
+        if self.name == "mse":
+            loss = torch.nn.MSELoss(reduction="none")(y_model, y_target)
             return torch.mean(w * loss)
 
         elif self.name == "lsif":
@@ -117,6 +122,9 @@ class DensityRatio:
 
         if self.name == "logistic" or self.name == "bce":
             r = torch.exp(y_model)
+
+        elif self.name == "mse":
+            r = y_model
 
         elif self.name == "lsif" or self.name == "kliep":
             r = self._ratio_link(y_model)

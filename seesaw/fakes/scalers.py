@@ -141,9 +141,9 @@ class FeatureScaler:
         self.n_total += X.shape[0]
 
         if self.n_total >= self.n_max:
+            logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
             self.scaler.fit(self.cat_X)
             self.cat_X = None
-            logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
             return None
         else:
             return self
