@@ -274,6 +274,8 @@ def plot_flow_latent_space(
         if i == 0:
             ax.legend(["Latent space", "Input"])
 
+    atlas_label(axs[0], loc=0)
+
     save_str = f"{save_dir}/{save_prefix}latent_space"
 
     save_plot(fig, f"{save_str}.pdf")
@@ -310,6 +312,8 @@ def plot_flow_samples(
 
         if i == 0:
             ax.legend(["Samples", "Input"])
+
+    atlas_label(axs[0], loc=0)
 
     save_str = f"{save_dir}/{save_prefix}samples"
 

@@ -117,26 +117,6 @@ class NumDenClassifier(WeightedNNClassifier):
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
 
-    def _get_class_weight(self):
-        # only implemented for toy data and num/den
-        if self.balance_classes:
-            logging.info("Balancing classes!")
-
-            if self.tracker.num_den == "num":  # type: ignore
-                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
-                    class_weight = self.class_weights["sub_data_tight"]
-                else:
-                    class_weight = self.class_weights["sub_mc_tight"]
-            else:
-                if self.dataset_conf["dataset_kwargs"]["data_label"] == 1:
-                    class_weight = self.class_weights["sub_data_loose"]
-                else:
-                    class_weight = self.class_weights["sub_mc_loose"]
-        else:
-            class_weight = None
-
-        return class_weight
-
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
 

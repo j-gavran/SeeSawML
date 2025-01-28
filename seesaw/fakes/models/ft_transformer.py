@@ -1,10 +1,9 @@
-import numpy as np
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import einsum, nn
 
-from seesaw.fakes.models.activations import GeGLU
+from seesaw.fakes.models.activations import GeGLU, get_activation
 
 
 class FTFeedForward(nn.Module):
@@ -119,6 +118,7 @@ class FTTransformer(nn.Module):
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
         reset_last_layer: bool = False,
+        act_out: str | None = None,
     ) -> None:
         """Feature Tokenizer Transformer model.
 
@@ -152,6 +152,8 @@ class FTTransformer(nn.Module):
             Feed forward dropout, by default 0.0.
         reset_last_layer : bool, optional
             If True will set weights to 1 and bias to 0 in the output layer, by default False.
+        act_out : str, optional
+            Activation function for the output layer, by default None. If None, Identity is applied.
         """
         super().__init__()
         self.num_continuous = num_continuous
@@ -197,11 +199,10 @@ class FTTransformer(nn.Module):
         )
 
         # to logits
-        self.to_logits = nn.Sequential(
-            nn.LayerNorm(embedding_dim),
-            nn.ReLU(),
-            nn.Linear(embedding_dim, dim_out),
-        )
+        last_layer = [nn.LayerNorm(embedding_dim), nn.ReLU(), nn.Linear(embedding_dim, dim_out)]
+        last_layer += [get_activation(act_out)]
+
+        self.to_logits = nn.Sequential(*last_layer)
 
         self.reset_last_layer = reset_last_layer
         self.reset_parameters()
@@ -251,30 +252,3 @@ class FTTransformer(nn.Module):
             return logits
 
         return logits, attns
-
-
-if __name__ == "__main__":
-    x_categ = torch.randint(0, 5, (1, 5))
-    x_numer = torch.randn(1, 10)
-
-    x = torch.hstack([x_categ, x_numer]).to(torch.float32)
-
-    x_categ_idx = torch.arange(x_categ.shape[1]).to(torch.long)
-    x_numer_idx = torch.arange(x_categ.shape[1], x_categ.shape[1] + x_numer.shape[1]).to(torch.int64)
-
-    model = FTTransformer(
-        categories=[10, 5, 6, 5, 8],
-        num_continuous=10,
-        embedding_dim=32,
-        dim_out=1,
-        transformer_depth=6,
-        heads=8,
-        attn_dropout=0.1,
-        ff_dropout=0.1,
-    )
-
-    categ_idx = np.arange(5)
-    numer_idx = np.arange(5, 15)
-
-    pred = model(x, categ_idx, numer_idx)  # (1, 1)
-    print(pred)

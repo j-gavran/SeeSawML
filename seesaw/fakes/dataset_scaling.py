@@ -142,8 +142,8 @@ class FeatureScalingClosure:
             save_plot(fig, save_path)
 
 
-def X_collate_fn(batch: IteratorReturnType) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    return batch[0][0].numpy(), batch[0][2].numpy(), batch[1]
+def X_collate_fn(batch: IteratorReturnType) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    return batch[0][0].numpy(), batch[0][1].numpy(), batch[0][2].numpy(), batch[1]
 
 
 def scale_seesaw_dataset(
@@ -196,8 +196,17 @@ def scale_seesaw_dataset(
     )
 
     p_bar, total = tqdm(desc="Feature scaling", leave=False), 0
+    w_p_data, w_m_data, w_p_mc, w_m_mc = 0, 0, 0, 0
     for batch in hdf5_dataloader:
-        X, w, reports = batch
+        X, y, w, reports = batch
+
+        data_label, mc_label = reports["data_label"], reports["mc_label"]
+
+        w_p_data += len(w[(y == data_label) & (w > 0)])
+        w_m_data += len(w[(y == data_label) & (w < 0)])
+
+        w_p_mc += len(w[(y == mc_label) & (w > 0)])
+        w_m_mc += len(w[(y == mc_label) & (w < 0)])
 
         if feature_scaler is not None:
             fit_result = feature_scaler.fit(X)
@@ -223,6 +232,14 @@ def scale_seesaw_dataset(
     if feature_closure is not None:
         feature_closure.plot()
 
+        logging.info(f"Total number of events: {total}")
+        logging.info(f"# positive weights (data): {w_p_data}")
+        logging.info(f"# negative weights (data): {w_m_data}")
+        logging.info(f"Negative weight ratio (data): {w_m_data / (w_p_data + w_m_data):.4f}")
+        logging.info(f"# positive weights (MC): {w_p_mc}")
+        logging.info(f"# negative weights (MC): {w_m_mc}")
+        logging.info(f"Negative weight ratio (MC): {w_m_mc / (w_p_mc + w_m_mc):.4f}")
+
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
 def run_scaling(config: DictConfig) -> None:
@@ -237,9 +254,11 @@ def run_scaling(config: DictConfig) -> None:
     perform_closure = dataset_config.feature_scaling.perform_closure
 
     if not perform_closure:
+        logging.info("[green]Performing feature scaling!")
         feature_scaler = FeatureScaler(**feature_scaling_config)
         feature_closure = None
     else:
+        logging.info("[green]Performing feature scaling closure!")
         feature_closure = FeatureScalingClosure(
             dataset_config.column_names,
             feature_scaling_config.scaler_type,

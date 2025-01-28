@@ -47,8 +47,7 @@ class Tracker(ABC):
         self.plotting_dirs = self.make_plotting_dirs()
 
         for d in list(self.plotting_dirs.values()):
-            if not os.path.exists(d):
-                os.makedirs(d)
+            os.makedirs(d, exist_ok=True)
 
     @abstractmethod
     def make_plotting_dirs(self) -> dict[str, str]:
@@ -172,12 +171,6 @@ class NumDenTracker(Tracker):
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"hists": f"{self.base_dir}/hists/"}
-
-    def create_dirs(self) -> None:
-        self.plotting_dirs = self.make_plotting_dirs()
-
-        for d in list(self.plotting_dirs.values()):
-            os.makedirs(d, exist_ok=True)
 
     def get_predictions(self, batch: WeightedBatchType) -> None:
         X, y, w, _, reports = batch
@@ -320,12 +313,6 @@ class RatioTracker(Tracker):
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"density1d": f"{self.base_dir}/density1d/", "density2d": f"{self.base_dir}/density2d/"}
 
-    def create_dirs(self) -> None:
-        self.plotting_dirs = self.make_plotting_dirs()
-
-        for d in list(self.plotting_dirs.values()):
-            os.makedirs(d, exist_ok=True)
-
     def _check_density_valid(self, column_names: list[str]) -> bool:
         if len(column_names) != 3:
             return False
@@ -467,6 +454,9 @@ class RatioTracker(Tracker):
     def plot(self, stage: str):
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
 
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+            return False
+
         if self.plot_1d_density:
             plot_1d_density_ratio(
                 mesh=self.const_mesh,
@@ -512,12 +502,6 @@ class FlowTracker(Tracker):
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"samples": f"{self.base_dir}/samples/", "inverse": f"{self.base_dir}/inverse/"}
 
-    def create_dirs(self) -> None:
-        self.plotting_dirs = self.make_plotting_dirs()
-
-        for d in list(self.plotting_dirs.values()):
-            os.makedirs(d, exist_ok=True)
-
     def on_new_epoch(self, reports: dict[str, Any]) -> None:
         self.column_names = reports["column_names"]
         self.batch_input = []
@@ -528,13 +512,14 @@ class FlowTracker(Tracker):
         if len(self.batch_latent_space) > n_batches:
             return None
 
-        inputs = self.module._norm(batch[0]).cpu().numpy()
+        inputs = batch[0].cpu().numpy()
         self.batch_input.append(inputs)
 
-        samples = self.module.sample(len(batch[0])).cpu().numpy()
-        self.samples.append(samples)
+        with torch.no_grad():
+            samples = self.module.sample(len(batch[0])).cpu().numpy()
+            batch_latent_space = self.module.inverse(batch[0], batch[-1]).cpu().numpy()
 
-        batch_latent_space = self.module.inverse(batch[0], batch[-1]).cpu().numpy()
+        self.samples.append(samples)
         self.batch_latent_space.append(batch_latent_space)
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
@@ -556,6 +541,9 @@ class FlowTracker(Tracker):
 
     def plot(self, stage: str):
         self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+
+        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+            return False
 
         plot_flow_samples(
             self.batch_input,
