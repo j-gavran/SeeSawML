@@ -153,31 +153,32 @@ def get_num_den_weights(
     reports: dict[str, Any],
     density_ratio: DensityRatio,
     is_data: bool = True,
-) -> torch.Tensor:
+    return_prediction: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
 
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
+    r = nn_reweight(model, X, reports, density_ratio)
+
     if mc_label == 1 and data_label == 0:
         if is_data:
-            w = 1.0 - nn_reweight(model, X, reports, density_ratio)
+            w = 1.0 - r
         else:
-            w = 1.0 / nn_reweight(model, X, reports, density_ratio) - 1.0
+            w = 1.0 / r - 1.0
 
     elif mc_label == 0 and data_label == 1:
         if is_data:
-            w = 1.0 - 1.0 / nn_reweight(model, X, reports, density_ratio)
+            w = 1.0 - 1.0 / r
         else:
-            w = nn_reweight(model, X, reports, density_ratio) - 1.0
+            w = r - 1.0
 
     else:
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
 
-    return w
-
-
-def softabs(x):
-    """https://stackoverflow.com/questions/49982438/how-to-restrict-the-output-of-neural-network-to-be-positive-in-python-keras"""
-    return torch.where(torch.abs(x) < 1, 0.5 * torch.pow(x, 2.0), torch.abs(x) - 0.5)
+    if return_prediction:
+        return w, r
+    else:
+        return w
 
 
 class InvalidConfigError(Exception):

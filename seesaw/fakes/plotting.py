@@ -47,28 +47,31 @@ def atlas_label(
 def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str):
     plt.style.use(hep.style.ATLAS)
 
-    fig, axs = plt.subplots(2, 3, figsize=(20, 12))
+    fig, axs = plt.subplots(2, 4, figsize=(25, 12))
     axs = axs.flatten()
 
     labels = {
         "data": "Data",
-        "mc": "MC",
-        "data_nn": "NN data",
-        "mc_nn": "NN MC",
+        "data_nn_out": "NN data output",
+        "data_nn": "NN data subtraction weights",
         "data_reweighted": "Data reweighted",
+        "mc": "MC",
+        "mc_nn_out": "NN MC output",
+        "mc_nn": "NN MC subtraction weights",
         "mc_reweighted": "MC reweighted",
     }
 
     colors = get_color_palette(CMAP, len(labels))
 
-    for i, (k, h) in enumerate(weights_hists.items()):
+    for i, (k, label) in enumerate(labels.items()):
+        h = weights_hists[k]
         ax, label = axs[i], labels[k]
         plot_hist(h, ax=ax, label=label, histtype="step", lw=2, color=colors[i])
 
         ax.set_xlabel("Weights")
         ax.set_ylabel("Events")
         ax.set_yscale("log")
-        ax.legend()
+        ax.legend(loc="upper right")
 
     atlas_label(axs[0], loc=0)
 

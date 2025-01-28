@@ -106,8 +106,9 @@ class NumDenTracker(Tracker):
         data_bins = np.linspace(0, 400, 100)
         data_reweighted_bins = np.linspace(-400, 400, 100)
         mc_bins = np.linspace(-400, 400, 100)
-        data_nn_bins = np.linspace(-1.1, 1.1, 100)
+        data_nn_bins = np.linspace(-2.0, 2.0, 100)
         mc_nn_bins = np.linspace(-400, 400, 100)
+        nn_bins = np.linspace(-1.0, 5.0, 100)
 
         hs = {
             "data": data_bins,
@@ -116,6 +117,8 @@ class NumDenTracker(Tracker):
             "mc_nn": mc_nn_bins,
             "data_reweighted": data_reweighted_bins,
             "mc_reweighted": mc_bins,
+            "data_nn_out": nn_bins,
+            "mc_nn_out": nn_bins,
         }
 
         for h_name, bins in hs.items():
@@ -182,12 +185,24 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X[data_mask], X[mc_mask]
         w_data, w_mc = w[data_mask], w[mc_mask]
 
-        w_nn_data = get_num_den_weights(
-            self.module, X_data, reports=reports, is_data=True, density_ratio=self.density_ratio
+        w_nn_data, f_nn_data = get_num_den_weights(
+            self.module,
+            X_data,
+            reports=reports,
+            is_data=True,
+            density_ratio=self.density_ratio,
+            return_prediction=True,
         )
-        w_nn_mc = get_num_den_weights(
-            self.module, X_mc, reports=reports, is_data=False, density_ratio=self.density_ratio
+        w_nn_mc, f_nn_mc = get_num_den_weights(
+            self.module,
+            X_mc,
+            reports=reports,
+            is_data=False,
+            density_ratio=self.density_ratio,
+            return_prediction=True,
         )
+
+        f_nn_data, f_nn_mc = f_nn_data.flatten().cpu().numpy(), f_nn_mc.flatten().cpu().numpy()
 
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
 
@@ -210,6 +225,8 @@ class NumDenTracker(Tracker):
         self.weights_hists["mc_nn"].fill(w_nn_mc)
         self.weights_hists["data_reweighted"].fill(w_data * w_nn_data)
         self.weights_hists["mc_reweighted"].fill(w_mc * w_nn_mc)
+        self.weights_hists["data_nn_out"].fill(f_nn_data)
+        self.weights_hists["mc_nn_out"].fill(f_nn_mc)
 
         for plot_column, plot_column_dct in self.hists.items():
             for k, h in plot_column_dct.items():
