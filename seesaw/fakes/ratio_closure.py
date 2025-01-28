@@ -352,8 +352,8 @@ def get_closure_hists(
             _loose_data = torch.from_numpy(loose_data).cuda()
             _loose_mc = torch.from_numpy(loose_mc).cuda()
 
-        loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()
-        loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()
+        loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()  # type: ignore
+        loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()  # type: ignore
 
         closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
         closure_hists["nn_weight"]["loose_mc_weight"].fill(loose_mc_nn_w)

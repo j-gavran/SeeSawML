@@ -102,24 +102,27 @@ class NumDenTracker(Tracker):
         self.hists_info: dict[str, dict[str, dict[str, bool | int]]]
         self.weights_hists: dict[str, hist.Hist]
 
-    def _all_weights(self) -> None:
-        data_bins = np.linspace(0, 400, 100)
-        data_reweighted_bins = np.linspace(-400, 400, 100)
-        mc_bins = np.linspace(-400, 400, 100)
-        data_nn_bins = np.linspace(-2.0, 2.0, 100)
-        mc_nn_bins = np.linspace(-400, 400, 100)
-        nn_bins = np.linspace(-1.0, 5.0, 100)
+    def _get_all_weights_bins(self, name: str) -> np.ndarray:
+        plot_conf = self.plotting_conf["subtraction_plot"]["weights"][name]
+        return np.linspace(plot_conf[0], plot_conf[1], plot_conf[2])
 
-        hs = {
-            "data": data_bins,
-            "mc": mc_bins,
-            "data_nn": data_nn_bins,
-            "mc_nn": mc_nn_bins,
-            "data_reweighted": data_reweighted_bins,
-            "mc_reweighted": mc_bins,
-            "data_nn_out": nn_bins,
-            "mc_nn_out": nn_bins,
-        }
+    def _all_weights(self) -> None:
+        weights_hs = [
+            "data_prescales",
+            "mc_weights",
+            "data_out",
+            "mc_out",
+            "data_density",
+            "mc_density",
+            "data_sub",
+            "mc_sub",
+            "data_reweighted",
+            "mc_reweighted",
+        ]
+
+        hs = {}
+        for h_name in weights_hs:
+            hs[h_name] = self._get_all_weights_bins(h_name)
 
         for h_name, bins in hs.items():
             h = hist.Hist(hist.axis.Variable(bins, name=h_name))
@@ -185,29 +188,31 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X[data_mask], X[mc_mask]
         w_data, w_mc = w[data_mask], w[mc_mask]
 
-        w_nn_data, f_nn_data = get_num_den_weights(
+        w_nn_data, density_data, f_data = get_num_den_weights(
             self.module,
             X_data,
             reports=reports,
             is_data=True,
             density_ratio=self.density_ratio,
-            return_prediction=True,
+            return_intermediate=True,
         )
-        w_nn_mc, f_nn_mc = get_num_den_weights(
+        w_nn_mc, density_mc, f_mc = get_num_den_weights(
             self.module,
             X_mc,
             reports=reports,
             is_data=False,
             density_ratio=self.density_ratio,
-            return_prediction=True,
+            return_intermediate=True,
         )
 
-        f_nn_data, f_nn_mc = f_nn_data.flatten().cpu().numpy(), f_nn_mc.flatten().cpu().numpy()
-
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
+        density_mc, density_data = density_mc.flatten(), density_data.flatten()
+        f_data, f_mc = f_data.flatten(), f_mc.flatten()
 
         X_data, X_mc, w_data, w_mc = to_cpu_numpy(X_data, X_mc, w_data, w_mc)  # type: ignore
         w_nn_data, w_nn_mc = to_cpu_numpy(w_nn_data, w_nn_mc)  # type: ignore
+        density_data, density_mc = to_cpu_numpy(density_data, density_mc)  # type: ignore
+        f_data, f_mc = to_cpu_numpy(f_data, f_mc)  # type: ignore
 
         w_nn_data, w_nn_mc = np.nan_to_num(w_nn_data), np.nan_to_num(w_nn_mc)  # type: ignore
 
@@ -219,14 +224,16 @@ class NumDenTracker(Tracker):
             if X_mc.shape[0] >= 1:
                 X_mc = feature_scaler.inverse_transform(X_mc)
 
-        self.weights_hists["data"].fill(w_data)
-        self.weights_hists["mc"].fill(w_mc)
-        self.weights_hists["data_nn"].fill(w_nn_data)
-        self.weights_hists["mc_nn"].fill(w_nn_mc)
+        self.weights_hists["data_prescales"].fill(w_data)
+        self.weights_hists["mc_weights"].fill(w_mc)
+        self.weights_hists["data_out"].fill(f_data)
+        self.weights_hists["mc_out"].fill(f_mc)
+        self.weights_hists["data_density"].fill(density_data)
+        self.weights_hists["mc_density"].fill(density_mc)
+        self.weights_hists["data_sub"].fill(w_nn_data)
+        self.weights_hists["mc_sub"].fill(w_nn_mc)
         self.weights_hists["data_reweighted"].fill(w_data * w_nn_data)
         self.weights_hists["mc_reweighted"].fill(w_mc * w_nn_mc)
-        self.weights_hists["data_nn_out"].fill(f_nn_data)
-        self.weights_hists["mc_nn_out"].fill(f_nn_mc)
 
         for plot_column, plot_column_dct in self.hists.items():
             for k, h in plot_column_dct.items():
@@ -401,7 +408,7 @@ class RatioTracker(Tracker):
                 else:
                     X = torch.from_numpy(columns).to(self.module.device)
 
-                density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
+                density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()  # type: ignore
                 self.const_density.append(density.cpu().numpy())
 
     def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
@@ -448,7 +455,7 @@ class RatioTracker(Tracker):
         else:
             X = torch.from_numpy(self.mesh).to(self.module.device)
 
-        density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()
+        density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()  # type: ignore
         self.density = density.cpu().numpy()
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:

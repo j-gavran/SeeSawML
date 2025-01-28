@@ -48,6 +48,17 @@ subtraction_plot:
       nbins: 100
       logx: true
       logy: true
+  weights:
+    data_prescales: [0, 500, 100]
+    data_out: [-10, 0.1, 100]
+    data_density: [-0.1, 1.1, 100]
+    data_sub: [-0.1, 1.1, 100]
+    data_reweighted: [0, 500, 100]
+    mc_weights: [-400, 400, 100]
+    mc_out: [-10, 0.1, 100]
+    mc_density: [-0.1, 1.1, 100]
+    mc_sub: [-0.1, 5, 100]
+    mc_reweighted: [-400, 400, 100]
 
 density_plot:
   variables:

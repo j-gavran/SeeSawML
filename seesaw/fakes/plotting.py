@@ -47,17 +47,19 @@ def atlas_label(
 def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str):
     plt.style.use(hep.style.ATLAS)
 
-    fig, axs = plt.subplots(2, 4, figsize=(25, 12))
+    fig, axs = plt.subplots(2, 5, figsize=(32, 12))
     axs = axs.flatten()
 
     labels = {
-        "data": "Data",
-        "data_nn_out": "NN data output",
-        "data_nn": "NN data subtraction weights",
+        "data_prescales": "Data",
+        "data_out": "NN data output",
+        "data_density": "NN data density",
+        "data_sub": "Data - MC for data",
         "data_reweighted": "Data reweighted",
-        "mc": "MC",
-        "mc_nn_out": "NN MC output",
-        "mc_nn": "NN MC subtraction weights",
+        "mc_weights": "MC",
+        "mc_out": "NN MC output",
+        "mc_density": "NN MC density",
+        "mc_sub": "Data - MC for MC",
         "mc_reweighted": "MC reweighted",
     }
 

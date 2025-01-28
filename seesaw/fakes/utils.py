@@ -131,20 +131,22 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
     return cpu_numpy_tensors
 
 
-@torch.no_grad()
-def get_density_ratio(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
-) -> torch.Tensor:
-    f = model(X, reports)
-    return density_ratio(f)
-
-
 def nn_reweight(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
-) -> torch.Tensor:
-    weights = get_density_ratio(model, X, reports, density_ratio)
-    weights = torch.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
-    return weights
+    model: torch.nn.Module,
+    X: torch.Tensor,
+    reports: dict[str, Any],
+    density_ratio: DensityRatio,
+    return_f: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
+
+    with torch.no_grad():
+        f = model(X, reports)
+        r = density_ratio(f)
+
+    if return_f:
+        return r, f
+    else:
+        return r
 
 
 def get_num_den_weights(
@@ -153,12 +155,12 @@ def get_num_den_weights(
     reports: dict[str, Any],
     density_ratio: DensityRatio,
     is_data: bool = True,
-    return_prediction: bool = False,
-) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
+    return_intermediate: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
 
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
-    r = nn_reweight(model, X, reports, density_ratio)
+    r, f = nn_reweight(model, X, reports, density_ratio, return_f=return_intermediate)
 
     if mc_label == 1 and data_label == 0:
         if is_data:
@@ -175,8 +177,8 @@ def get_num_den_weights(
     else:
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
 
-    if return_prediction:
-        return w, r
+    if return_intermediate:
+        return w, r, f
     else:
         return w
 
