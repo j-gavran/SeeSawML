@@ -240,7 +240,7 @@ Additionally all `architecture_config` fields take a `compile` flag that is used
 
 ### Training parameters
 
-Training is done for `max_epochs` and early stopping is done at `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive (use with caution).
+Training is done for `max_epochs` and early stopping is done at `early_stop_patience`.
 
 Model is checkpointed to `model_save_path` with `model_name` prefix name.
 

@@ -11,7 +11,7 @@ from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.utils import build_network
 from seesaw.fakes.trackers import Tracker
-from seesaw.fakes.utils import get_num_den_weights, softabs
+from seesaw.fakes.utils import get_num_den_weights
 
 
 class WeightedNNClassifier(WeightedBatchLightningModule):
@@ -38,15 +38,6 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
 
         self.binary_acc = BinaryAccuracy().to(self.device)
 
-        self.use_softabs = self.dataset_conf.get("use_softabs", False)
-
-        if self.use_softabs:
-            dataset_kwargs = self.dataset_conf["dataset_kwargs"]
-            if dataset_kwargs["mc_label"] != 0 and dataset_kwargs["data_label"] != 1:
-                raise ValueError("Softabs can only be used with mc_label=0 and data_label=1!")
-            else:
-                logging.info("Using softabs!")
-
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         pass
@@ -65,9 +56,6 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
             model_pred = self.model(X_categ, X_numer)
         else:
             model_pred = self.model(X_numer)
-
-        if self.use_softabs:
-            model_pred = softabs(model_pred)
 
         return model_pred
 
@@ -192,7 +180,7 @@ class RatioClassifier(WeightedNNClassifier):
             is_data=is_data,
             density_ratio=self.density_ratio,
         )
-        tight_reweighted = tight_reweighted.flatten()
+        tight_reweighted = tight_reweighted.flatten()  # type: ignore
         tight_w = tight_reweighted * w[tight_mask]
 
         w[tight_idx] = tight_w
@@ -209,7 +197,7 @@ class RatioClassifier(WeightedNNClassifier):
             is_data=is_data,
             density_ratio=self.density_ratio,
         )
-        loose_reweighted = loose_reweighted.flatten()
+        loose_reweighted = loose_reweighted.flatten()  # type: ignore
         loose_w = loose_reweighted * w[loose_mask]
 
         w[loose_idx] = loose_w
