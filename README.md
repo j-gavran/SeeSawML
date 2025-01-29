@@ -10,6 +10,7 @@ This repository contains machine learning analysis code for the SeeSaw project.
   - [Type checking](#type-checking)
   - [pre-commit setup](#pre-commit-setup)
 - [How to run](#how-to-run)
+  - [Converting to HDF5](#converting-to-hdf5)
   - [Hydra configuration](#hydra-configuration)
   - [Using MLFlow](#using-mlflow)
   - [Plotting](#plotting)
