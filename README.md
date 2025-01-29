@@ -9,20 +9,21 @@ This repository contains machine learning analysis code for the SeeSaw project.
   - [Formatting and linting](#formatting-and-linting)
   - [Type checking](#type-checking)
   - [pre-commit setup](#pre-commit-setup)
+- [Converting to HDF5](#converting-to-hdf5)
 - [How to run](#how-to-run)
   - [Hydra configuration](#hydra-configuration)
   - [Using MLFlow](#using-mlflow)
-  - [Plotting](#plotting)
-  - [Dataset configuration](#dataset-configuration)
-  - [Fake factor training](#fake-factor-training)
-    - [Numerator/denominator training](#numeratordenominator-training)
-    - [Ratio training](#ratio-training)
-    - [Models](#models)
-    - [Training parameters](#training-parameters)
-    - [Warmup schedulers](#warmup-schedulers)
-    - [Loss functions](#loss-functions)
-  - [Event mapping to flow latent space](#event-mapping-to-flow-latent-space)
-  - [Hyperparameter tuning](#hyperparameter-tuning)
+- [Plotting](#plotting)
+- [Dataset configuration](#dataset-configuration)
+- [Fake factor training](#fake-factor-training)
+  - [Numerator/denominator training](#numeratordenominator-training)
+  - [Ratio training](#ratio-training)
+  - [Models](#models)
+  - [Training parameters](#training-parameters)
+  - [Warmup schedulers](#warmup-schedulers)
+  - [Loss functions](#loss-functions)
+- [Event mapping to flow latent space](#event-mapping-to-flow-latent-space)
+- [Hyperparameter tuning](#hyperparameter-tuning)
 
 ## Setup
 
@@ -75,6 +76,10 @@ Now pre-commit will run automatically on git commit. To run pre-commit manually 
 ```bash
 pre-commit run --all-files
 ```
+
+## Converting to HDF5
+
+The conversion of root files from TNAnalysis (see [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/blob/main/analysis/SeeSaw/fakes/Fakes_ML_Preselection.py?ref_type=heads)) is done by the `hdf5_converter.py` script. For the input it needs a directory where  root files are stored and the output HDF5 file location. The script produces a single HDF5 file with two datasets: `data` and `mc` each having multiple mini-datasets (piles). Input and output branches are configured separately for electrons and muons with the `hdf_el_config.yaml` and `hdf_mu_config.yaml` files. To add more branches to the HDF5 file, write a custom `Processor` class (it should include all the physics logic) and add it to the `ProcessorsGraph`. Examples for electron histograms and fake factors are in the `el_fake_{hists,factors}.py` files.
 
 ## How to run
 
@@ -240,7 +245,7 @@ Additionally all `architecture_config` fields take a `compile` flag that is used
 
 ### Training parameters
 
-Training is done for `max_epochs` and early stopping is done at `early_stop_patience`. `use_softabs` is a flag to make outputs of a network positive (use with caution).
+Training is done for `max_epochs` and early stopping is done at `early_stop_patience`.
 
 Model is checkpointed to `model_save_path` with `model_name` prefix name.
 

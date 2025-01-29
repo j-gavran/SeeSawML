@@ -49,11 +49,19 @@ class DensityRatioLoss:
 
         if self.name == "bce":
             loss = torch.nn.BCEWithLogitsLoss(reduction="none")(y_model, y_target)
-            return torch.mean(w * loss)
+
+            if w is not None:
+                return torch.mean(w * loss)
+            else:
+                return torch.mean(loss)
 
         if self.name == "mse":
             loss = torch.nn.MSELoss(reduction="none")(y_model, y_target)
-            return torch.mean(w * loss)
+
+            if w is not None:
+                return torch.mean(w * loss)
+            else:
+                return torch.mean(loss)
 
         elif self.name == "lsif":
             loss1 = y_model
@@ -98,7 +106,10 @@ class DensityRatioLoss:
 
         loss = a * loss1 + b * loss0
 
-        return torch.mean(w * loss)
+        if w is not None:
+            return torch.mean(w * loss)
+        else:
+            return torch.mean(loss)
 
     def __call__(self, y_model: torch.Tensor, y_target: torch.Tensor, w: torch.Tensor | None = None) -> torch.Tensor:
         return self.loss(y_model, y_target, w)

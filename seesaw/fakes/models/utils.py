@@ -36,6 +36,7 @@ def setup_ft_transformer(dataset_conf: DictConfig, model_conf: DictConfig) -> FT
         attn_dropout=model_conf.get("attn_dropout", 0.0),
         ff_dropout=model_conf.get("ff_dropout", 0.0),
         reset_last_layer=model_conf.get("reset_last_layer", False),
+        act_out=model_conf.get("act_out", None),
     )
 
 
@@ -61,7 +62,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             n_hidden=n_hidden,
             layers_dim=layers_dim,
             act=model_conf["act"],
-            act_out=None,
+            act_out=model_conf.get("act_out", None),
             use_batchnorm=model_conf.get("batchnorm", False),
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
             use_layernorm_input=model_conf.get("layernorm_input", False),
@@ -91,7 +92,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             block_size=block_size,
             res_layers=res_layers,
             act=model_conf["act"],
-            act_out=None,
+            act_out=model_conf.get("act_out", None),
             use_batchnorm=model_conf.get("batchnorm", False),
             use_batchnorm_input=model_conf.get("batchnorm_input", False),
             use_layernorm_input=model_conf.get("layernorm_input", False),

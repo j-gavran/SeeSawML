@@ -262,6 +262,7 @@ def convert_to_hdf5(
 
 
 if __name__ == "__main__":
+    # TODO: add argparse or hydra
     setup_logger(min_level="info")
     particle_type = "el"
 

@@ -131,20 +131,22 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
     return cpu_numpy_tensors
 
 
-@torch.no_grad()
-def get_density_ratio(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
-) -> torch.Tensor:
-    f = model(X, reports)
-    return density_ratio(f)
-
-
 def nn_reweight(
-    model: torch.nn.Module, X: torch.Tensor, reports: dict[str, Any], density_ratio: DensityRatio
-) -> torch.Tensor:
-    weights = get_density_ratio(model, X, reports, density_ratio)
-    weights = torch.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
-    return weights
+    model: torch.nn.Module,
+    X: torch.Tensor,
+    reports: dict[str, Any],
+    density_ratio: DensityRatio,
+    return_f: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
+
+    with torch.no_grad():
+        f = model(X, reports)
+        r = density_ratio(f)
+
+    if return_f:
+        return r, f
+    else:
+        return r
 
 
 def get_num_den_weights(
@@ -153,31 +155,32 @@ def get_num_den_weights(
     reports: dict[str, Any],
     density_ratio: DensityRatio,
     is_data: bool = True,
-) -> torch.Tensor:
+    return_intermediate: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
 
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
+    r, f = nn_reweight(model, X, reports, density_ratio, return_f=return_intermediate)
+
     if mc_label == 1 and data_label == 0:
         if is_data:
-            w = 1.0 - nn_reweight(model, X, reports, density_ratio)
+            w = 1.0 - r
         else:
-            w = 1.0 / nn_reweight(model, X, reports, density_ratio) - 1.0
+            w = 1.0 / r - 1.0
 
     elif mc_label == 0 and data_label == 1:
         if is_data:
-            w = 1.0 - 1.0 / nn_reweight(model, X, reports, density_ratio)
+            w = 1.0 - 1.0 / r
         else:
-            w = nn_reweight(model, X, reports, density_ratio) - 1.0
+            w = r - 1.0
 
     else:
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
 
-    return w
-
-
-def softabs(x):
-    """https://stackoverflow.com/questions/49982438/how-to-restrict-the-output-of-neural-network-to-be-positive-in-python-keras"""
-    return torch.where(torch.abs(x) < 1, 0.5 * torch.pow(x, 2.0), torch.abs(x) - 0.5)
+    if return_intermediate:
+        return w, r, f
+    else:
+        return w
 
 
 class InvalidConfigError(Exception):
