@@ -78,6 +78,10 @@ pre-commit run --all-files
 
 ## How to run
 
+### Converting to HDF5 
+
+The conversion of root files from TNAnalysis (see [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/blob/main/analysis/SeeSaw/fakes/Fakes_ML_Preselection.py?ref_type=heads)) is done by the `hdf5_converter.py` script. For the input it needs a directory where  root files are stored and the output HDF5 file location. The script produces a single HDF5 file with two datasets: `data` and `mc` each having multiple mini-datasets (piles). Input and output branches are configured separately for electrons and muons with the `hdf_el_config.yaml` and `hdf_mu_config.yaml` files. To add more branches to the HDF5 file, write a custom `Processor` class (it should include all the physics logic) and add it to the `ProcessorsGraph`. Examples for electron histograms and fake factors are in the `el_fake_{hists,factors}.py` files.
+
 ### Hydra configuration
 
 Parameter configuration is handled by [Hydra](https://hydra.cc/). It can be invoked with the following command from the top level directory:
