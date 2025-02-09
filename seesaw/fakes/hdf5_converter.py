@@ -91,6 +91,20 @@ class WeightProcessor(Processor):
         return {"arrays": arrays}
 
 
+class AbsEtaProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="absEtaProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for branch in arrays.fields:
+            if "eta" in branch:
+                split_branch_name = branch.split("_")
+                eta_branch_name = split_branch_name[0] + "_abs_" + "_".join(split_branch_name[1:])
+                arrays[eta_branch_name] = abs(arrays[branch])
+
+        return {"arrays": arrays}
+
+
 class METProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="METProcessor")
@@ -98,6 +112,18 @@ class METProcessor(Processor):
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         arrays["met"] = arrays["met"][:, -1]
         arrays["met_phi"] = arrays["met_phi"][:, -1]
+
+        return {"arrays": arrays}
+
+
+class NJetsProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="nJetsProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["N_jets"] = ak.num(arrays["jet_selected"])
+
+        arrays = ak.without_field(arrays, "jet_selected")
 
         return {"arrays": arrays}
 
@@ -158,7 +184,9 @@ def build_hdf_writer_analysis(
 
     analysis_collection += BranchesProcessor(analysis_dir, particle_type)
     analysis_collection += WeightProcessor()
+    analysis_collection += AbsEtaProcessor()
     analysis_collection += METProcessor()
+    analysis_collection += NJetsProcessor()
     analysis_collection += RavelProcessor()
 
     analysis_graph = ProcessorsGraph()
@@ -171,10 +199,11 @@ def build_hdf_writer_analysis(
 
     analysis_graph.draw(file_path="logs/hdf_analysis_graph.pdf")
 
+    # TODO: consider not hardcoding n_piles and chunk_shape
     hdf5_writer = NtupleHdf5PileWriter(
         file_path=output_file,
-        n_piles=1000,
-        chunk_shape=1000,
+        n_piles=500,
+        chunk_shape=2000,
         mc_column_names=load_yaml(f"{analysis_dir}/config/hdf5_config/hdf_{particle_type}_config.yaml")["output"],
         save_node="output",
     )
@@ -262,26 +291,69 @@ def convert_to_hdf5(
 
 
 if __name__ == "__main__":
-    # TODO: add argparse or hydra
-    setup_logger(min_level="info")
-    particle_type = "el"
+    import argparse
 
-    analysis_dir = "seesaw/fakes"
-    ntuples_dir = "/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download"
-    output_file = f"/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_{particle_type}_v4.hdf5"
+    setup_logger(min_level="info")
+
+    parser = argparse.ArgumentParser(description="Convert light ml ntuples to hdf5 format.")
+
+    parser.add_argument(
+        "--particle_type",
+        type=str,
+        default="el",
+        help="The particle type to consider.",
+    )
+    parser.add_argument(
+        "--analysis_dir",
+        type=str,
+        default="seesaw/fakes",
+        help="Directory where the ml analysis is.",
+    )
+    parser.add_argument(
+        "--ntuples_dir",
+        type=str,
+        default="/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download",
+        help="Directory of the ntuple root files.",
+    )
+    parser.add_argument(
+        "--output_file",
+        type=str,
+        default="/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_el_v6.hdf5",
+        help="Output file where to save the hdf5 data.",
+    )
+    parser.add_argument(
+        "--max_files",
+        type=int,
+        default=0,
+        help="Maximum number of files to consider per dataloader. If None, all files are considered.",
+    )
+    parser.add_argument(
+        "--step_size",
+        type=int,
+        default=2**17,
+        help="Step size for the dataloader.",
+    )
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=-1,
+        help="Number of workers for the dataloader.",
+    )
+
+    args = parser.parse_args()
 
     dataloader_config = {
-        "step_size": 2**17,
+        "step_size": args.step_size,
         "key": "NOSYS/physics",
-        "num_workers": -1,
+        "num_workers": args.num_workers,
         "dataloader_kwargs": {"multiprocessing_context": "spawn"},
     }
 
     convert_to_hdf5(
-        analysis_dir,
-        ntuples_dir,
-        particle_type,
+        args.analysis_dir,
+        args.ntuples_dir,
+        args.particle_type,
         dataloader_config,
-        max_files=None,
-        output_file=output_file,
+        max_files=args.max_files if args.max_files > 0 else None,
+        output_file=args.output_file,
     )

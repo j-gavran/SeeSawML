@@ -165,7 +165,7 @@ class WeightedBatchLightningModule(BaseLightningModule):
         if X_numer is None and X_categ is None:
             X_numer = X
 
-        return X_numer, X_categ
+        return X_categ, X_numer
 
     @staticmethod
     def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):

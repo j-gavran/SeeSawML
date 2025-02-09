@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
+from abc import ABC, abstractmethod
 from typing import Any
 
 import numpy as np
@@ -52,7 +54,70 @@ class LogitTransform(BaseEstimator, TransformerMixin):
         return self.logistic_transform(X)
 
 
-class FeatureScaler:
+class FeatureScaler(ABC):
+    def __init__(self, scaler_type: str | None, save_path: str | None = None, **scaler_kwargs: Any):
+        self.scaler_type = scaler_type
+        self.save_path = save_path
+        self.scaler_kwargs = scaler_kwargs
+
+    @abstractmethod
+    def fit(self, X: np.ndarray) -> FeatureScaler | None:
+        pass
+
+    @abstractmethod
+    def transform(self, X: np.ndarray) -> np.ndarray:
+        pass
+
+    @abstractmethod
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        pass
+
+    @abstractmethod
+    def inverse_transform(self, X: np.ndarray) -> np.ndarray:
+        pass
+
+    def save(self, column_names: list[str] | None = None) -> None:
+        if self.save_path is None or self.scaler_type is None:
+            raise ValueError("No save path provided!")
+
+        os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
+
+        if column_names is not None:
+            save_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+        else:
+            save_str = f"{self.scaler_type}.p"
+
+        save_name = os.path.join(self.save_path, save_str)
+
+        logging.debug(f"Saving {self.scaler_type} scaler as {save_name}.")
+
+        dump_pickle(save_name, self.__dict__)
+
+    def load(self, column_names: list[str] | None = None) -> Any:
+        if self.save_path is None:
+            raise ValueError("No save path provided!")
+
+        if column_names is not None:
+            load_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+        else:
+            load_str = f"{self.scaler_type}.p"
+
+        load_name = os.path.join(self.save_path, load_str)
+
+        logging.debug(f"Loading {self.scaler_type} scaler from {load_name}.")
+
+        try:
+            loaded = load_pickle(load_name)
+        except Exception as e:
+            logging.error(f"Failed to load scaler from {load_name}, because {e}! Cannot use scaling.")
+            return None
+
+        self.__dict__.update(loaded)
+
+        return self
+
+
+class NumericalFeatureScaler(FeatureScaler):
     def __init__(
         self,
         scaler_type: str | None,
@@ -61,9 +126,7 @@ class FeatureScaler:
         save_path: str | None = None,
         **scaler_kwargs: Any,
     ) -> None:
-        self.scaler_type = scaler_type
-        self.save_path = save_path
-        self.scaler_kwargs = scaler_kwargs
+        super().__init__(scaler_type, save_path, **scaler_kwargs)
 
         if partial_fit:
             if self.scaler_type not in ["minmax", "maxabs", "standard"]:
@@ -116,13 +179,13 @@ class FeatureScaler:
         else:
             raise ValueError(f"Invalid scale type: {self.scaler_type}!")
 
-    def fit(self, X: np.ndarray) -> FeatureScaler | None:
+    def fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
         if self.partial_fit:
             return self._partial_fit(X)
         else:
             return self._accumulated_fit(X)
 
-    def _partial_fit(self, X: np.ndarray) -> FeatureScaler | None:
+    def _partial_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
         self.scaler.partial_fit(X)
         self.n_total += X.shape[0]
 
@@ -132,7 +195,7 @@ class FeatureScaler:
         else:
             return self
 
-    def _accumulated_fit(self, X: np.ndarray) -> FeatureScaler | None:
+    def _accumulated_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
         if self.cat_X is None:
             self.cat_X = X  # type: ignore
         else:
@@ -151,44 +214,155 @@ class FeatureScaler:
     def transform(self, X: np.ndarray) -> np.ndarray:
         if X.shape[0] == 0:
             return X
-        else:
-            return self.scaler.transform(X)
+
+        return self.scaler.transform(X)
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         self.fit(X)
         return self.transform(X)
 
     def inverse_transform(self, X: np.ndarray) -> np.ndarray:
+        if X.shape[0] == 0:
+            return X
+
         return self.scaler.inverse_transform(X)
 
+    def load(self, column_names: list[str] | None = None) -> NumericalFeatureScaler | None:
+        return super().load(column_names)
+
+
+class CategoricalFeatureScaler(FeatureScaler):
+    def __init__(self, scaler_type: str, save_path: str | None = None, **scaler_kwargs: Any) -> None:
+        """Transforms categorical features into labels. Same as [1], but for multiple columns and partial fit.
+
+        Parameters
+        ----------
+        scaler_type : str
+            Arbitrary string to identify the scaler. Should be 'categorical'.
+        save_path : str | None, optional
+            Path to save the scaler, by default None.
+
+        References
+        ----------
+        [1] - https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.LabelEncoder.html
+
+        """
+        super().__init__(scaler_type, save_path, **scaler_kwargs)
+        self.categories: dict[int, dict[float, int]] = {}  # different categories per column
+
+        self.unique_categories: dict[int, np.ndarray] = {}
+        self.max_offset = 0
+
+        self.inverse_map: dict[int, dict[int, float]] = {}
+        self.max_inverse_offset = 0
+
+    def fit(self, X: np.ndarray) -> CategoricalFeatureScaler:
+        n_columns = X.shape[1]
+
+        for n in range(n_columns):
+            un, un_counts = np.unique(X[:, n], return_counts=True)
+
+            if n not in self.categories:
+                self.categories[n] = {}
+
+            for u, counts in zip(un, un_counts):
+                if u not in self.categories[n]:
+                    self.categories[n][u] = 0
+
+                self.categories[n][u] += counts
+
+        return self
+
+    def transform(self, X: np.ndarray, inplace: bool = True, to_int: bool = False) -> np.ndarray:
+        if X.shape[0] == 0:
+            return X
+
+        if not inplace:
+            _X = copy.deepcopy(X)
+
+        for n in self.categories.keys():
+            for i, u in enumerate(self.categories[n].keys()):
+                if inplace:
+                    X[X[:, n] == u, n] = i + self.max_offset
+                else:
+                    _X[_X[:, n] == u, n] = i + self.max_offset
+
+        if inplace:
+            X = X - self.max_offset
+
+            if to_int:
+                X = X.astype(np.int64)
+
+            return X
+
+        _X = _X - self.max_offset
+
+        if to_int:
+            _X = _X.astype(np.int64)
+
+        return _X
+
+    def fit_transform(self, X: np.ndarray) -> np.ndarray:
+        logging.warning("Fit transform not supported for CategoricalFeatureScaler!")
+        return X
+
+    def inverse_transform(self, X: np.ndarray, inplace: bool = True, to_int: bool = False) -> np.ndarray:
+        if X.shape[0] == 0:
+            return X
+
+        if not inplace:
+            _X = copy.deepcopy(X)
+
+        for n in self.inverse_map.keys():
+            for i, u in self.inverse_map[n].items():
+                if inplace:
+                    X[X[:, n] == i, n] = u + self.max_inverse_offset
+                else:
+                    _X[_X[:, n] == i, n] = u + self.max_inverse_offset
+
+        if inplace:
+            X = X - self.max_inverse_offset
+
+            if to_int:
+                X = X.astype(np.int64)
+
+            return X
+
+        _X = _X - self.max_inverse_offset
+
+        if to_int:
+            _X = _X.astype(np.int64)
+
+        return _X
+
     def save(self, column_names: list[str] | None = None) -> None:
-        if self.save_path is None or self.scaler_type is None:
-            raise ValueError("No save path provided!")
+        for k, categ_dct in self.categories.items():
+            self.categories[k] = {k: v for k, v in sorted(categ_dct.items(), key=lambda item: item[1], reverse=True)}
+            self.unique_categories[k] = np.array(list(categ_dct.keys()))
 
-        os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
+        max_offsets = []
+        for k_arr in self.unique_categories.values():
+            max_offsets.append(np.sum(np.abs(k_arr)) + 1)  # use sum because of negative values and +1 to offset 0
 
-        if column_names is not None:
-            save_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
-        else:
-            save_str = f"{self.scaler_type}.p"
+        self.max_offset = np.max(max_offsets)
 
-        save_name = os.path.join(self.save_path, save_str)
+        max_inverse_offsets = []
+        for k, categ_dct in self.categories.items():
+            self.inverse_map[k] = {}
 
-        logging.debug(f"Saving {self.scaler_type} scaler as {save_name}.")
+            total_i = 0
+            for i, k_in in enumerate(categ_dct.keys()):
+                self.inverse_map[k][i] = k_in
+                total_i += 1
 
-        dump_pickle(save_name, self.__dict__)
+            max_inverse_offsets.append(total_i + 1)
 
-    def load(self, column_names: list[str] | None = None) -> None:
-        if self.save_path is None:
-            raise ValueError("No save path provided!")
+        self.max_inverse_offset = np.max(max_inverse_offsets)
 
-        if column_names is not None:
-            load_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
-        else:
-            load_str = f"{self.scaler_type}.p"
+        return super().save(column_names)
 
-        load_name = os.path.join(self.save_path, load_str)
+    def load(self, column_names: list[str] | None = None) -> CategoricalFeatureScaler | None:
+        return super().load(column_names)
 
-        logging.debug(f"Loading {self.scaler_type} scaler from {load_name}.")
-
-        self.__dict__.update(load_pickle(load_name))
+    def get_unique_categories(self):
+        return self.unique_categories

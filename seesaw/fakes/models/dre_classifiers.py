@@ -50,13 +50,8 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
             return super().get_X(X, reports)
 
     def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
-        X_numer, X_categ = self.get_X(X, reports)
-
-        if self.model_name == "FTTransformer":
-            model_pred = self.model(X_categ, X_numer)
-        else:
-            model_pred = self.model(X_numer)
-
+        X_categ, X_numer = self.get_X(X, reports)
+        model_pred = self.model(X_categ, X_numer)
         return model_pred
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:

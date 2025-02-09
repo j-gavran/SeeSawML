@@ -50,14 +50,14 @@ subtraction_plot:
       logy: true
   weights:
     data_prescales: [0, 500, 100]
-    data_out: [-10, 0.1, 100]
-    data_density: [-0.1, 1.1, 100]
-    data_sub: [-0.1, 1.1, 100]
+    data_out: [-5.0, 5.0, 100]
+    data_density: [-5.0, 5.0, 100]
+    data_sub: [-1.1, 1.1, 100]
     data_reweighted: [0, 500, 100]
     mc_weights: [-400, 400, 100]
-    mc_out: [-10, 0.1, 100]
-    mc_density: [-0.1, 1.1, 100]
-    mc_sub: [-0.1, 5, 100]
+    mc_out: [-5.0, 5.0, 100]
+    mc_density: [-5.0, 5.0, 100]
+    mc_sub: [-5.0, 5.0, 100]
     mc_reweighted: [-400, 400, 100]
 
 density_plot:
@@ -89,15 +89,15 @@ closure_plot:
   save_dir: metrics/closure_plots
   variables:
     el_pt:
-      x_min: 10
+      x_min: 30
       x_max: 1000
-      nbins: 100
+      nbins: 50
       logx: true
       logy: true
     met:
-      x_min: 10
+      x_min: 30
       x_max: 1000
-      nbins: 100
+      nbins: 50
       logx: true
       logy: true
     el_caloCluster_eta:

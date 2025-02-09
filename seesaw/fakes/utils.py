@@ -160,7 +160,10 @@ def get_num_den_weights(
 
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
-    r, f = nn_reweight(model, X, reports, density_ratio, return_f=return_intermediate)
+    if return_intermediate:
+        r, f = nn_reweight(model, X, reports, density_ratio, return_f=True)
+    else:
+        r = nn_reweight(model, X, reports, density_ratio, return_f=False)
 
     if mc_label == 1 and data_label == 0:
         if is_data:

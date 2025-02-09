@@ -1,17 +1,18 @@
 name: numModel
 
-load_checkpoint: null #num_nn_model_Wed_Jan_22_08_41_21_2025_epoch=4_val_loss=0.468.ckpt
+load_checkpoint: null
 
 architecture_config:
   model: MLP
   input_dim: 3
   n_layers: 4
-  n_hidden: 512
+  n_hidden: 256
   act: ReLU
+  act_out: Softabs
   batchnorm: false
   batchnorm_input: false
   layernorm_input: false
-  dropout: 0.0
+  dropout: 0.1
 
 dataloader_config:
   prefetch_factor: 100
@@ -21,19 +22,19 @@ training_config:
   loss: bce
   optimizer: AdamW
   optimizer_params:
-    lr: 3.0e-4
-    weight_decay: 8.835e-5
+    lr: 1.0e-5
+    weight_decay: 0.0
   max_epochs: 50
   early_stop_patience: 50
   monitor: val_chi2_data
   scheduler: null
-  warmup_scheduler:
-    scheduler_name: SqrtExpWarmup
-    scheduler_params:
-      lr_mul: 1.0
-      a: 2.5e-3
-      c: 0.5e-4
-      freeze_step: null
+  warmup_scheduler: null
+    # scheduler_name: SqrtExpWarmup
+    # scheduler_params:
+    #   lr_mul: 1.0
+    #   a: 2.5e-3
+    #   c: 0.3e-4
+    #   freeze_step: null
   model_save_path: checkpoints/
   model_name: num_nn_model
 

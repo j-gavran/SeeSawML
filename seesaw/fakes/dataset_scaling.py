@@ -18,7 +18,7 @@ from tqdm import tqdm
 
 from seesaw.fakes.hdf5_dataloader import IteratorReturnType, SeesawHdf5IterableDataset
 from seesaw.fakes.plotting import atlas_label, make_subplots_grid, save_plot
-from seesaw.fakes.scalers import FeatureScaler
+from seesaw.fakes.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.utils import get_log_binning, reset_loggers
 
 
@@ -29,18 +29,22 @@ class FeatureScalingClosure:
         scaler_type: str,
         save_path: str,
         plotting_config: DictConfig,
+        categ_columns: list[str] | None = None,
         n_max: int | float | None = None,
     ) -> None:
+
         _column_names = []
         for column_name in column_names:
             if column_name.endswith("_type") or column_name == "weights":
+                continue
+            elif categ_columns is not None and column_name in categ_columns:
                 continue
             else:
                 _column_names.append(column_name)
 
         self.scaler_type = scaler_type
 
-        self.feature_scaler = FeatureScaler(scaler_type=self.scaler_type, save_path=save_path)
+        self.feature_scaler = NumericalFeatureScaler(scaler_type=self.scaler_type, save_path=save_path)
         self.feature_scaler.load(column_names=_column_names)
 
         self.plotting_config = plotting_config
@@ -149,11 +153,14 @@ def X_collate_fn(batch: IteratorReturnType) -> tuple[np.ndarray, np.ndarray, np.
 def scale_seesaw_dataset(
     dataset_config: DictConfig,
     dataloader_config: DictConfig,
-    feature_scaler: FeatureScaler | None = None,
+    numer_feature_scaler: NumericalFeatureScaler | None = None,
+    categ_feature_scaler: CategoricalFeatureScaler | None = None,
     feature_closure: FeatureScalingClosure | None = None,
 ) -> None:
     if dataset_config.num_workers == -1:
         num_workers = multiprocessing.cpu_count()
+    else:
+        num_workers = dataset_config.num_workers
 
     dataset_kwargs: dict[Any, Any] = {
         "use_data": True,
@@ -164,13 +171,16 @@ def scale_seesaw_dataset(
 
     dataset_kwargs = dict(dataset_config.dataset_kwargs) | dataset_kwargs
 
-    column_names = dataset_config.column_names
-    categ_column_names = dataset_config.categ_columns
+    column_names, categ_columns = dataset_config.column_names, dataset_config.get("categ_columns", [])
 
-    if categ_column_names is None:
-        categ_column_names = []
-
-    cont_column_names = [c for c in column_names if c not in categ_column_names]
+    numer_columns = []
+    for column_name in column_names:
+        if column_name.endswith("_type") or column_name == "weights":
+            continue
+        elif column_name in categ_columns:
+            continue
+        else:
+            numer_columns.append(column_name)
 
     hdf5_dataset = SeesawHdf5IterableDataset(
         "seesawDatasetScaling",
@@ -178,9 +188,9 @@ def scale_seesaw_dataset(
         num_workers=num_workers,
         batch_size=np.inf if dataloader_config.batch_size is None else dataloader_config.batch_size,  # type: ignore
         split_n_piles=None,
-        column_names=cont_column_names,
+        column_names=column_names,
         column_names_rescale=dataset_config.column_names_rescale,
-        categ_columns=None,
+        categ_columns=categ_columns,
         dataset_kwargs=dataset_kwargs,
     )
 
@@ -197,10 +207,23 @@ def scale_seesaw_dataset(
 
     p_bar, total = tqdm(desc="Feature scaling", leave=False), 0
     w_p_data, w_m_data, w_p_mc, w_m_mc = 0, 0, 0, 0
+    break_fit = False
+
     for batch in hdf5_dataloader:
         X, y, w, reports = batch
 
+        numer_column_idx, categ_column_idx = reports["numer_column_idx"], reports["categ_column_idx"]
         data_label, mc_label = reports["data_label"], reports["mc_label"]
+
+        if numer_column_idx is not None:
+            X_numer = X[:, numer_column_idx]
+        else:
+            X_numer = None
+
+        if categ_column_idx is not None:
+            X_categ = X[:, categ_column_idx]
+        else:
+            X_categ = None
 
         w_p_data += len(w[(y == data_label) & (w > 0)])
         w_m_data += len(w[(y == data_label) & (w < 0)])
@@ -208,14 +231,23 @@ def scale_seesaw_dataset(
         w_p_mc += len(w[(y == mc_label) & (w > 0)])
         w_m_mc += len(w[(y == mc_label) & (w < 0)])
 
-        if feature_scaler is not None:
-            fit_result = feature_scaler.fit(X)
+        if numer_feature_scaler is not None and X_numer is not None:
+            numer_fit_result = numer_feature_scaler.fit(X_numer)
 
-            if fit_result is None:
-                break
+            if numer_fit_result is None:
+                break_fit = True
 
-        if feature_closure is not None:
-            closure_result = feature_closure.fill(X, w, reports["column_names"])
+        if categ_feature_scaler is not None and X_categ is not None:
+            categ_fit_result = categ_feature_scaler.fit(X_categ)
+
+            if categ_fit_result is None:
+                break_fit = True
+
+        if break_fit:
+            break
+
+        if feature_closure is not None and X_numer is not None:
+            closure_result = feature_closure.fill(X_numer, w, numer_columns)
 
             if closure_result is None:
                 break
@@ -226,19 +258,45 @@ def scale_seesaw_dataset(
 
     p_bar.close()
 
-    if feature_scaler is not None:
-        feature_scaler.save(column_names=reports["column_names"])
+    batch_column_names = np.array(reports["column_names"])
+    batch_categ_columns = batch_column_names[categ_column_idx]
+
+    if numer_feature_scaler is not None:
+        numer_feature_scaler.save(numer_columns)
+
+    if categ_feature_scaler is not None:
+        categ_feature_scaler.save(categ_columns)
 
     if feature_closure is not None:
         feature_closure.plot()
 
-        logging.info(f"Total number of events: {total}")
-        logging.info(f"# positive weights (data): {w_p_data}")
-        logging.info(f"# negative weights (data): {w_m_data}")
-        logging.info(f"Negative weight ratio (data): {w_m_data / (w_p_data + w_m_data):.4f}")
-        logging.info(f"# positive weights (MC): {w_p_mc}")
-        logging.info(f"# negative weights (MC): {w_m_mc}")
-        logging.info(f"Negative weight ratio (MC): {w_m_mc / (w_p_mc + w_m_mc):.4f}")
+        if categ_feature_scaler is not None:
+            categ_feature_scaler.load(categ_columns)
+
+            categ_info = "\n" + 13 * "=" + " categories info " + 13 * "=" + "\n"
+            for column_idx, categ_dct in categ_feature_scaler.categories.items():
+
+                categ_info += f"Column {column_idx}, {batch_categ_columns[column_idx]}:\n"
+                for k, v in categ_dct.items():
+                    categ_info += f"{int(k)}: {int(v)}\n"
+
+            categ_info += 44 * "="
+            logging.info(categ_info)
+
+        weights_info = "\n" + 15 * "=" + " weights info " + 15 * "=" + "\n"
+        weights_info += f"Total number of events: {total}\n"
+        weights_info += f"# positive weights (data): {w_p_data}\n"
+        weights_info += f"# negative weights (data): {w_m_data}\n"
+        weights_info += f"Negative weight ratio (data): {w_m_data / (w_p_data + w_m_data):.4f}\n"
+        weights_info += f"# positive weights (MC): {w_p_mc}\n"
+        weights_info += f"# negative weights (MC): {w_m_mc}\n"
+        weights_info += f"Negative weight ratio (MC): {w_m_mc / (w_p_mc + w_m_mc):.4f}\n"
+        weights_info += 44 * "="
+        logging.info(weights_info)
+
+        logging.info("[green]Done with feature scaling closure!")
+    else:
+        logging.info("[green]Done with feature scaling!")
 
 
 @hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
@@ -253,25 +311,39 @@ def run_scaling(config: DictConfig) -> None:
 
     perform_closure = dataset_config.feature_scaling.perform_closure
 
+    categ_scaling = dataset_config.feature_scaling.get("categ_scaling", False)
+
+    if categ_scaling:
+        categ_feature_scaler = CategoricalFeatureScaler("categorical", feature_scaling_config.save_path)
+    else:
+        categ_feature_scaler = None
+
     if not perform_closure:
         logging.info("[green]Performing feature scaling!")
-        feature_scaler = FeatureScaler(**feature_scaling_config)
+        numer_feature_scaler = NumericalFeatureScaler(**feature_scaling_config)
+
+        if categ_scaling:
+            logging.info("Will save categoris for embedding calculation!")
+
         feature_closure = None
     else:
         logging.info("[green]Performing feature scaling closure!")
+
         feature_closure = FeatureScalingClosure(
             dataset_config.column_names,
             feature_scaling_config.scaler_type,
             feature_scaling_config.save_path,
             config.plotting_config.feature_scaling_closure,
+            categ_columns=dataset_config.get("categ_columns", None),
             n_max=feature_scaling_config.n_max,
         )
-        feature_scaler = None
+        numer_feature_scaler = None
 
     scale_seesaw_dataset(
         dataset_config,
         dataloader_config,
-        feature_scaler=feature_scaler,
+        numer_feature_scaler=numer_feature_scaler,
+        categ_feature_scaler=categ_feature_scaler,
         feature_closure=feature_closure,
     )
 
