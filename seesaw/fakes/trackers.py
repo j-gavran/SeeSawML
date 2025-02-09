@@ -164,6 +164,9 @@ class NumDenTracker(Tracker):
         self.hists, self.hists_info = {}, {}
 
         column_names = reports["column_names"]
+        categ_columns = self.dataset_conf["categ_columns"]
+        column_names = [c for c in column_names if c not in categ_columns]
+
         plot_columns = list(self.plotting_conf["subtraction_plot"]["variables"].keys())
 
         for plot_column in plot_columns:
@@ -204,6 +207,9 @@ class NumDenTracker(Tracker):
             density_ratio=self.density_ratio,
             return_intermediate=True,
         )
+
+        numer_idx = reports["numer_column_idx"]
+        X_data, X_mc = X_data[:, numer_idx], X_mc[:, numer_idx]
 
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
         density_mc, density_data = density_mc.flatten(), density_data.flatten()

@@ -1,9 +1,10 @@
+import numpy as np
 import torch
-import torch.nn.functional as F
 from einops import rearrange, repeat
 from torch import einsum, nn
 
 from seesaw.fakes.models.activations import GeGLU, get_activation
+from seesaw.fakes.models.categ_embeddings import CategoricalEmbedder
 
 
 class FTFeedForward(nn.Module):
@@ -107,8 +108,8 @@ class NumericalEmbedder(nn.Module):
 class FTTransformer(nn.Module):
     def __init__(
         self,
-        categories: list[int],
-        num_continuous: int,
+        input_dim: int,
+        categories: np.ndarray | None = None,
         embedding_dim: int = 32,
         transformer_depth: int = 6,
         ff_hidden_mult: int = 4,
@@ -128,10 +129,10 @@ class FTTransformer(nn.Module):
 
         Parameters
         ----------
-        categories : list[int]
-            List containing the number of unique values within each category.
-        num_continuous : int
+        input_dim : int
             Number of continuous features.
+        categories : np.ndarray, optional
+            Array of categories, by default None. If None, no categorical embeddings are used.
         embedding_dim : int
             Embedding dimension, paper set at 32.
         transformer_depth : int
@@ -156,31 +157,18 @@ class FTTransformer(nn.Module):
             Activation function for the output layer, by default None. If None, Identity is applied.
         """
         super().__init__()
-        self.num_continuous = num_continuous
-        self.num_categories = len(categories)
-        self.num_unique_categories = sum(categories)
+        self.num_continuous = input_dim
 
-        if not all(map(lambda n: n > 0, categories)):
-            raise ValueError("Categories must be a list of positive integers.")
+        if categories is None:
+            self.num_categories = 0
+        else:
+            self.num_categories = len(categories)
 
-        if not len(categories) + self.num_continuous > 0:
-            raise ValueError("You must have at least one continuous or categorical feature.")
+        # categorical embedding
+        if categories is not None:
+            self.categorical_embeds = CategoricalEmbedder(categories, embedding_dim, sum_embeddings=False)
 
-        # categories related calculations
-        num_special_tokens = 2
-
-        # create category embeddings table
-        total_tokens = self.num_unique_categories + num_special_tokens
-
-        # for automatically offsetting unique category ids to the correct position in the categories embedding table
-        if self.num_unique_categories > 0:
-            categories_offset = F.pad(torch.tensor(list(categories)), (1, 0), value=num_special_tokens)
-            categories_offset = categories_offset.cumsum(dim=-1)[:-1]
-            self.register_buffer("categories_offset", categories_offset)
-
-            # categorical embedding
-            self.categorical_embeds = nn.Embedding(total_tokens, embedding_dim)
-
+        # numerical embedding
         if self.num_continuous > 0:
             self.numerical_embedder = NumericalEmbedder(embedding_dim, self.num_continuous)
 
@@ -222,7 +210,6 @@ class FTTransformer(nn.Module):
         xs = []
 
         if self.num_categories > 0:
-            x_categ = x_categ + self.categories_offset
             x_categ = self.categorical_embeds(x_categ)
             xs.append(x_categ)
 

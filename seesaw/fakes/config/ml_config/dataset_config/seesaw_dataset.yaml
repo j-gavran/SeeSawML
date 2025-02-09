@@ -1,33 +1,35 @@
 name: seesawElectrons
-files: seesaw/fakes/data/Fakes_ML_Preselection_el_v4.hdf5
+files: seesaw/fakes/data/Fakes_ML_Preselection_el_v6.hdf5
 
+# set to e.g. 10 for testing
 split_n_piles:
-  train: 600
+  train: 300
   val: 100
-  test: 300
+  test: 100
 
-num_workers: -1
+num_workers: -1 # consider lowering for v6
 dataset_kwargs:
-  data_label: 0
-  mc_label: 1
-  # enable pt cut here
-  # pt_cut:
-  #   min: 30.0
-  #   max: 1000.0
+  data_label: 1
+  mc_label: 0
+  # enable/disable pt cut here
+  pt_cut:
+    min: 10.0
+    max: 1000.0
 
 use_flow_latent_space: false
-use_softabs: false
 
 column_names:
   - el_pt
   - met
-  - el_caloCluster_eta
+  - el_abs_caloCluster_eta
   - weights
   - el_type
+  - N_jets
 column_names_rescale:
   el_pt: 1.0e-3 # MeV to GeV
   met: 1.0e-3 # MeV to GeV
-categ_columns: null
+categ_columns:
+  - N_jets
 
 use_data_in_ratio: true
 
@@ -41,5 +43,6 @@ feature_scaling:
     copy: true
   dataloader_config:
     batch_size: null
-    prefetch_factor: 100
+    prefetch_factor: 2
+  categ_scaling: true
   perform_closure: false # after scaling set to true to check if scaling is correct (makes plots in metrics)

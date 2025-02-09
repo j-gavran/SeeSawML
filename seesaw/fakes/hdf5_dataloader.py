@@ -11,7 +11,7 @@ import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from torch import multiprocessing
 
-from seesaw.fakes.scalers import FeatureScaler
+from seesaw.fakes.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.utils import handle_fakes_dataset
 
 IteratorReturnType = tuple[
@@ -75,6 +75,32 @@ class SeesawHdf5Iterator:
         # internal setup
         self.total, self.current = 0, 0
 
+        self.type_idx: int
+        self.weight_idx: int
+        self.pt_idx: int | None
+        self.column_names: list[str]
+
+        self._setup_column_names(column_names)
+
+        # feature scaling
+        self.scaler_type = dataset_kwargs.get("scaler_type", None)
+
+        self.numer_feature_scaler: NumericalFeatureScaler | None
+        self.categ_feature_scaler: CategoricalFeatureScaler | None
+
+        if self.scaler_type is not None:
+            scaler_path = dataset_kwargs.get("scaler_path", None)
+            self._setup_scalers(scaler_path)
+        else:
+            self.numer_feature_scaler, self.categ_feature_scaler = None, None
+
+        # internal data types
+        self.X: np.ndarray
+        self.y: np.ndarray
+        self.w: np.ndarray
+        self.y_lt: np.ndarray
+
+    def _setup_column_names(self, column_names: list[str]) -> None:
         _column_names = []
         for i, column_name in enumerate(column_names):
             if column_name.endswith("_type"):
@@ -88,32 +114,44 @@ class SeesawHdf5Iterator:
             for i, c in enumerate(_column_names):
                 if "pt" in c:
                     self.pt_idx = i
+        else:
+            self.pt_idx = None
 
         self.column_names = _column_names
 
-        # feature scaling
-        scaler_type = dataset_kwargs.get("scaler_type", None)
-        scaler_path = dataset_kwargs.get("scaler_path", None)
+    def _setup_scalers(self, scaler_path: str | None) -> None:
+        if scaler_path is None:
+            raise ValueError("scaler_path must be provided if scaler_type is provided!")
 
-        self.feature_scaler: FeatureScaler | None
-
-        if scaler_type is not None and scaler_path is not None:
-            self.feature_scaler = FeatureScaler(scaler_type=scaler_type, save_path=scaler_path)
-            try:
-                self.feature_scaler.load(self.column_names)
-            except Exception as e:
-                logging.error(f"Failed to load scaler, will not scale! Raised error: {e}. Did you run dataset scaling?")
-                self.feature_scaler, scaler_type = None, None
+        if self.categ_column_idx is not None:
+            categ_column_names = [self.column_names[i] for i in self.categ_column_idx]
         else:
-            self.feature_scaler = None
+            categ_column_names = []
 
-        self.scaler_type = scaler_type
+        if self.numer_column_idx is not None:
+            numer_column_names = [self.column_names[i] for i in self.numer_column_idx]
+        else:
+            numer_column_names = []
 
-        # internal data types
-        self.X: np.ndarray
-        self.y: np.ndarray
-        self.w: np.ndarray
-        self.y_lt: np.ndarray
+        if self.numer_column_idx is not None:
+            self.numer_feature_scaler = NumericalFeatureScaler(self.scaler_type, save_path=scaler_path)
+            self.numer_feature_scaler = self.numer_feature_scaler.load(numer_column_names)
+
+            if self.numer_feature_scaler is None:
+                raise RuntimeError("Failed to load numerical feature scaler!")
+        else:
+            self.numer_feature_scaler = None
+
+        if self.categ_column_idx is not None:
+            self.categ_feature_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
+            self.categ_feature_scaler = self.categ_feature_scaler.load(categ_column_names)
+
+            if self.categ_feature_scaler is None:
+                raise RuntimeError("Failed to load categorical feature scaler!")
+        else:
+            self.categ_feature_scaler = None
+
+        self.column_names = categ_column_names + numer_column_names
 
     def close(self) -> None:
         self.data_handle.close()
@@ -136,7 +174,8 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
-            "scaler": self.feature_scaler,
+            "scaler": self.numer_feature_scaler,
+            "categ_scaler": self.categ_feature_scaler,
         }
 
     def __iter__(self) -> SeesawHdf5Iterator:
@@ -175,15 +214,34 @@ class SeesawHdf5Iterator:
         )
 
         # apply pt cut if provided
-        # TODO: fix an edge case where there are no events left after pt cut (scaler probably crashes)
+        # TODO: fix an edge case where there are no events left after pt cut
         if self.pt_cut is not None:
             pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
             pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
             self.X, self.y, self.w, self.y_lt = self.X[pt_mask], self.y[pt_mask], self.w[pt_mask], self.y_lt[pt_mask]
 
         # feature scaling
-        if self.feature_scaler is not None:
-            self.X = self.feature_scaler.transform(self.X)
+        if self.scaler_type is not None:
+            if self.categ_feature_scaler is not None:
+                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx])
+            else:
+                X_categ = None
+
+            if self.numer_feature_scaler is not None:
+                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx])
+            else:
+                X_numer = None
+
+            if X_categ is not None and X_numer is not None:
+                self.X = np.concatenate([X_categ, X_numer], axis=1)
+                self.categ_column_idx = np.arange(X_categ.shape[1])
+                self.numer_column_idx = np.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
+            elif X_categ is not None:
+                self.X = X_categ
+            elif X_numer is not None:
+                self.X = X_numer
+            else:
+                raise RuntimeError("Both X_categ and X_numer are None!")
 
         # total number of events after cuts
         self.total = len(self.X)
@@ -280,7 +338,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         stage: str | None = None,
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
-        categ_columns: dict[str, int] | None = None,
+        categ_columns: list[str] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -312,7 +370,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         self.used_column_names: list[str]
         self.rescale_column_values: np.ndarray
         self.categ_column_idx: np.ndarray | None
-        self.categories: np.ndarray | None
         self.numer_column_idx: np.ndarray | None
 
         self._set_used_column_names(column_names, column_names_rescale)
@@ -358,7 +415,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "mc_label": 1,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
-            "categories": self.categories,
             "drop_last": True,
         }
 
@@ -415,23 +471,21 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if column_names_rescale is not None:
             logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
 
-    def _set_categ_numer_idx(self, categ_columns: dict[str, int] | None) -> None:
+    def _set_categ_numer_idx(self, categ_columns: list[str] | None) -> None:
         if categ_columns is None:
-            self.categ_column_idx, self.categories = None, None
+            self.categ_column_idx = None
             self.numer_column_idx = np.arange(len(self.used_column_names) - 2)
             return None
         else:
-            categ_column_names, numer_column_names = list(categ_columns.keys()), []
-            categ_num = list(categ_columns.values())
+            numer_column_names = []
 
-            j, categ_column_idx, numer_column_idx, categories = 0, [], [], []
+            j, categ_column_idx, numer_column_idx = 0, [], []
             for column_name in self.used_column_names:
                 if column_name.endswith("_type") or column_name == "weights":
                     continue
 
-                if column_name in categ_column_names:
+                if column_name in categ_columns:
                     categ_column_idx.append(j)
-                    categories.append(categ_num[categ_column_names.index(column_name)])
                 else:
                     numer_column_idx.append(j)
                     numer_column_names.append(column_name)
@@ -441,9 +495,8 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if len(categ_column_idx) == 0:
             raise ValueError("No categorical columns found!")
         else:
-            logging.info(f"Categorical columns: {categ_column_names}.")
+            logging.info(f"Categorical columns: {categ_columns}.")
             self.categ_column_idx = np.array(categ_column_idx)
-            self.categories = np.array(categories)
 
         if len(numer_column_idx) == 0:
             self.numer_column_idx = None

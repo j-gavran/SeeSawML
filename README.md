@@ -15,6 +15,10 @@ This repository contains machine learning analysis code for the SeeSaw project.
   - [Using MLFlow](#using-mlflow)
 - [Plotting](#plotting)
 - [Dataset configuration](#dataset-configuration)
+  - [HDF5 structure](#hdf5-structure)
+  - [Feature scaling](#feature-scaling)
+  - [Dataset partitioning](#dataset-partitioning)
+  - [Configuring features](#configuring-features)
 - [Fake factor training](#fake-factor-training)
   - [Numerator/denominator training](#numeratordenominator-training)
   - [Ratio training](#ratio-training)
@@ -79,7 +83,11 @@ pre-commit run --all-files
 
 ## Converting to HDF5
 
-The conversion of root files from TNAnalysis (see [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/blob/main/analysis/SeeSaw/fakes/Fakes_ML_Preselection.py?ref_type=heads)) is done by the `hdf5_converter.py` script. For the input it needs a directory where  root files are stored and the output HDF5 file location. The script produces a single HDF5 file with two datasets: `data` and `mc` each having multiple mini-datasets (piles). Input and output branches are configured separately for electrons and muons with the `hdf_el_config.yaml` and `hdf_mu_config.yaml` files. To add more branches to the HDF5 file, write a custom `Processor` class (it should include all the physics logic) and add it to the `ProcessorsGraph`. Examples for electron histograms and fake factors are in the `el_fake_{hists,factors}.py` files.
+The conversion of root files from TNAnalysis (see [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/blob/main/analysis/SeeSaw/fakes/Fakes_ML_Preselection.py?ref_type=heads)) is done by the `hdf5_converter.py` script. For the input it needs a directory where root files are stored and the output HDF5 file location. The script produces a single HDF5 file with two datasets: `data` and `mc` each having multiple mini-datasets (piles). Input and output branches are configured separately for electrons and muons with the `hdf_el_config.yaml` and `hdf_mu_config.yaml` files. To add more branches to the HDF5 file, write a custom `Processor` class (it should include all the physics logic) and add it to the `ProcessorsGraph`. Examples for electron histograms and fake factors are in the `el_fake_{hists,factors}.py` files. You can run this script with:
+
+```shell
+python seesaw/fakes/hdf5_converter.py --<parameter> <your_value>
+```
 
 ## How to run
 
@@ -103,7 +111,7 @@ All the parameters can be changed from the command line. For example, to change 
 python seesaw/fakes/fakes_trainer.py model_config.training_config.max_epochs=10
 ```
 
-Alternativly, you can also modify the `.yaml` configuration files directly.
+Alternatively, you can also modify the `.yaml` configuration files directly.
 
 ### Using MLFlow
 
@@ -115,15 +123,23 @@ The `Tracker` class is a simple class that can be used to track progress of trai
 
 ## Dataset configuration
 
+### HDF5 structure
+
 HDF5 file loading is supported. The custom HDF5 file is made from mini-datasets (called piles). Each pile consists of a set of random events from the upstream root files. There are two separate datasets for MC and data saved in a single HDF5 file each consisting of more mini-datasets (piles).  
 
 The code loads each pile into memory (in parallel by pytorch workers) and further splits it into batches of `batch_size` events.
 
 HDF5 file is set in `files` field and should ideally be saved locally for faster loading (e.g. save it to `/data0` and not `/ceph`).
 
-Feature scaling is performed seperatly before training on the whole dataset with the `dataset_scaling.py` script. The script will save the scaling parameters to a `.p` file that is loaded by the dataloader. This script needs to run before training. Feature scaling parameters can be set in the `feature_scaling` field of the dataset config. See [this](https://scikit-learn.org/stable/api/sklearn.preprocessing.html) for more information on scalers. To plot the scaling results use the `closure` flag and run the script again.
+### Feature scaling
+
+Feature scaling is performed separately before training on the whole dataset with the `dataset_scaling.py` script. The script will save the scaling parameters to a `.p` file that is loaded by the dataloader. This script needs to run before training. Feature scaling parameters can be set in the `feature_scaling` field of the dataset config. See [this](https://scikit-learn.org/stable/api/sklearn.preprocessing.html) for more information on scalers. To plot the scaling results use the `closure` flag and run the script again. Categorical features are also handled by this script as well (label encoding).
+
+### Dataset partitioning
 
 Dataset partitioning (splitting into train/val/train datasets) is done per number of piles. It is set with `split_n_piles`. The `split_n_piles` is a dictionary of three string keys (`train`, `val` and `test`), where the first two are the number of piles for training and validation datasets, and the third is the number of piles for the test dataset. If `split_n_piles` is not given or is `null` there is no partitioning and the whole dataset is used for training.
+
+### Configuring features
 
 Features (variables) are set with `column_names`. These are the same as in `hdf_<el,mu>_config.yaml`. Note that `weights` and `el_type` become labels and are removed from the feature matrix. The dataloader will load a `WeightedBatchType` object that contains the feature matrix (`X`), data/mc labels (`y`), weights (`w`), tight/loose labels (`y_lt`) and a `reports` dictionary. Reports contain useful information on what is happening with HDF5 file loading. It contains the following keys:  
 
@@ -144,10 +160,11 @@ Features (variables) are set with `column_names`. These are the same as in `hdf_
 - `numer_column_idx`: array of indices of numerical columns in the feature matrix
 - `categories`: array of categories for each categorical column
 - `scaler`: `FeatureScaler` object with the the `sklearn` scaler object
+- `categ_scaler`: custom categorical `FeatureScaler` object
 
-Each column in feature matrix can be further rescaled by a flaoting value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
+Each column in feature matrix can be further rescaled by a floating value. This is done by setting `column_names_rescale` dictionary. The keys are the column names and the values are the scaling factors. The scaling is done before the initial scaling with `dataset_scaling.py` script. This is useful to convert from MeV (original units) to GeV or to scale the columns to the same order of magnitude.
 
-Features can further be split into categorical (discrete) and numerical features (continious). This is done with the `categ_columns` field. For example:
+Features can further be split into categorical (discrete) and numerical features (continuous). This is done with the `categ_columns` field. For example:
 
 ```yaml
 column_names:
@@ -156,12 +173,12 @@ column_names:
   - el_caloCluster_eta
   - weights
   - el_type
-  - el_charge
+  - N_jets
 categ_columns:
-  el_charge: 2
+  - N_jets
 ```
 
-`categ_columns` is a dictionary where the keys are the column names and the values are the number of categories (number of possible values this variable can take, e.g. +-1 for charge gives 2). The `categ_columns` field is optional. If not given, all columns are treated as numerical. This will then internally propagate categorical and numerical array of indices to the reports dictionary.
+This will then internally propagate categorical and numerical array of indices to the reports dictionary. The `categ_columns` field is optional. If not given, all columns are treated as numerical.
 
 Training precision can be set with the `precsision` field in `experiment_config`. It can be `32-true` (default), `16-mixed`, `16-true`, `bf16-mixed`, `bf16-true` or `64-true`.
 
@@ -243,6 +260,8 @@ architecture_config:
 
 Additionally all `architecture_config` fields take a `compile` flag that is used to compile the model. For further details and default parameters see `build_network` function [here](seesaw/fakes/models/utils.py).
 
+Note that the `architecture_config` can also take an `act_out` parameter that is used as the activation function for the output layer. In addition to the torch activations there are also `Softabs`, `Abs`, `MinusSoftabs` and `MinusAbs` available that are used for making the output positive or negative. These activations should only be used with `bce` loss. Additionally, the first two should use `data_label: 1` and `mc_label: 0` and the last two should use `data_label: 0` and `mc_label: 1` in the `dataset_kwargs` field. If this not set correctly, wrong sign will get propagated to the loss function silently.
+
 ### Training parameters
 
 Training is done for `max_epochs` and early stopping is done at `early_stop_patience`.
@@ -278,7 +297,7 @@ scheduler:
   gamma: 0.9
 ```
 
-will reduce the learning rate by a factor of 0.9 every epoch. Additionaly some schedulers can also use `reduce_lr_on_epoch` parameter that will multiply the learning rate by this factor every epoch. For example:
+will reduce the learning rate by a factor of 0.9 every epoch. Additionally some schedulers can also use `reduce_lr_on_epoch` parameter that will multiply the learning rate by this factor every epoch. For example:
 
 ```yaml
 scheduler:
@@ -341,7 +360,7 @@ hyperparameters:
     high: 1e-2
 ```
 
-Mutiple tuning jobs can be launched in parallel by using
+Multiple tuning jobs can be launched in parallel by using
 
 ```shell
 python seesaw/fakes/run_tuning.py --n_jobs <n_jobs>

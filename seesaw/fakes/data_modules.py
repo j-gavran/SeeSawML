@@ -17,7 +17,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         num_workers: int = 0,
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
-        categ_columns: dict[str, int] | None = None,
+        categ_columns: list[str] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
     ) -> None:

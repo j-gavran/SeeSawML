@@ -1,6 +1,6 @@
 name: ratioModel
 
-load_checkpoint: null # ratio_nn_model_Wed_Jan_22_19_52_19_2025_epoch=17_val_loss=667.077.ckpt
+load_checkpoint: null
 
 architecture_config:
   model: FTTransformer

@@ -63,7 +63,7 @@ def get_data_module(
         num_workers=dataset_conf.num_workers,
         column_names=dataset_conf.column_names,
         column_names_rescale=dataset_conf.column_names_rescale,
-        categ_columns=dataset_conf.categ_columns,
+        categ_columns=dataset_conf.get("categ_columns", None),
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=model_conf.dataloader_config,
     )
@@ -97,6 +97,9 @@ class BinnedFakesHistogram(HistogramProcessor):
 
     def run(self, batch: WeightedBatchType) -> None:
         X, y, w, y_lt, reports = batch
+
+        numer_idx = reports["numer_column_idx"]
+        X = X[:, numer_idx]
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()  # type: ignore
 
@@ -242,6 +245,7 @@ def get_closure_hists(
     plotting_conf: DictConfig,
     pt_cut: dict[str, float] | None = None,
 ) -> dict[str, dict[str, hist.Hist]]:
+    # TODO: split cases for binned and ml fake factors to make the code more readable
 
     if "nn_weight" not in plotting_conf.variables:
         raise ValueError("nn_weight should be present in the plotting config variables!")
@@ -297,11 +301,6 @@ def get_closure_hists(
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()
 
-        scaler = reports["scaler"]
-
-        if scaler is not None:
-            X = scaler.inverse_transform(X)
-
         if len(column_names_idx) == 0:
             column_names = reports["column_names"]
             for i, c in enumerate(column_names):
@@ -318,21 +317,35 @@ def get_closure_hists(
         pt_mask = (pt > pt_cut["min"]) & (pt < pt_cut["max"])
         X, y, w, y_lt = X[pt_mask], y[pt_mask], w[pt_mask], y_lt[pt_mask]
 
+        scaler = reports["scaler"]
+
+        numer_idx, categ_idx = reports["numer_column_idx"], reports["categ_column_idx"]
+
+        X_numer = X[:, numer_idx]
+
+        if categ_idx is not None:
+            X_categ = X[:, categ_idx]
+        else:
+            X_categ = None
+
+        if scaler is not None:
+            X_numer = scaler.inverse_transform(X_numer)
+
         data_label, mc_label = reports["data_label"], reports["mc_label"]
         data_mask, mc_mask = y == data_label, y == mc_label
         tight_mask, loose_mask = y_lt == 1, y_lt == 0
 
         tight_data_mask = data_mask & tight_mask
-        tight_data, tight_data_w = X[tight_data_mask], w[tight_data_mask]
+        tight_data, tight_data_w = X_numer[tight_data_mask], w[tight_data_mask]
 
         tight_mc_mask = mc_mask & tight_mask
-        tight_mc, tight_mc_w = X[tight_mc_mask], w[tight_mc_mask]
+        tight_mc, tight_mc_w = X_numer[tight_mc_mask], w[tight_mc_mask]
 
         loose_data_mask = data_mask & loose_mask
-        loose_data, loose_data_w = X[loose_data_mask], w[loose_data_mask]
+        loose_data, loose_data_w = X_numer[loose_data_mask], w[loose_data_mask]
 
         loose_mc_mask = mc_mask & loose_mask
-        loose_mc, loose_mc_w = X[loose_mc_mask], w[loose_mc_mask]
+        loose_mc, loose_mc_w = X_numer[loose_mc_mask], w[loose_mc_mask]
 
         binned_loose_data_ff, _ = binned_ff_idx.get(
             loose_data[:, column_names_idx["pt"]],
@@ -345,12 +358,25 @@ def get_closure_hists(
             loose_mc[:, column_names_idx["met"]],
         )
 
-        if scaler is not None:
-            _loose_data = torch.from_numpy(scaler.transform(loose_data)).cuda()
-            _loose_mc = torch.from_numpy(scaler.transform(loose_mc)).cuda()
+        if categ_idx is not None:
+            X_categ_loose_data, X_categ_loose_mc = X_categ[loose_data_mask], X_categ[loose_mc_mask]
+
+            if scaler is not None:
+                all_loose_data = np.concatenate([X_categ_loose_data, scaler.transform(loose_data)], axis=1)
+                all_loose_mc = np.concatenate([X_categ_loose_mc, scaler.transform(loose_mc)], axis=1)
+            else:
+                all_loose_data = np.concatenate([X_categ_loose_data, loose_data], axis=1)
+                all_loose_mc = np.concatenate([X_categ_loose_mc, loose_mc], axis=1)
+
+            _loose_data = torch.from_numpy(all_loose_data).cuda()
+            _loose_mc = torch.from_numpy(all_loose_mc).cuda()
         else:
-            _loose_data = torch.from_numpy(loose_data).cuda()
-            _loose_mc = torch.from_numpy(loose_mc).cuda()
+            if scaler is not None:
+                _loose_data = torch.from_numpy(scaler.transform(loose_data)).cuda()
+                _loose_mc = torch.from_numpy(scaler.transform(loose_mc)).cuda()
+            else:
+                _loose_data = torch.from_numpy(loose_data).cuda()
+                _loose_mc = torch.from_numpy(loose_mc).cuda()
 
         loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()  # type: ignore
         loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()  # type: ignore

@@ -11,7 +11,7 @@ from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 from seesaw.fakes.hdf5_dataloader import IteratorReturnType, WeightedBatchType
-from seesaw.fakes.scalers import FeatureScaler
+from seesaw.fakes.scalers import NumericalFeatureScaler
 from seesaw.fakes.utils import get_splits, handle_fakes_dataset
 
 
@@ -145,7 +145,7 @@ class ToyWeightsDataset(Dataset):
 
         if self.scaler_type is not None:
             # TODO: add scaler kwargs if needed
-            feature_scaler = FeatureScaler(scaler_type=self.scaler_type)
+            feature_scaler = NumericalFeatureScaler(scaler_type=self.scaler_type)
             self.X = feature_scaler.fit_transform(self.X)
 
     def _make_report(self) -> dict[str, Any]:

@@ -1,10 +1,12 @@
 import logging
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn as nn
 
 from seesaw.fakes.models.activations import get_activation
+from seesaw.fakes.models.categ_embeddings import CategoricalEmbedder
 
 
 class FeatureLayerNorm(nn.Module):
@@ -123,6 +125,7 @@ class MLP(nn.Module):
         use_layernorm_input: bool = False,
         dropout: float = 0.0,
         reset_last_layer: bool = False,
+        categories: np.ndarray | None = None,
         **act_kwargs: Any,
     ) -> None:
         """Multi-layer perceptron (MLP) neural network.
@@ -156,6 +159,9 @@ class MLP(nn.Module):
             Dropout rate, by default 0.0.
         reset_last_layer : bool, optional
             If True will set weights to 1 and bias to 0 in the output layer, by default False.
+        categories : np.ndarray, optional
+            Array of categories for each categorical feature, by default None. If provided, the network will include an
+            embedding layer before the first hidden layer.
         act_kwargs : Any, optional
             Additional arguments to pass to the activation function. Does not apply to the output layer.
         """
@@ -176,6 +182,19 @@ class MLP(nn.Module):
         else:
             if input_dim is not None or n_layers is not None or n_hidden is not None:
                 logging.warning("Ignoring input_dim, n_layers, and n_hidden as layers_dim is provided.")
+
+        if categories is not None:
+            if layers_dim[1] % 2 != 0:
+                raise ValueError("Number of hidden units must be even for categorical embeddings.")
+
+            self.embed = True
+
+            self.numer_embedding = nn.Linear(layers_dim[0], layers_dim[1] // 2)
+            self.categ_embedding = CategoricalEmbedder(categories, layers_dim[1] // 2, sum_embeddings=True)
+
+            layers_dim[0] = layers_dim[1]
+        else:
+            self.embed = False
 
         input_layer = FeedforwardLayer(
             n_in=layers_dim[0],
@@ -219,7 +238,13 @@ class MLP(nn.Module):
             self.layers.output_layer.layers[0].weight.data.fill_(1.0)
             self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x_categ: torch.Tensor | None, x_numer: torch.Tensor | None):
+        if self.embed:
+            x_embed_numer = self.numer_embedding(x_numer)
+            x_embed_categ = self.categ_embedding(x_categ).squeeze(dim=1)
+
+            x = torch.cat([x_embed_numer, x_embed_categ], dim=1)
+
         for layer in self.layers:
             x = layer(x)
         return x

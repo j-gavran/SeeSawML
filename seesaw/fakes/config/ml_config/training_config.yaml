@@ -3,7 +3,7 @@ min_logging_level: info
 defaults:
   - _self_
   - dataset_config: seesaw_dataset
-  - model_config: num
+  - model_config: ratio
   # - tuning_config: optuna
   - plotting_config: basic
 

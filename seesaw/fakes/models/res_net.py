@@ -1,10 +1,12 @@
 import logging
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn as nn
 
 from seesaw.fakes.models.activations import get_activation
+from seesaw.fakes.models.categ_embeddings import CategoricalEmbedder
 from seesaw.fakes.models.mlp import FeedforwardLayer
 
 
@@ -53,15 +55,25 @@ class ResidualFeedforwardLayer(nn.Module):
 
 
 class ResNetInput(nn.Module):
-    def __init__(self, n_in: int, n_out: int, use_batchnorm_input: bool, use_layernorm_input: bool) -> None:
+    def __init__(
+        self,
+        n_in: int,
+        n_out: int,
+        act: str,
+        use_batchnorm_input: bool,
+        use_layernorm_input: bool,
+        dropout: float = 0.0,
+        **act_kwargs: Any,
+    ) -> None:
         super().__init__()
         self.input_layer = FeedforwardLayer(
             n_in=n_in,
             n_out=n_out,
-            act=None,
+            act=act,
             use_batchnorm=use_batchnorm_input,
             use_layernorm=use_layernorm_input,
-            dropout=0.0,
+            dropout=dropout,
+            **act_kwargs,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -114,6 +126,7 @@ class ResNet(nn.Module):
         use_layernorm_input: bool = False,
         dropout: float = 0.0,
         reset_last_layer: bool = False,
+        categories: np.ndarray | None = None,
         **act_kwargs: Any,
     ) -> None:
         """Implementation of ResNet model.
@@ -153,6 +166,9 @@ class ResNet(nn.Module):
             The dropout probability, by default 0.0.
         reset_last_layer : bool, optional
             If True will set weights to 1 and bias to 0 in the output layer, by default False.
+        categories : np.ndarray, optional
+            Array of categories for each categorical feature, by default None. If provided, the network will include an
+            embedding layer before the first hidden layer.
         act_kwargs : Any, optional
             Additional arguments to pass to the activation function. Does not apply to the output layer.
 
@@ -176,24 +192,30 @@ class ResNet(nn.Module):
             if num_blocks is not None or n_hidden is not None:
                 logging.warning("Ignoring num_blocks and n_hidden as res_layers is provided.")
 
+        if categories is not None:
+            embedding_dim = res_layers[0][0]
+
+            if embedding_dim % 2 != 0:
+                raise ValueError("Number of hidden units must be even for categorical embeddings.")
+
+            self.embed = True
+
+            self.numer_embedding = nn.Linear(input_dim, embedding_dim // 2)
+            self.categ_embedding = CategoricalEmbedder(categories, embedding_dim // 2, sum_embeddings=True)
+        else:
+            self.embed = False
+
         self.layers = nn.ModuleList()
 
         input_layer = ResNetInput(
-            n_in=input_dim,
+            n_in=input_dim if not self.embed else res_layers[0][0],
             n_out=res_layers[0][0],
+            act=act,
             use_batchnorm_input=use_batchnorm_input,
             use_layernorm_input=use_layernorm_input,
-        )
-
-        output_layer = ResNetPrediction(
-            input_dim=res_layers[-1][-1],
-            output_dim=output_dim,
-            act=act,
-            act_out=act_out,
-            use_batchnorm=use_batchnorm,
+            dropout=dropout,
             **act_kwargs,
         )
-
         self.layers.add_module("input_layer", input_layer)
 
         for i, layers_dim in enumerate(res_layers):
@@ -206,6 +228,14 @@ class ResNet(nn.Module):
             )
             self.layers.add_module(f"res_layer{i}", res_layer)
 
+        output_layer = ResNetPrediction(
+            input_dim=res_layers[-1][-1],
+            output_dim=output_dim,
+            act=act,
+            act_out=act_out,
+            use_batchnorm=use_batchnorm,
+            **act_kwargs,
+        )
         self.layers.add_module("output_layer", output_layer)
 
         self.reset_last_layer = reset_last_layer
@@ -216,7 +246,13 @@ class ResNet(nn.Module):
             self.layers.output_layer.layers[0].weight.data.fill_(1.0)
             self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x_categ: torch.Tensor | None, x_numer: torch.Tensor | None):
+        if self.embed:
+            x_embed_numer = self.numer_embedding(x_numer)
+            x_embed_categ = self.categ_embedding(x_categ).squeeze(dim=1)
+
+            x = torch.cat([x_embed_numer, x_embed_categ], dim=1)
+
         for layer in self.layers:
             x = layer(x)
         return x

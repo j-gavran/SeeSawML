@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 import torch.nn as nn
 from omegaconf import DictConfig
@@ -5,43 +6,51 @@ from omegaconf import DictConfig
 from seesaw.fakes.models.ft_transformer import FTTransformer
 from seesaw.fakes.models.mlp import MLP
 from seesaw.fakes.models.res_net import ResNet
+from seesaw.fakes.scalers import CategoricalFeatureScaler
 
 
-def setup_ft_transformer(dataset_conf: DictConfig, model_conf: DictConfig) -> FTTransformer:
-    categories = dataset_conf.get("categ_columns", None)
+def get_categories(dataset_conf: DictConfig) -> np.ndarray | None:
+    categ_columns = dataset_conf.get("categ_columns", None)
 
-    if categories is None:
-        categories = []
+    if categ_columns is None:
+        return None
+
+    feature_scaling = dataset_conf.get("feature_scaling", None)
+
+    if feature_scaling is None:
+        raise ValueError("Feature scaling must be enabled! Run the preprocessing script first.")
+
+    if feature_scaling.categ_scaling:
+        scaler_path = feature_scaling.scaler_config.save_path
     else:
-        categories = list(categories.values())
+        raise ValueError("Categorical feature scaling must be enabled! Run the preprocessing script first.")
 
-    # subtract 2 for weights and type
-    num_continuous = len(dataset_conf["column_names"]) - len(categories) - 2
+    if scaler_path is None:
+        raise ValueError("Scaler path must be provided!")
 
-    if type(categories) is not list:
-        raise ValueError("Categories must be a list!")
+    categ_scaler: CategoricalFeatureScaler | None
 
-    if type(num_continuous) is not int:
-        raise ValueError("Number of continiuos features must be an integer!")
+    categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
+    categ_scaler = categ_scaler.load(categ_columns)
 
-    return FTTransformer(
-        categories=categories,
-        num_continuous=num_continuous,
-        embedding_dim=model_conf.get("embedding_dim", 32),
-        transformer_depth=model_conf.get("transformer_depth", 6),
-        ff_hidden_mult=model_conf.get("ff_hidden_mult", 4),
-        heads=model_conf.get("heads", 8),
-        dim_head=model_conf.get("dim_head", 16),
-        dim_out=1,
-        attn_dropout=model_conf.get("attn_dropout", 0.0),
-        ff_dropout=model_conf.get("ff_dropout", 0.0),
-        reset_last_layer=model_conf.get("reset_last_layer", False),
-        act_out=model_conf.get("act_out", None),
-    )
+    if categ_scaler is None:
+        raise RuntimeError("Failed to load categorical feature scaler!")
+
+    unique_categories = categ_scaler.get_unique_categories()
+    num_categories = [len(unique_categories[col]) for col in unique_categories.keys()]
+
+    return np.array(num_categories)
 
 
 def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: int = 1) -> tuple[nn.Module, str]:
     model: nn.Module
+
+    categories = get_categories(dataset_conf)
+
+    if categories is None:
+        num_continuous = len(dataset_conf["column_names"]) - 2
+    else:
+        num_continuous = len(dataset_conf["column_names"]) - len(categories) - 2
 
     model_name = model_conf["model"]
 
@@ -51,12 +60,11 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
         else:
             layers_dim = [model_conf["input_dim"]] + model_conf["layers_dim"] + [output_dim]
 
-        input_dim = model_conf.get("input_dim", None)
         n_layers = model_conf.get("n_layers", None)
         n_hidden = model_conf.get("n_hidden", None)
 
         model = MLP(
-            input_dim=input_dim,
+            input_dim=num_continuous,
             output_dim=output_dim,
             n_layers=n_layers,
             n_hidden=n_hidden,
@@ -68,6 +76,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
             reset_last_layer=model_conf.get("reset_last_layer", False),
+            categories=categories,
             **model_conf.get("act_kwargs", {}),
         )
     elif model_name == "ResNet":
@@ -85,7 +94,7 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             num_blocks = n_layers
 
         model = ResNet(
-            input_dim=model_conf["input_dim"],
+            input_dim=num_continuous,
             output_dim=output_dim,
             num_blocks=num_blocks,
             n_hidden=n_hidden,
@@ -98,10 +107,24 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             use_layernorm_input=model_conf.get("layernorm_input", False),
             dropout=model_conf.get("dropout", 0.0),
             reset_last_layer=model_conf.get("reset_last_layer", False),
+            categories=categories,
             **model_conf.get("act_kwargs", {}),
         )
     elif model_name == "FTTransformer":
-        model = setup_ft_transformer(dataset_conf, model_conf)
+        model = FTTransformer(
+            input_dim=num_continuous,
+            categories=categories,
+            embedding_dim=model_conf.get("embedding_dim", 32),
+            transformer_depth=model_conf.get("transformer_depth", 6),
+            ff_hidden_mult=model_conf.get("ff_hidden_mult", 4),
+            heads=model_conf.get("heads", 8),
+            dim_head=model_conf.get("dim_head", 16),
+            dim_out=1,
+            attn_dropout=model_conf.get("attn_dropout", 0.0),
+            ff_dropout=model_conf.get("ff_dropout", 0.0),
+            reset_last_layer=model_conf.get("reset_last_layer", False),
+            act_out=model_conf.get("act_out", None),
+        )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")
 

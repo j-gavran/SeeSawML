@@ -185,7 +185,7 @@ def get_data_module(
             num_workers=dataset_conf.num_workers,
             column_names=dataset_conf.column_names,
             column_names_rescale=dataset_conf.column_names_rescale,
-            categ_columns=dataset_conf.categ_columns,
+            categ_columns=dataset_conf.get("categ_columns", None),
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=model_conf.dataloader_config,
         )
