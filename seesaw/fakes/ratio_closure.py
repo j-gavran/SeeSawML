@@ -104,7 +104,7 @@ class BinnedFakesHistogram(HistogramProcessor):
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()  # type: ignore
 
         if len(self.column_names_idx) == 0:
-            column_names = reports["column_names"]
+            column_names = np.array(reports["column_names"])[numer_idx]
             for i, c in enumerate(column_names):
                 if "pt" in c:
                     self.column_names_idx["pt"] = i
@@ -237,6 +237,155 @@ class BinnedFakeFactorIndexer:
         return ff_nom, ff_std
 
 
+def _get_binned_closure_hists(
+    batch: WeightedBatchType,
+    binned_ff_idx: BinnedFakeFactorIndexer,
+    column_names_idx: dict[str, int],
+    closure_hists: dict[str, dict[str, hist.Hist]],
+) -> dict[str, dict[str, hist.Hist]]:
+
+    X_t, y_t, w_t, y_lt_t, reports = batch
+    X, y, w, y_lt = X_t.numpy(), y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
+
+    numer_idx = reports["numer_column_idx"]
+    column_names = np.array(reports["column_names"])[numer_idx]
+    scaler = reports["scaler"]
+
+    # just consider the numerical columns
+    X = X[:, numer_idx]
+
+    # need to scale the data back to the original values where ff was calculated
+    if scaler is not None:
+        X = scaler.inverse_transform(X)
+
+    data_label, mc_label = reports["data_label"], reports["mc_label"]
+    data_mask, mc_mask = y == data_label, y == mc_label
+    loose_mask = y_lt == 0
+
+    loose_data_mask = data_mask & loose_mask
+    loose_data, loose_data_w = X[loose_data_mask], w[loose_data_mask]
+
+    loose_mc_mask = mc_mask & loose_mask
+    loose_mc, loose_mc_w = X[loose_mc_mask], w[loose_mc_mask]
+
+    # find the indices of pt, eta, met columns
+    for c, i in column_names_idx.items():
+        if "pt" in c:
+            pt_idx = i
+        elif "eta" in c:
+            eta_idx = i
+        elif "met" in c:
+            met_idx = i
+
+    binned_loose_data_ff, _ = binned_ff_idx.get(
+        loose_data[:, pt_idx],
+        loose_data[:, eta_idx],
+        loose_data[:, met_idx],
+    )
+    binned_loose_mc_ff, _ = binned_ff_idx.get(
+        loose_mc[:, pt_idx],
+        loose_mc[:, eta_idx],
+        loose_mc[:, met_idx],
+    )
+
+    for i, column_name in enumerate(column_names):
+        if column_name in closure_hists:
+            h_dct = closure_hists[column_name]
+
+            loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
+
+            # tight is added below in the nn function
+            h_dct["binned_loose_data"].fill(loose_data_i, weight=loose_data_w * binned_loose_data_ff)
+            h_dct["binned_loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * binned_loose_mc_ff)
+
+    return closure_hists
+
+
+def _get_nn_closure_hists(batch, model, density_ratio, closure_hists):
+    X, y, w, y_lt, reports = batch
+    y, w, y_lt = y.numpy(), w.numpy(), y_lt.numpy()
+
+    numer_idx, categ_idx = reports["numer_column_idx"], reports["categ_column_idx"]
+    column_names = reports["column_names"]
+    scaler = reports["scaler"]
+
+    data_label, mc_label = reports["data_label"], reports["mc_label"]
+    data_mask, mc_mask = y == data_label, y == mc_label
+    tight_mask, loose_mask = y_lt == 1, y_lt == 0
+
+    tight_data_mask = data_mask & tight_mask
+    tight_data, tight_data_w = X[tight_data_mask].numpy(), w[tight_data_mask]
+
+    tight_mc_mask = mc_mask & tight_mask
+    tight_mc, tight_mc_w = X[tight_mc_mask].numpy(), w[tight_mc_mask]
+
+    loose_data_mask = data_mask & loose_mask
+    # assume model on gpu and put tensor on cuda
+    loose_data, loose_data_w = X[loose_data_mask].cuda(), w[loose_data_mask]
+
+    loose_mc_mask = mc_mask & loose_mask
+    # assume model on gpu and put tensor on cuda
+    loose_mc, loose_mc_w = X[loose_mc_mask].cuda(), w[loose_mc_mask]
+
+    loose_data_nn_w = nn_reweight(model, loose_data, reports, density_ratio).cpu().numpy().flatten()
+    loose_mc_nn_w = nn_reweight(model, loose_mc, reports, density_ratio).cpu().numpy().flatten()
+
+    # fill nn weights histograms
+    closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
+    closure_hists["nn_weight"]["loose_mc_weight"].fill(loose_mc_nn_w)
+
+    loose_data, loose_mc = loose_data.cpu().numpy(), loose_mc.cpu().numpy()
+
+    # handle scaling
+    if scaler is not None:
+        # if categ_idx, we need to separate the categorical and numerical columns
+        if categ_idx is not None:
+            loose_categ_data, loose_categ_mc = loose_data[:, categ_idx], loose_mc[:, categ_idx]
+            tight_categ_data, tight_categ_mc = tight_data[:, categ_idx], tight_mc[:, categ_idx]
+
+            loose_numer_data, loose_numer_mc = loose_data[:, numer_idx], loose_mc[:, numer_idx]
+            tight_numer_data, tight_numer_mc = tight_data[:, numer_idx], tight_mc[:, numer_idx]
+
+            # scale the numerical columns back to the original values
+            loose_numer_data = scaler.inverse_transform(loose_numer_data)
+            loose_numer_mc = scaler.inverse_transform(loose_numer_mc)
+
+            tight_numer_data = scaler.inverse_transform(tight_numer_data)
+            tight_numer_mc = scaler.inverse_transform(tight_numer_mc)
+
+            # concatenate the categorical and numerical columns
+            loose_data = np.concatenate([loose_categ_data, loose_numer_data], axis=1)
+            loose_mc = np.concatenate([loose_categ_mc, loose_numer_mc], axis=1)
+
+            tight_data = np.concatenate([tight_categ_data, tight_numer_data], axis=1)
+            tight_mc = np.concatenate([tight_categ_mc, tight_numer_mc], axis=1)
+
+            categ_column_names = list(np.array(reports["column_names"])[categ_idx])
+            numer_column_names = list(np.array(reports["column_names"])[numer_idx])
+
+            # correct the column names order because we concatenated the columns
+            column_names = categ_column_names + numer_column_names
+        else:
+            loose_data, loose_mc = scaler.inverse_transform(loose_data), scaler.inverse_transform(loose_mc)
+            tight_data, tight_mc = scaler.inverse_transform(tight_data), scaler.inverse_transform(tight_mc)
+
+    for i, column_name in enumerate(column_names):
+        if column_name in closure_hists:
+            h_dct = closure_hists[column_name]
+
+            loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
+            tight_data_i, tight_mc_i = tight_data[:, i], tight_mc[:, i]
+
+            # tight is shared between binned and nn
+            h_dct["tight_data"].fill(tight_data_i, weight=tight_data_w)
+            h_dct["tight_mc"].fill(tight_mc_i, weight=tight_mc_w)
+
+            h_dct["loose_data"].fill(loose_data_i, weight=loose_data_w * loose_data_nn_w)
+            h_dct["loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * loose_mc_nn_w)
+
+    return closure_hists
+
+
 def get_closure_hists(
     dl: DataLoader,
     model: torch.nn.Module,
@@ -244,18 +393,16 @@ def get_closure_hists(
     density_ratio: DensityRatio,
     plotting_conf: DictConfig,
     pt_cut: dict[str, float] | None = None,
-) -> dict[str, dict[str, hist.Hist]]:
-    # TODO: split cases for binned and ml fake factors to make the code more readable
-
-    if "nn_weight" not in plotting_conf.variables:
-        raise ValueError("nn_weight should be present in the plotting config variables!")
-
+):
+    # default pt cut values
     if pt_cut is None:
         logging.warning("Using default pt cut values.")
         pt_cut = {"min": 10.0, "max": 1000.0}
 
+    # dict to store histograms, {plotting_var: {...t/l/data/mc/binned hists dicts...}, ...}
     closure_hists: dict[str, dict[str, hist.Hist]] = {}
 
+    # setup histograms for closure variables
     for plotting_var, plotting_var_conf in plotting_conf.variables.items():
         if plotting_var == "nn_weight":
             continue
@@ -287,6 +434,7 @@ def get_closure_hists(
         closure_hists[plotting_var]["loose_data"] = loose_data_h
         closure_hists[plotting_var]["loose_mc"] = loose_mc_h
 
+    # setup weights histogram for nn weights
     nn_weight_conf = plotting_conf.variables["nn_weight"]
     bins = np.linspace(nn_weight_conf.x_min, nn_weight_conf.x_max, nn_weight_conf.nbins)
 
@@ -294,117 +442,34 @@ def get_closure_hists(
     closure_hists["nn_weight"]["loose_data_weight"] = hist.Hist(hist.axis.Variable(bins, name="closure"))
     closure_hists["nn_weight"]["loose_mc_weight"] = hist.Hist(hist.axis.Variable(bins, name="closure"))
 
-    column_names_idx: dict[str, int] = {}
+    closure_variables = list(plotting_conf["variables"].keys())
 
-    for batch in tqdm(iter(dl), desc="Processing batches"):
-        X, y, w, y_lt, reports = batch
+    # only need numerical column names for binned closure
+    numer_column_names_idx: dict[str, int] = {}
 
-        X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()
+    for batch in tqdm(iter(dl), desc="Processing binned closure"):
+        reports = batch[-1]
 
-        if len(column_names_idx) == 0:
-            column_names = reports["column_names"]
-            for i, c in enumerate(column_names):
-                if "pt" in c:
-                    column_names_idx["pt"] = i
-                elif "eta" in c:
-                    column_names_idx["eta"] = i
-                elif "met" in c:
-                    column_names_idx["met"] = i
-                else:
-                    column_names_idx[c] = i
+        numer_idx = reports["numer_column_idx"]
 
-        pt = X[:, column_names_idx["pt"]]
-        pt_mask = (pt > pt_cut["min"]) & (pt < pt_cut["max"])
-        X, y, w, y_lt = X[pt_mask], y[pt_mask], w[pt_mask], y_lt[pt_mask]
+        if len(numer_column_names_idx) == 0:
+            numer_column_names = np.array(reports["column_names"])[numer_idx]
+            for i, c in enumerate(numer_column_names):
+                if c in closure_variables:
+                    numer_column_names_idx[str(c)] = i
 
-        scaler = reports["scaler"]
-
-        numer_idx, categ_idx = reports["numer_column_idx"], reports["categ_column_idx"]
-
-        X_numer = X[:, numer_idx]
-
-        if categ_idx is not None:
-            X_categ = X[:, categ_idx]
-        else:
-            X_categ = None
-
-        if scaler is not None:
-            X_numer = scaler.inverse_transform(X_numer)
-
-        data_label, mc_label = reports["data_label"], reports["mc_label"]
-        data_mask, mc_mask = y == data_label, y == mc_label
-        tight_mask, loose_mask = y_lt == 1, y_lt == 0
-
-        tight_data_mask = data_mask & tight_mask
-        tight_data, tight_data_w = X_numer[tight_data_mask], w[tight_data_mask]
-
-        tight_mc_mask = mc_mask & tight_mask
-        tight_mc, tight_mc_w = X_numer[tight_mc_mask], w[tight_mc_mask]
-
-        loose_data_mask = data_mask & loose_mask
-        loose_data, loose_data_w = X_numer[loose_data_mask], w[loose_data_mask]
-
-        loose_mc_mask = mc_mask & loose_mask
-        loose_mc, loose_mc_w = X_numer[loose_mc_mask], w[loose_mc_mask]
-
-        binned_loose_data_ff, _ = binned_ff_idx.get(
-            loose_data[:, column_names_idx["pt"]],
-            np.abs(loose_data[:, column_names_idx["eta"]]),
-            loose_data[:, column_names_idx["met"]],
+        closure_hists = _get_binned_closure_hists(
+            copy.deepcopy(batch),
+            binned_ff_idx,
+            numer_column_names_idx,
+            closure_hists,
         )
-        binned_loose_mc_ff, _ = binned_ff_idx.get(
-            loose_mc[:, column_names_idx["pt"]],
-            np.abs(loose_mc[:, column_names_idx["eta"]]),
-            loose_mc[:, column_names_idx["met"]],
+        closure_hists = _get_nn_closure_hists(
+            copy.deepcopy(batch),
+            model,
+            density_ratio,
+            closure_hists,
         )
-
-        if categ_idx is not None:
-            X_categ_loose_data, X_categ_loose_mc = X_categ[loose_data_mask], X_categ[loose_mc_mask]
-
-            if scaler is not None:
-                all_loose_data = np.concatenate([X_categ_loose_data, scaler.transform(loose_data)], axis=1)
-                all_loose_mc = np.concatenate([X_categ_loose_mc, scaler.transform(loose_mc)], axis=1)
-            else:
-                all_loose_data = np.concatenate([X_categ_loose_data, loose_data], axis=1)
-                all_loose_mc = np.concatenate([X_categ_loose_mc, loose_mc], axis=1)
-
-            _loose_data = torch.from_numpy(all_loose_data).cuda()
-            _loose_mc = torch.from_numpy(all_loose_mc).cuda()
-        else:
-            if scaler is not None:
-                _loose_data = torch.from_numpy(scaler.transform(loose_data)).cuda()
-                _loose_mc = torch.from_numpy(scaler.transform(loose_mc)).cuda()
-            else:
-                _loose_data = torch.from_numpy(loose_data).cuda()
-                _loose_mc = torch.from_numpy(loose_mc).cuda()
-
-        loose_data_nn_w = nn_reweight(model, _loose_data, reports, density_ratio).cpu().numpy().flatten()  # type: ignore
-        loose_mc_nn_w = nn_reweight(model, _loose_mc, reports, density_ratio).cpu().numpy().flatten()  # type: ignore
-
-        closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
-        closure_hists["nn_weight"]["loose_mc_weight"].fill(loose_mc_nn_w)
-
-        column_names = reports["column_names"]
-
-        for i, column_name in enumerate(column_names):
-            if column_name in closure_hists:
-                h_dct = closure_hists[column_name]
-
-                loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
-                tight_data_i, tight_mc_i = tight_data[:, i], tight_mc[:, i]
-
-                if "eta" in column_name:
-                    loose_data_i, loose_mc_i = np.abs(loose_data_i), np.abs(loose_mc_i)
-                    tight_data_i, tight_mc_i = np.abs(tight_data_i), np.abs(tight_mc_i)
-
-                h_dct["binned_loose_data"].fill(loose_data_i, weight=loose_data_w * binned_loose_data_ff)
-                h_dct["binned_loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * binned_loose_mc_ff)
-
-                h_dct["tight_data"].fill(tight_data_i, weight=tight_data_w)
-                h_dct["tight_mc"].fill(tight_mc_i, weight=tight_mc_w)
-
-                h_dct["loose_data"].fill(loose_data_i, weight=loose_data_w * loose_data_nn_w)
-                h_dct["loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * loose_mc_nn_w)
 
     return closure_hists
 
