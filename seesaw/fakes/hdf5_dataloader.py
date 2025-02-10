@@ -9,9 +9,10 @@ import numpy as np
 import pandas as pd
 import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
+from omegaconf import DictConfig, ListConfig
 from torch import multiprocessing
 
-from seesaw.fakes.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from seesaw.fakes.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.utils import handle_fakes_dataset
 
 IteratorReturnType = tuple[
@@ -334,11 +335,11 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         files: str | list[str],
         num_workers: int,
         batch_size: int,
-        split_n_piles: dict[str, list[int] | int] | None = None,
+        split_n_piles: dict[str, list[int] | int] | DictConfig | None = None,
         stage: str | None = None,
-        column_names: list[str] | None = None,
-        column_names_rescale: dict[str, float] | None = None,
-        categ_columns: list[str] | None = None,
+        column_names: list[str] | ListConfig | None = None,
+        column_names_rescale: dict[str, float] | DictConfig | None = None,
+        categ_columns: list[str] | ListConfig | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         if num_workers == -1:
@@ -391,7 +392,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         is_of_type = check_types[0]
 
-        if is_of_type is list:
+        if is_of_type is list or is_of_type is ListConfig:
             self.split_n_piles = split_n_piles
             self.total_split_n_piles = sum([len(v) for v in split_n_piles.values()])
             return None
@@ -439,8 +440,8 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
     def _set_used_column_names(
         self,
-        column_names: list[str] | None,
-        column_names_rescale: dict[str, float] | None,
+        column_names: list[str] | ListConfig | None,
+        column_names_rescale: dict[str, float] | DictConfig | None,
     ) -> None:
         for f in self.files:
             metadata = self._get_piles_metadata(f)
@@ -460,6 +461,9 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
 
         if column_names_rescale is not None:
             for k, rescale_value in column_names_rescale.items():
+                if type(k) is not str:
+                    raise TypeError("Key must be of type str!")
+
                 if k not in self.used_column_names:
                     raise ValueError(f"Column {k} not found in used columns!")
 
@@ -471,7 +475,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if column_names_rescale is not None:
             logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
 
-    def _set_categ_numer_idx(self, categ_columns: list[str] | None) -> None:
+    def _set_categ_numer_idx(self, categ_columns: list[str] | ListConfig | None) -> None:
         if categ_columns is None:
             self.categ_column_idx = None
             self.numer_column_idx = np.arange(len(self.used_column_names) - 2)

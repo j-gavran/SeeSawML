@@ -4,8 +4,7 @@ load_checkpoint: null
 
 architecture_config:
   model: MLP
-  input_dim: 3
-  n_layers: 4
+  n_layers: 5
   n_hidden: 256
   act: ReLU
   act_out: Softabs
@@ -23,8 +22,8 @@ training_config:
   optimizer: AdamW
   optimizer_params:
     lr: 1.0e-5
-    weight_decay: 0.0
-  max_epochs: 10
+    weight_decay: 1.0e-3
+  max_epochs: 50
   early_stop_patience: 10
   monitor: val_chi2_data
   scheduler: null
