@@ -205,7 +205,6 @@ Model architecture is set in `architecture_config`. For `MLP`:
 ```yaml
 architecture_config:
  model: MLP
- input_dim: float
  layers_dim: list[int]
  act: str
  batchnorm: bool
@@ -213,12 +212,11 @@ architecture_config:
  dropout: float
 ```
 
-where `input_dim` is the number of features, `layers_dim` is a list of integers representing the number of neurons in each layer, `act` is the activation function, `batchnorm` is a flag for batch normalization, `batchnorm_input` is a flag for batch normalization on the input layer and `dropout` is the dropout rate. And for `ResNet`:
+where `layers_dim` is a list of integers representing the number of neurons in each layer, `act` is the activation function, `batchnorm` is a flag for batch normalization, `batchnorm_input` is a flag for batch normalization on the input layer and `dropout` is the dropout rate. And for `ResNet`:
 
 ```yaml
 architecture_config:
   model: ResNet
-  input_dim: int
   res_layers: list[list[int]]
   act: str
   batchnorm: bool
@@ -233,7 +231,6 @@ Alternatively, `n_layers`, `n_hidden`, `num_blocks` and `block_size` can also be
 ```yaml
 architecture_config:
   model: MLP
-  input_dim: float
   n_layers: int
   n_hidden: int
   act: str

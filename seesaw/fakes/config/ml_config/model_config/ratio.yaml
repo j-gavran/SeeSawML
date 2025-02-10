@@ -14,7 +14,6 @@ architecture_config:
 
 # architecture_config:
 #   model: MLP
-#   input_dim: 3
 #   n_layers: 4
 #   n_hidden: 512
 #   act: LeakyReLU
@@ -34,8 +33,8 @@ training_config:
   optimizer_params:
     lr: 1.0e-4
     weight_decay: 1.0e-3
-  max_epochs: 150
-  early_stop_patience: 150
+  max_epochs: 50
+  early_stop_patience: 10
   monitor: val_loss
   scheduler: null
   warmup_scheduler:
