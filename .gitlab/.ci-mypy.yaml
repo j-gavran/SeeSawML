@@ -1,7 +1,7 @@
 mypy:
   stage: type-check
   needs: []
-  image: python:3.11.2
+  image: registry.cern.ch/docker.io/python:3.11
   script:
     - pip install mypy
     - mypy --install-types --ignore-missing-imports --non-interactive .
