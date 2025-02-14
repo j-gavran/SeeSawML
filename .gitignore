@@ -169,6 +169,7 @@ mlruns/
 metrics/
 checkpoints/
 multirun/
+onnx_export/
 
 # plots
 *.png
