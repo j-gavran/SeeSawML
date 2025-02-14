@@ -164,7 +164,7 @@ class NumDenTracker(Tracker):
         self.hists, self.hists_info = {}, {}
 
         column_names = reports["column_names"]
-        categ_columns = self.dataset_conf["categ_columns"]
+        categ_columns = self.dataset_conf.get("categ_columns", [])
         column_names = [c for c in column_names if c not in categ_columns]
 
         plot_columns = list(self.plotting_conf["subtraction_plot"]["variables"].keys())
