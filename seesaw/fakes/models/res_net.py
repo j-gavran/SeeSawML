@@ -252,6 +252,10 @@ class ResNet(nn.Module):
             x_embed_categ = self.categ_embedding(x_categ).squeeze(dim=1)
 
             x = torch.cat([x_embed_numer, x_embed_categ], dim=1)
+        elif x_numer is not None:
+            x = x_numer
+        else:
+            raise RuntimeError("Missing numerical input.")
 
         for layer in self.layers:
             x = layer(x)
