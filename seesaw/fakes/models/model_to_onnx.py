@@ -55,10 +55,10 @@ def get_metadata(checkpoint_path, model_save_name):
         categ_scaler_metadata = {"scaler_type": scaler_type}
 
         if scaler_type == "categorical":
-            categ_scaler_metadata["categories"] = categ_scaler.scaler.categories
-            categ_scaler_metadata["max_offset"] = categ_scaler.scaler.max_offset
-            categ_scaler_metadata["inverse_map"] = categ_scaler.scaler.inverse_map
-            categ_scaler_metadata["max_inverse_offset"] = categ_scaler.scaler.max_inverse_offset
+            categ_scaler_metadata["categories"] = categ_scaler.categories
+            categ_scaler_metadata["max_offset"] = categ_scaler.max_offset
+            categ_scaler_metadata["inverse_categories"] = categ_scaler.inverse_categories
+            categ_scaler_metadata["inverse_max_offset"] = categ_scaler.inverse_max_offset
         else:
             raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
 
