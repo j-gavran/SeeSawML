@@ -250,7 +250,7 @@ class CategoricalFeatureScaler(FeatureScaler):
         super().__init__(scaler_type, save_path, **scaler_kwargs)
         self.categories: dict[int, dict[float, int]] = {}  # different categories per column
 
-        self.unique_categories: dict[int, np.ndarray] = {}
+        self._unique_categories: dict[int, np.ndarray] = {}
         self.max_offset = 0
 
         self.inverse_map: dict[int, dict[int, float]] = {}
@@ -338,10 +338,10 @@ class CategoricalFeatureScaler(FeatureScaler):
     def save(self, column_names: list[str] | None = None) -> None:
         for k, categ_dct in self.categories.items():
             self.categories[k] = {k: v for k, v in sorted(categ_dct.items(), key=lambda item: item[1], reverse=True)}
-            self.unique_categories[k] = np.array(list(categ_dct.keys()))
+            self._unique_categories[k] = np.array(list(categ_dct.keys()))
 
         max_offsets = []
-        for k_arr in self.unique_categories.values():
+        for k_arr in self._unique_categories.values():
             max_offsets.append(np.sum(np.abs(k_arr)) + 1)  # use sum because of negative values and +1 to offset 0
 
         self.max_offset = np.max(max_offsets)
@@ -365,4 +365,4 @@ class CategoricalFeatureScaler(FeatureScaler):
         return super().load(column_names)
 
     def get_unique_categories(self):
-        return self.unique_categories
+        return self._unique_categories
