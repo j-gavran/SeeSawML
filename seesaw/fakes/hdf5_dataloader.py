@@ -234,12 +234,12 @@ class SeesawHdf5Iterator:
         # feature scaling
         if self.scaler_type is not None:
             if self.categ_feature_scaler is not None:
-                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx])
+                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx.numpy()])
             else:
                 X_categ = None
 
             if self.numer_feature_scaler is not None:
-                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx])
+                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx.numpy()])
             else:
                 X_numer = None
 
