@@ -1,8 +1,11 @@
+import logging
+import os
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Iterator
 
 import lightning as L
 import torch
+from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.core.optimizer import LightningOptimizer
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
@@ -148,24 +151,10 @@ class WeightedBatchLightningModule(BaseLightningModule):
     def get_loss(self, batch: WeightedBatchType) -> Any:
         pass
 
-    def get_X(self, X: torch.Tensor, reports: dict[str, Any]) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        categ_column_idx = reports.get("categ_column_idx", None)
-        numer_column_idx = reports.get("numer_column_idx", None)
-
-        if categ_column_idx is not None:
-            X_categ = X[:, categ_column_idx].to(torch.int64)
-        else:
-            X_categ = None
-
-        if numer_column_idx is not None:
-            X_numer = X[:, numer_column_idx]
-        else:
-            X_numer = None
-
-        if X_numer is None and X_categ is None:
-            X_numer = X
-
-        return X_categ, X_numer
+    def get_categ_numer_idx(self, reports: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
+        categ_column_idx = reports["categ_column_idx"]
+        numer_column_idx = reports["numer_column_idx"]
+        return categ_column_idx, numer_column_idx
 
     @staticmethod
     def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):
@@ -222,5 +211,15 @@ class WeightedBatchLightningModule(BaseLightningModule):
         if type(extra) is dict:
             for key, value in extra.items():
                 self.log(f"train_{key}", value, batch_size=cat_batch[0].size()[0])
+
+        if self.global_step == 0:
+            try:
+                save_path = os.path.join(
+                    self.training_conf["model_save_path"],
+                    f"{self.training_conf['model_name']}_{self.logger._run_name}_reports.p",  # type: ignore
+                )
+                dump_pickle(save_path, reports)
+            except Exception as e:
+                logging.warning(f"Could not save reports: {e}")
 
         return loss

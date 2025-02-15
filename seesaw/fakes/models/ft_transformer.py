@@ -166,7 +166,7 @@ class FTTransformer(nn.Module):
 
         # categorical embedding
         if categories is not None:
-            self.categorical_embeds = CategoricalEmbedder(categories, embedding_dim, sum_embeddings=False)
+            self.categorical_embedder = CategoricalEmbedder(categories, embedding_dim, sum_embeddings=False)
 
         # numerical embedding
         if self.num_continuous > 0:
@@ -200,42 +200,34 @@ class FTTransformer(nn.Module):
             self.to_logits[-1].weight.data.fill_(1.0)
             self.to_logits[-1].bias.data.fill_(0.0)
 
-    def forward(
-        self,
-        x_categ: torch.Tensor | None,
-        x_numer: torch.Tensor | None,
-        return_attn: bool = False,
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-
-        xs = []
+    def forward(self, X: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor) -> torch.Tensor:
 
         if self.num_categories > 0:
-            x_categ = self.categorical_embeds(x_categ)
-            xs.append(x_categ)
+            X_categ = X[:, categ_idx].to(torch.int64)
+            X_numer = X[:, numer_idx]
 
-        # add numerically embedded tokens
-        if self.num_continuous > 0:
-            x_numer = self.numerical_embedder(x_numer)
-            xs.append(x_numer)
+            X_categ = self.categorical_embedder(X_categ)
+            X_numer = self.numerical_embedder(X_numer)
 
-        # concat categorical and numerical
-        x = torch.cat(xs, dim=1)  # type: ignore
+            X = torch.cat([X_categ, X_numer], dim=1)
+        else:
+            idx = torch.cat([categ_idx, numer_idx], dim=0)
+
+            X_numer = X[:, idx]
+            X = self.numerical_embedder(X_numer)
 
         # append cls tokens
-        b = x.shape[0]
+        b = X.shape[0]
         cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)
-        x = torch.cat((cls_tokens, x), dim=1)
+        X = torch.cat((cls_tokens, X), dim=1)
 
         # attend
-        x, attns = self.transformer(x, return_attn=True)
+        X, _ = self.transformer(X, return_attn=True)
 
         # get cls token
-        x = x[:, 0]
+        X = X[:, 0]
 
         # out in the paper is linear(relu(ln(cls)))
-        logits = self.to_logits(x)
+        logits = self.to_logits(X)
 
-        if not return_attn:
-            return logits
-
-        return logits, attns
+        return logits

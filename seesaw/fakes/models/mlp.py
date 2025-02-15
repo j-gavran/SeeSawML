@@ -238,17 +238,20 @@ class MLP(nn.Module):
             self.layers.output_layer.layers[0].weight.data.fill_(1.0)
             self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
-    def forward(self, x_categ: torch.Tensor | None, x_numer: torch.Tensor | None):
+    def forward(self, X: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor) -> torch.Tensor:
         if self.embed:
-            x_embed_numer = self.numer_embedding(x_numer)
-            x_embed_categ = self.categ_embedding(x_categ).squeeze(dim=1)
+            X_categ = X[:, categ_idx].to(torch.int64)
+            X_numer = X[:, numer_idx]
 
-            x = torch.cat([x_embed_numer, x_embed_categ], dim=1)
-        elif x_numer is not None:
-            x = x_numer
+            X_categ = self.categ_embedding(X_categ).squeeze(dim=1)
+            X_numer = self.numer_embedding(X_numer)
+
+            X = torch.cat([X_categ, X_numer], dim=1)
         else:
-            raise RuntimeError("Missing numerical input.")
+            idx = torch.cat([categ_idx, numer_idx], dim=0)
+            X = X[:, idx]
 
         for layer in self.layers:
-            x = layer(x)
-        return x
+            X = layer(X)
+
+        return X
