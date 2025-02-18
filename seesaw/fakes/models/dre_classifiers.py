@@ -42,16 +42,9 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         pass
 
-    def get_X(self, X: torch.Tensor, reports: dict[str, Any]) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        if self.flow is not None:
-            X_numer, X_categ = super().get_X(X, reports)
-            return self.flow.inverse(X_numer), X_categ
-        else:
-            return super().get_X(X, reports)
-
     def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
-        X_categ, X_numer = self.get_X(X, reports)
-        model_pred = self.model(X_categ, X_numer)
+        categ_idx, numer_idx = self.get_categ_numer_idx(reports)
+        model_pred = self.model(X, categ_idx, numer_idx)
         return model_pred
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:

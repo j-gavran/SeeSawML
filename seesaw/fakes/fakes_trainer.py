@@ -216,10 +216,10 @@ def build_num_den_model(
     )
 
 
-def load_num_den_model(model_conf: DictConfig) -> NumDenClassifier:
+def load_num_den_model(model_conf: DictConfig) -> tuple[NumDenClassifier, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return NumDenClassifier.load_from_checkpoint(load_checkpoint)
+    return NumDenClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
 def build_ratio_model(
@@ -230,8 +230,8 @@ def build_ratio_model(
 
     num_conf, den_conf = model_conf.num_config, model_conf.den_config
 
-    num_model = load_num_den_model(num_conf)
-    den_model = load_num_den_model(den_conf)
+    num_model, _ = load_num_den_model(num_conf)
+    den_model, _ = load_num_den_model(den_conf)
 
     return RatioClassifier(
         dataset_conf=dataset_conf,
@@ -243,10 +243,10 @@ def build_ratio_model(
     )
 
 
-def load_ratio_model(model_conf: DictConfig) -> RatioClassifier:
+def load_ratio_model(model_conf: DictConfig) -> tuple[RatioClassifier, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return RatioClassifier.load_from_checkpoint(load_checkpoint)
+    return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
 def build_multi_task_model(
@@ -269,10 +269,10 @@ def build_multi_task_model(
     )
 
 
-def load_multi_task_model(model_conf: DictConfig) -> MultiTaskFakeNetwork:
+def load_multi_task_model(model_conf: DictConfig) -> tuple[MultiTaskFakeNetwork, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return MultiTaskFakeNetwork.load_from_checkpoint(load_checkpoint)
+    return MultiTaskFakeNetwork.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
 def build_flow_model(
@@ -289,14 +289,16 @@ def build_flow_model(
     )
 
 
-def load_flow_model(model_conf: DictConfig) -> NormalizingFlow:
+def load_flow_model(model_conf: DictConfig) -> tuple[NormalizingFlow, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return NormalizingFlow.load_from_checkpoint(load_checkpoint)
+    return NormalizingFlow.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
-def set_run_name(experiment_conf: DictConfig) -> DictConfig:
-    run_name = time.asctime(time.localtime())
+def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictConfig:
+    model_type = model_config.architecture_config.model
+
+    run_name = f"{model_type}_{time.asctime(time.localtime())}"
     run_name = run_name.replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     with open_dict(experiment_conf):
@@ -312,7 +314,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         config = suggest_to_config(config, trial)
 
     experiment_config = config.experiment_config
-    experiment_config = set_run_name(experiment_config)
+    experiment_config = set_run_name(experiment_config, config.model_config)
 
     dataset_config, model_config = config.dataset_config, config.model_config
     dataset_name = dataset_config.name
@@ -344,7 +346,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     use_flow_latent_space = dataset_config.use_flow_latent_space
 
     if use_flow_latent_space and model_name != "flowModel":
-        flow_model = load_flow_model(config.model_config.flow_config)
+        flow_model, _ = load_flow_model(config.model_config.flow_config)
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:

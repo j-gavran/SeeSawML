@@ -70,8 +70,18 @@ class SeesawHdf5Iterator:
 
         self.pt_cut = dataset_kwargs.get("pt_cut", None)
 
-        self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
-        self.numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
+        categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
+        numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
+
+        if categ_column_idx is not None:
+            self.categ_column_idx = torch.tensor(categ_column_idx, dtype=torch.int64)
+        else:
+            self.categ_column_idx = torch.tensor([], dtype=torch.int64)
+
+        if numer_column_idx is not None:
+            self.numer_column_idx = torch.tensor(numer_column_idx, dtype=torch.int64)
+        else:
+            self.numer_column_idx = torch.tensor([], dtype=torch.int64)
 
         # internal setup
         self.total, self.current = 0, 0
@@ -124,17 +134,17 @@ class SeesawHdf5Iterator:
         if scaler_path is None:
             raise ValueError("scaler_path must be provided if scaler_type is provided!")
 
-        if self.categ_column_idx is not None:
+        if len(self.categ_column_idx) != 0:
             categ_column_names = [self.column_names[i] for i in self.categ_column_idx]
         else:
             categ_column_names = []
 
-        if self.numer_column_idx is not None:
+        if len(self.numer_column_idx) != 0:
             numer_column_names = [self.column_names[i] for i in self.numer_column_idx]
         else:
             numer_column_names = []
 
-        if self.numer_column_idx is not None:
+        if len(self.numer_column_idx) != 0:
             self.numer_feature_scaler = NumericalFeatureScaler(self.scaler_type, save_path=scaler_path)
             self.numer_feature_scaler = self.numer_feature_scaler.load(numer_column_names)
 
@@ -143,7 +153,7 @@ class SeesawHdf5Iterator:
         else:
             self.numer_feature_scaler = None
 
-        if self.categ_column_idx is not None:
+        if len(self.categ_column_idx) != 0:
             self.categ_feature_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
             self.categ_feature_scaler = self.categ_feature_scaler.load(categ_column_names)
 
@@ -224,19 +234,19 @@ class SeesawHdf5Iterator:
         # feature scaling
         if self.scaler_type is not None:
             if self.categ_feature_scaler is not None:
-                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx])
+                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx.numpy()])
             else:
                 X_categ = None
 
             if self.numer_feature_scaler is not None:
-                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx])
+                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx.numpy()])
             else:
                 X_numer = None
 
             if X_categ is not None and X_numer is not None:
                 self.X = np.concatenate([X_categ, X_numer], axis=1)
-                self.categ_column_idx = np.arange(X_categ.shape[1])
-                self.numer_column_idx = np.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
+                self.categ_column_idx = torch.arange(X_categ.shape[1])
+                self.numer_column_idx = torch.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
             elif X_categ is not None:
                 self.X = X_categ
             elif X_numer is not None:
