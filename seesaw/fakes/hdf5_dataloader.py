@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from itertools import product
 from typing import Any
 
 import h5py
@@ -13,7 +12,7 @@ from omegaconf import DictConfig, ListConfig
 from torch import multiprocessing
 
 from seesaw.fakes.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-from seesaw.fakes.utils import handle_fakes_dataset
+from seesaw.fakes.utils import get_column_selection, handle_fakes_dataset
 
 IteratorReturnType = tuple[
     tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
@@ -70,18 +69,8 @@ class SeesawHdf5Iterator:
 
         self.pt_cut = dataset_kwargs.get("pt_cut", None)
 
-        categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
-        numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
-
-        if categ_column_idx is not None:
-            self.categ_column_idx = torch.tensor(categ_column_idx, dtype=torch.int64)
-        else:
-            self.categ_column_idx = torch.tensor([], dtype=torch.int64)
-
-        if numer_column_idx is not None:
-            self.numer_column_idx = torch.tensor(numer_column_idx, dtype=torch.int64)
-        else:
-            self.numer_column_idx = torch.tensor([], dtype=torch.int64)
+        self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
+        self.numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
 
         # internal setup
         self.total, self.current = 0, 0
@@ -225,7 +214,6 @@ class SeesawHdf5Iterator:
         )
 
         # apply pt cut if provided
-        # TODO: fix an edge case where there are no events left after pt cut
         if self.pt_cut is not None:
             pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
             pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
@@ -234,12 +222,12 @@ class SeesawHdf5Iterator:
         # feature scaling
         if self.scaler_type is not None:
             if self.categ_feature_scaler is not None:
-                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx.numpy()])
+                X_categ = self.categ_feature_scaler.transform(self.X[:, self.categ_column_idx])
             else:
                 X_categ = None
 
             if self.numer_feature_scaler is not None:
-                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx.numpy()])
+                X_numer = self.numer_feature_scaler.transform(self.X[:, self.numer_column_idx])
             else:
                 X_numer = None
 
@@ -378,13 +366,13 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         self.split_n_piles: dict[str, list[int]] | None
         self.total_split_n_piles: int | None
         self.dataset_kwargs: dict[str, Any]
+        self.all_column_names: list[str]
         self.used_column_names: list[str]
         self.rescale_column_values: np.ndarray
         self.categ_column_idx: np.ndarray | None
         self.numer_column_idx: np.ndarray | None
 
-        self._set_used_column_names(column_names, column_names_rescale)
-        self._set_categ_numer_idx(categ_columns)
+        self._set_columns(column_names, categ_columns, column_names_rescale)
         self._set_dataset_kwargs(dataset_kwargs)
 
     def _set_split_n_piles(self, split_n_piles) -> None:
@@ -448,97 +436,43 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if self.dataset_kwargs["use_loose"] is False and self.dataset_kwargs["use_tight"] is False:
             raise ValueError("use_loose and use_tight cannot be both False!")
 
-    def _set_used_column_names(
+    def _set_columns(
         self,
         column_names: list[str] | ListConfig | None,
+        categ_columns: list[str] | ListConfig | None,
         column_names_rescale: dict[str, float] | DictConfig | None,
-    ) -> None:
-        for f in self.files:
-            metadata = self._get_piles_metadata(f)
-            data_columns, mc_columns = metadata["data_columns"], metadata["mc_columns"]
+    ):
+        file_name = self.files[0]
+        if len(self.files) > 1:
+            logging.warning("Only the first file will be used to set column names and rescale values!")
 
-            if len(mc_columns) != len(data_columns):
-                raise ValueError("Number of data and mc piles do not match!")
+        self.all_column_names, self.used_column_names, self.column_idx, self.categ_column_idx, self.numer_column_idx = (
+            get_column_selection(file_name, column_names, categ_columns)
+        )
 
-        if column_names is None:
-            self.column_idx = np.arange(len(data_columns))
-        else:
-            self.column_idx = np.sort(np.array([data_columns.index(c) for c in column_names]))
-
-        self.used_column_names = [data_columns[i] for i in self.column_idx]
-
-        self.rescale_column_values = np.ones(len(self.used_column_names))
+        self.rescale_column_values = np.ones(len(self.all_column_names))
 
         if column_names_rescale is not None:
             for k, rescale_value in column_names_rescale.items():
                 if type(k) is not str:
                     raise TypeError("Key must be of type str!")
 
-                if k not in self.used_column_names:
+                if k not in self.all_column_names:
                     raise ValueError(f"Column {k} not found in used columns!")
 
-                idx = self.used_column_names.index(k)
+                idx = self.all_column_names.index(k)
                 self.rescale_column_values[idx] = rescale_value
 
-        logging.info(f"Using columns: {self.used_column_names}")
+        logging.info(f"Using X columns: {self.used_column_names}")
 
         if column_names_rescale is not None:
             logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
 
-    def _set_categ_numer_idx(self, categ_columns: list[str] | ListConfig | None) -> None:
-        if categ_columns is None:
-            self.categ_column_idx = None
-            self.numer_column_idx = np.arange(len(self.used_column_names) - 2)
-            return None
-        else:
-            numer_column_names = []
-
-            j, categ_column_idx, numer_column_idx = 0, [], []
-            for column_name in self.used_column_names:
-                if column_name.endswith("_type") or column_name == "weights":
-                    continue
-
-                if column_name in categ_columns:
-                    categ_column_idx.append(j)
-                else:
-                    numer_column_idx.append(j)
-                    numer_column_names.append(column_name)
-
-                j += 1
-
-        if len(categ_column_idx) == 0:
-            raise ValueError("No categorical columns found!")
-        else:
+        if len(self.categ_column_idx) != 0:
             logging.info(f"Categorical columns: {categ_columns}.")
-            self.categ_column_idx = np.array(categ_column_idx)
 
-        if len(numer_column_idx) == 0:
-            self.numer_column_idx = None
-        else:
-            logging.info(f"Numerical columns: {numer_column_names}.")
-            self.numer_column_idx = np.array(numer_column_idx)
-
-    def _setup_piles(self) -> None:
-        piles_metadata: dict[str, dict[str, Any]] = {}
-
-        for file, dataset_name in product(self.files, self.dataset_names):
-            if dataset_name not in self._get_keys(file):
-                logging.warning(f"Dataset {dataset_name} not found in {file}. Skipping!")
-                continue
-
-            if file not in piles_metadata:
-                piles_metadata[file] = {"piles_lst": [], "piles_shapes": []}
-
-            piles_lst = self._get_piles_metadata(file)["piles"][dataset_name]
-            piles_metadata[file]["piles_lst"] += piles_lst
-
-            piles_shapes = self._get_piles_shape(file, piles_lst)
-            piles_metadata[file]["piles_shapes"] += piles_shapes
-
-        for file, metadata in piles_metadata.items():
-            for pile, shape in zip(metadata["piles_lst"], metadata["piles_shapes"]):
-                metadata_key = f"{file}:{pile}"
-                self.metadata[metadata_key] = {"shape": shape}
+        if len(self.numer_column_idx) != 0:
+            logging.info(f"Numerical columns: {[self.used_column_names[i] for i in self.numer_column_idx]}.")
 
     def _get_df_iterators(self) -> pd.DataFrame:
         data_piles, mc_piles = {}, {}
@@ -638,7 +572,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             worker_id,
             self.batch_size,
             self.column_idx,
-            self.used_column_names,
+            self.all_column_names,
             self.rescale_column_values,
             self.dataset_kwargs,
         )

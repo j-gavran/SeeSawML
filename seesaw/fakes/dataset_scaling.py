@@ -216,13 +216,11 @@ def scale_seesaw_dataset(
         data_label, mc_label = reports["data_label"], reports["mc_label"]
 
         if numer_column_idx is not None:
-            numer_column_idx = numer_column_idx.numpy()
             X_numer = X[:, numer_column_idx]
         else:
             X_numer = None
 
         if categ_column_idx is not None:
-            categ_column_idx = categ_column_idx.numpy()
             X_categ = X[:, categ_column_idx]
         else:
             X_categ = None

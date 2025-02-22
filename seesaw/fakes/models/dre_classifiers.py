@@ -42,9 +42,15 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         pass
 
-    def forward(self, X: torch.Tensor, reports: dict[str, Any]) -> torch.Tensor:
-        categ_idx, numer_idx = self.get_categ_numer_idx(reports)
-        model_pred = self.model(X, categ_idx, numer_idx)
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        if self.flow is not None:
+            categ_idx, numer_idx = self.model._categ_idx, self.model._numer_idx
+            X_categ, X_numer = X[:, categ_idx], X[:, numer_idx]
+
+            X_flow = self.flow(X_numer)
+            X = torch.cat([X_categ, X_flow], dim=1)
+
+        model_pred = self.model(X)
         return model_pred
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
@@ -102,7 +108,7 @@ class NumDenClassifier(WeightedNNClassifier):
         if reports["use_data"] is False or reports["use_mc"] is False:
             raise RuntimeError("Invalid data/mc configuration!")
 
-        y_hat = self(X, reports).flatten()
+        y_hat = self(X).flatten()
 
         loss = self.loss_func(y_hat, y, w)
 
@@ -124,20 +130,28 @@ class RatioClassifier(WeightedNNClassifier):
         dataset_conf: DictConfig,
         model_conf: DictConfig,
         training_conf: DictConfig,
-        num_model: torch.nn.Module,
-        den_model: torch.nn.Module,
+        num_model: torch.nn.Module | None = None,
+        den_model: torch.nn.Module | None = None,
         tracker: Tracker | None = None,
         flow: torch.nn.Module | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
 
-        self.num_model = num_model.eval()
-        self.den_model = den_model.eval()
+        if num_model is not None:
+            self.num_model = num_model.eval()
+
+        if den_model is not None:
+            self.den_model = den_model.eval()
 
         self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
         self.density_ratio = DensityRatio(self.training_conf["loss"])
 
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "density_ratio", "model"])
+        self.save_hyperparameters(
+            ignore=["tracker", "loss_func", "density_ratio", "model", "num_model", "den_model", "flow"]
+        )
+
+    def state_dict(self) -> dict[str, Any]:  # type: ignore
+        return {k: v for k, v in super().state_dict().items() if k.startswith("model.") or k.startswith("flow.")}
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])
@@ -190,7 +204,7 @@ class RatioClassifier(WeightedNNClassifier):
 
         w[loose_idx] = loose_w
 
-        y_hat = self(X, reports).flatten()
+        y_hat = self(X).flatten()
 
         loss = self.loss_func(y_hat, y_lt, w)
 

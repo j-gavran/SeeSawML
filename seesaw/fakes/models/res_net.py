@@ -113,7 +113,8 @@ class ResNetPrediction(nn.Module):
 class ResNet(nn.Module):
     def __init__(
         self,
-        input_dim: int,
+        numer_idx: np.ndarray,
+        categ_idx: np.ndarray,
         output_dim: int,
         num_blocks: int | None = None,
         n_hidden: int | None = None,
@@ -179,6 +180,14 @@ class ResNet(nn.Module):
 
         """
         super().__init__()
+
+        if len(numer_idx) == 0:
+            raise NotImplementedError("No numerical features found!")
+
+        input_dim = len(numer_idx)
+
+        self.numer_idx = nn.parameter.Parameter(torch.tensor(numer_idx, dtype=torch.int64), requires_grad=False)
+        self.categ_idx = nn.parameter.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
 
         if use_batchnorm_input and use_layernorm_input:
             raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
@@ -246,18 +255,15 @@ class ResNet(nn.Module):
             self.layers.output_layer.layers[0].weight.data.fill_(1.0)
             self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
-    def forward(self, X: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor) -> torch.Tensor:
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
         if self.embed:
-            X_categ = X[:, categ_idx].to(torch.int64)
-            X_numer = X[:, numer_idx]
+            X_categ = X[:, self.categ_idx].to(torch.int64)
+            X_numer = X[:, self.numer_idx]
 
             X_categ = self.categ_embedding(X_categ).squeeze(dim=1)
             X_numer = self.numer_embedding(X_numer)
 
             X = torch.cat([X_categ, X_numer], dim=1)
-        else:
-            idx = torch.cat([categ_idx, numer_idx], dim=0)
-            X = X[:, idx]
 
         for layer in self.layers:
             X = layer(X)

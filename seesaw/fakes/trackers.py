@@ -414,7 +414,7 @@ class RatioTracker(Tracker):
                 else:
                     X = torch.from_numpy(columns).to(self.module.device)
 
-                density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()  # type: ignore
+                density = nn_reweight(self.module, X, density_ratio=self.density_ratio).flatten()  # type: ignore
                 self.const_density.append(density.cpu().numpy())
 
     def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
@@ -461,7 +461,7 @@ class RatioTracker(Tracker):
         else:
             X = torch.from_numpy(self.mesh).to(self.module.device)
 
-        density = nn_reweight(self.module, X, reports=reports, density_ratio=self.density_ratio).flatten()  # type: ignore
+        density = nn_reweight(self.module, X, density_ratio=self.density_ratio).flatten()  # type: ignore
         self.density = density.cpu().numpy()
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:

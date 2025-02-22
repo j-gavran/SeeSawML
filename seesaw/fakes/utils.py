@@ -1,11 +1,79 @@
+import json
 import logging
 from typing import Any
 
+import h5py
 import numpy as np
 import torch
+from omegaconf import ListConfig
 from sklearn.model_selection import train_test_split
 
 from seesaw.fakes.models.loss import DensityRatio
+
+ColumnSelection = tuple[list[str], list[str], np.ndarray, np.ndarray, np.ndarray]
+
+
+def get_hdf5_metadata(hdf5_file_path: str) -> dict[str, Any]:
+    with h5py.File(hdf5_file_path, "r") as f:
+        metadata = json.loads(f["metadata"][()])
+    return metadata
+
+
+def get_hdf5_columns(hdf5_file_path: str) -> tuple[list[str], list[str]]:
+    metadata = get_hdf5_metadata(hdf5_file_path)
+    return metadata["data_columns"], metadata["mc_columns"]
+
+
+def get_column_selection(
+    hdf5_file_path: str,
+    column_names: list[str] | ListConfig | None,
+    categ_columns: list[str] | ListConfig | None = None,
+    offset_for_scaler: bool = False,
+) -> ColumnSelection:
+
+    data_columns, mc_columns = get_hdf5_columns(hdf5_file_path)
+
+    if len(mc_columns) != len(data_columns):
+        raise ValueError("Number of data and mc piles do not match!")
+    else:
+        hdf5_columns = data_columns
+
+    if column_names is None:
+        column_names = hdf5_columns
+
+    # indices of columns to select from all saved hdf5 columns
+    column_idx = np.sort(np.array([hdf5_columns.index(c) for c in column_names]))
+    all_columns = [hdf5_columns[i] for i in column_idx]
+
+    used_columns = []
+    for column_name in all_columns:
+        # skip type and weights columns because they are not used in X
+        if column_name.endswith("_type") or column_name == "weights":
+            continue
+
+        used_columns.append(column_name)
+
+    if categ_columns is None:
+        return all_columns, used_columns, column_idx, np.array([]), np.arange(len(used_columns) - 2)
+
+    # indices of categorical and numerical columns
+    categ_column_idx, numer_column_idx = [], []
+    for i, column_name in enumerate(used_columns):
+        if column_name in categ_columns:
+            categ_column_idx.append(i)
+        else:
+            numer_column_idx.append(i)
+
+    if not offset_for_scaler:
+        return all_columns, used_columns, column_idx, np.array(categ_column_idx), np.array(numer_column_idx)
+
+    # scaler always starts with categorical columns
+    offset_used_columns = [used_columns[i] for i in categ_column_idx + numer_column_idx]
+
+    offset_categ_column_idx = np.arange(len(categ_column_idx))
+    offset_numer_column_idx = np.arange(len(categ_column_idx), len(categ_column_idx) + len(numer_column_idx))
+
+    return all_columns, offset_used_columns, column_idx, offset_categ_column_idx, offset_numer_column_idx
 
 
 def handle_fakes_dataset(
@@ -134,13 +202,12 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
 def nn_reweight(
     model: torch.nn.Module,
     X: torch.Tensor,
-    reports: dict[str, Any],
     density_ratio: DensityRatio,
     return_f: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
 
     with torch.no_grad():
-        f = model(X, reports)
+        f = model(X)
         r = density_ratio(f)
 
     if return_f:
@@ -161,9 +228,9 @@ def get_num_den_weights(
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
     if return_intermediate:
-        r, f = nn_reweight(model, X, reports, density_ratio, return_f=True)
+        r, f = nn_reweight(model, X, density_ratio, return_f=True)
     else:
-        r = nn_reweight(model, X, reports, density_ratio, return_f=False)
+        r = nn_reweight(model, X, density_ratio, return_f=False)
 
     if mc_label == 1 and data_label == 0:
         if is_data:

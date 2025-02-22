@@ -151,11 +151,6 @@ class WeightedBatchLightningModule(BaseLightningModule):
     def get_loss(self, batch: WeightedBatchType) -> Any:
         pass
 
-    def get_categ_numer_idx(self, reports: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor]:
-        categ_column_idx = reports["categ_column_idx"]
-        numer_column_idx = reports["numer_column_idx"]
-        return categ_column_idx, numer_column_idx
-
     @staticmethod
     def _cat_batch(X, X_cat, y, y_cat, w, w_cat, y_lt, y_lt_cat):
         X_cat, y_cat = torch.cat((X_cat, X), dim=0), torch.cat((y_cat, y), dim=0)
