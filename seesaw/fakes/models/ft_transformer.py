@@ -108,8 +108,8 @@ class NumericalEmbedder(nn.Module):
 class FTTransformer(nn.Module):
     def __init__(
         self,
-        input_dim: int,
-        categories: np.ndarray | None = None,
+        numer_idx: np.ndarray,
+        categ_idx: np.ndarray,
         embedding_dim: int = 32,
         transformer_depth: int = 6,
         ff_hidden_mult: int = 4,
@@ -120,6 +120,7 @@ class FTTransformer(nn.Module):
         ff_dropout: float = 0.0,
         reset_last_layer: bool = False,
         act_out: str | None = None,
+        categories: np.ndarray | None = None,
     ) -> None:
         """Feature Tokenizer Transformer model.
 
@@ -129,10 +130,10 @@ class FTTransformer(nn.Module):
 
         Parameters
         ----------
-        input_dim : int
-            Number of continuous features.
-        categories : np.ndarray, optional
-            Array of categories, by default None. If None, no categorical embeddings are used.
+        numer_idx : np.ndarray
+            Indices of numerical features.
+        categ_idx : np.ndarray
+            Indices of categorical features.
         embedding_dim : int
             Embedding dimension, paper set at 32.
         transformer_depth : int
@@ -155,22 +156,28 @@ class FTTransformer(nn.Module):
             If True will set weights to 1 and bias to 0 in the output layer, by default False.
         act_out : str, optional
             Activation function for the output layer, by default None. If None, Identity is applied.
+        categories : np.ndarray, optional
+            Array of categories, by default None. If None, no categorical embeddings are used.
         """
         super().__init__()
-        self.num_continuous = input_dim
 
-        if categories is None:
-            self.num_categories = 0
-        else:
-            self.num_categories = len(categories)
+        if len(numer_idx) == 0:
+            raise NotImplementedError("No numerical features found!")
+
+        input_dim = len(numer_idx)
+
+        self.numer_idx = nn.parameter.Parameter(torch.tensor(numer_idx, dtype=torch.int64), requires_grad=False)
+        self.categ_idx = nn.parameter.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
 
         # categorical embedding
         if categories is not None:
+            self.embed = True
             self.categorical_embedder = CategoricalEmbedder(categories, embedding_dim, sum_embeddings=False)
+        else:
+            self.embed = False
 
         # numerical embedding
-        if self.num_continuous > 0:
-            self.numerical_embedder = NumericalEmbedder(embedding_dim, self.num_continuous)
+        self.numerical_embedder = NumericalEmbedder(embedding_dim, input_dim)
 
         # cls token
         self.cls_token = nn.Parameter(torch.randn(1, 1, embedding_dim))
@@ -200,21 +207,17 @@ class FTTransformer(nn.Module):
             self.to_logits[-1].weight.data.fill_(1.0)
             self.to_logits[-1].bias.data.fill_(0.0)
 
-    def forward(self, X: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor) -> torch.Tensor:
-
-        if self.num_categories > 0:
-            X_categ = X[:, categ_idx].to(torch.int64)
-            X_numer = X[:, numer_idx]
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        if self.embed:
+            X_categ = X[:, self.categ_idx].to(torch.int64)
+            X_numer = X[:, self.numer_idx]
 
             X_categ = self.categorical_embedder(X_categ)
             X_numer = self.numerical_embedder(X_numer)
 
             X = torch.cat([X_categ, X_numer], dim=1)
         else:
-            idx = torch.cat([categ_idx, numer_idx], dim=0)
-
-            X_numer = X[:, idx]
-            X = self.numerical_embedder(X_numer)
+            X = self.numerical_embedder(X)
 
         # append cls tokens
         b = X.shape[0]

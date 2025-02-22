@@ -108,19 +108,11 @@ class NormalizingFlow(WeightedBatchLightningModule):
 
         self.save_hyperparameters(ignore=["tracker", "model"])
 
-    def forward(self, X, reports: dict[str, Any] | None = None) -> torch.Tensor:
-        if reports is not None:
-            _, X_numer = self.get_X(X, reports)
-            return self.model.forward(X_numer)
-        else:
-            return self.model.forward(X)
+    def forward(self, X) -> torch.Tensor:
+        return self.model.forward(X)
 
-    def inverse(self, X, reports: dict[str, Any] | None = None) -> torch.Tensor:
-        if reports is not None:
-            _, X_numer = self.get_X(X, reports)
-            return self.model.inverse(X_numer)
-        else:
-            return self.model.inverse(X)
+    def inverse(self, X) -> torch.Tensor:
+        return self.model.inverse(X)
 
     def log_prob(self, X) -> torch.Tensor:
         return self.model.log_prob(X)
@@ -132,8 +124,10 @@ class NormalizingFlow(WeightedBatchLightningModule):
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
         X, _, _, _, reports = batch
 
-        _, X_numer = self.get_X(X, reports)
-        loss = self.model.forward_kld(X_numer)
+        numer_idx = reports["numer_idx"]
+        X = X[:, numer_idx]
+
+        loss = self.model.forward_kld(X)
 
         return loss, None
 

@@ -113,7 +113,8 @@ class FeedforwardLayer(nn.Module):
 class MLP(nn.Module):
     def __init__(
         self,
-        input_dim: int | None = None,
+        numer_idx: np.ndarray,
+        categ_idx: np.ndarray,
         output_dim: int | None = None,
         n_layers: int | None = None,
         n_hidden: int | None = None,
@@ -137,8 +138,10 @@ class MLP(nn.Module):
 
         Parameters
         ----------
-        input_dim : int, optional
-            Dimension of the input tensor, by default None.
+        numer_idx : np.ndarray
+            Indices of numerical features in X.
+        categ_idx : np.ndarray
+            Indices of categorical features in X.
         output_dim : int, optional
             Dimension of the output tensor, by default None.
         n_layers : int, optional
@@ -167,21 +170,27 @@ class MLP(nn.Module):
         """
         super().__init__()
 
+        if len(numer_idx) == 0:
+            raise NotImplementedError("No numerical features found!")
+
+        input_dim = len(numer_idx)
+
+        self.numer_idx = nn.parameter.Parameter(torch.tensor(numer_idx, dtype=torch.int64), requires_grad=False)
+        self.categ_idx = nn.parameter.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
+
         if use_batchnorm_input and use_layernorm_input:
             raise ValueError("Cannot use both batchnorm and layernorm in the input layer.")
 
         self.layers = nn.ModuleList()
 
         if layers_dim is None:
-            if input_dim is None or n_layers is None or n_hidden is None or output_dim is None:
-                raise ValueError(
-                    "layers_dim, input_dim, n_layers, n_hidden, and output_dim must be provided if layers_dim is None."
-                )
+            if n_layers is None or n_hidden is None or output_dim is None:
+                raise ValueError("n_layers, n_hidden and output_dim must be provided if layers_dim is None.")
 
             layers_dim = [input_dim] + [n_hidden] * n_layers + [output_dim]
         else:
-            if input_dim is not None or n_layers is not None or n_hidden is not None:
-                logging.warning("Ignoring input_dim, n_layers, and n_hidden as layers_dim is provided.")
+            if n_layers is not None or n_hidden is not None:
+                logging.warning("Ignoring n_layers and n_hidden as layers_dim is provided.")
 
         if categories is not None:
             if layers_dim[1] % 2 != 0:
@@ -238,18 +247,15 @@ class MLP(nn.Module):
             self.layers.output_layer.layers[0].weight.data.fill_(1.0)
             self.layers.output_layer.layers[0].bias.data.fill_(0.0)
 
-    def forward(self, X: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor) -> torch.Tensor:
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
         if self.embed:
-            X_categ = X[:, categ_idx].to(torch.int64)
-            X_numer = X[:, numer_idx]
+            X_categ = X[:, self.categ_idx].to(torch.int64)
+            X_numer = X[:, self.numer_idx]
 
             X_categ = self.categ_embedding(X_categ).squeeze(dim=1)
             X_numer = self.numer_embedding(X_numer)
 
             X = torch.cat([X_categ, X_numer], dim=1)
-        else:
-            idx = torch.cat([categ_idx, numer_idx], dim=0)
-            X = X[:, idx]
 
         for layer in self.layers:
             X = layer(X)

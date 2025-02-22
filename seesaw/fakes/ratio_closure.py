@@ -327,8 +327,8 @@ def _get_nn_closure_hists(batch, model, density_ratio, closure_hists):
     # assume model on gpu and put tensor on cuda
     loose_mc, loose_mc_w = X[loose_mc_mask].cuda(), w[loose_mc_mask]
 
-    loose_data_nn_w = nn_reweight(model, loose_data, reports, density_ratio).cpu().numpy().flatten()
-    loose_mc_nn_w = nn_reweight(model, loose_mc, reports, density_ratio).cpu().numpy().flatten()
+    loose_data_nn_w = nn_reweight(model, loose_data, density_ratio).cpu().numpy().flatten()
+    loose_mc_nn_w = nn_reweight(model, loose_mc, density_ratio).cpu().numpy().flatten()
 
     # fill nn weights histograms
     closure_hists["nn_weight"]["loose_data_weight"].fill(loose_data_nn_w)
@@ -657,7 +657,7 @@ def ratio_closure_test(config: DictConfig):
     dm.setup(stage="test")
     dl = dm.test_dataloader()
 
-    model = load_ratio_model(model_config)
+    model, _ = load_ratio_model(model_config)
 
     density_ratio = DensityRatio(model_config.training_config.loss)
     closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config, pt_cut)

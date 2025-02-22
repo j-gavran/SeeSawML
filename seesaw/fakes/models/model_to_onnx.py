@@ -25,11 +25,7 @@ def get_metadata(checkpoint_path, model_save_name):
 
     reports = load_pickle(reports_path)
 
-    metadata = {
-        "column_names": reports["column_names"],
-        "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
-        "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
-    }
+    metadata = {"column_names": reports["column_names"]}
 
     scaler, categ_scaler = reports["scaler"], reports["categ_scaler"]
 
@@ -72,11 +68,8 @@ def get_metadata(checkpoint_path, model_save_name):
     return metadata
 
 
-def test_onnx_export(
-    example_input: torch.Tensor, categ_idx: torch.Tensor, numer_idx: torch.Tensor, save_path: str
-) -> torch.Tensor:
-
-    onnx_input = [example_input, categ_idx, numer_idx]
+def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tensor:
+    onnx_input = [example_input]
 
     ort_session = onnxruntime.InferenceSession(save_path, providers=["CPUExecutionProvider"])
 
@@ -119,44 +112,30 @@ def convert(config: DictConfig) -> None:
     metadata = get_metadata(checkpoint_path, model_save_name)
 
     # get example input
-    categ_column_idx, numer_column_idx = metadata["categ_column_idx"], metadata["numer_column_idx"]
+    column_names = metadata["column_names"]
 
-    if len(categ_column_idx) == 0:
-        example_categ_input = torch.tensor([], dtype=torch.float32)
-    else:
-        example_categ_input = torch.ones(1, len(categ_column_idx), dtype=torch.float32)
-
-    example_numer_input = torch.ones(1, len(numer_column_idx), dtype=torch.float32)
-
-    example_input = torch.cat([example_categ_input, example_numer_input], dim=1)
-
-    if len(categ_column_idx) == 0:
-        categ_idx = torch.tensor([], dtype=torch.int64)
-    else:
-        categ_idx = torch.tensor(categ_column_idx, dtype=torch.int64)
-
-    numer_idx = torch.tensor(numer_column_idx, dtype=torch.int64)
+    example_input = torch.randn(1, len(column_names))
 
     # test torch model
     logging.info(f"Example input: {example_input}")
     with torch.no_grad():
-        torch_output = torch_model(example_input, categ_idx, numer_idx)
+        torch_output = torch_model(example_input)
 
     logging.info(f"Torch test output: {torch_output}")
 
     # export model
     torch.onnx.export(
         torch_model,
-        args=(example_input, categ_idx, numer_idx),
+        args=(example_input,),
         f=save_path,
-        input_names=["X", "categ_idx", "numer_idx"],
+        input_names=["X"],
         output_names=["output"],
     )
 
     logging.info(f"Model saved to {save_path}")
 
     # test_model
-    onnx_output = test_onnx_export(example_input, categ_idx, numer_idx, save_path)
+    onnx_output = test_onnx_export(example_input, save_path)
     logging.info(f"ONNX test output: {onnx_output}")
 
     if torch.allclose(torch_output, onnx_output):
