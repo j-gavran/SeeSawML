@@ -66,11 +66,6 @@ class CategoricalEmbedder(nn.Module):
             return torch.cat(n_embeddings, dim=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        n = x.shape[1]
-
-        if n != len(self.num_categories):
-            raise RuntimeError("Number of columns in X does not match the number of categories!")
-
         if self.single_embedding:
             return self._single_embedding(x)
         else:

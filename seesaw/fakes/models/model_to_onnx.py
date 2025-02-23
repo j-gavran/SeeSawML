@@ -130,6 +130,7 @@ def convert(config: DictConfig) -> None:
         f=save_path,
         input_names=["X"],
         output_names=["output"],
+        dynamic_axes={"X": {0: "batch_size"}, "output": {0: "batch_size"}},  # variable length axes
     )
 
     logging.info(f"Model saved to {save_path}")
