@@ -114,7 +114,7 @@ def convert(config: DictConfig) -> None:
     # get example input
     column_names = metadata["column_names"]
 
-    example_input = torch.randn(1, len(column_names))
+    example_input = torch.rand(1, len(column_names))
 
     # test torch model
     logging.info(f"Example input: {example_input}")
