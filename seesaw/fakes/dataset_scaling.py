@@ -274,7 +274,7 @@ def scale_seesaw_dataset(
             categ_feature_scaler.load(categ_columns)
 
             categ_info = "\n" + 13 * "=" + " categories info " + 13 * "=" + "\n"
-            for column_idx, categ_dct in categ_feature_scaler.categories.items():
+            for column_idx, categ_dct in enumerate(categ_feature_scaler.categories):
 
                 categ_info += f"Column {column_idx}, {batch_categ_columns[column_idx]}:\n"
                 for k, v in categ_dct.items():

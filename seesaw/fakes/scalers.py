@@ -248,30 +248,31 @@ class CategoricalFeatureScaler(FeatureScaler):
 
         """
         super().__init__(scaler_type, save_path, **scaler_kwargs)
-        self.categories: dict[int, dict[float, int]] = {}  # different categories per column
+        self.categories: list[dict[float, int]] = []  # different categories per column
 
         self._unique_categories: dict[int, np.ndarray] = {}
         self.max_offset = 0
 
-        self.inverse_categories: dict[int, dict[int, float]] = {}
+        self.inverse_categories: list[dict[int, float]] = []
         self.inverse_max_offset = 0
 
     def fit(self, X: np.ndarray) -> CategoricalFeatureScaler:
         n_columns = X.shape[1]
 
+        if len(self.categories) == 0:
+            self.categories = [{} for _ in range(n_columns)]
+
         for n in range(n_columns):
             un, un_counts = np.unique(X[:, n], return_counts=True)
 
-            if n not in self.categories:
-                self.categories[n] = {}
-
+            counts_dct = self.categories[n]
             for u, counts in zip(un, un_counts):
                 u = float(u)
 
-                if u not in self.categories[n]:
-                    self.categories[n][u] = 0
+                if u not in counts_dct:
+                    counts_dct[u] = 0
 
-                self.categories[n][u] += int(counts)
+                counts_dct[u] += int(counts)
 
         return self
 
@@ -282,8 +283,8 @@ class CategoricalFeatureScaler(FeatureScaler):
         if not inplace:
             _X = copy.deepcopy(X)
 
-        for n in self.categories.keys():
-            for i, u in enumerate(self.categories[n].keys()):
+        for n, counts_dct in enumerate(self.categories):
+            for i, u in enumerate(counts_dct.keys()):
                 if inplace:
                     X[X[:, n] == u, n] = i + self.max_offset
                 else:
@@ -315,8 +316,8 @@ class CategoricalFeatureScaler(FeatureScaler):
         if not inplace:
             _X = copy.deepcopy(X)
 
-        for n in self.inverse_categories.keys():
-            for i, u in self.inverse_categories[n].items():
+        for n, inverse_counts_dct in enumerate(self.categories):
+            for i, u in inverse_counts_dct.items():
                 if inplace:
                     X[X[:, n] == i, n] = u + self.inverse_max_offset
                 else:
@@ -338,7 +339,7 @@ class CategoricalFeatureScaler(FeatureScaler):
         return _X
 
     def save(self, column_names: list[str] | None = None) -> None:
-        for k, categ_dct in self.categories.items():
+        for k, categ_dct in enumerate(self.categories):
             self.categories[k] = {k: v for k, v in sorted(categ_dct.items(), key=lambda item: item[1], reverse=True)}
             self.categories[k] = {k: i for i, k in enumerate(self.categories[k].keys())}
 
@@ -351,14 +352,15 @@ class CategoricalFeatureScaler(FeatureScaler):
         self.max_offset = int(np.max(max_offsets))
 
         inverse_max_offsets = []
-        for k, categ_dct in self.categories.items():
-            self.inverse_categories[k] = {}
+        for k, categ_dct in enumerate(self.categories):
+            inverse_counts_dct = {}
 
             total_i = 0
             for i, k_in in enumerate(categ_dct.keys()):
-                self.inverse_categories[k][i] = float(k_in)
+                inverse_counts_dct[i] = float(k_in)
                 total_i += 1
 
+            self.inverse_categories.append(inverse_counts_dct)
             inverse_max_offsets.append(total_i + 1)
 
         self.inverse_max_offset = int(np.max(inverse_max_offsets))
