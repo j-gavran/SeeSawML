@@ -316,7 +316,7 @@ class CategoricalFeatureScaler(FeatureScaler):
         if not inplace:
             _X = copy.deepcopy(X)
 
-        for n, inverse_counts_dct in enumerate(self.categories):
+        for n, inverse_counts_dct in enumerate(self.inverse_categories):
             for i, u in inverse_counts_dct.items():
                 if inplace:
                     X[X[:, n] == i, n] = u + self.inverse_max_offset
