@@ -25,7 +25,11 @@ def get_metadata(checkpoint_path, model_save_name):
 
     reports = load_pickle(reports_path)
 
-    metadata = {"column_names": reports["column_names"]}
+    metadata = {
+        "column_names": reports["column_names"],
+        "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
+        "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
+    }
 
     scaler, categ_scaler = reports["scaler"], reports["categ_scaler"]
 
