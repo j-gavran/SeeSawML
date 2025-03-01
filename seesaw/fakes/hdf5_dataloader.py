@@ -233,8 +233,8 @@ class SeesawHdf5Iterator:
 
             if X_categ is not None and X_numer is not None:
                 self.X = np.concatenate([X_categ, X_numer], axis=1)
-                self.categ_column_idx = torch.arange(X_categ.shape[1])
-                self.numer_column_idx = torch.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
+                self.categ_column_idx = np.arange(X_categ.shape[1])
+                self.numer_column_idx = np.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
             elif X_categ is not None:
                 self.X = X_categ
             elif X_numer is not None:
