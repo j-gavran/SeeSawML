@@ -174,6 +174,7 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
+            "pt_cut": self.pt_cut,
             "scaler": self.numer_feature_scaler,
             "categ_scaler": self.categ_feature_scaler,
         }

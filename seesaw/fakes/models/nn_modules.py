@@ -211,7 +211,7 @@ class WeightedBatchLightningModule(BaseLightningModule):
             try:
                 save_path = os.path.join(
                     self.training_conf["model_save_path"],
-                    f"{self.training_conf['model_name']}_{self.logger._run_name}_reports.p",  # type: ignore
+                    f"{self.logger._run_name}_reports.p",  # type: ignore
                 )
                 dump_pickle(save_path, reports)
             except Exception as e:

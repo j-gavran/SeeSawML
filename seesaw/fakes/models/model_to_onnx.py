@@ -9,7 +9,7 @@ from f9columnar.utils.helpers import dump_json, load_pickle
 from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig
 
-from seesaw.fakes.fakes_trainer import load_ratio_model
+from seesaw.fakes.models.fakes_trainer import load_ratio_model
 from seesaw.fakes.utils import reset_loggers
 
 
