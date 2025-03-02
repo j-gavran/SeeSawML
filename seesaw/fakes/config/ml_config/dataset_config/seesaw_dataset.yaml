@@ -7,16 +7,14 @@ split_n_piles:
   val: 100
   test: 100
 
-num_workers: -1 # consider lowering for v6
+num_workers: 16 # use -1 for all available cores
 dataset_kwargs:
   data_label: 1
   mc_label: 0
   # enable/disable pt cut here
   pt_cut:
-    min: 10.0
-    max: 1000.0
-
-use_flow_latent_space: false
+    min: 10
+    max: 1000
 
 column_names:
   - el_pt
@@ -31,8 +29,6 @@ column_names_rescale:
 categ_columns:
   - N_jets
 
-use_data_in_ratio: true
-
 # run dataset_scaling.py before training to create the scaler object
 feature_scaling:
   scaler_config:
@@ -46,3 +42,6 @@ feature_scaling:
     prefetch_factor: 2
   categ_scaling: true
   perform_closure: false # after scaling set to true to check if scaling is correct (makes plots in metrics)
+
+use_data_in_ratio: true
+use_flow_latent_space: false
