@@ -36,9 +36,9 @@ def get_callbacks(
     logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
 
     if has_flow:
-        file_name = training_conf.model_name + "_flow_latent_" + run_name + "_{epoch}_{val_loss:.3f}"
+        file_name = run_name + "_flow_latent_" + "_{epoch}_{val_loss:.3f}"
     else:
-        file_name = training_conf.model_name + "_" + run_name + "_{epoch}_{val_loss:.3f}"
+        file_name = run_name + "_{epoch}_{val_loss:.3f}"
 
     model_save_path = training_conf.model_save_path
 
@@ -296,13 +296,20 @@ def load_flow_model(model_conf: DictConfig) -> tuple[NormalizingFlow, str]:
 
 
 def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictConfig:
+    if experiment_conf.get("run_name", None) is not None and not experiment_conf.run_name.startswith("+"):
+        logging.info(f"[bold green]Run name: {experiment_conf.run_name}.")
+        return experiment_conf
+
     model_type = model_config.architecture_config.model
 
-    run_name = f"{model_type}_{time.asctime(time.localtime())}"
+    run_name = f"{model_config.name}_{model_type}_{time.asctime(time.localtime())}"
     run_name = run_name.replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     with open_dict(experiment_conf):
-        experiment_conf.run_name = run_name
+        if experiment_conf.get("run_name", None) is not None and experiment_conf.run_name.startswith("+"):
+            experiment_conf.run_name = f"{run_name}_{experiment_conf.run_name[1:]}"
+        else:
+            experiment_conf.run_name = run_name
 
     logging.info(f"[bold green]Run name: {run_name}.")
 
@@ -433,7 +440,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
         model = build_flow_model(model_config, dataset_config, tracker)
 
-    experiment_name = f"{experiment_config.experiment_name}{model_name[0].upper() + model_name[1:]}"
+    experiment_name = experiment_config.experiment_name
 
     if trial is not None:
         logging.info("[red]Using hyperparameter tunning!")
@@ -459,9 +466,9 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     checkpoint_dir = model_config.training_config.model_save_path
 
     if use_flow_latent_space and model_name != "flowModel":
-        rename = f"{model_config.training_config.model_name}_flow_latent_{experiment_config.run_name}_last.ckpt"
+        rename = f"{experiment_config.run_name}_flow_latent_last.ckpt"
     else:
-        rename = f"{model_config.training_config.model_name}_{experiment_config.run_name}_last.ckpt"
+        rename = f"{experiment_config.run_name}_last.ckpt"
 
     try:
         os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, rename))
@@ -479,7 +486,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     return None
 
 
-@hydra.main(config_path="config/ml_config", config_name="training_config", version_base=None)
+@hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
 def main(config: DictConfig) -> float | None:
     reset_loggers()
     setup_logger(config.min_logging_level)

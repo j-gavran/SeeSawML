@@ -24,28 +24,27 @@ architecture_config:
 #   reset_last_layer: true
 
 dataloader_config:
-  prefetch_factor: 100
+  prefetch_factor: 12
   batch_size: 8192
 
 training_config:
   loss: bce
   optimizer: AdamW
   optimizer_params:
-    lr: 1.0e-4
-    weight_decay: 1.0e-3
-  max_epochs: 50
-  early_stop_patience: 10
+    lr: 0.000187
+    weight_decay: 0.000332
+  max_epochs: 100
+  early_stop_patience: 50
   monitor: val_loss
   scheduler: null
   warmup_scheduler:
     scheduler_name: AttentionWarmup
     scheduler_params:
       lr_mul: 1.0
-      d_model: 2000
-      n_warmup_steps: 1000
+      d_model: 2048
+      n_warmup_steps: 2048
       freeze_step: null
   model_save_path: checkpoints/
-  model_name: ratio_nn_model
 
 defaults:
   - _self_

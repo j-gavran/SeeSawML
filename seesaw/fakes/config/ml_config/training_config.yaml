@@ -3,12 +3,13 @@ min_logging_level: info
 defaults:
   - _self_
   - dataset_config: seesaw_dataset
-  - model_config: ratio
+  - model_config: num
   # - tuning_config: optuna
   - plotting_config: basic
 
 experiment_config:
   experiment_name: seesawElectrons
+  run_name: null
 
   save_dir: ./mlruns
 
