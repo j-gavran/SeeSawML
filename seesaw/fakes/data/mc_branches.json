@@ -13,6 +13,7 @@
     "pileupWeight",
     "correctionWeight",
     "luminosityWeight",
+    "weight_beamspot",
     "GenFiltHT",
     "GenFiltMET",
     "met",
@@ -29,12 +30,12 @@
     "mu_eta",
     "mu_phi",
     "mu_type",
-    "jet_m",
+    "jet_e",
     "jet_selected",
     "jet_pt",
     "jet_eta",
     "jet_phi",
-    "jet_isBJet",
+    "jet_ftag_quantile",
     "jet_PartonTruthLabelID",
     "jet_HadronConeExclTruthLabelID"
   ]

@@ -89,6 +89,11 @@ The conversion of root files from TNAnalysis (see [here](https://gitlab.cern.ch/
 python seesaw/fakes/hdf5_converter.py --<parameter> <your_value>
 ```
 
+At IJS the preselection root files are stored on `ceph`:
+
+- R21: `/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download`
+- R25: `/ceph/grid/home/atlas/jang/seesaw-ntuples/R25/SeeSaw/Fakes_ML_Preselection/jobs/download`
+
 ## How to run
 
 ### Hydra configuration
