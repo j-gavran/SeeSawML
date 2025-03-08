@@ -20,17 +20,23 @@ from f9columnar.utils.loggers import setup_logger
 
 
 class BranchesProcessor(Processor):
-    def __init__(self, analysis_dir: str, particle_type: str) -> None:
+    def __init__(self, analysis_dir: str, particle_type: str, is_legacy: bool = False) -> None:
         super().__init__(name="branchesProcessor")
         self.analysis_dir = analysis_dir
         self.particle_type = particle_type
+        self.is_legacy = is_legacy
 
         input_data_branches, input_mc_branches = self._get_hdf_inputs()
 
         self.branch_name = list(set(input_data_branches + input_mc_branches))
 
     def _get_hdf_inputs(self) -> tuple[list[str], list[str]]:
-        config = load_yaml(f"{self.analysis_dir}/config/hdf5_config/hdf_{self.particle_type}_config.yaml")
+        file_name = f"{self.analysis_dir}/config/hdf5_config/hdf_{self.particle_type}_config"
+
+        if self.is_legacy:
+            file_name += "_legacy"
+
+        config = load_yaml(f"{file_name}.yaml")
 
         input_data_branches = config["data"]
         input_mc_branches = config["mc"]
@@ -40,8 +46,15 @@ class BranchesProcessor(Processor):
         return input_data_branches, input_mc_branches
 
     def _validate_input_branches(self, input_data_branches: list[str], input_mc_branches: list[str]) -> None:
-        data_branches = load_json(f"{self.analysis_dir}/data/data_branches.json")["branches"]
-        mc_branches = load_json(f"{self.analysis_dir}/data/mc_branches.json")["branches"]
+        data_file_name = f"{self.analysis_dir}/data/data_branches"
+        mc_file_name = f"{self.analysis_dir}/data/mc_branches"
+
+        if self.is_legacy:
+            data_file_name += "_legacy"
+            mc_file_name += "_legacy"
+
+        data_branches = load_json(f"{data_file_name}.json")["branches"]
+        mc_branches = load_json(f"{mc_file_name}.json")["branches"]
 
         if not set(input_data_branches).issubset(set(data_branches)):
             raise ValueError("Mismatch in data branches!")
@@ -68,10 +81,13 @@ class BranchesProcessor(Processor):
 
 
 class WeightProcessor(Processor):
-    def __init__(self) -> None:
+    def __init__(self, is_legacy: bool = False) -> None:
         super().__init__(name="weightProcessor")
         self.data_weights = ["correctionWeight"]
         self.mc_weights = ["correctionWeight", "generatorWeight", "pileupWeight", "luminosityWeight"]
+
+        if not is_legacy:
+            self.mc_weights.append("weight_beamspot")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.is_data:
@@ -106,12 +122,14 @@ class AbsEtaProcessor(Processor):
 
 
 class METProcessor(Processor):
-    def __init__(self) -> None:
+    def __init__(self, is_legacy: bool = False) -> None:
         super().__init__(name="METProcessor")
+        self.is_legacy = is_legacy
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["met"] = arrays["met"][:, -1]
-        arrays["met_phi"] = arrays["met_phi"][:, -1]
+        if self.is_legacy:
+            arrays["met"] = arrays["met"][:, -1]
+            arrays["met_phi"] = arrays["met_phi"][:, -1]
 
         return {"arrays": arrays}
 
@@ -145,7 +163,8 @@ def _build_datasets_list(files: list[str], max_files: int | None, is_data: bool)
     if max_files is None:
         return [RootPhysicsDataset(name, files, is_data=is_data)]
 
-    assert max_files < len(files), "max_files should be less than the number of files!"
+    if max_files > len(files):
+        raise ValueError("max_files should be less than the number of files!")
 
     n = len(files) // max_files
     if len(files) % max_files != 0:
@@ -178,14 +197,14 @@ def build_datasets(input_dir: str, max_files: int | None) -> tuple[list[RootPhys
 
 
 def build_hdf_writer_analysis(
-    analysis_dir: str, particle_type: str, output_file: str
+    analysis_dir: str, particle_type: str, output_file: str, n_piles: int, chunk_shape: int, is_legacy: bool = False
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, particle_type)
-    analysis_collection += WeightProcessor()
+    analysis_collection += WeightProcessor(is_legacy)
     analysis_collection += AbsEtaProcessor()
-    analysis_collection += METProcessor()
+    analysis_collection += METProcessor(is_legacy)
     analysis_collection += NJetsProcessor()
     analysis_collection += RavelProcessor()
 
@@ -199,11 +218,10 @@ def build_hdf_writer_analysis(
 
     analysis_graph.draw(file_path="logs/hdf_analysis_graph.pdf")
 
-    # TODO: consider not hardcoding n_piles and chunk_shape
     hdf5_writer = NtupleHdf5PileWriter(
         file_path=output_file,
-        n_piles=500,
-        chunk_shape=2000,
+        n_piles=n_piles,
+        chunk_shape=chunk_shape,
         mc_column_names=load_yaml(f"{analysis_dir}/config/hdf5_config/hdf_{particle_type}_config.yaml")["output"],
         save_node="output",
     )
@@ -220,13 +238,18 @@ def build_hdf_writer_analysis(
     return analysis_collection, analysis_graph, postprocessors_graph
 
 
-def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) -> list[str]:
+def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str, is_legacy: bool = False) -> list[str]:
     name = "data" if is_data else "mc"
 
     f_data = open_root_file(root_file, to_arrays=False, key=key)
     branches = f_data.keys()
 
-    dump_json({"branches": branches}, f"{analysis_dir}/data/{name}_branches.json")
+    file_name = f"{analysis_dir}/data/{name}_branches"
+
+    if is_legacy:
+        file_name += "_legacy"
+
+    dump_json({"branches": branches}, f"{file_name}.json")
 
     return branches
 
@@ -234,37 +257,29 @@ def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) ->
 def convert_to_hdf5(
     analysis_dir: str,
     ntuples_dir: str,
+    is_legacy: bool,
     particle_type: str,
     dataloader_config: dict[str, Any],
     max_files: int | None,
+    n_piles: int,
+    chunk_shape: int,
     output_file: str,
 ) -> None:
-    """Main function to convert light ml ntuples from TNAnalysis to hdf5 format.
 
-    Parameters
-    ----------
-    analysis_dir : str
-        The directory where the ml analysis is.
-    ntuples_dir : str
-        The directory where the ntuples are stored.
-    particle_type : str
-        The particle type to consider. Electrons or muons.
-    dataloader_config : dict
-        The configuration for the root dataloader.
-    max_files : int or None
-        The maximum number of files to consider per dataloader. If None, all files are considered.
-    output_file : str
-        The output file where to save the hdf5 data.
-    """
-    assert particle_type in ["el", "mu"], "Invalid particle type!"
+    if particle_type not in ["el", "mu"]:
+        raise ValueError("Invalid particle type!")
 
     data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files)
 
-    dump_branches(data_datasets[0].root_files[0], analysis_dir, is_data=True, key=dataloader_config["key"])
-    dump_branches(mc_datasets[0].root_files[0], analysis_dir, is_data=False, key=dataloader_config["key"])
+    dump_branches(
+        data_datasets[0].root_files[0], analysis_dir, is_data=True, key=dataloader_config["key"], is_legacy=is_legacy
+    )
+    dump_branches(
+        mc_datasets[0].root_files[0], analysis_dir, is_data=False, key=dataloader_config["key"], is_legacy=is_legacy
+    )
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir, particle_type, output_file
+        analysis_dir, particle_type, output_file, n_piles, chunk_shape, is_legacy=is_legacy
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -312,13 +327,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--ntuples_dir",
         type=str,
-        default="/ceph/grid/home/atlas/jdebevc/analysis/typeIIIseesaw/results/v1_fakes/SeeSaw/Fakes_ML_Preselection/jobs/download",
+        default="/ceph/grid/home/atlas/jang/seesaw-ntuples/R25/SeeSaw/Fakes_ML_Preselection/jobs/download",
         help="Directory of the ntuple root files.",
+    )
+    parser.add_argument(
+        "--is_legacy",
+        type=bool,
+        default=False,
+        help="If True will use R25 else it will use R21.",
     )
     parser.add_argument(
         "--output_file",
         type=str,
-        default="/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_el_v6.hdf5",
+        default="/ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml/Fakes_ML_Preselection_R25_el_v1.hdf5",
         help="Output file where to save the hdf5 data.",
     )
     parser.add_argument(
@@ -339,6 +360,18 @@ if __name__ == "__main__":
         default=-1,
         help="Number of workers for the dataloader.",
     )
+    parser.add_argument(
+        "--n_piles",
+        type=int,
+        default=500,
+        help="Number of datasets in the final hdf5 file.",
+    )
+    parser.add_argument(
+        "--chunk_shape",
+        type=int,
+        default=2000,
+        help="Number of events to write to the pile in one iteration.",
+    )
 
     args = parser.parse_args()
 
@@ -352,8 +385,11 @@ if __name__ == "__main__":
     convert_to_hdf5(
         args.analysis_dir,
         args.ntuples_dir,
+        args.is_legacy,
         args.particle_type,
         dataloader_config,
         max_files=args.max_files if args.max_files > 0 else None,
+        n_piles=args.n_piles,
+        chunk_shape=args.chunk_shape,
         output_file=args.output_file,
     )
