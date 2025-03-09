@@ -61,6 +61,7 @@ class SeesawHdf5Iterator:
         self.column_idx = column_idx
         self.rescale_column_values = rescale_column_values
         self.drop_last = dataset_kwargs["drop_last"]
+        self.shuffle = dataset_kwargs.get("shuffle", True)
 
         # physics setup
         self.use_data, self.use_mc = dataset_kwargs["use_data"], dataset_kwargs["use_mc"]
@@ -211,6 +212,7 @@ class SeesawHdf5Iterator:
             type_idx=self.type_idx,
             weight_idx=self.weight_idx,
             rescale_column_values=self.rescale_column_values,
+            shuffle=self.shuffle,
         )
 
         # apply pt cut if provided
@@ -347,15 +349,6 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             files = [files]
         elif type(files) is not list:
             raise ValueError("files must be a string or a list of strings!")
-
-        if split_n_piles is None and stage is not None:
-            raise ValueError("split_n_piles must be provided if stage is provided!")
-
-        if split_n_piles is not None and stage is None:
-            raise ValueError("stage must be provided if split_n_piles is provided!")
-
-        if split_n_piles is not None and stage not in split_n_piles:
-            raise ValueError(f"stage {stage} not found in split_n_piles!")
 
         self._set_split_n_piles(split_n_piles)
         self.stage = stage
@@ -500,6 +493,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         if self.stage is not None and self.split_n_piles is not None:
             idx = self.split_n_piles[self.stage]
         else:
+            logging.warning("No splits or stage defined. Using all data and mc piles!")
             idx = [i for i in range(n_piles)]
 
         data_mc_metadata: dict[str, dict] = {"data": {}, "mc": {}}

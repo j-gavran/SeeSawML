@@ -90,6 +90,7 @@ def handle_fakes_dataset(
     rescale_column_values: np.ndarray | None = None,
     tight_label: int = 0,
     loose_label: int = 2,
+    shuffle: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
 
     # handle data and mc combinations
@@ -156,9 +157,10 @@ def handle_fakes_dataset(
     X = np.delete(X, [weight_idx, type_idx], axis=1)
 
     # shuffle
-    shuffle_idx = np.random.permutation(len(y))
-    X, y = X[shuffle_idx], y[shuffle_idx]
-    w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
+    if shuffle:
+        shuffle_idx = np.random.permutation(len(y))
+        X, y = X[shuffle_idx], y[shuffle_idx]
+        w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
 
     return X, y, w, y_lt
 

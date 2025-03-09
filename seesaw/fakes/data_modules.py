@@ -13,7 +13,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         name: str,
         files: str | list[str],
         batch_size: int,
-        split_n_piles: dict[str, list[int] | int],
+        split_n_piles: dict[str, list[int] | int] | None,
         num_workers: int = 0,
         column_names: list[str] | None = None,
         column_names_rescale: dict[str, float] | None = None,
@@ -56,14 +56,16 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         return None
 
     def _get_dataset(self, stage: str) -> SeesawHdf5IterableDataset:
-        if stage == "train" and "train" not in self.split_n_piles:
+        if self.split_n_piles is None:
+            pass
+        elif stage == "train" and "train" not in self.split_n_piles:
             raise ValueError("Train split is not defined.")
-
-        if stage == "val" and "val" not in self.split_n_piles:
+        elif stage == "val" and "val" not in self.split_n_piles:
             raise ValueError("Validation split is not defined.")
-
-        if stage == "test" and "test" not in self.split_n_piles:
+        elif stage == "test" and "test" not in self.split_n_piles:
             raise ValueError("Test split is not defined.")
+        else:
+            pass
 
         return SeesawHdf5IterableDataset(
             f"{self.name}_{stage}",
