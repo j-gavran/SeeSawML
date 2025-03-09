@@ -16,7 +16,7 @@ from seesaw.fakes.utils import reset_loggers
 def get_metadata(checkpoint_path, model_save_name):
     checkpoint_path_split = checkpoint_path.split("/")
 
-    match = re.match(r"^(.*?\d{4})", checkpoint_path_split[-1])
+    match = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
 
     if match:
         reports_path = os.path.join(*checkpoint_path_split[:-1], f"{match.group(1)}_reports.p")
