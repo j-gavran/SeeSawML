@@ -5,7 +5,8 @@ from typing import Any
 import h5py
 import numpy as np
 import torch
-from omegaconf import ListConfig
+from hydra import compose, initialize
+from omegaconf import DictConfig, ListConfig
 from sklearn.model_selection import train_test_split
 
 from seesaw.fakes.models.loss import DensityRatio
@@ -275,3 +276,10 @@ def reset_loggers() -> None:
 
     while logger.hasHandlers():
         logger.removeHandler(logger.handlers[0])
+
+
+def get_hydra_config(config_path="config/ml_config", overrides: list[str] | None = None) -> DictConfig:
+    with initialize(config_path, version_base=None):
+        config = compose(config_name="training_config", overrides=overrides)
+
+    return config

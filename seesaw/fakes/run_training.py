@@ -6,18 +6,10 @@ import time
 
 import numpy as np
 from f9columnar.utils.loggers import setup_logger
-from hydra import compose, initialize
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.models.fakes_trainer import fake_trainer
-from seesaw.fakes.utils import reset_loggers
-
-
-def get_hydra_config(overrides: list[str] | None = None) -> DictConfig:
-    with initialize(config_path="config/ml_config", version_base=None):
-        config = compose(config_name="training_config", overrides=overrides)
-
-    return config
+from seesaw.fakes.utils import get_hydra_config, reset_loggers
 
 
 def configure_training(config: DictConfig, experiment_name: str, run_folder: str) -> tuple[DictConfig, str]:

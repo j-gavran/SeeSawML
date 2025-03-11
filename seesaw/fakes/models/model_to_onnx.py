@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import time
 
 import hydra
 import onnxruntime
@@ -10,18 +11,24 @@ from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig
 
 from seesaw.fakes.models.fakes_trainer import load_ratio_model
+from seesaw.fakes.models.pt_sliced_model import get_dummy_sliced_model_input
 from seesaw.fakes.utils import reset_loggers
 
 
 def get_metadata(checkpoint_path, model_save_name):
     checkpoint_path_split = checkpoint_path.split("/")
 
-    match = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
+    match_epoch = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
+    match_last = re.match(r"^(.*?)_last", checkpoint_path_split[-1])
 
-    if match:
-        reports_path = os.path.join(*checkpoint_path_split[:-1], f"{match.group(1)}_reports.p")
+    if match_epoch:
+        match_group = match_epoch.group(1)
+    elif match_last:
+        match_group = match_last.group(1)
     else:
         raise ValueError("Could not extract reports path from checkpoint path!")
+
+    reports_path = os.path.join(*checkpoint_path_split[:-1], f"{match_group}_reports.p")
 
     reports = load_pickle(reports_path)
 
@@ -86,19 +93,18 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
     return torch.tensor(onnxruntime_outputs[0], dtype=torch.float32)
 
 
-@hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
-def convert(config: DictConfig) -> None:
-    reset_loggers()
-    setup_logger(config.min_logging_level)
-
+def convert_ratio_model(config: DictConfig) -> None:
     model_config = config.model_config
 
     # make export directory and save name
     os.makedirs("onnx_export", exist_ok=True)
 
-    model_save_name = model_config.load_checkpoint
-    model_save_name = ".".join(model_save_name.split(".")[:-1])
-    model_save_name = model_save_name.replace(".", "_").replace("=", "_")
+    checkpoint = os.path.basename(model_config.load_checkpoint)
+    checkpoint_split = checkpoint.split("_")
+    model_save_name = f"{checkpoint_split[0]}_{checkpoint_split[1]}_"
+
+    timestamp = time.asctime(time.localtime())
+    model_save_name += timestamp.replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     logging.info("Exporting model to ONNX format!")
     save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
@@ -107,7 +113,7 @@ def convert(config: DictConfig) -> None:
     model_name = model_config.name
 
     if model_name == "ratioModel":
-        lightning_module, checkpoint_path = load_ratio_model(model_config)
+        lightning_module, checkpoint_path = load_ratio_model(config)
         torch_model = lightning_module.model.eval().cpu()
     else:
         raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
@@ -148,6 +154,95 @@ def convert(config: DictConfig) -> None:
         logging.info("To check the graph upload the onnx file to https://netron.app/.")
     else:
         logging.critical("[red]Model conversion failed!")
+
+
+def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
+    model_config = config.model_config
+
+    # make export directory and save name
+    os.makedirs("onnx_export", exist_ok=True)
+
+    pt_sliced_model_checkpoints = [os.path.basename(c) for c in model_config.pt_sliced_model.checkpoints]
+    model_save_name = ""
+
+    for model_checkpoint in pt_sliced_model_checkpoints:
+        split = model_checkpoint.split("_")
+        model_name = f"{split[0]}_{split[1]}"
+
+        match = re.search(r"pt_(\d+)_(\d+)", model_checkpoint)
+
+        if match:
+            pt_low, pt_high = match.groups()
+        else:
+            raise ValueError("Could not extract pt slice from checkpoint name!")
+
+        if model_name not in model_save_name:
+            model_save_name += f"{model_name}_"
+
+        model_save_name += f"pt_{pt_low}_{pt_high}_"
+
+    timestamp = time.asctime(time.localtime())
+    model_save_name += timestamp.replace("  ", "_").replace(" ", "_").replace(":", "_")
+
+    logging.info("Exporting model to ONNX format!")
+    save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
+
+    # get model
+    model_name = model_config.name
+
+    if model_name == "ratioModel":
+        torch_model, _ = load_ratio_model(config)
+    else:
+        raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
+
+    # get metadata
+    checkpoint_path = model_config.pt_sliced_model.checkpoints[0]
+    get_metadata(checkpoint_path, model_save_name)
+
+    # get example input
+    example_input = get_dummy_sliced_model_input(torch_model)  # type: ignore
+
+    # test torch model
+    logging.info(f"Example input:\n{example_input}")
+    with torch.no_grad():
+        torch_output = torch_model(example_input)
+
+    logging.info(f"Torch test output:\n{torch_output}")
+
+    # export model
+    torch.onnx.export(
+        torch_model,
+        args=(example_input,),
+        f=save_path,
+        input_names=["X"],
+        output_names=["output"],
+        dynamic_axes={"X": {0: "batch_size"}, "output": {0: "batch_size"}},  # variable length axes
+    )
+
+    logging.info(f"Model saved to {save_path}")
+
+    # test_model
+    onnx_output = test_onnx_export(example_input, save_path)
+    logging.info(f"ONNX test output:\n{onnx_output}")
+
+    if torch.allclose(torch_output, onnx_output):
+        logging.info("[green]Model conversion successful!")
+        logging.info("To check the graph upload the onnx file to https://netron.app/.")
+    else:
+        logging.critical("[red]Model conversion failed!")
+
+
+@hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
+def convert(config: DictConfig) -> None:
+    reset_loggers()
+    setup_logger(config.min_logging_level)
+
+    if config.model_config.get("load_checkpoint", None) is not None:
+        convert_ratio_model(config)
+    elif config.model_config.get("pt_sliced_model", None) is not None:
+        convert_pt_sliced_ratio_model(config)
+    else:
+        raise ValueError("No model configuration found for ONNX conversion!")
 
 
 if __name__ == "__main__":
