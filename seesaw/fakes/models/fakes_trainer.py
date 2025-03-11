@@ -20,6 +20,7 @@ from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifie
 from seesaw.fakes.models.flows import NormalizingFlow
 from seesaw.fakes.models.mtl import MultiTaskFakeNetwork
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
+from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
 from seesaw.fakes.tuning import suggest_to_config
@@ -243,10 +244,16 @@ def build_ratio_model(
     )
 
 
-def load_ratio_model(model_conf: DictConfig) -> tuple[RatioClassifier, str]:
-    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel, str]:
+    model_conf = conf.model_config
 
-    return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
+    if model_conf.get("load_checkpoint", None) is not None:
+        load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+        return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
+    elif model_conf.get("pt_sliced_model", None) is not None:
+        return load_pt_sliced_model(conf), "sliced_model"
+    else:
+        raise InvalidConfigError("No checkpoint provided for ratio model!")
 
 
 def build_multi_task_model(
@@ -384,7 +391,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     elif model_name == "ratioModel":
         if load_checkpoint:
             try:
-                load_ratio_model(model_config)
+                load_ratio_model(config)
                 logging.info("Ratio model is ready to be used.")
             except Exception as e:
                 logging.error(f"Error loading model: {e}")

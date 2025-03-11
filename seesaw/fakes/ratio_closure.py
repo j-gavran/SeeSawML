@@ -659,7 +659,8 @@ def ratio_closure_test(config: DictConfig):
     dm.setup(stage="test")
     dl = dm.test_dataloader()
 
-    model, _ = load_ratio_model(model_config)
+    model, _ = load_ratio_model(config)
+    model = model.cuda()
 
     density_ratio = DensityRatio(model_config.training_config.loss)
     closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config)
