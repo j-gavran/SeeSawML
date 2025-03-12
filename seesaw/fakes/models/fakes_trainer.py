@@ -8,6 +8,7 @@ import lightning as L
 import optuna
 import torch
 from f9columnar.utils.loggers import setup_logger
+from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
@@ -497,6 +498,8 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 def main(config: DictConfig) -> float | None:
     reset_loggers()
     setup_logger(config.min_logging_level)
+
+    seed_everything(config.experiment_config.seed, workers=True)
 
     tuning_config = config.get("tuning_config", None)
 
