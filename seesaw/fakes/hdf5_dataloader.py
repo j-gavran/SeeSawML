@@ -541,12 +541,28 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         data_mc_iterator_df = pd.concat([data_mc_iterator_dct["data"], data_mc_iterator_dct["mc"]], ignore_index=True)
         data_mc_iterator_df.drop(["chunk_size", "holdout_range", "shuffle"], axis=1, inplace=True)
 
-        n_data = len(data_mc_iterator_df[data_mc_iterator_df["is_data"] == True])
-        n_mc = len(data_mc_iterator_df[data_mc_iterator_df["is_data"] == False])
-        n_data_mc = [i for i in range(n_data)] + [i for i in range(n_mc)]
+        # fix carry over events from previous worker to the next one
+        to_merge_df = data_mc_iterator_df[data_mc_iterator_df["start"] != 0]
+        data_mc_iterator_df.loc[to_merge_df.index - 1]["stop"] = to_merge_df["stop"]
+        data_mc_iterator_df.drop(to_merge_df.index, inplace=True)
 
         # overwrite worker_id to balance data and mc
-        data_mc_iterator_df["worker_id"] = [i % self.num_workers for i in n_data_mc]
+        data_iterators_df = data_mc_iterator_df[data_mc_iterator_df["is_data"] == True]
+        mc_iterators_df = data_mc_iterator_df[data_mc_iterator_df["is_data"] == False]
+
+        allocate_worker, data_mc_iterator_df_lst = 0, []
+        for i in range(len(idx)):
+            data_df_i, mc_df_i = data_iterators_df.iloc[[i]].copy(), mc_iterators_df.iloc[[i]].copy()
+            data_df_i["worker_id"], mc_df_i["worker_id"] = allocate_worker, allocate_worker
+
+            data_mc_iterator_df_lst += [data_df_i, mc_df_i]
+
+            allocate_worker += 1
+
+            if allocate_worker % self.num_workers == 0:
+                allocate_worker = 0
+
+        data_mc_iterator_df = pd.concat(data_mc_iterator_df_lst).reset_index(drop=True)
 
         return data_mc_iterator_df
 
