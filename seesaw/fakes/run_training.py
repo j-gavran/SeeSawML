@@ -74,9 +74,13 @@ def run_training(run_folder: str) -> None:
     experiment_name = time.asctime(time.localtime()).replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     model_names = ["num", "den", "ratio"]
+
+    configs = {}
     for model_name in model_names:
-        config = get_hydra_config(overrides=[f"model_config={model_name}"])
-        config, base_dir = configure_training(config, experiment_name, run_folder)
+        configs[model_name] = get_hydra_config(overrides=[f"model_config={model_name}"])
+
+    for model_name in model_names:
+        config, base_dir = configure_training(configs[model_name], experiment_name, run_folder)
 
         if model_name == "ratio":
             config = configure_ratio_model(config, base_dir)
