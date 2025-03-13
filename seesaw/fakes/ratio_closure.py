@@ -22,7 +22,7 @@ from seesaw.fakes.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.hdf5_dataloader import WeightedBatchType
 from seesaw.fakes.models.fakes_trainer import load_ratio_model, reset_loggers
 from seesaw.fakes.models.loss import DensityRatio
-from seesaw.fakes.plotting import atlas_label, save_plot
+from seesaw.fakes.plotting import atlas_label, save_plot, set_default_font_family
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 
 
@@ -629,6 +629,9 @@ def ratio_closure_test(config: DictConfig):
 
     dataset_config, model_config = config.dataset_config, config.model_config
     plotting_config = config.plotting_config["closure_plot"]
+
+    set_default_font_family()
+    os.makedirs(plotting_config.save_dir, exist_ok=True)
 
     if model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")

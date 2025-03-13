@@ -8,14 +8,13 @@ import onnxruntime
 import torch
 from f9columnar.utils.helpers import dump_json, load_pickle
 from f9columnar.utils.loggers import setup_logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.models.fakes_trainer import load_ratio_model
-from seesaw.fakes.models.pt_sliced_model import get_dummy_sliced_model_input
 from seesaw.fakes.utils import reset_loggers
 
 
-def get_metadata(checkpoint_path, model_save_name):
+def get_metadata(checkpoint_path: str, model_save_name: str, extra_metadata: dict | None = None):
     checkpoint_path_split = checkpoint_path.split("/")
 
     match_epoch = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
@@ -37,6 +36,9 @@ def get_metadata(checkpoint_path, model_save_name):
         "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
         "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
     }
+
+    if type(extra_metadata) is dict:
+        metadata.update(extra_metadata)
 
     scaler, categ_scaler = reports["scaler"], reports["categ_scaler"]
 
@@ -93,7 +95,7 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
     return torch.tensor(onnxruntime_outputs[0], dtype=torch.float32)
 
 
-def convert_ratio_model(config: DictConfig) -> None:
+def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extra_metadata: dict | None = None) -> None:
     model_config = config.model_config
 
     # make export directory and save name
@@ -105,6 +107,9 @@ def convert_ratio_model(config: DictConfig) -> None:
 
     timestamp = time.asctime(time.localtime())
     model_save_name += timestamp.replace("  ", "_").replace(" ", "_").replace(":", "_")
+
+    if name_suffix is not None:
+        model_save_name += f"_{name_suffix}"
 
     logging.info("Exporting model to ONNX format!")
     save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
@@ -119,7 +124,7 @@ def convert_ratio_model(config: DictConfig) -> None:
         raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
 
     # get metadata
-    metadata = get_metadata(checkpoint_path, model_save_name)
+    metadata = get_metadata(checkpoint_path, model_save_name, extra_metadata=extra_metadata)
 
     # get example input
     column_names = metadata["column_names"]
@@ -159,77 +164,24 @@ def convert_ratio_model(config: DictConfig) -> None:
 def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
     model_config = config.model_config
 
-    # make export directory and save name
     os.makedirs("onnx_export", exist_ok=True)
 
-    pt_sliced_model_checkpoints = [os.path.basename(c) for c in model_config.pt_sliced_model.checkpoints]
-    model_save_name = ""
+    model_checkpoints = [c for c in model_config.pt_sliced_model.checkpoints]
+    model_save_paths = [p for p in model_config.pt_sliced_model.model_save_paths]
+    pt_slices = [s for s in model_config.pt_sliced_model.pt_slices]
 
-    for model_checkpoint in pt_sliced_model_checkpoints:
-        split = model_checkpoint.split("_")
-        model_name = f"{split[0]}_{split[1]}"
+    for checkpoint, save_path, pt_slice in zip(model_checkpoints, model_save_paths, pt_slices):
+        with open_dict(config):
+            config.model_config.load_checkpoint = checkpoint
+            config.model_config.training_config.model_save_path = save_path
+            config.model_config.pt_sliced_model = None
 
-        match = re.search(r"pt_(\d+)_(\d+)", model_checkpoint)
+        pt_slice_split = pt_slice.split(":")
+        pt_slice_dct = {"pt_slice": [float(pt_slice_split[0]), float(pt_slice_split[1])]}
 
-        if match:
-            pt_low, pt_high = match.groups()
-        else:
-            raise ValueError("Could not extract pt slice from checkpoint name!")
+        name_suffix = f"pt_{pt_slice_split[0]}_{pt_slice_split[1]}"
 
-        if model_name not in model_save_name:
-            model_save_name += f"{model_name}_"
-
-        model_save_name += f"pt_{pt_low}_{pt_high}_"
-
-    timestamp = time.asctime(time.localtime())
-    model_save_name += timestamp.replace("  ", "_").replace(" ", "_").replace(":", "_")
-
-    logging.info("Exporting model to ONNX format!")
-    save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
-
-    # get model
-    model_name = model_config.name
-
-    if model_name == "ratioModel":
-        torch_model, _ = load_ratio_model(config)
-    else:
-        raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
-
-    # get metadata
-    checkpoint_path = model_config.pt_sliced_model.checkpoints[0]
-    get_metadata(checkpoint_path, model_save_name)
-
-    # get example input
-    example_input = get_dummy_sliced_model_input(torch_model)  # type: ignore
-
-    # test torch model
-    logging.info(f"Example input:\n{example_input}")
-    with torch.no_grad():
-        torch_output = torch_model(example_input)
-
-    logging.info(f"Torch test output:\n{torch_output}")
-
-    # export model
-    torch.onnx.export(
-        torch_model,
-        args=(example_input,),
-        f=save_path,
-        input_names=["X"],
-        output_names=["output"],
-        dynamic_axes={"X": {0: "batch_size"}, "output": {0: "batch_size"}},  # variable length axes
-    )
-
-    logging.info(f"Model saved to {save_path}")
-
-    # test_model
-    onnx_output = test_onnx_export(example_input, save_path)
-    logging.info(f"ONNX test output:\n{onnx_output}")
-
-    if torch.allclose(torch_output, onnx_output):
-        logging.info("[green]Model conversion successful!")
-        logging.info("To check the graph upload the onnx file to https://netron.app/.")
-    else:
-        logging.critical("[red]Model conversion failed!")
+        convert_ratio_model(config, name_suffix=name_suffix, extra_metadata=pt_slice_dct)
 
 
 @hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)

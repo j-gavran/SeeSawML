@@ -103,9 +103,10 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
     numer_scaler = get_numer_scaler(config, numer_column_names)
 
     checkpoints, pt_slices = pt_sliced_model_config.checkpoints, pt_sliced_model_config.pt_slices
+    model_save_paths = pt_sliced_model_config.model_save_paths
 
     pt_models = []
-    for checkpoint, pt_slice in zip(checkpoints, pt_slices):
+    for checkpoint, pt_slice, save_path in zip(checkpoints, pt_slices, model_save_paths):
         pt_slice_split = pt_slice.split(":")
         pt_slice_float = (float(pt_slice_split[0]), float(pt_slice_split[1]))
 
@@ -114,7 +115,7 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
         else:
             pt_slice_scaled = pt_slice_float
 
-        pt_model = PtSlicedModelLoader(checkpoint, pt_slice_scaled, pt_idx, column_names)
+        pt_model = PtSlicedModelLoader(os.path.join(save_path, checkpoint), pt_slice_scaled, pt_idx, column_names)
         pt_models.append(pt_model)
 
     return pt_models
@@ -125,18 +126,18 @@ class PtSlicedModel(nn.Module):
         super().__init__()
 
         self.pt_models = nn.ModuleList()
-        self.low_pt, self.high_pt = nn.ParameterList(), nn.ParameterList()
 
+        pt_slices_low, pt_slices_high = [], []
         for pt_model in pt_models:
             self.pt_models.append(pt_model.load_model())
 
             pt_slice = pt_model.pt_slice
 
-            low_pt = nn.parameter.Parameter(torch.tensor(pt_slice[0], dtype=torch.float32), requires_grad=False)
-            high_pt = nn.parameter.Parameter(torch.tensor(pt_slice[1], dtype=torch.float32), requires_grad=False)
+            pt_slices_low.append(pt_slice[0])
+            pt_slices_high.append(pt_slice[1])
 
-            self.low_pt.append(low_pt)
-            self.high_pt.append(high_pt)
+        self.low_pt = nn.Parameter(torch.tensor(pt_slices_low, dtype=torch.float32), requires_grad=False)
+        self.high_pt = nn.Parameter(torch.tensor(pt_slices_high, dtype=torch.float32), requires_grad=False)
 
         self.pt_idx = nn.Parameter(torch.tensor(pt_models[0].pt_idx, dtype=torch.int64), requires_grad=False)
         self.column_names = pt_models[0].column_names
@@ -145,27 +146,22 @@ class PtSlicedModel(nn.Module):
         X_pt = X[:, self.pt_idx]
 
         pt_splits = len(self.pt_models)
+        slice_outputs = torch.zeros(size=(X.shape[0], 1), dtype=torch.float32, device=X.device)
 
-        pt_idx_masks = []
-        for i, (low, high) in enumerate(zip(self.low_pt, self.high_pt)):
-            if i == pt_splits - 1:
-                pt_idx_masks.append((X_pt >= low) & (X_pt <= high))
+        for i in range(pt_splits):
+            low, high = self.low_pt[i], self.high_pt[i]
+
+            if i == 0:
+                mask = X_pt < high
+            elif i == pt_splits - 1:
+                mask = X_pt >= low
             else:
-                pt_idx_masks.append((X_pt >= low) & (X_pt < high))
+                mask = (X_pt >= low) & (X_pt < high)
 
-        pt_model_results, selected_indices = [], []
+            pt_model = self.pt_models[i]
+            slice_outputs[mask] = pt_model(X[mask])
 
-        for pt_idx_mask, pt_model in zip(pt_idx_masks, self.pt_models):
-            pt_idx_slice = torch.nonzero(pt_idx_mask, as_tuple=True)[0]
-            selected_indices.append(pt_idx_slice)
-
-            pt_model_result = pt_model(X[pt_idx_slice])
-            pt_model_results.append(pt_model_result)
-
-        stack_pt_model_results = torch.cat(pt_model_results, dim=0)
-        stack_idx_slices = torch.cat(selected_indices, dim=0)
-
-        return stack_pt_model_results[torch.argsort(stack_idx_slices)]
+        return slice_outputs
 
 
 def load_pt_sliced_model(config: DictConfig | None = None) -> PtSlicedModel:

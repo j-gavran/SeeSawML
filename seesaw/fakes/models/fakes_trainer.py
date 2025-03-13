@@ -252,7 +252,7 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
         load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
         return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
     elif model_conf.get("pt_sliced_model", None) is not None:
-        return load_pt_sliced_model(conf), "sliced_model"
+        return load_pt_sliced_model(conf), conf.model_config.training_config.model_save_path
     else:
         raise InvalidConfigError("No checkpoint provided for ratio model!")
 
@@ -390,7 +390,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         )
 
     elif model_name == "ratioModel":
-        if load_checkpoint:
+        if load_checkpoint or model_config.get("pt_sliced_model", None) is not None:
             try:
                 load_ratio_model(config)
                 logging.info("Ratio model is ready to be used.")
