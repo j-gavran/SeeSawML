@@ -252,7 +252,7 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
         load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
         return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
     elif model_conf.get("pt_sliced_model", None) is not None:
-        return load_pt_sliced_model(conf), conf.model_config.training_config.model_save_path
+        return load_pt_sliced_model(conf), conf.model_config.pt_sliced_model.get("model_save_path", "none")
     else:
         raise InvalidConfigError("No checkpoint provided for ratio model!")
 

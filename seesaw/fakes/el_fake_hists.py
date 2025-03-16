@@ -79,18 +79,10 @@ class WeightsHistogram(HistogramProcessor):
 class MCFakeElectronHistograms(HistogramProcessor):
     def __init__(self, name: str, as_data: bool = False, weights_field: str | None = "weights") -> None:
         super().__init__(name, as_data, weights_field)
-
-        self.make_hist1d("el_pt", 200, 30.0, 500.0)
-        self.make_hist1d("el_pt_log", 50, 30.0, 1000.0, overflow=True, log=True)
-        self.make_hist1d("met", 200, 0.0, 500.0)
-        self.make_hist1d("met_log", 50, 0.0, 1000.0)
-        self.make_hist1d("el_eta", 200, -2.5, 2.5)
-        self.make_hist1d("el_abs_eta", 200, 0, 2.5)
-
         self.make_histNd(
             "el_ff",
             {
-                "el_pt": {"nbins": 50, "lower": 30.0, "upper": 1000.0, "overflow": True, "log": True},
+                "el_pt": {"nbins": 1000, "lower": 10.0, "upper": 1000.0, "overflow": True, "log": True},
                 "el_abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47]},
                 "met": {"bins": [0.0, 25.0, np.inf]},
             },
@@ -107,16 +99,7 @@ class MCFakeElectronHistograms(HistogramProcessor):
 
         el_pt = arrays["el_pt"] / 1e3
         met = arrays["met"] / 1e3
-        el_eta, el_abs_eta = arrays["el_eta"], abs(arrays["el_eta"])
-
-        self.fill_hist1d("el_pt", el_pt, weight, self.reports)
-        self.fill_hist1d("el_pt_log", el_pt, weight, self.reports)
-
-        self.fill_hist1d("met", met, weight, self.reports)
-        self.fill_hist1d("met_log", met, weight, self.reports)
-
-        self.fill_hist1d("el_eta", el_eta, weight, self.reports)
-        self.fill_hist1d("el_abs_eta", el_abs_eta, weight, self.reports)
+        el_abs_eta = abs(arrays["el_eta"])
 
         self.fill_histNd("el_ff", [el_pt, el_abs_eta, met], weight, self.reports)
 
@@ -335,7 +318,7 @@ if __name__ == "__main__":
     setup_logger(min_level="info")
 
     analysis_dir = "seesaw/fakes"
-    input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_el_v4.hdf5"
+    input_file = f"{analysis_dir}/data/Fakes_ML_Preselection_R25_el_v1.hdf5"
 
     os.makedirs(f"{analysis_dir}/plots/el_fakes", exist_ok=True)
 

@@ -68,10 +68,18 @@ class SeesawHdf5Iterator:
         self.use_loose, self.use_tight = dataset_kwargs["use_loose"], dataset_kwargs["use_tight"]
         self.data_label, self.mc_label = dataset_kwargs["data_label"], dataset_kwargs["mc_label"]
 
-        self.pt_cut = dataset_kwargs.get("pt_cut", None)
-
         self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
         self.numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
+
+        # pt cut setup
+        self.pt_cut: np.ndarray | None
+
+        pt_cut = dataset_kwargs.get("pt_cut", None)
+
+        if pt_cut is not None:
+            self.pt_cut = np.array([pt_cut["min"], pt_cut["max"]])
+        else:
+            self.pt_cut = None
 
         # internal setup
         self.total, self.current = 0, 0
@@ -175,6 +183,7 @@ class SeesawHdf5Iterator:
             "mc_label": self.mc_label,
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
+            "pt_cut": self.pt_cut,
             "scaler": self.numer_feature_scaler,
             "categ_scaler": self.categ_feature_scaler,
         }
@@ -217,8 +226,8 @@ class SeesawHdf5Iterator:
 
         # apply pt cut if provided
         if self.pt_cut is not None:
-            pt_min, pt_max = self.pt_cut["min"], self.pt_cut["max"]
-            pt_mask = (self.X[:, self.pt_idx] > pt_min) & (self.X[:, self.pt_idx] < pt_max)
+            pt_min, pt_max = self.pt_cut[0], self.pt_cut[1]
+            pt_mask = (self.X[:, self.pt_idx] >= pt_min) & (self.X[:, self.pt_idx] < pt_max)
             self.X, self.y, self.w, self.y_lt = self.X[pt_mask], self.y[pt_mask], self.w[pt_mask], self.y_lt[pt_mask]
 
         # feature scaling
@@ -408,6 +417,7 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
             "drop_last": True,
+            "pt_cut": None,
         }
 
         if dataset_kwargs is None:
@@ -495,6 +505,9 @@ class SeesawHdf5IterableDataset(Hdf5IterableDataset):
         else:
             logging.warning("No splits or stage defined. Using all data and mc piles!")
             idx = [i for i in range(n_piles)]
+
+        if self.num_workers > len(idx):
+            raise ValueError("Number of workers cannot exceed the number of split_n_piles!")
 
         data_mc_metadata: dict[str, dict] = {"data": {}, "mc": {}}
         for i in idx:

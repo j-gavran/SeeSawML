@@ -13,21 +13,12 @@ from seesaw.fakes.utils import get_hydra_config, reset_loggers
 
 
 def configure_training(config: DictConfig, experiment_name: str, run_folder: str) -> tuple[DictConfig, str]:
-    pt_cut = config.dataset_config.dataset_kwargs.get("pt_cut", None)
-    if pt_cut:
-        pt_str = f"pt_{pt_cut['min']}_{pt_cut['max']}"
-    else:
-        pt_str = None
-
     base_dir = f"{run_folder}/{experiment_name}"
 
     with open_dict(config):
         config.experiment_config.experiment_name = experiment_name
         config.experiment_config.tracker_path = f"{base_dir}/metrics/"
         config.model_config.training_config.model_save_path = f"{base_dir}/checkpoints/"
-
-        if pt_str:
-            config.experiment_config.run_name = f"+{pt_str}"
 
     return config, base_dir
 
@@ -70,14 +61,19 @@ def configure_ratio_model(config: DictConfig, base_dir: str) -> DictConfig:
     return config
 
 
-def run_training(run_folder: str) -> None:
-    experiment_name = time.asctime(time.localtime()).replace("  ", "_").replace(" ", "_").replace(":", "_")
+def run_training(run_folder: str, experiment_name: str | None = None, overrides: list[str] | None = None) -> None:
+    if experiment_name is None:
+        experiment_name = time.asctime(time.localtime()).replace("  ", "_").replace(" ", "_").replace(":", "_")
+
+    if overrides is None:
+        overrides = []
 
     model_names = ["num", "den", "ratio"]
 
     configs = {}
     for model_name in model_names:
-        configs[model_name] = get_hydra_config(overrides=[f"model_config={model_name}"])
+        model_overrides = [f"model_config={model_name}"] + overrides
+        configs[model_name] = get_hydra_config(overrides=model_overrides)
 
     for model_name in model_names:
         config, base_dir = configure_training(configs[model_name], experiment_name, run_folder)

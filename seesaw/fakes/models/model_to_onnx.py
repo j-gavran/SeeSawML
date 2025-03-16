@@ -6,36 +6,31 @@ import time
 import hydra
 import onnxruntime
 import torch
-from f9columnar.utils.helpers import dump_json, load_pickle
+from f9columnar.utils.helpers import dump_json
 from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.models.fakes_trainer import load_ratio_model
+from seesaw.fakes.models.utils import load_reports
 from seesaw.fakes.utils import reset_loggers
 
 
 def get_metadata(checkpoint_path: str, model_save_name: str, extra_metadata: dict | None = None):
-    checkpoint_path_split = checkpoint_path.split("/")
-
-    match_epoch = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
-    match_last = re.match(r"^(.*?)_last", checkpoint_path_split[-1])
-
-    if match_epoch:
-        match_group = match_epoch.group(1)
-    elif match_last:
-        match_group = match_last.group(1)
-    else:
-        raise ValueError("Could not extract reports path from checkpoint path!")
-
-    reports_path = os.path.join(*checkpoint_path_split[:-1], f"{match_group}_reports.p")
-
-    reports = load_pickle(reports_path)
+    reports = load_reports(checkpoint_path)
 
     metadata = {
         "column_names": reports["column_names"],
         "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
         "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
     }
+
+    if reports["pt_cut"] is not None:
+        pt_cut = [float(reports["pt_cut"][0]), float(reports["pt_cut"][1])]
+        logging.info(f"Converting model trained on pt cut: {pt_cut} GeV.")
+    else:
+        pt_cut = None
+
+    metadata["pt_slice"] = pt_cut
 
     if type(extra_metadata) is dict:
         metadata.update(extra_metadata)
@@ -96,6 +91,8 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
 
 
 def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extra_metadata: dict | None = None) -> None:
+    logging.info("Exporting model to ONNX format!")
+
     model_config = config.model_config
 
     # make export directory and save name
@@ -111,9 +108,6 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
     if name_suffix is not None:
         model_save_name += f"_{name_suffix}"
 
-    logging.info("Exporting model to ONNX format!")
-    save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
-
     # get model
     model_name = model_config.name
 
@@ -125,6 +119,12 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
 
     # get metadata
     metadata = get_metadata(checkpoint_path, model_save_name, extra_metadata=extra_metadata)
+
+    # check if pt slice is present
+    if metadata["pt_slice"] is not None:
+        model_save_name += f"_pt_{int(metadata['pt_slice'][0])}_{int(metadata['pt_slice'][1])}"
+
+    save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
 
     # get example input
     column_names = metadata["column_names"]
@@ -166,22 +166,20 @@ def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
 
     os.makedirs("onnx_export", exist_ok=True)
 
-    model_checkpoints = [c for c in model_config.pt_sliced_model.checkpoints]
-    model_save_paths = [p for p in model_config.pt_sliced_model.model_save_paths]
-    pt_slices = [s for s in model_config.pt_sliced_model.pt_slices]
+    model_checkpoints = model_config.pt_sliced_model.checkpoints
 
-    for checkpoint, save_path, pt_slice in zip(model_checkpoints, model_save_paths, pt_slices):
+    if model_config.pt_sliced_model.get("model_save_path", None):
+        model_save_paths = [model_config.pt_sliced_model.model_save_path] * len(model_checkpoints)
+    else:
+        model_save_paths = model_config.pt_sliced_model.model_save_paths
+
+    for checkpoint, save_path in zip(model_checkpoints, model_save_paths):
         with open_dict(config):
             config.model_config.load_checkpoint = checkpoint
             config.model_config.training_config.model_save_path = save_path
             config.model_config.pt_sliced_model = None
 
-        pt_slice_split = pt_slice.split(":")
-        pt_slice_dct = {"pt_slice": [float(pt_slice_split[0]), float(pt_slice_split[1])]}
-
-        name_suffix = f"pt_{pt_slice_split[0]}_{pt_slice_split[1]}"
-
-        convert_ratio_model(config, name_suffix=name_suffix, extra_metadata=pt_slice_dct)
+        convert_ratio_model(config)
 
 
 @hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
