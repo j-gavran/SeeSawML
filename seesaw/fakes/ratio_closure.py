@@ -572,11 +572,6 @@ def plot_closure_hists(
 
         ax_ratio.axhline(1.0, color="black", linestyle="--", lw=1, alpha=0.2)
 
-        if "pt" in variable_name:
-            ax_ratio.set_ylim(0.5, 1.5)
-        else:
-            ax_ratio.set_ylim(0.0, 2.5)
-
         ax_ratio.set_ylabel(r"$\mathrm{Data}/\mathrm{MC}$")
 
         if "pt" in variable_name:
@@ -604,6 +599,7 @@ def plot_closure_hists(
 
         ax_main.set_xlim(x_min, x_max)
         ax_ratio.set_xlim(x_min, x_max)
+        ax_ratio.set_ylim(0.45, 1.55)
 
         if is_ff_binned:
             ax_main.set_title("Binned fake factors", fontsize=14)

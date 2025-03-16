@@ -1,3 +1,4 @@
+import logging
 import os
 
 import numpy as np
@@ -6,6 +7,7 @@ import torch.nn as nn
 from omegaconf import DictConfig
 
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
+from seesaw.fakes.models.utils import load_reports
 from seesaw.fakes.scalers import NumericalFeatureScaler
 from seesaw.fakes.utils import get_column_selection, get_hydra_config
 
@@ -30,7 +32,7 @@ class PtSlicedModelLoader:
     def __repr__(self) -> str:
         basename = os.path.basename(self.checkpoint_path)
         model_name = ".".join(basename.split(".")[:-1])
-        return f"PtSlicedModel({model_name}, pt_slice={self.pt_slice} @ {self.column_names})"
+        return f"PtSlicedModel({model_name}, pt_slice=[{self.pt_slice[0]:.2f}, {self.pt_slice[1]:.2f}] @ {self.column_names})"
 
     def __str__(self) -> str:
         return self.__repr__()
@@ -102,20 +104,26 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
 
     numer_scaler = get_numer_scaler(config, numer_column_names)
 
-    checkpoints, pt_slices = pt_sliced_model_config.checkpoints, pt_sliced_model_config.pt_slices
-    model_save_paths = pt_sliced_model_config.model_save_paths
+    checkpoints = pt_sliced_model_config.checkpoints
+
+    if pt_sliced_model_config.get("model_save_path", None):
+        model_save_paths = [pt_sliced_model_config.model_save_path] * len(checkpoints)
+    else:
+        model_save_paths = pt_sliced_model_config.model_save_paths
 
     pt_models = []
-    for checkpoint, pt_slice, save_path in zip(checkpoints, pt_slices, model_save_paths):
-        pt_slice_split = pt_slice.split(":")
-        pt_slice_float = (float(pt_slice_split[0]), float(pt_slice_split[1]))
+    for checkpoint, save_path in zip(checkpoints, model_save_paths):
+        checkpoint_path = os.path.join(save_path, checkpoint)
+
+        reports = load_reports(checkpoint_path)
+        pt_slice_float = (float(reports["pt_cut"][0]), float(reports["pt_cut"][1]))
 
         if numer_scaler is not None:
             pt_slice_scaled = scale_pt_slice(numer_scaler, pt_slice_float, pt_numer_idx, numer_column_idx)
         else:
             pt_slice_scaled = pt_slice_float
 
-        pt_model = PtSlicedModelLoader(os.path.join(save_path, checkpoint), pt_slice_scaled, pt_idx, column_names)
+        pt_model = PtSlicedModelLoader(checkpoint_path, pt_slice_scaled, pt_idx, column_names)
         pt_models.append(pt_model)
 
     return pt_models
@@ -166,6 +174,7 @@ class PtSlicedModel(nn.Module):
 
 def load_pt_sliced_model(config: DictConfig | None = None) -> PtSlicedModel:
     pt_models = collect_pt_sliced_models(config)
+    logging.info(f"Loaded {len(pt_models)} pt-sliced models.")
     return PtSlicedModel(pt_models)
 
 

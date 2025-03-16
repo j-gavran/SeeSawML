@@ -157,6 +157,11 @@ class NumDenTracker(Tracker):
                 h = hist.Hist(hist.axis.Variable(bins, name=k), storage=hist.storage.Weight())
                 self.hists[plot_column][k] = h
 
+                if plot_conf["logx"] is True:
+                    setattr(h, "logx", True)
+                else:
+                    setattr(h, "logx", False)
+
     def on_new_epoch(self, reports: dict[str, Any]) -> None:
         self.weights_hists = {}
         self._all_weights()

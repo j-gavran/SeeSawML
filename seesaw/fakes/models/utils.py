@@ -1,6 +1,11 @@
+import os
+import re
+from typing import Any
+
 import numpy as np
 import torch
 import torch.nn as nn
+from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig
 
 from seesaw.fakes.models.ft_transformer import FTTransformer
@@ -139,3 +144,21 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
         model = torch.compile(model, mode="default")  # type: ignore
 
     return model, model_name
+
+
+def load_reports(checkpoint_path: str) -> dict[str, Any]:
+    checkpoint_path_split = checkpoint_path.split("/")
+
+    match_epoch = re.match(r"^(.*?)_epoch", checkpoint_path_split[-1])
+    match_last = re.match(r"^(.*?)_last", checkpoint_path_split[-1])
+
+    if match_epoch:
+        match_group = match_epoch.group(1)
+    elif match_last:
+        match_group = match_last.group(1)
+    else:
+        raise ValueError("Could not extract reports path from checkpoint path!")
+
+    reports_path = os.path.join(*checkpoint_path_split[:-1], f"{match_group}_reports.p")
+
+    return load_pickle(reports_path)
