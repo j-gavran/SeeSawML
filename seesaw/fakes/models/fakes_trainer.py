@@ -7,7 +7,6 @@ import hydra
 import lightning as L
 import optuna
 import torch
-from f9columnar.utils.loggers import setup_logger
 from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
@@ -16,16 +15,16 @@ from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
 from optuna.integration import PyTorchLightningPruningCallback
 
-from seesaw.fakes.data_modules import SeesawHdf5DataModule
+from seesaw.fakes.dataset.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
-from seesaw.fakes.models.flows import NormalizingFlow
-from seesaw.fakes.models.mtl import MultiTaskFakeNetwork
 from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
-from seesaw.fakes.tuning import suggest_to_config
-from seesaw.fakes.utils import InvalidConfigError, reset_loggers
+from seesaw.fakes.training.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
+from seesaw.fakes.utils import InvalidConfigError
+from seesaw.models.flows import NormalizingFlow
+from seesaw.utils.loggers import log_hydra_config, setup_logger
+from seesaw.utils.tuning import suggest_to_config
 
 
 def get_callbacks(
@@ -45,7 +44,6 @@ def get_callbacks(
     model_save_path = training_conf.model_save_path
 
     os.makedirs(model_save_path, exist_ok=True)
-    logging.info(f"Model checkpoint will be saved in {model_save_path} directory.")
 
     callbacks = [
         LearningRateMonitor(logging_interval="step"),
@@ -257,32 +255,6 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
         raise InvalidConfigError("No checkpoint provided for ratio model!")
 
 
-def build_multi_task_model(
-    model_conf: DictConfig,
-    dataset_conf: DictConfig,
-    tracker: Tracker | None = None,
-) -> MultiTaskFakeNetwork:
-
-    logging.info("Building multiTaskModel.")
-
-    num_conf, den_conf, ratio_conf = model_conf.num_config, model_conf.den_config, model_conf
-
-    return MultiTaskFakeNetwork(
-        dataset_conf=dataset_conf,
-        num_model_conf=num_conf.architecture_config,
-        den_model_conf=den_conf.architecture_config,
-        ratio_model_conf=ratio_conf.architecture_config,
-        training_conf=model_conf.training_config,
-        tracker=tracker,
-    )
-
-
-def load_multi_task_model(model_conf: DictConfig) -> tuple[MultiTaskFakeNetwork, str]:
-    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
-
-    return MultiTaskFakeNetwork.load_from_checkpoint(load_checkpoint), load_checkpoint
-
-
 def build_flow_model(
     model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
 ) -> NormalizingFlow:
@@ -324,7 +296,38 @@ def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictC
     return experiment_conf
 
 
+def setup_analysis_dirs(config: DictConfig, verbose: bool = True) -> None:
+    with open_dict(config):
+        if config.experiment_config.get("save_dir", None) is None:
+            config.experiment_config.save_dir = os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "mlruns")
+
+        if config.experiment_config.get("tracker_path", None) is None:
+            config.experiment_config.tracker_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "metrics")
+
+        if config.model_config.training_config.get("model_save_path", None) is None:
+            config.model_config.training_config.model_save_path = os.path.join(
+                os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints"
+            )
+
+        if config.dataset_config.feature_scaling.scaler_config.get("save_path", None) is None:
+            config.dataset_config.feature_scaling.scaler_config.save_path = os.path.join(
+                os.environ["ANALYSIS_ML_RESULTS_DIR"], "fakes_scalers"
+            )
+
+        config.dataset_config.files = os.path.join(os.environ["ANALYSIS_ML_DATA_DIR"], config.dataset_config.files)
+
+    if verbose:
+        logging.info(f"Saving mlflow logs in {config.experiment_config.save_dir}.")
+        logging.info(f"Saving tracker metrics in {config.experiment_config.tracker_path}.")
+        logging.info(f"Checkpointing models in {config.model_config.training_config.model_save_path}.")
+        logging.info(f"Using hdf5 data from {config.dataset_config.files}.")
+        logging.info(f"Using scalers from {config.dataset_config.feature_scaling.scaler_config.save_path}.")
+
+
 def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
+    setup_analysis_dirs(config)
+    log_hydra_config(config)
+
     if trial is not None:
         config = suggest_to_config(config, trial)
 
@@ -409,26 +412,6 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
         model = build_ratio_model(model_config, dataset_config, tracker)
 
-    elif model_name == "multiTaskModel":
-        if load_checkpoint:
-            try:
-                load_multi_task_model(model_config)
-                logging.info("Multi-task model is ready to be used.")
-            except Exception as e:
-                logging.error(f"Error loading model: {e}")
-
-            return None
-
-        tracker = RatioTracker(
-            experiment_config,
-            dataset_config,
-            model_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-        )
-
-        model = build_multi_task_model(model_config, dataset_config, tracker)
-
     else:
         if load_checkpoint:
             try:
@@ -494,9 +477,12 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     return None
 
 
-@hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
+    config_name="training_config",
+    version_base=None,
+)
 def main(config: DictConfig) -> float | None:
-    reset_loggers()
     setup_logger(config.min_logging_level)
 
     seed_everything(config.experiment_config.seed, workers=True)

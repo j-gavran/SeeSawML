@@ -1,18 +1,16 @@
 import logging
 import os
-import re
 import time
 
 import hydra
 import onnxruntime
 import torch
 from f9columnar.utils.helpers import dump_json
-from f9columnar.utils.loggers import setup_logger
 from omegaconf import DictConfig, open_dict
 
-from seesaw.fakes.models.fakes_trainer import load_ratio_model
-from seesaw.fakes.models.utils import load_reports
-from seesaw.fakes.utils import reset_loggers
+from seesaw.fakes.models.fakes_trainer import load_ratio_model, setup_analysis_dirs
+from seesaw.models.utils import load_reports
+from seesaw.utils.loggers import setup_logger
 
 
 def get_metadata(checkpoint_path: str, model_save_name: str, extra_metadata: dict | None = None):
@@ -95,9 +93,7 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
 
     model_config = config.model_config
 
-    # make export directory and save name
-    os.makedirs("onnx_export", exist_ok=True)
-
+    # get save name
     checkpoint = os.path.basename(model_config.load_checkpoint)
     checkpoint_split = checkpoint.split("_")
     model_save_name = f"{checkpoint_split[0]}_{checkpoint_split[1]}_"
@@ -124,7 +120,7 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
     if metadata["pt_slice"] is not None:
         model_save_name += f"_pt_{int(metadata['pt_slice'][0])}_{int(metadata['pt_slice'][1])}"
 
-    save_path = os.path.join("onnx_export", f"{model_save_name}.onnx")
+    save_path = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], f"{model_save_name}.onnx")
 
     # get example input
     column_names = metadata["column_names"]
@@ -164,8 +160,6 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
 def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
     model_config = config.model_config
 
-    os.makedirs("onnx_export", exist_ok=True)
-
     model_checkpoints = model_config.pt_sliced_model.checkpoints
 
     if model_config.pt_sliced_model.get("model_save_path", None):
@@ -182,10 +176,14 @@ def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
         convert_ratio_model(config)
 
 
-@hydra.main(config_path="../config/ml_config", config_name="training_config", version_base=None)
-def convert(config: DictConfig) -> None:
-    reset_loggers()
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
+    config_name="training_config",
+    version_base=None,
+)
+def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
+    setup_analysis_dirs(config)
 
     if config.model_config.get("load_checkpoint", None) is not None:
         convert_ratio_model(config)
@@ -196,4 +194,4 @@ def convert(config: DictConfig) -> None:
 
 
 if __name__ == "__main__":
-    convert()
+    main()

@@ -1,0 +1,39 @@
+particle_type: el
+data:
+  - correctionWeight
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_phi
+  - el_type
+  - jet_selected
+mc:
+  - generatorWeight
+  - pileupWeight
+  - correctionWeight
+  - luminosityWeight
+  - weight_beamspot
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_phi
+  - el_type
+  - jet_selected
+output:
+  - weights
+  - met
+  - met_phi
+  - el_charge
+  - el_pt
+  - el_eta
+  - el_caloCluster_eta
+  - el_abs_caloCluster_eta
+  - el_phi
+  - el_type
+  - N_jets
