@@ -8,7 +8,7 @@ import torch
 from f9columnar.utils.helpers import dump_json
 from omegaconf import DictConfig, open_dict
 
-from seesaw.fakes.models.fakes_trainer import load_ratio_model, setup_analysis_dirs
+from seesaw.fakes.training.fakes_trainer import load_ratio_model, setup_analysis_dirs
 from seesaw.models.utils import load_reports
 from seesaw.utils.loggers import setup_logger
 

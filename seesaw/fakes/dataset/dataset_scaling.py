@@ -17,7 +17,7 @@ from tqdm import tqdm
 
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.dataset.hdf5_dataloader import IteratorReturnType, SeesawHdf5IterableDataset
-from seesaw.fakes.models.fakes_trainer import setup_analysis_dirs
+from seesaw.fakes.training.fakes_trainer import setup_analysis_dirs
 from seesaw.fakes.training.tracker_plotting import atlas_label, make_subplots_grid, save_plot
 from seesaw.fakes.utils import get_log_binning
 from seesaw.utils.loggers import setup_logger

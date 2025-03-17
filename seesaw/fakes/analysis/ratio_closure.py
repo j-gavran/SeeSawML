@@ -19,8 +19,8 @@ from uncertainties import unumpy as unp
 
 from seesaw.fakes.dataset.data_modules import SeesawHdf5DataModule
 from seesaw.fakes.dataset.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.models.fakes_trainer import load_ratio_model, setup_analysis_dirs
 from seesaw.fakes.models.loss import DensityRatio
+from seesaw.fakes.training.fakes_trainer import load_ratio_model, setup_analysis_dirs
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
 from seesaw.fakes.utils import get_log_binning, nn_reweight
 from seesaw.utils.loggers import setup_logger

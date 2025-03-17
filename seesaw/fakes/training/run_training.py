@@ -7,7 +7,7 @@ import time
 import numpy as np
 from omegaconf import DictConfig, open_dict
 
-from seesaw.fakes.models.fakes_trainer import fake_trainer
+from seesaw.fakes.training.fakes_trainer import fake_trainer
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
 
