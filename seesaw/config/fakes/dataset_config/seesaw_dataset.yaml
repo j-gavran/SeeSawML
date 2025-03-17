@@ -1,0 +1,55 @@
+name: seesawElectrons
+files: Fakes_ML_Preselection_R25_el_v1.hdf5
+
+# set to e.g. 10 for testing
+split_n_piles:
+  train: 300
+  val: 100
+  test: 100
+
+num_workers: -1 # use -1 for all available cores
+dataset_kwargs:
+  data_label: 1
+  mc_label: 0
+  # enable/disable pt cut here
+  pt_cut:
+    min: 10
+    max: 1000
+
+column_names:
+  - el_pt
+  - met
+  - el_abs_caloCluster_eta
+  - weights
+  - el_type
+  - N_jets
+column_names_rescale:
+  el_pt: 1.0e-3 # MeV to GeV
+  met: 1.0e-3 # MeV to GeV
+categ_columns:
+  - N_jets
+
+pt_slices:
+  - ptBaselineLow:pt28
+  - pt28:pt60
+  - pt60:pt100
+  - pt100:pt160
+  - pt160:ptUnprescaledEl
+  - ptUnprescaledEl:ptMax
+
+# run dataset_scaling.py before training to create the scaler object
+feature_scaling:
+  scaler_config:
+    scaler_type: standard # standard should be default and a good baseline
+    partial_fit: true
+    n_max: null
+    save_path: null # set to ANALYSIS_ML_DATA_DIR/fakes_scalers if null
+    copy: true
+  dataloader_config:
+    batch_size: null
+    prefetch_factor: 2
+  categ_scaling: true
+  perform_closure: false # after scaling set to true to check if scaling is correct (makes plots in metrics)
+
+use_data_in_ratio: true
+use_flow_latent_space: false

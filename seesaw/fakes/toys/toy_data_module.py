@@ -10,8 +10,8 @@ from f9columnar.utils.helpers import dump_pickle, load_pickle
 from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from seesaw.fakes.hdf5_dataloader import IteratorReturnType, WeightedBatchType
-from seesaw.fakes.scalers import NumericalFeatureScaler
+from seesaw.dataset_utils.scalers import NumericalFeatureScaler
+from seesaw.fakes.dataset.hdf5_dataloader import IteratorReturnType, WeightedBatchType
 from seesaw.fakes.utils import get_splits, handle_fakes_dataset
 
 

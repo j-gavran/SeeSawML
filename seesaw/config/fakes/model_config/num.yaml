@@ -1,0 +1,35 @@
+name: numModel
+
+load_checkpoint: null
+
+architecture_config:
+  model: MLP
+  n_layers: 4
+  n_hidden: 512
+  act: ReLU
+  act_out: Softabs
+  batchnorm: false
+  batchnorm_input: false
+  layernorm_input: false
+  dropout: 0.0
+
+dataloader_config:
+  prefetch_factor: 24
+  batch_size: 8192
+
+training_config:
+  loss: bce
+  optimizer: AdamW
+  optimizer_params:
+    lr: 0.0001
+    weight_decay: 0.001
+  max_epochs: 50
+  early_stop_patience: 50
+  monitor: val_chi2_data
+  scheduler: null
+  warmup_scheduler: null
+  model_save_path: null # set to ANALYSIS_ML_MODELS_DIR/checkpoints if null
+
+defaults:
+  - _self_
+  - flow@flow_config

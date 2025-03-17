@@ -163,6 +163,7 @@ cython_debug/
 
 # internal directories
 logs/
+data/
 cache/
 outputs/
 mlruns/

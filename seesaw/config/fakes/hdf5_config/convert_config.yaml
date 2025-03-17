@@ -1,0 +1,26 @@
+min_logging_level: info
+
+hydra:
+  output_subdir: null
+  run:
+    dir: .
+
+defaults:
+  - _self_
+  - contents_config: el_config
+
+  - override hydra/hydra_logging: disabled
+  - override hydra/job_logging: disabled
+
+convert_config:
+  ntuples_dir: /ceph/grid/home/atlas/jang/seesaw-ntuples/R25/SeeSaw/Fakes_ML_Preselection/jobs/download
+  key: NOSYS/physics
+  is_legacy: false
+  output_dir: /ceph/grid/home/atlas/jang/seesaw-ntuples/v1/ml
+  output_file: Fakes_ML_Preselection_R25_el_v1_test.hdf5
+  max_files: null
+  step_size: 131072
+  num_workers: -1
+  n_piles: 500
+  chunk_shape: 2000
+  multiprocessing_context: spawn

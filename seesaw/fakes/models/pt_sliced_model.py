@@ -6,10 +6,11 @@ import torch
 import torch.nn as nn
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
-from seesaw.fakes.models.utils import load_reports
-from seesaw.fakes.scalers import NumericalFeatureScaler
-from seesaw.fakes.utils import get_column_selection, get_hydra_config
+from seesaw.fakes.utils import get_column_selection
+from seesaw.models.utils import load_reports
+from seesaw.utils.hydra_initalize import get_hydra_config
 
 
 class PtSlicedModelLoader:
