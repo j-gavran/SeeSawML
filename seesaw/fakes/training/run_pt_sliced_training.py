@@ -47,12 +47,12 @@ def run_pt_sliced_training(run_folder: str, experiment_name: str, overrides: lis
             f"dataset_config.dataset_kwargs.pt_cut.min={pt_min}",
             f"dataset_config.dataset_kwargs.pt_cut.max={pt_max}",
             f"plotting_config.subtraction_plot.variables.el_pt.x_min={pt_min}",
-            f"plotting_config.subtraction_plot.variables.el_pt.x_max={pt_max}",
+            f"plotting_config.subtraction_plot.variables.el_pt.x_max={pt_max if pt_max < 1000.0 else 1000.0}",
             "plotting_config.subtraction_plot.variables.el_pt.logx=false",
         ]
 
         logging.info(f"[yellow]Running training for pt slice: {pt_min} - {pt_max} GeV.")
-        run_training(run_folder, experiment_name, pt_overrides + overrides)
+        run_training(run_folder, f"{experiment_name}_{pt_split[0]}_{pt_split[1]}", pt_overrides + overrides)
 
 
 def main() -> None:

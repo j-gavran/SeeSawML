@@ -216,16 +216,20 @@ class ResNet(nn.Module):
 
         self.layers = nn.ModuleList()
 
-        input_layer = ResNetInput(
-            n_in=input_dim if not self.embed else res_layers[0][0],
-            n_out=res_layers[0][0],
-            act=act,
-            use_batchnorm_input=use_batchnorm_input,
-            use_layernorm_input=use_layernorm_input,
-            dropout=dropout,
-            **act_kwargs,
-        )
-        self.layers.add_module("input_layer", input_layer)
+        if self.embed:
+            self.layers.append(get_activation(act, **act_kwargs))
+            self.layers.append(nn.Dropout(dropout))
+        else:
+            input_layer = ResNetInput(
+                n_in=input_dim if not self.embed else res_layers[0][0],
+                n_out=res_layers[0][0],
+                act=act,
+                use_batchnorm_input=use_batchnorm_input,
+                use_layernorm_input=use_layernorm_input,
+                dropout=dropout,
+                **act_kwargs,
+            )
+            self.layers.add_module("input_layer", input_layer)
 
         for i, layers_dim in enumerate(res_layers):
             res_layer = ResidualFeedforwardLayer(

@@ -467,7 +467,7 @@ def get_closure_hists(
     return closure_hists
 
 
-def plot_binned_ff(save_dir: str) -> None:
+def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> None:
     ff_dct = load_pickle(f"{save_dir}/binned_ff.p")
     binned_ff = ff_dct["ff"]
     hists = load_pickle(f"{save_dir}/closure_hists.p")
@@ -494,10 +494,13 @@ def plot_binned_ff(save_dir: str) -> None:
             axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
 
     for ax in axs:
-        ax.legend(loc="lower right", fontsize=12)
+        ax.legend(loc="upper right", fontsize=12)
         ax.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
+
+        if pt_cut is not None:
+            ax.set_xlim(pt_cut["min"], pt_cut["max"])
 
     atlas_label(axs[0], loc=1)
     atlas_label(axs[1], loc=1)
@@ -510,7 +513,7 @@ def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_con
 
     # plt.style.use(hep.style.ATLAS)
 
-    fig, ax = plt.subplots(figsize=(8, 7))
+    fig, ax = plt.subplots(figsize=(7, 6))
 
     data_weight_h = closure_hists["nn_weight"]["loose_data_weight"]
     mc_weight_h = closure_hists["nn_weight"]["loose_mc_weight"]
@@ -694,7 +697,7 @@ def main(config: DictConfig):
     logging.info("Saving binned fake factors.")
     dump_pickle(f"{save_dir}/binned_ff.p", {"ff": binned_ff, "bins": ff_bins})
 
-    plot_binned_ff(save_dir)
+    plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.pt_cut)
 
     logging.info("Calculating closure histograms.")
 

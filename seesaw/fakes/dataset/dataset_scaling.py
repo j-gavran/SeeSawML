@@ -141,9 +141,10 @@ class FeatureScalingClosure:
                 if i == 0:
                     atlas_label(ax)
 
-            os.makedirs(self.plotting_config.save_dir, exist_ok=True)
+            save_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scaling_closure")
+            os.makedirs(save_dir, exist_ok=True)
 
-            save_path = os.path.join(self.plotting_config.save_dir, f"{self.scaler_type}_{h_type}_closure.pdf")
+            save_path = os.path.join(save_dir, f"{self.scaler_type}_{h_type}_closure.pdf")
             save_plot(fig, save_path)
 
 
@@ -340,7 +341,7 @@ def main(config: DictConfig) -> None:
             dataset_config.column_names,
             feature_scaling_config.scaler_type,
             feature_scaling_config.save_path,
-            config.plotting_config.feature_scaling_closure,
+            config.plotting_config.feature_scaling_closure_plot,
             categ_columns=dataset_config.get("categ_columns", None),
             n_max=feature_scaling_config.n_max,
         )

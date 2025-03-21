@@ -62,7 +62,7 @@ def get_callbacks(
             save_weights_only=True,
             mode="min",
             monitor=monitor,
-            save_top_k=3,
+            save_top_k=training_conf.get("save_top_k", 3),
             save_last=True,
         ),
         TQDMProgressBar(refresh_rate=10),
@@ -103,6 +103,7 @@ def get_trainer(
         logger=logger,
         callbacks=callbacks,
         precision=precision,
+        gradient_clip_val=training_conf.get("gradient_clip_val", None),
     )
 
     return trainer
