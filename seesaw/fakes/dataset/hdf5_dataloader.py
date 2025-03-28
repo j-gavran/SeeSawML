@@ -71,6 +71,8 @@ class SeesawHdf5Iterator:
         self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
         self.numer_column_idx = dataset_kwargs["numer_column_idx"]  # continuous variables
 
+        self.average_prescales = dataset_kwargs.get("average_prescales", False)
+
         # pt cut setup
         self.pt_cut: np.ndarray | None
 
@@ -229,6 +231,19 @@ class SeesawHdf5Iterator:
             pt_min, pt_max = self.pt_cut[0], self.pt_cut[1]
             pt_mask = (self.X[:, self.pt_idx] >= pt_min) & (self.X[:, self.pt_idx] < pt_max)
             self.X, self.y, self.w, self.y_lt = self.X[pt_mask], self.y[pt_mask], self.w[pt_mask], self.y_lt[pt_mask]
+
+        # average prescales
+        if self.average_prescales:
+            w_data_mask = self.y == self.data_label
+            w_mc_mask = self.y == self.mc_label
+
+            if len(self.w[w_data_mask]) == 0:
+                w_mean_prescale = 1.0
+            else:
+                w_mean_prescale = np.mean(self.w[w_data_mask])
+
+            self.w[w_data_mask] = 1.0
+            self.w[w_mc_mask] = self.w[w_mc_mask] / w_mean_prescale
 
         # feature scaling
         if self.scaler_type is not None:
