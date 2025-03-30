@@ -9,8 +9,11 @@ from f9columnar.utils.helpers import dump_json
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.training.fakes_trainer import load_ratio_model, setup_analysis_dirs
+from seesaw.fakes.training.run_pt_sliced_training import TRIGGER_PT
 from seesaw.models.utils import load_reports
 from seesaw.utils.loggers import setup_logger
+
+TRIGGER_PT_REVERSE = {v: k for k, v in TRIGGER_PT.items()}
 
 
 def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extra_metadata: dict | None = None):
@@ -68,6 +71,10 @@ def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extr
     else:
         metadata["categ_scaler"] = None
 
+    if metadata["pt_slice"] is not None:
+        pt_low, pt_high = TRIGGER_PT_REVERSE[metadata["pt_slice"][0]], TRIGGER_PT_REVERSE[metadata["pt_slice"][1]]
+        model_save_name += f"_pt_{pt_low}_{pt_high}"
+
     metadata_save_path = os.path.join(onnx_dir, f"{model_save_name}_metadata.json")
     logging.info(f"Saved metadata to {metadata_save_path}")
     dump_json(metadata, metadata_save_path)
@@ -90,7 +97,11 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
 
 
 def convert_ratio_model(
-    config: DictConfig, onnx_dir: str, name_suffix: str | None = None, extra_metadata: dict | None = None
+    config: DictConfig,
+    onnx_dir: str,
+    timestamp: str | None = None,
+    name_suffix: str | None = None,
+    extra_metadata: dict | None = None,
 ) -> None:
     logging.info("Exporting model to ONNX format!")
 
@@ -101,7 +112,9 @@ def convert_ratio_model(
     checkpoint_split = checkpoint.split("_")
     model_save_name = f"{checkpoint_split[0]}_{checkpoint_split[1]}_"
 
-    timestamp = time.asctime(time.localtime())
+    if timestamp is None:
+        timestamp = time.asctime(time.localtime())
+
     model_save_name += timestamp.replace("  ", "_").replace(" ", "_").replace(":", "_")
 
     if name_suffix is not None:
@@ -121,7 +134,8 @@ def convert_ratio_model(
 
     # check if pt slice is present
     if metadata["pt_slice"] is not None:
-        model_save_name += f"_pt_{int(metadata['pt_slice'][0])}_{int(metadata['pt_slice'][1])}"
+        pt_low, pt_high = TRIGGER_PT_REVERSE[metadata["pt_slice"][0]], TRIGGER_PT_REVERSE[metadata["pt_slice"][1]]
+        model_save_name += f"_pt_{pt_low}_{pt_high}"
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 
@@ -170,13 +184,15 @@ def convert_pt_sliced_ratio_model(config: DictConfig, onnx_dir: str) -> None:
     else:
         model_save_paths = model_config.pt_sliced_model.model_save_paths
 
+    timestamp = time.asctime(time.localtime())
+
     for checkpoint, save_path in zip(model_checkpoints, model_save_paths):
         with open_dict(config):
             config.model_config.load_checkpoint = checkpoint
             config.model_config.training_config.model_save_path = save_path
             config.model_config.pt_sliced_model = None
 
-        convert_ratio_model(config, onnx_dir)
+        convert_ratio_model(config, onnx_dir, timestamp=timestamp)
 
 
 @hydra.main(
