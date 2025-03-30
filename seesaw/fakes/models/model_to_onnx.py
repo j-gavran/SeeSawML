@@ -13,7 +13,7 @@ from seesaw.models.utils import load_reports
 from seesaw.utils.loggers import setup_logger
 
 
-def get_metadata(checkpoint_path: str, model_save_name: str, extra_metadata: dict | None = None):
+def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extra_metadata: dict | None = None):
     reports = load_reports(checkpoint_path)
 
     metadata = {
@@ -68,8 +68,9 @@ def get_metadata(checkpoint_path: str, model_save_name: str, extra_metadata: dic
     else:
         metadata["categ_scaler"] = None
 
-    logging.info(f"Saved metadata to onnx_export/{model_save_name}_metadata.json")
-    dump_json(metadata, f"onnx_export/{model_save_name}_metadata.json")
+    metadata_save_path = os.path.join(onnx_dir, f"{model_save_name}_metadata.json")
+    logging.info(f"Saved metadata to {metadata_save_path}")
+    dump_json(metadata, metadata_save_path)
 
     return metadata
 
@@ -88,7 +89,9 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
     return torch.tensor(onnxruntime_outputs[0], dtype=torch.float32)
 
 
-def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extra_metadata: dict | None = None) -> None:
+def convert_ratio_model(
+    config: DictConfig, onnx_dir: str, name_suffix: str | None = None, extra_metadata: dict | None = None
+) -> None:
     logging.info("Exporting model to ONNX format!")
 
     model_config = config.model_config
@@ -114,13 +117,13 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
         raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
 
     # get metadata
-    metadata = get_metadata(checkpoint_path, model_save_name, extra_metadata=extra_metadata)
+    metadata = get_metadata(checkpoint_path, model_save_name, onnx_dir, extra_metadata=extra_metadata)
 
     # check if pt slice is present
     if metadata["pt_slice"] is not None:
         model_save_name += f"_pt_{int(metadata['pt_slice'][0])}_{int(metadata['pt_slice'][1])}"
 
-    save_path = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], f"{model_save_name}.onnx")
+    save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 
     # get example input
     column_names = metadata["column_names"]
@@ -157,7 +160,7 @@ def convert_ratio_model(config: DictConfig, name_suffix: str | None = None, extr
         logging.critical("[red]Model conversion failed!")
 
 
-def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
+def convert_pt_sliced_ratio_model(config: DictConfig, onnx_dir: str) -> None:
     model_config = config.model_config
 
     model_checkpoints = model_config.pt_sliced_model.checkpoints
@@ -173,7 +176,7 @@ def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
             config.model_config.training_config.model_save_path = save_path
             config.model_config.pt_sliced_model = None
 
-        convert_ratio_model(config)
+        convert_ratio_model(config, onnx_dir)
 
 
 @hydra.main(
@@ -183,12 +186,15 @@ def convert_pt_sliced_ratio_model(config: DictConfig) -> None:
 )
 def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
-    setup_analysis_dirs(config)
+    setup_analysis_dirs(config, verbose=False)
+
+    onnx_dir = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], "onnx_export")
+    os.makedirs(onnx_dir, exist_ok=True)
 
     if config.model_config.get("load_checkpoint", None) is not None:
-        convert_ratio_model(config)
+        convert_ratio_model(config, onnx_dir)
     elif config.model_config.get("pt_sliced_model", None) is not None:
-        convert_pt_sliced_ratio_model(config)
+        convert_pt_sliced_ratio_model(config, onnx_dir)
     else:
         raise ValueError("No model configuration found for ONNX conversion!")
 
