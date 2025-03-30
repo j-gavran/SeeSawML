@@ -134,7 +134,7 @@ def get_data_module(
             "use_loose": True,
             "use_tight": True,
         }
-    elif model_name == "multiTaskModel" or model_name == "flowModel":
+    elif model_name == "flowModel":
         dataset_kwargs = {
             "use_data": True,
             "use_mc": True,
@@ -343,7 +343,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
 
     model_name = model_config.name
 
-    if model_name not in ["numModel", "denModel", "ratioModel", "multiTaskModel", "flowModel"]:
+    if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
