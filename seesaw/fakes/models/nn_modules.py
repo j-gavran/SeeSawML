@@ -137,6 +137,10 @@ class BaseLightningModule(ABC, L.LightningModule):
             if reduce_lr_on_epoch is not None:
                 self.lr_schedulers().base_lrs = [self.lr_schedulers().base_lrs[0] * reduce_lr_on_epoch]  # type: ignore
 
+        reduce_lr_on_epoch = self.training_conf.get("reduce_lr_on_epoch", None)
+        if reduce_lr_on_epoch is not None:
+            self.lr_schedulers().base_lrs = [self.lr_schedulers().base_lrs[0] * reduce_lr_on_epoch]  # type: ignore
+
 
 class WeightedBatchLightningModule(BaseLightningModule):
     def __init__(
