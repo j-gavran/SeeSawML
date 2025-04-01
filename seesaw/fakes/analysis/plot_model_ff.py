@@ -24,7 +24,7 @@ def get_reports(model_config: DictConfig) -> list[dict[str, Any]]:
     pt_sliced_model = model_config.pt_sliced_model
 
     if load_checkpoint:
-        checkpoint_path = os.path.join(model_config.model_save_path, load_checkpoint)
+        checkpoint_path = os.path.join(model_config.training_config.model_save_path, load_checkpoint)
         reports = [load_reports(checkpoint_path)]
     elif pt_sliced_model:
         checkpoints = pt_sliced_model.checkpoints
