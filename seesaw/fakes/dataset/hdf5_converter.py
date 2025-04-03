@@ -324,7 +324,7 @@ def convert_to_hdf5(
 
 
 @hydra.main(
-    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes", "hdf5_config"),
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
     config_name="convert_config",
     version_base=None,
 )

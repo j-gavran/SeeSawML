@@ -1,8 +1,8 @@
 pre-commit:
-  stage: lint
+  stage: 'pre-commit'
   needs: []
-  image: registry.cern.ch/docker.io/python:3.11
+  image: 'registry.cern.ch/docker.io/python:3.11'
   script:
-    - pip install pre-commit
-    - pre-commit install
-    - pre-commit run --all-files -v
+    - 'pip install pre-commit'
+    - 'pre-commit install'
+    - 'pre-commit run --all-files -v'

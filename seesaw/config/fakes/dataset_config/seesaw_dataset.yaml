@@ -1,55 +1,58 @@
-name: seesawElectrons
-files: Fakes_ML_Preselection_R25_el_v1.hdf5
+name: 'Name of the dataset. For example: seesawElectrons.'
+files: 'Name of the hdf5 file used for training. The file is expected to hold data and mc in piles (sub-datasets). To produce
+  the training file run `convert_fakes` with all the settings set in `hdf5_config`. Example file name: Fakes.hdf5'
 
-# set to e.g. 10 for testing
 split_n_piles:
-  train: 300
-  val: 100
-  test: 100
+  description: 'Used to split the dataset into train, val and test sets. The split is done by selecting the piles (sub-datasets)
+    from the hdf5 file. The total number of piles in train, val and test must not exceed the number of piles in the hdf5 file.'
+  train: 'Number of training piles.'
+  val: 'Number of validation piles.'
+  test: 'Number of test piles.'
 
-num_workers: -1 # use -1 for all available cores
+num_workers: 'Number of workers (parallel processes) to use for loading the data. Use -1 for all available cores. This is
+  passed to the dataloader. If you have a lot of data, set this to a lower number to avoid running out of memory.'
+
 dataset_kwargs:
-  data_label: 1
-  mc_label: 0
-  # enable/disable pt cut here
+  description: 'Dictionary of keyword-like arguments to pass to the dataloader. Each argument can be saved to the reports
+    dictionary and accessed during iteration.'
+  data_label: 'Binary label for data. 1 or 0.'
+  mc_label: 'Binary label for mc. 0 or 1.'
+  average_prescales: 'Set to true to average the prescales over the piles. If set to false, the prescales are taken from each
+    event.'
   pt_cut:
-    min: 10
-    max: 1000
+    description: 'Used to filter the dataset before training. The cut is applied to the *_pt variable.'
+    min: 'Minimum pt cut for the dataset.'
+    max: 'Maximum pt cut for the dataset.'
 
-column_names:
-  - el_pt
-  - met
-  - el_abs_caloCluster_eta
-  - weights
-  - el_type
-  - N_jets
-column_names_rescale:
-  el_pt: 1.0e-3 # MeV to GeV
-  met: 1.0e-3 # MeV to GeV
-categ_columns:
-  - N_jets
+column_names: 'List of columns to use for training. The columns should be in the hdf5 file. Spicify discrete, continuous (numerical)
+  and label columns (for example: `weights` and `*_type`).'
+column_names_rescale: 'Dictionary of columns to rescale. The keys are the column names and the values values to multiply the
+  column by. For example `pt: 1e-3` to convert pt from MeV to GeV.'
+categ_columns: 'List of categorical columns to use for training. These values need to be present in the `column_names` as
+  well.'
+pt_slices: 'List of pt slices to use for training: all available pt slices are: [pt28:ptUnprescaledEl, ptUnprescaledEl:ptMax,
+  ptBaselineLow:pt28, ptBaselineLow:pt10, pt10:pt12, pt12:pt14, pt14:pt15, pt15:pt17, pt17:pt18, pt18:pt20, pt20:pt22, pt22:pt24,
+  pt24:pt26, pt26:pt28, pt28:pt60, pt60:pt70, pt70:pt80, pt80:pt100, pt100:pt120, pt120:pt140, pt140:pt160, pt160:ptUnprescaledEl,
+  ptUnprescaledEl:ptMax]'
 
-pt_slices:
-  - ptBaselineLow:pt28
-  - pt28:pt60
-  - pt60:pt100
-  - pt100:pt160
-  - pt160:ptUnprescaledEl
-  - ptUnprescaledEl:ptMax
-
-# run dataset_scaling.py before training to create the scaler object
 feature_scaling:
+  description: 'Run dataset_scaling.py before training to create the scaler object. The scaler object is saved to a pickle
+    file and can be loaded later for training and inference. See: https://en.wikipedia.org/wiki/Feature_scaling.'
   scaler_config:
-    scaler_type: standard # standard should be default and a good baseline
-    partial_fit: true
-    n_max: null
-    save_path: null # set to ANALYSIS_ML_DATA_DIR/fakes_scalers if null
-    copy: true
-  dataloader_config:
-    batch_size: null
-    prefetch_factor: 2
-  categ_scaling: true
-  perform_closure: false # after scaling set to true to check if scaling is correct (makes plots in metrics)
+    scaler_type: 'Feature scaling method. Options: `minmax`, `maxabs`, `standard`, `robust`, `quantile`, `power`, `logit`
+      and `standard_logit`.'
+    partial_fit: 'If true the scaler is fitted iteratively on the whole dataset. If false, the scaler is fitted on `n_max`
+      samples. Partial fit is only supported for `minmax` and `standard` scalers.'
+    n_max: 'Number of samples to use for fitting the scaler. If null the scaler is fitted on the whole dataset.'
+    save_path: 'Path where to save the pickled scalers. Set to ANALYSIS_ML_DATA_DIR/fakes_scalers if null.'
+    kwargs: 'Any other kwargs to pass to the scaler. See: https://scikit-learn.org/stable/api/sklearn.preprocessing.html.'
+  dataloader_config: 'Dataloader configuration. This is passed to the dataloader. For example: `prefetch_factor` and `batch_size`.
+    Use `batch_size=: null` to disable batching.'
+  categ_scaling: 'Set to true to scale categorical columns. Only label encoding is supported.'
+  perform_closure: 'Set to true and re-run scaling to check if scaling is correct. This will run transform on the whole dataset
+    and plot histograms of the original and scaled data.'
 
-use_data_in_ratio: true
-use_flow_latent_space: false
+use_data_in_ratio: 'If true the data is used in the ratio training.'
+use_flow_latent_space: 'Flag for using a normalizing flow as preprocessing. If true the data is passed through a normalizing
+  flow before training. This is used to improve the performance of the model. For this flag to work, train a normalizing flow
+  first. Use of normalizing flow is not recommended at the moment due to minimal performance gains and high inference time.'

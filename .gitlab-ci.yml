@@ -1,13 +1,11 @@
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: never
-    - when: always
+      when: 'never'
+    - when: 'always'
 
 stages:
-  - lint
-  - type-check
+  - 'pre-commit'
 
 include:
-  - .gitlab/.ci-pre-commit.yaml
-  - .gitlab/.ci-mypy.yaml
+  - '.gitlab/.ci-pre-commit.yaml'

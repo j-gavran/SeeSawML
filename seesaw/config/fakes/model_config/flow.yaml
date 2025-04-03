@@ -1,43 +1,58 @@
-name: flowModel
-flow_type: nsf
-
-load_checkpoint: null
+description: 'Note: experimental. This is a work in progress. Not recommended to use yet. The flow models are not well tested
+  and the training process is not well defined. Use at your own risk.'
+name: 'flowModel'
+flow_type: 'Type of the flow model: `nsf`, `maf`, `real_nvp`.'
+load_checkpoint: 'Name of the checkpoint to load. Set to null if you want to train a new model.'
 
 real_nvp:
-  num_flows: 10
-  input_dim: 3
-  layers_dim: [256, 256, 256]
+  description: 'RealNVP model configuration. Good defaults are provided. See the implementation for further details.'
+  supported_parameters:
+    - 'num_flows'
+    - 'input_dim'
+    - 'layers_dim'
 
 maf:
-  num_flows: 10
-  input_dim: 3
-  hidden_layers: 4
-  hidden_dim: 128
-  use_batchnorm: false
-  use_lu: false
+  description: 'MAF model configuration. Good defaults are provided. See the implementation for further details.'
+  supported_parameters:
+    - 'num_flows'
+    - 'input_dim'
+    - 'hidden_layers'
+    - 'hidden_dim'
+    - 'use_batchnorm'
+    - 'use_lu'
 
 nsf:
-  num_flows: 6
-  input_dim: 3
-  hidden_layers: 2
-  hidden_dim: 128
-  num_bins: 8
-  tail_bound: 10.0
-  use_lu: false
+  description: 'NSF model configuration. Good defaults are provided. See the implementation for further details.'
+  supported_parameters:
+    - 'num_flows'
+    - 'input_dim'
+    - 'hidden_layers'
+    - 'hidden_dim'
+    - 'num_bins'
+    - 'tail_bound'
+    - 'use_lu'
 
 dataloader_config:
-  prefetch_factor: 100
-  batch_size: 16384
+  description: 'Dataloader parameters. For example: `batch_size` and `prefetch_factor`.'
 
 training_config:
-  optimizer: Adam
+  optimizer: 'PyTorch optimizer to use. See: https://pytorch.org/docs/stable/optim.html#algorithms.'
   optimizer_params:
-    lr: 3.0e-4
-    weight_decay: 0.0
-  max_epochs: 3
-  early_stop_patience: 3
-  monitor: val_loss
-  scheduler: null
-  warmup_scheduler: null
-  model_save_path: checkpoints/
-  model_name: flow_nn_model
+    description: 'Parameters for the optimizer. Always set `lr` and `weight_decay`.'
+    lr: '1.0e-3 as a starting point.'
+    weight_decay: '0.0 as a starting point. Depends on the optimizer, but usually between 1.0e-2 and 1.0e-5.'
+  gradient_clip_val: 'Gradient clipping value. Set to null to disable.'
+  max_epochs: 'Maximum number of epochs to train the model.'
+  early_stop_patience: 'Number of epochs to wait before stopping the training if no improvement is seen. Set to null to same
+    number as `max_epochs` to disable.'
+  monitor: 'Quantity to monitor for early stopping. For example: `val_loss`.'
+  save_top_k: 'Number of best models to save. Set to 1 to save only the best model.'
+  scheduler:
+    description: 'PyTroch scheduler to use. See: https://pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate.'
+    scheduler_name: 'Name of the scheduler.'
+    scheduler_params: 'Dictionary of parameters for the scheduler..'
+  warmup_scheduler:
+    description: 'Learning rate warmup scheduler. See: `seesaw.models.warmup` for details.'
+    scheduler_name: 'Name of the scheduler.'
+    scheduler_params: 'Dictionary of parameters for the scheduler.'
+  model_save_path: 'Path where to save the checkpoint. Set to ANALYSIS_ML_MODELS_DIR/checkpoints if null'

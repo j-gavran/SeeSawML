@@ -1,17 +1,14 @@
-name: toyPt
-data_file: seesaw/fakes/data/toys/toy_data.npy
-mc_file: seesaw/fakes/data/toys/toy_mc.npy
-num_workers: -1
+name: 'toyPt'
+data_file: 'Path to the data file made by `make_dataset.py`.'
+mc_file: 'Path to the MC file made by `make_dataset.py`.'
+num_workers: 'Number of workers (parallel processes) to use for loading the data. Use -1 for all available cores.'
+
 dataset_kwargs:
-  data_label: 0
-  mc_label: 1
-  train_split: 0.7
-  val_split: 0.5
-  norm: standard
+  data_label: 'Binary label for data. 1 or 0.'
+  mc_label: 'Binary label for mc. 0 or 1.'
+  train_split: 'Fraction of data to use for training.'
+  val_split: 'Fraction of data (what is left from train_split) to use for validation and testing.'
+  norm: 'Feature normalization method.'
 
-use_data_in_ratio: true
-balance_classes: false
-
-use_flow_latent_space: false
-
-scaler_save_path: seesaw/fakes/data
+use_data_in_ratio: 'If true the data is used in the ratio training.'
+use_flow_latent_space: 'Not tested for this dataset. Use at your own risk.'

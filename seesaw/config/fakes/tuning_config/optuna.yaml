@@ -1,51 +1,37 @@
-n_trials: 256
-n_jobs: 1
-timeout: null
-direction: minimize
-pruning: MedianPruner
-sampler: TPESampler
-
-monitor: val_chi2_data
-
-study_name: seesawElectronsNN
-storage: sqlite:///db.sqlite3
+n_trials: 'Number of trials to run. Optuna will stop if this number of trials is reached.'
+n_jobs: 'Not used. Set to 1.'
+timeout: 'Timeout in seconds. Use null for no timeout.'
+direction: 'Optimization direction. For example: `minimize`.'
+pruning: 'See: https://optuna.readthedocs.io/en/stable/reference/pruners.html. For example: `MedianPruner`.'
+sampler: 'See: https://optuna.readthedocs.io/en/stable/reference/samplers/index.html. For example: `TPESampler`.'
+monitor: 'Quantity to monitor. For example: `val_chi2_data`.'
+study_name: 'Name of the optuna study.'
+storage: 'For example: sqlite:///db.sqlite3.'
 
 hyperparameters:
-  # dataset
-  dataset_config.dataset_kwargs.norm:
-    suggest_type: categorical
-    choices: [standard, minmax]
-
-  # training
-  model_config.training_config.scheduler.scheduler_params.gamma:
-    suggest_type: uniform
-    low: 0.999
-    high: 0.99999
-  model_config.training_config.optimizer_params.weight_decay:
-    suggest_type: loguniform
-    low: 1e-8
-    high: 1e-1
-
-  # loss
-  # model_config.training_config.loss:
-  #   suggest_type: categorical
-  #   choices: [bce, tangent, exp]
-
-  # model
-  # model_config.architecture_config.model:
-  #   suggest_type: categorical
-  #   choices: [MLP, ResNet]
-  model_config.architecture_config.dropout:
-    suggest_type: uniform
+  description: 'Hyperparameters to tune. Set as param1.param2.tuned_param. Tuning can be visualized using optuna-dashboard
+    with the following command: `optuna-dashboard <storage>` and can be accessed on http://localhost:8080/ by default.'
+  example1:
+    suggest_type: 'loguniform'
+    low: 1e-6
+    high: 1e-3
+  example2:
+    suggest_type: 'uniform'
     low: 0.0
     high: 0.5
-  model_config.architecture_config.n_layers:
-    suggest_type: int
+  example3:
+    suggest_type: 'int'
     low: 2
     high: 10
-  model_config.architecture_config.n_hidden:
-    suggest_type: categorical
-    choices: [128, 256, 512, 1024]
-  model_config.architecture_config.batchnorm:
-    suggest_type: categorical
-    choices: [true, false]
+  example4:
+    suggest_type: 'categorical'
+    choices:
+      - 128
+      - 256
+      - 512
+      - 1024
+  example5:
+    suggest_type: 'categorical'
+    choices:
+      - true
+      - false

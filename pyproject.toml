@@ -33,7 +33,7 @@ classifiers = [
 
 [project.optional-dependencies]
 jupyter = ["ipython>=8.21.0", "ipywidgets>=8.1.1", "jupyterlab>=4.0.11"]
-dev = ["mypy>=1.13.0", "pre-commit>=4.0.1", "pytest>=8.3.3"]
+dev = ["mypy>=1.13.0", "pre-commit>=4.0.1", "pytest>=8.3.3", "yamlfix>=1.17.0"]
 
 [tool.setuptools.packages]
 find = { include = ["seesaw", "seesaw.*"] }
@@ -41,7 +41,52 @@ find = { include = ["seesaw", "seesaw.*"] }
 [project.urls]
 Repository = "https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML"
 
+[tool.black]
+line-length = 120
+
+[tool.isort]
+profile = "black"
+line_length = 120
+
+[tool.flake8]
+max_line_length = 120
+max-complexity = 30
+error = "Error"
+fatal = "Error"
+warning = "Warning"
+convention = "Hint"
+refactor = "Hint"
+info = "Hint"
+extend-ignore = [
+    "E731", # lambda assignment
+    "E203", # whitespace before ':'
+    "E402", # module level import not at top of file
+    "E712", # comparison to True
+    "W503", # line break before binary operator
+    "F401", # module imported but unused
+    "E501", # line too long
+    "E741", # ambiguous variable name
+    "F841", # local variable name is assigned to but never used
+]
+
+[tool.mypy]
+ignore_missing_imports = true
+show_column_numbers = true
+strict = false
+
+[tool.yamlfix]
+allow_duplicate_keys = true
+line_length = 120
+none_representation = "null"
+explicit_start = false
+section_whitelines = 1
+comments_whitelines = 1
+sequence_style = "block_style"
+quote_basic_values = true
+quote_representation = "'"
+
 [project.scripts]
+config_help = "seesaw.utils.config_help:main"
 convert_fakes = "seesaw.fakes.dataset.hdf5_converter:main"
 scale_fakes = "seesaw.fakes.dataset.dataset_scaling:main"
 train_fakes_model = "seesaw.fakes.models.fakes_trainer:main"

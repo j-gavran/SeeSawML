@@ -1,8 +1,10 @@
 # SeeSaw Machine Learning Repository
 
-This repository contains machine learning analysis code for the SeeSaw project.
+This repository contains machine learning code for the SeeSaw analysis.
 
 ## Setup
+
+Use as a submodule of your analysis repository.
 
 ### Installation
 
@@ -21,41 +23,27 @@ This repository contains machine learning analysis code for the SeeSaw project.
 3. Install the package as:
 
 	```shell
-	python -m pip install -e .
+	python -m pip install SeeSawML[dev,jupyter] -e <path_to_this_repository>
 	```
 
-	This will install the necessary packages and make [f9columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) available to you by `import`-ing.
-
-4. To export the environment settings, use
+4. To export the environment settings, modify your `setup.sh`, and use
 
 	```shell
 	source setup.sh
 	```
 
-### Formatting and linting
-
-Formatting is done with [black](https://github.com/psf/black) and linting with [flake8](https://github.com/PyCQA/flake8). When in VSCode type `Ctrl+Shift+X` to open extensions. Type `@recommended` and install all workspace recommended extensions. To check the settings go to `.vscode/settings.json`.
-
-### Type checking
-
-All Python code should ideally be type-hinted and checked with [mypy](https://mypy.readthedocs.io/en/stable/).
-
-To run it on the codebase, use:
-
-```bash
-mypy --install-types --ignore-missing-imports .
-```
-
 ### pre-commit setup
 
-To install pre-commit hooks, run:
+To install [pre-commit](https://pre-commit.com/), run:
 
-```bash
+```shell
 pre-commit install
 ```
 
-Now pre-commit will run automatically on git commit. To run pre-commit manually on all files, use:
+This includes some standard checks alongside `black`, `isort`, `flake8`, `mypy` and `yamlfix` hooks. Pre-commit will automatically run these on staged files before committing.
 
-```bash
+Before pushing to the repository, make sure that all checks pass. After you push to your branch, CI/CD will run the same checks on all files. If any of them fail, the pipeline will fail, and you will need to fix the issues before merging your branch into main. You can also run all checks locally by running:
+
+```shell
 pre-commit run --all-files
 ```

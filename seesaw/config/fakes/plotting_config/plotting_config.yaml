@@ -1,0 +1,7 @@
+defaults:
+  - '_self_'
+  - 'feature_scaling_closure_plot@feature_scaling_closure_plot'
+  - 'subtraction_plot@subtraction_plot'
+  - 'density_plot@density_plot'
+  - 'closure_plot@closure_plot'
+  - 'model_ff_plot@model_ff_plot'

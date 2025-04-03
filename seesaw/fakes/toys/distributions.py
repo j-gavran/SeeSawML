@@ -1,4 +1,4 @@
-""" Toy example: MC and data distribtuions"""
+"""Toy example: MC and data distribtuions"""
 
 import hist
 import numpy as np
