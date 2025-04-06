@@ -344,7 +344,7 @@ def main(config: DictConfig) -> None:
         analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
         ntuples_dir=cfg.ntuples_dir,
         is_legacy=cfg.is_legacy,
-        contents_config=config.contents_config,
+        contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
         n_piles=cfg.n_piles,
