@@ -1,4 +1,5 @@
 export ANALYSIS_DIR="$(pwd)"
+export ANALYSIS_ML_NTUPLES_DIR="$(pwd)"
 
 export ANALYSIS_ML_CONFIG_DIR="${ANALYSIS_DIR}/seesaw/config"
 export ANALYSIS_ML_DATA_DIR="${ANALYSIS_DIR}/data/fakes"

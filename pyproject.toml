@@ -19,7 +19,7 @@ dependencies = [
     "optuna-dashboard==0.17.0",
     "einops==0.8.0",
     "normflows==1.7.3",
-    "f9columnar==0.2.3",
+    "f9columnar==0.2.4",
 ]
 requires-python = ">=3.11"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]

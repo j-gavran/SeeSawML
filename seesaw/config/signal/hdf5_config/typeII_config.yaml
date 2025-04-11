@@ -1,0 +1,11 @@
+signal_process: 'Name of the signal process.'
+
+extra_input:
+  - 'eventWeight'
+
+output: 'What variables to save to the output hdf5 file.'
+
+extra:
+  - 'weights'
+  - 'sig_type'
+  - 'randmsig'

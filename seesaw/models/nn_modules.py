@@ -11,9 +11,11 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
 from torch.optim import Optimizer
 
-from seesaw.fakes.dataset.hdf5_dataloader import WeightedBatchType
+from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.training.trackers import Tracker
 from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
+
+LossReturnType = tuple[torch.Tensor, torch.Tensor | None]
 
 
 class BaseLightningModule(ABC, L.LightningModule):
@@ -113,20 +115,60 @@ class BaseLightningModule(ABC, L.LightningModule):
         pass
 
     @abstractmethod
-    def get_loss(self, batch: Any) -> Any:
+    def get_loss(self, batch: WeightedBatchType) -> LossReturnType:
         pass
 
     @abstractmethod
-    def training_step(self, batch: Any, *args: tuple[Any]) -> torch.Tensor:
-        pass
+    def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor | None:
+        return None
 
-    @abstractmethod
-    def validation_step(self, batch: Any, *args: tuple[Any]) -> None:
-        pass
+    def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
+        loss, _ = self.get_loss(batch)
+        self.log("train_loss", loss, batch_size=batch[0].size()[0])
 
-    @abstractmethod
-    def test_step(self, batch: Any, *args: tuple[Any]) -> None:
-        pass
+        if self.global_step == 0:
+            try:
+                save_path = os.path.join(
+                    self.training_conf["model_save_path"],
+                    f"{self.logger._run_name}_reports.p",  # type: ignore
+                )
+                dump_pickle(save_path, batch[-1])
+            except Exception as e:
+                logging.warning(f"Could not save reports: {e}")
+
+        return loss
+
+    def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
+        loss, y_hat = self.get_loss(batch)
+        self.log("val_loss", loss, batch_size=batch[0].size()[0])
+
+        if y_hat is not None:
+            val_acc = self.get_accuracy(y_hat, batch)
+            if val_acc is not None:
+                self.log("val_accuracy", val_acc, batch_size=batch[0].size()[0])
+
+        if self.tracker:
+            self.tracker.compute(batch, stage="val")
+
+    def on_validation_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="val")
+
+    def test_step(self, batch: WeightedBatchType, *args: Any) -> None:
+        loss, y_hat = self.get_loss(batch)
+        self.log("test_loss", loss, batch_size=batch[0].size()[0])
+
+        if y_hat is not None:
+            test_acc = self.get_accuracy(y_hat, batch)
+            if test_acc is not None:
+                self.log("test_accuracy", test_acc, batch_size=batch[0].size()[0])
+
+        if self.tracker:
+            self.tracker.compute(batch, stage="test")
+
+    def on_test_epoch_end(self) -> None:
+        if self.tracker:
+            self.tracker.plot(stage="test")
 
     def on_train_start(self) -> None:
         self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
@@ -143,7 +185,7 @@ class BaseLightningModule(ABC, L.LightningModule):
                 param_group["lr"] = param_group["lr"] * reduce_lr_on_epoch
 
 
-class WeightedBatchLightningModule(BaseLightningModule):
+class BatchCompletedLightningModule(BaseLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,

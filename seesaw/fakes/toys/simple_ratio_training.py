@@ -13,7 +13,8 @@ from plothist import plot_error_hist
 from tqdm import tqdm
 
 from seesaw.fakes.toys.plotting import plot_training_metrics, save_plot
-from seesaw.fakes.toys.training import BinaryAccuracy, DataLoader, NNClassifier, WeightsDataset, get_splits, nn_reweight
+from seesaw.fakes.toys.training import BinaryAccuracy, DataLoader, NNClassifier, WeightsDataset, nn_reweight
+from seesaw.utils.helpers import get_splits
 
 
 def plot_input_data(num, den, num_w, den_w, bins, save_dir):

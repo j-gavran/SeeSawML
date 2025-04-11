@@ -1,0 +1,60 @@
+import torch
+from omegaconf import DictConfig
+from torchmetrics.classification import BinaryAccuracy
+
+from seesaw.dataset_utils.dual_dataset import WeightedBatchType
+from seesaw.fakes.training.trackers import Tracker
+from seesaw.models.nn_modules import BaseLightningModule
+from seesaw.models.utils import build_network
+
+
+class SigBkgNNClassifier(BaseLightningModule):
+    def __init__(
+        self,
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        training_conf: DictConfig,
+        tracker: Tracker | None = None,
+    ) -> None:
+        super().__init__(dataset_conf, training_conf, tracker)
+
+        self.model_conf = model_conf
+        self.model, self.model_name = build_network(dataset_conf, model_conf)
+
+        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
+
+        self.binary_acc = BinaryAccuracy().to(self.device)
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        return self.model(X)
+
+    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+        X, y, w, _, reports = batch
+
+        y_hat = self(X).flatten()
+
+        loss = self.loss_func(y_hat, y)
+
+        if reports["use_mc_weights"]:
+            loss = torch.abs(w) * loss
+
+        if reports["use_class_weights"]:
+            n_bkg, n_sig = reports["n_bkg"], reports["n_sig"]
+
+            if reports["sig_label"] == 1:
+                class_weight = n_sig / (n_bkg + n_sig)
+            else:
+                class_weight = n_bkg / (n_bkg + n_sig)
+
+            pos_weight, neg_weight = 1 / class_weight, 1 / (1 - class_weight)
+
+            pos_loss, neg_loss = loss[y == 1.0], loss[y == 0.0]
+            pos_loss, neg_loss = pos_weight * pos_loss, neg_weight * neg_loss
+            loss = torch.cat([pos_loss, neg_loss])
+
+        loss = torch.mean(loss)
+
+        return loss, y_hat
+
+    def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        return self.binary_acc(y_hat, batch[1])

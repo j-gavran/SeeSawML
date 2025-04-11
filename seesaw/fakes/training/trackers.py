@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig
 
-from seesaw.fakes.dataset.hdf5_dataloader import WeightedBatchType
+from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.tracker_plotting import (
     plot_1d_density_ratio,
@@ -17,8 +17,9 @@ from seesaw.fakes.training.tracker_plotting import (
     plot_num_den_hists,
     plot_num_den_weights,
 )
-from seesaw.fakes.utils import get_log_binning, get_num_den_weights, nn_reweight, to_cpu_numpy
+from seesaw.fakes.utils import get_num_den_weights, nn_reweight
 from seesaw.models.tracker import Tracker
+from seesaw.utils.helpers import get_log_binning, to_cpu_numpy
 
 
 class NumDenTracker(Tracker):

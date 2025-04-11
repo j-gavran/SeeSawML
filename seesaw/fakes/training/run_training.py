@@ -7,7 +7,7 @@ import time
 import numpy as np
 from omegaconf import DictConfig, open_dict
 
-from seesaw.fakes.training.fakes_trainer import fake_trainer
+from seesaw.fakes.training.fakes_trainer import fakes_trainer
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
 
@@ -83,7 +83,7 @@ def run_training(run_folder: str, experiment_name: str | None = None, overrides:
         if model_name == "ratio":
             config = configure_ratio_model(config, base_dir)
 
-        fake_trainer(config)
+        fakes_trainer(config)
 
 
 def main() -> None:

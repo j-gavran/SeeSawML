@@ -24,6 +24,7 @@ dataset_kwargs:
     min: 'Minimum pt cut for the dataset.'
     max: 'Maximum pt cut for the dataset.'
 
+dataset_names: 'List of dual dataset names (e.g. `data` and `mc` or `sig` and `bkg`)'
 column_names: 'List of columns to use for training. The columns should be in the hdf5 file. Spicify discrete, continuous (numerical)
   and label columns (for example: `weights` and `*_type`).'
 column_names_rescale: 'Dictionary of columns to rescale. The keys are the column names and the values values to multiply the

@@ -6,15 +6,15 @@ import torch
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
-from seesaw.fakes.dataset.hdf5_dataloader import WeightedBatchType
+from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
-from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.training.trackers import Tracker
 from seesaw.fakes.utils import get_num_den_weights
+from seesaw.models.nn_modules import BatchCompletedLightningModule
 from seesaw.models.utils import build_network
 
 
-class WeightedNNClassifier(WeightedBatchLightningModule):
+class FakesNNClassifier(BatchCompletedLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -53,38 +53,8 @@ class WeightedNNClassifier(WeightedBatchLightningModule):
         model_pred = self.model(X)
         return model_pred
 
-    def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
-        loss, y_hat = self.get_loss(batch)
-        self.log("val_loss", loss, batch_size=batch[0].size()[0])
 
-        if y_hat is not None:
-            val_acc = self.get_accuracy(y_hat, batch)
-            self.log("val_accuracy", val_acc, batch_size=batch[0].size()[0])
-
-        if self.tracker:
-            self.tracker.compute(batch, stage="val")
-
-    def on_validation_epoch_end(self) -> None:
-        if self.tracker:
-            self.tracker.plot(stage="val")
-
-    def test_step(self, batch: WeightedBatchType, *args: Any) -> None:
-        loss, y_hat = self.get_loss(batch)
-        self.log("test_loss", loss, batch_size=batch[0].size()[0])
-
-        if y_hat is not None:
-            test_acc = self.get_accuracy(y_hat, batch)
-            self.log("test_accuracy", test_acc, batch_size=batch[0].size()[0])
-
-        if self.tracker:
-            self.tracker.compute(batch, stage="test")
-
-    def on_test_epoch_end(self) -> None:
-        if self.tracker:
-            self.tracker.plot(stage="test")
-
-
-class NumDenClassifier(WeightedNNClassifier):
+class NumDenClassifier(FakesNNClassifier):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -124,7 +94,7 @@ class NumDenClassifier(WeightedNNClassifier):
             self.log("val_chi2", chi2_data + chi2_mc)
 
 
-class RatioClassifier(WeightedNNClassifier):
+class RatioClassifier(FakesNNClassifier):
     def __init__(
         self,
         dataset_conf: DictConfig,

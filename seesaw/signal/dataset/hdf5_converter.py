@@ -1,0 +1,293 @@
+import glob
+import logging
+import os
+import re
+from typing import Any
+
+import awkward as ak
+import hydra
+import numpy as np
+from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.hdf5_writer import NtupleHdf5PileWriter
+from f9columnar.processors import (
+    CheckpointPostprocessor,
+    CheckpointProcessor,
+    PostprocessorsGraph,
+    Processor,
+    ProcessorsGraph,
+)
+from f9columnar.processors_collection import ProcessorsCollection
+from f9columnar.run import ColumnarEventLoop
+from f9columnar.utils.helpers import dump_json, load_json, open_root_file
+from omegaconf import DictConfig
+
+from seesaw.utils.loggers import setup_logger
+
+
+class BranchesProcessor(Processor):
+    def __init__(self, analysis_dir: str, contents_config: DictConfig, signal_process: str) -> None:
+        super().__init__(name="branchesProcessor")
+        self.analysis_dir = analysis_dir
+        self.signal_process = signal_process
+
+        self.branch_name = self._get_hdf_inputs(contents_config)
+
+    def _get_hdf_inputs(self, contents_config) -> list[str]:
+        branches = list(contents_config["output"]) + list(contents_config.get("extra_input", []))
+
+        self._validate_input_branches(branches)
+
+        return branches
+
+    def _validate_input_branches(self, branches: list[str]) -> None:
+        branches_file_name = f"{self.analysis_dir}/{self.signal_process}_branches.json"
+
+        test_branches = load_json(branches_file_name)["branches"]
+
+        for branch in branches:
+            if branch not in test_branches:
+                raise ValueError(f"Branch {branch} not found in {branches_file_name}!")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        return {"arrays": arrays}
+
+
+class WeightsProcessor(Processor):
+    def __init__(self):
+        super().__init__(name="weightsProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["weights"] = arrays["eventWeight"]
+
+        arrays = ak.without_field(arrays, "eventWeight")
+
+        return {"arrays": arrays}
+
+
+class SignalMassProcessor(Processor):
+    def __init__(self, signal_process: str, max_mass: float) -> None:
+        super().__init__(name="signalMassProcessor")
+        self.max_mass = max_mass
+
+        if signal_process == "typeIIseesaw":
+            self.signal_regex = r"typeIIseesaw_(\d+)"
+        else:
+            raise ValueError(f"Unknown signal process: {signal_process}")
+
+    def _signal_process_regex(self, file_name: str) -> float:
+        match = re.search(self.signal_regex, file_name)
+
+        if match:
+            return float(match.group(1))
+        else:
+            raise RuntimeError(f"Signal mass not found in {file_name}!")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["randmsig"] = np.random.uniform(0, self.max_mass, size=len(arrays[arrays.fields[0]]))
+
+        if self.reports["name"] == "signal":
+            file_name = self.reports["file_path"].split("/")[-2]
+            mass = self._signal_process_regex(file_name)
+            arrays["sig_type"] = mass
+        else:
+            arrays["sig_type"] = 0.0
+
+        return {"arrays": arrays}
+
+
+def _build_datasets_list(files: list[str], max_files: int | None, is_signal: bool) -> list[RootPhysicsDataset]:
+    name = "signal" if is_signal else "bkg"
+
+    if max_files is None:
+        return [RootPhysicsDataset(name, files, is_data=False)]
+
+    if max_files > len(files):
+        raise ValueError("max_files should be less than the number of files!")
+
+    n = len(files) // max_files
+    if len(files) % max_files != 0:
+        n += 1
+
+    datasets = []
+    for i in range(n):
+        datasets.append(RootPhysicsDataset(f"{name}_{i}", files[i * max_files : (i + 1) * max_files], is_data=False))
+
+    return datasets
+
+
+def build_datasets(
+    input_dir: str, max_files: int | None, signal_process: str
+) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
+
+    dirs = glob.glob(f"{input_dir}/*/", recursive=True)
+    files = [os.path.join(d, "hist.root") for d in dirs]
+
+    signal_files, bkg_files = [], []
+
+    for f, d in zip(files, dirs):
+        base = os.path.basename(d[:-1])
+        if signal_process in base:
+            signal_files.append(f)
+        else:
+            bkg_files.append(f)
+
+    signal_datasets = _build_datasets_list(signal_files, max_files, is_signal=True)
+    bkg_datasets = _build_datasets_list(bkg_files, max_files, is_signal=False)
+
+    return signal_datasets, bkg_datasets
+
+
+def build_hdf_writer_analysis(
+    analysis_dir: str,
+    contents_config: DictConfig,
+    output_file: str,
+    n_piles: int,
+    chunk_shape: int,
+    signal_process: str,
+    max_mass: float,
+) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
+
+    analysis_collection = ProcessorsCollection("analysisCollection")
+
+    analysis_collection += BranchesProcessor(analysis_dir, contents_config, signal_process)
+    analysis_collection += WeightsProcessor()
+    analysis_collection += SignalMassProcessor(signal_process, max_mass)
+
+    analysis_graph = ProcessorsGraph()
+    analysis_graph.add(
+        CheckpointProcessor("input"),
+        *analysis_collection.as_list(),
+        CheckpointProcessor("output", save_arrays=True),
+    )
+    analysis_graph.chain()
+
+    analysis_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_signal_analysis_graph.pdf"))
+
+    hdf5_writer = NtupleHdf5PileWriter(
+        file_path=output_file,
+        n_piles=n_piles,
+        chunk_shape=chunk_shape,
+        mc_column_names=list(contents_config["output"]) + list(contents_config.get("extra", [])),
+        save_node="output",
+        dataset_names_map={"mc": "bkg", "data": "sig"},
+    )
+
+    postprocessors_graph = PostprocessorsGraph()
+    postprocessors_graph.add(
+        CheckpointPostprocessor("input"),
+        hdf5_writer,
+    )
+    postprocessors_graph.chain()
+
+    postprocessors_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_signal_post_analysis_graph.pdf"))
+
+    return analysis_collection, analysis_graph, postprocessors_graph
+
+
+def dump_branches(root_file: str, analysis_dir: str, key: str, signal_process: str) -> list[str]:
+    f_data = open_root_file(root_file, to_arrays=False, key=key)
+    branches = f_data.keys()
+
+    file_name = os.path.join(analysis_dir, f"{signal_process}_branches")
+
+    dump_json({"branches": branches}, f"{file_name}.json")
+
+    return branches
+
+
+def convert_to_hdf5(
+    analysis_dir: str,
+    ntuples_dir: str,
+    signal_process: str,
+    max_mass: float,
+    contents_config: DictConfig,
+    dataloader_config: dict[str, Any],
+    max_files: int | None,
+    n_piles: int,
+    chunk_shape: int,
+    output_file: str,
+) -> None:
+
+    signal_datasets, bkg_datasets = build_datasets(ntuples_dir, max_files, signal_process)
+
+    dump_branches(
+        signal_datasets[0].root_files[0],
+        analysis_dir,
+        key=dataloader_config["key"],
+        signal_process=signal_process,
+    )
+
+    analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
+        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, max_mass
+    )
+
+    branch_filter = analysis_collection.branch_name_filter
+    dataloader_config["filter_name"] = branch_filter
+
+    logging.info("[green]Setting up data dataloaders...[/green]")
+    for signal_dataset in signal_datasets:
+        signal_dataset.setup_dataloader(**dataloader_config)
+        signal_dataset.init_dataloader(processors=analysis_graph)
+
+    logging.info("[green]Setting up mc dataloaders...[/green]")
+    for bkg_dataset in bkg_datasets:
+        bkg_dataset.setup_dataloader(**dataloader_config)
+        bkg_dataset.init_dataloader(processors=analysis_graph)
+
+    event_loop = ColumnarEventLoop(
+        mc_datasets=bkg_datasets,
+        data_datasets=signal_datasets,  # actually mc that is signal
+        postprocessors_graph=postprocessors_graph,
+        fit_postprocessors=True,
+        cut_flow=False,
+    )
+    event_loop.run()
+
+
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
+    config_name="convert_config",
+    version_base=None,
+)
+def main(config: DictConfig) -> None:
+    setup_logger(min_level=config.min_logging_level)
+
+    cfg = config.convert_config
+
+    dataloader_config = {
+        "step_size": cfg.step_size,
+        "key": cfg.key,
+        "num_workers": cfg.num_workers,
+        "dataloader_kwargs": {"multiprocessing_context": cfg.multiprocessing_context},
+    }
+
+    signal_process = config.hdf5_config.signal_process
+    logging.info(f"Signal process: {signal_process}")
+
+    ntuples_dir = cfg.ntuples_dir
+    if ntuples_dir is None:
+        ntuples_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
+
+    if ntuples_dir is None:
+        raise ValueError("Nntuples directory not set!")
+
+    output_dir = cfg.output_dir
+    if output_dir is None:
+        output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
+
+    convert_to_hdf5(
+        analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
+        ntuples_dir=ntuples_dir,
+        signal_process=signal_process,
+        max_mass=cfg.max_mass,
+        contents_config=config.hdf5_config,
+        dataloader_config=dataloader_config,
+        max_files=cfg.max_files,
+        n_piles=cfg.n_piles,
+        chunk_shape=cfg.chunk_shape,
+        output_file=os.path.join(output_dir, cfg.output_file),
+    )
+
+
+if __name__ == "__main__":
+    main()

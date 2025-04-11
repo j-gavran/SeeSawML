@@ -8,8 +8,8 @@ import torch.nn as nn
 from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.dual_dataset import get_column_selection
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler
-from seesaw.fakes.utils import get_column_selection
 from seesaw.models.ft_transformer import FTTransformer
 from seesaw.models.mlp import MLP
 from seesaw.models.res_net import ResNet
@@ -57,7 +57,8 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
     _, _, _, categ_column_idx, numer_column_idx = get_column_selection(
         dataset_conf.files if type(dataset_conf.files) is str else dataset_conf.files[0],
         dataset_conf.column_names,
-        dataset_conf.get("categ_columns", None),
+        dataset_names=list(dataset_conf.dataset_names),
+        categ_columns=dataset_conf.get("categ_columns", None),
         offset_for_scaler=True,
     )
 

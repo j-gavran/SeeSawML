@@ -1,10 +1,10 @@
-from typing import Any
+from typing import Any, Type
 
 import lightning as L
 from torch import multiprocessing
 from torch.utils.data import DataLoader
 
-from seesaw.fakes.dataset.hdf5_dataloader import SeesawHdf5IterableDataset, tensor_collate_fn
+from seesaw.dataset_utils.dual_dataset import DualHdf5IterableDataset, tensor_collate_fn
 
 
 class SeesawHdf5DataModule(L.LightningDataModule):
@@ -47,15 +47,21 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         if "batch_size" in self.dataloader_kwargs:
             raise ValueError("batch_size should not be provided in dataloader_kwargs.")
 
-        self.train: SeesawHdf5IterableDataset | None = None
-        self.val: SeesawHdf5IterableDataset | None = None
-        self.test: SeesawHdf5IterableDataset | None = None
+        self.iterable_dataset: Type[DualHdf5IterableDataset]
+
+        self.train: DualHdf5IterableDataset | None = None
+        self.val: DualHdf5IterableDataset | None = None
+        self.test: DualHdf5IterableDataset | None = None
+
+    def set_iterable_dataset(self, iterable_dataset: Type[DualHdf5IterableDataset]) -> None:
+        """Call this method to set your iterable dataset class."""
+        self.iterable_dataset = iterable_dataset
 
     def prepare_data(self) -> None:
         """Lightning internal method to skip."""
         return None
 
-    def _get_dataset(self, stage: str) -> SeesawHdf5IterableDataset:
+    def _get_dataset(self, stage: str) -> DualHdf5IterableDataset:
         if self.split_n_piles is None:
             pass
         elif stage == "train" and "train" not in self.split_n_piles:
@@ -67,7 +73,7 @@ class SeesawHdf5DataModule(L.LightningDataModule):
         else:
             pass
 
-        return SeesawHdf5IterableDataset(
+        return self.iterable_dataset(
             f"{self.name}_{stage}",
             files=self.files,
             num_workers=self.num_workers,
@@ -97,12 +103,12 @@ class SeesawHdf5DataModule(L.LightningDataModule):
 
         self.stage = stage
 
-    def _get_dataloader(self, dataset: SeesawHdf5IterableDataset) -> DataLoader:
+    def _get_dataloader(self, dataset: DualHdf5IterableDataset) -> DataLoader:
         return DataLoader(
             dataset,
             batch_size=None,
             shuffle=None,
-            collate_fn=tensor_collate_fn,
+            collate_fn=tensor_collate_fn,  # type: ignore
             num_workers=self.num_workers,
             **self.dataloader_kwargs,
         )

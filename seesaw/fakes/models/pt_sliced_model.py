@@ -6,9 +6,9 @@ import torch
 import torch.nn as nn
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.dual_dataset import get_column_selection
 from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
-from seesaw.fakes.utils import get_column_selection
 from seesaw.models.utils import load_reports
 from seesaw.utils.hydra_initalize import get_hydra_config
 
@@ -94,7 +94,8 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
     _, column_names, _, _, numer_column_idx = get_column_selection(
         dataset_config.files if type(dataset_config.files) is str else dataset_config.files[0],
         dataset_config.column_names,
-        dataset_config.get("categ_columns", None),
+        dataset_names=["data", "mc"],
+        categ_columns=dataset_config.get("categ_columns", None),
         offset_for_scaler=True,
     )
 

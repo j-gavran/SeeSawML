@@ -1,115 +1,30 @@
 import copy
 import logging
 import os
-import time
 
 import hydra
 import lightning as L
 import optuna
 import torch
 from lightning.pytorch import seed_everything
-from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
-from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
-from lightning.pytorch.loggers import MLFlowLogger
 from omegaconf import DictConfig, open_dict
 from optuna.integration import PyTorchLightningPruningCallback
 
-from seesaw.fakes.dataset.data_modules import SeesawHdf5DataModule
+from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
+from seesaw.fakes.dataset.hdf5_dataloader import FakesSeesawHdf5IterableDataset
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
-from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
 from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
 from seesaw.fakes.training.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
-from seesaw.fakes.utils import InvalidConfigError
 from seesaw.models.flows import NormalizingFlow
+from seesaw.utils.helpers import InvalidConfigError, setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
+from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 from seesaw.utils.tuning import suggest_to_config
 
 
-def get_callbacks(
-    training_conf: DictConfig,
-    run_name: str,
-    monitor: str = "val_loss",
-    has_flow: bool = False,
-) -> list[L.Callback]:
-
-    logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
-
-    if has_flow:
-        file_name = run_name + "_flow_latent_" + "_{epoch}_{val_loss:.3f}"
-    else:
-        file_name = run_name + "_{epoch}_{val_loss:.3f}"
-
-    model_save_path = training_conf.model_save_path
-
-    os.makedirs(model_save_path, exist_ok=True)
-
-    callbacks = [
-        LearningRateMonitor(logging_interval="step"),
-        EarlyStopping(
-            monitor=monitor,
-            mode="min",
-            patience=(
-                training_conf.max_epochs
-                if training_conf.early_stop_patience is None
-                else training_conf.early_stop_patience
-            ),
-        ),
-        ModelCheckpoint(
-            dirpath=model_save_path,
-            filename=file_name,
-            save_weights_only=True,
-            mode="min",
-            monitor=monitor,
-            save_top_k=training_conf.get("save_top_k", 3),
-            save_last=True,
-        ),
-        TQDMProgressBar(refresh_rate=10),
-    ]
-    return callbacks
-
-
-def get_logger(experiemnt_name: str, run_name: str, save_dir: str) -> MLFlowLogger:
-    mlf_logger = MLFlowLogger(
-        experiment_name=experiemnt_name,
-        run_name=run_name,
-        save_dir=save_dir,
-        log_model=False,
-    )
-    return mlf_logger
-
-
-def get_trainer(
-    experiment_conf: DictConfig,
-    training_conf: DictConfig,
-    logger: MLFlowLogger,
-    callbacks: list[L.Callback],
-) -> L.Trainer:
-
-    precision = experiment_conf.get("precision", "32-true")
-
-    if "32" in str(precision):
-        float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")
-        torch.set_float32_matmul_precision(float32_matmul_precision)
-
-    trainer = L.Trainer(
-        max_epochs=training_conf.max_epochs,
-        accelerator=experiment_conf.accelerator,
-        devices=experiment_conf.devices,
-        check_val_every_n_epoch=experiment_conf.check_eval_n_epoch,
-        log_every_n_steps=experiment_conf.log_every_n_steps,
-        num_sanity_val_steps=experiment_conf.num_sanity_val_steps,
-        logger=logger,
-        callbacks=callbacks,
-        precision=precision,
-        gradient_clip_val=training_conf.get("gradient_clip_val", None),
-    )
-
-    return trainer
-
-
-def get_data_module(
+def get_fakes_data_module(
     dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
 ) -> ToyNpDataModule | SeesawHdf5DataModule:
     if model_name == "numModel":
@@ -190,6 +105,7 @@ def get_data_module(
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=model_conf.dataloader_config,
         )
+        dm.set_iterable_dataset(FakesSeesawHdf5IterableDataset)
     else:
         raise InvalidConfigError
 
@@ -276,56 +192,7 @@ def load_flow_model(model_conf: DictConfig) -> tuple[NormalizingFlow, str]:
     return NormalizingFlow.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
-def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictConfig:
-    if experiment_conf.get("run_name", None) is not None and not experiment_conf.run_name.startswith("+"):
-        logging.info(f"[bold green]Run name: {experiment_conf.run_name}.")
-        return experiment_conf
-
-    model_type = model_config.architecture_config.model
-
-    run_name = f"{model_config.name}_{model_type}_{time.asctime(time.localtime())}"
-    run_name = run_name.replace("  ", "_").replace(" ", "_").replace(":", "_")
-
-    with open_dict(experiment_conf):
-        if experiment_conf.get("run_name", None) is not None and experiment_conf.run_name.startswith("+"):
-            experiment_conf.run_name = f"{run_name}_{experiment_conf.run_name[1:]}"
-        else:
-            experiment_conf.run_name = run_name
-
-    logging.info(f"[bold green]Run name: {run_name}.")
-
-    return experiment_conf
-
-
-def setup_analysis_dirs(config: DictConfig, verbose: bool = True) -> None:
-    with open_dict(config):
-        if config.experiment_config.get("save_dir", None) is None:
-            config.experiment_config.save_dir = os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "mlruns")
-
-        if config.experiment_config.get("tracker_path", None) is None:
-            config.experiment_config.tracker_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "metrics")
-
-        if config.model_config.training_config.get("model_save_path", None) is None:
-            config.model_config.training_config.model_save_path = os.path.join(
-                os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints"
-            )
-
-        if config.dataset_config.feature_scaling.scaler_config.get("save_path", None) is None:
-            config.dataset_config.feature_scaling.scaler_config.save_path = os.path.join(
-                os.environ["ANALYSIS_ML_RESULTS_DIR"], "fakes_scalers"
-            )
-
-        config.dataset_config.files = os.path.join(os.environ["ANALYSIS_ML_DATA_DIR"], config.dataset_config.files)
-
-    if verbose:
-        logging.info(f"Saving mlflow logs in {config.experiment_config.save_dir}.")
-        logging.info(f"Saving tracker metrics in {config.experiment_config.tracker_path}.")
-        logging.info(f"Checkpointing models in {config.model_config.training_config.model_save_path}.")
-        logging.info(f"Using hdf5 data from {config.dataset_config.files}.")
-        logging.info(f"Using scalers from {config.dataset_config.feature_scaling.scaler_config.save_path}.")
-
-
-def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
+def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
     setup_analysis_dirs(config)
     log_hydra_config(config)
 
@@ -336,18 +203,16 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     experiment_config = set_run_name(experiment_config, config.model_config)
 
     dataset_config, model_config = config.dataset_config, config.model_config
-    dataset_name = dataset_config.name
 
+    dataset_name = dataset_config.name
     if dataset_name not in ["toyPt", "seesawElectrons"]:
         raise NotImplementedError(f"Dataset {dataset_config.name} not implemented!")
 
     model_name = model_config.name
-
     if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
-
     if load_checkpoint is not None:
         model_save_file = os.path.join(model_config.training_config.model_save_path, load_checkpoint)
 
@@ -357,9 +222,7 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
         else:
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
-    dm = get_data_module(dataset_config, model_config, dataset_name, model_name)
-
-    model: WeightedBatchLightningModule
+    model: L.LightningModule
     tracker: Tracker
 
     use_flow_latent_space = dataset_config.use_flow_latent_space
@@ -453,6 +316,8 @@ def fake_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) ->
     logger = get_logger(experiment_name, experiment_config.run_name, experiment_config.save_dir)
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
+    dm = get_fakes_data_module(dataset_config, model_config, dataset_name, model_name)
+
     trainer.fit(model, dm)
 
     checkpoint_dir = model_config.training_config.model_save_path
@@ -510,7 +375,7 @@ def main(config: DictConfig) -> float | None:
         )
 
         study.optimize(
-            lambda trial: fake_trainer(config, trial),  # type: ignore
+            lambda trial: fakes_trainer(config, trial),  # type: ignore
             n_trials=tuning_config.n_trials,
             n_jobs=tuning_config.n_jobs,
             timeout=tuning_config.timeout,
@@ -528,7 +393,7 @@ def main(config: DictConfig) -> float | None:
             logging.info(f"{key}: {value}")
 
     else:
-        fake_trainer(config)
+        fakes_trainer(config)
 
     return None
 

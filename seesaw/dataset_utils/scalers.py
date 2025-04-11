@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import os
 from abc import ABC, abstractmethod
@@ -83,7 +84,8 @@ class FeatureScaler(ABC):
         os.makedirs(self.save_path, exist_ok=True)
 
         if column_names is not None:
-            save_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+            hash_name = hashlib.md5("".join(sorted(column_names)).encode()).hexdigest()
+            save_str = f"{self.scaler_type}_{hash_name}.p"
         else:
             save_str = f"{self.scaler_type}.p"
 
@@ -98,7 +100,8 @@ class FeatureScaler(ABC):
             raise ValueError("No save path provided!")
 
         if column_names is not None:
-            load_str = f"{self.scaler_type}_{'_'.join(sorted(column_names))}.p"
+            hash_name = hashlib.md5("".join(sorted(column_names)).encode()).hexdigest()
+            load_str = f"{self.scaler_type}_{hash_name}.p"
         else:
             load_str = f"{self.scaler_type}.p"
 

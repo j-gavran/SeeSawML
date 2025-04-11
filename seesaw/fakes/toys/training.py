@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchmetrics.classification import BinaryAccuracy
 from tqdm import tqdm
 
-from seesaw.fakes.utils import get_splits
+from seesaw.utils.helpers import get_splits
 
 
 class MLPLayer(nn.Module):

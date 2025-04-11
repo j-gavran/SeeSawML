@@ -340,16 +340,27 @@ def main(config: DictConfig) -> None:
         "dataloader_kwargs": {"multiprocessing_context": cfg.multiprocessing_context},
     }
 
+    ntuples_dir = cfg.ntuples_dir
+    if ntuples_dir is None:
+        ntuples_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
+
+    if ntuples_dir is None:
+        raise ValueError("Nntuples directory not set!")
+
+    output_dir = cfg.output_dir
+    if output_dir is None:
+        output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
+
     convert_to_hdf5(
         analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
-        ntuples_dir=cfg.ntuples_dir,
+        ntuples_dir=ntuples_dir,
         is_legacy=cfg.is_legacy,
         contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
         n_piles=cfg.n_piles,
         chunk_shape=cfg.chunk_shape,
-        output_file=os.path.join(cfg.output_dir, cfg.output_file),
+        output_file=os.path.join(output_dir, cfg.output_file),
     )
 
 

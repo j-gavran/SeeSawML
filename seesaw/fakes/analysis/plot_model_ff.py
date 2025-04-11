@@ -12,10 +12,10 @@ from tqdm import tqdm
 
 from seesaw.dataset_utils.scalers import FeatureScaler
 from seesaw.fakes.models.loss import DensityRatio
-from seesaw.fakes.training.fakes_trainer import load_ratio_model, setup_analysis_dirs
+from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import save_plot
-from seesaw.fakes.utils import get_log_binning
 from seesaw.models.utils import load_reports
+from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 
 

@@ -4,9 +4,9 @@ import normflows as nf
 import torch
 from omegaconf import DictConfig
 
-from seesaw.fakes.dataset.hdf5_dataloader import WeightedBatchType
-from seesaw.fakes.models.nn_modules import WeightedBatchLightningModule
+from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.training.trackers import Tracker
+from seesaw.models.nn_modules import BatchCompletedLightningModule
 
 
 class FlowBuilder:
@@ -94,7 +94,7 @@ class FlowBuilder:
         return nf.NormalizingFlow(base, flows)
 
 
-class NormalizingFlow(WeightedBatchLightningModule):
+class NormalizingFlow(BatchCompletedLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -120,6 +120,9 @@ class NormalizingFlow(WeightedBatchLightningModule):
     def sample(self, num_samples) -> torch.Tensor:
         samples, _ = self.model.sample(num_samples)
         return samples
+
+    def get_accuracy(self, *args: Any, **kwargs: Any) -> None:
+        return None
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
         X, _, _, _, reports = batch
