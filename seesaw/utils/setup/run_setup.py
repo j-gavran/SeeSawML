@@ -43,11 +43,37 @@ def check_exported_paths() -> None:
             print(f"Using {desc}: {value}")
 
 
+@ignore_failed
+def check_pytorch() -> None:
+    print("Checking PyTorch installation...")
+
+    try:
+        import torch
+    except ImportError:
+        print("Failed to import PyTorch!")
+        raise ImportError
+
+    print(f"Using PyTorch: {torch.__version__}")
+
+    if torch.cuda.is_available():
+        print(f"Found GPU: {torch.cuda.get_device_name()}")
+    else:
+        print("No GPU detected.")
+
+
+@ignore_failed
+def check_python() -> None:
+    import platform
+
+    print(f"Using Python: {platform.python_version()}")
+
+
 def main() -> None:
     print()
     print_motd()
-    print("Exported paths:")
     check_exported_paths()
+    check_python()
+    check_pytorch()
 
 
 if __name__ == "__main__":
