@@ -86,6 +86,7 @@ quote_basic_values = true
 quote_representation = "'"
 
 [project.scripts]
+seesaw_ml_setup = "seesaw.utils.setup.run_setup:main"
 config_help = "seesaw.utils.config_help:main"
 convert_fakes = "seesaw.fakes.dataset.hdf5_converter:main"
 scale_fakes = "seesaw.fakes.dataset.dataset_scaling:main"
