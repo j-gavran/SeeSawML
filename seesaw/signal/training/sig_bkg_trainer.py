@@ -7,7 +7,7 @@ from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
 
 from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
-from seesaw.fakes.training.trackers import Tracker
+from seesaw.models.tracker import Tracker
 from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5IterableDataset
 from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
 from seesaw.utils.helpers import setup_analysis_dirs
@@ -76,7 +76,7 @@ def load_sig_bkg_model(model_conf: DictConfig) -> tuple[SigBkgNNClassifier, str]
     return SigBkgNNClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
 
 
-def sig_bkg_trainer(config: DictConfig):
+def sig_bkg_trainer(config: DictConfig) -> None:
     setup_analysis_dirs(config)
     log_hydra_config(config)
 

@@ -16,8 +16,9 @@ from seesaw.fakes.dataset.hdf5_dataloader import FakesSeesawHdf5IterableDataset
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
 from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.training.trackers import FlowTracker, NumDenTracker, RatioTracker, Tracker
+from seesaw.fakes.training.trackers import FlowTracker, NumDenTracker, RatioTracker
 from seesaw.models.flows import NormalizingFlow
+from seesaw.models.tracker import Tracker
 from seesaw.utils.helpers import InvalidConfigError, setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name

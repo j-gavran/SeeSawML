@@ -5,8 +5,8 @@ import torch
 from omegaconf import DictConfig
 
 from seesaw.dataset_utils.dual_dataset import WeightedBatchType
-from seesaw.fakes.training.trackers import Tracker
 from seesaw.models.nn_modules import BatchCompletedLightningModule
+from seesaw.models.tracker import Tracker
 
 
 class FlowBuilder:

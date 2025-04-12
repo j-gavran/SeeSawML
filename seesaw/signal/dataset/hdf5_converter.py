@@ -53,7 +53,7 @@ class BranchesProcessor(Processor):
 
 
 class WeightsProcessor(Processor):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__(name="weightsProcessor")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:

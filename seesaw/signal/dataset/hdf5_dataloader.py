@@ -13,7 +13,7 @@ class SignalSeesawHdf5Iterator(DualHdf5Iterator):
     def __init__(
         self,
         worker_id: int,
-        iter_info_dct,
+        iter_info_dct: dict[str, Any],
         batch_size: int,
         column_idx: np.ndarray,
         column_names: list[str],

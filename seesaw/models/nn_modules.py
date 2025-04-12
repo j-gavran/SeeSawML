@@ -12,7 +12,7 @@ from omegaconf import DictConfig
 from torch.optim import Optimizer
 
 from seesaw.dataset_utils.dual_dataset import WeightedBatchType
-from seesaw.fakes.training.trackers import Tracker
+from seesaw.models.tracker import Tracker
 from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
 
 LossReturnType = tuple[torch.Tensor, torch.Tensor | None]
