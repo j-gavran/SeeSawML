@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Type
+from typing import Any, Callable, Type
 
 import h5py
 import numpy as np
@@ -12,6 +12,8 @@ import torch
 from f9columnar.hdf5_dataloader import Hdf5IterableDataset, Hdf5IteratorDfMaker, Hdf5LoaderIterator
 from omegaconf import DictConfig, ListConfig
 from torch import multiprocessing
+from torch.utils.data import Dataset
+from tqdm import tqdm
 
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 
@@ -30,7 +32,14 @@ IteratorReturnType = tuple[
         torch.Tensor,  # weights w
         torch.Tensor,  # auxiliary labels y_aux
     ],
-    dict[str, Any],
+    dict[str, Any],  # reports dictionary
+]
+
+MemoryBatchSamplerType = list[
+    tuple[
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+        dict[str, Any],
+    ]
 ]
 
 WeightedBatchType = tuple[
@@ -40,6 +49,34 @@ WeightedBatchType = tuple[
     torch.Tensor,
     dict[str, Any],
 ]
+
+DatasetFuncType = Callable[
+    [
+        np.ndarray,  # first dataset
+        np.ndarray,  # second dataset
+        int,  # first dataset label
+        int,  # second dataset label
+        int,  # type column index
+        int,  # weights column index
+        np.ndarray,  # rescale column values
+        bool,  # shuffle flag
+    ],
+    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+]
+
+
+def tensor_collate_fn(batch: IteratorReturnType) -> WeightedBatchType:
+    X, y, w, y_aux = batch[0]
+    reports = batch[1]
+
+    return X, y, w, y_aux, reports
+
+
+def tensor_memory_collate_fn(batch: MemoryBatchSamplerType) -> WeightedBatchType:
+    X, y, w, y_aux = batch[0][0]
+    reports = batch[0][1]
+
+    return X, y, w, y_aux, reports
 
 
 def get_hdf5_metadata(hdf5_file_path: str) -> dict[str, Any]:
@@ -358,18 +395,18 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
 
         # internal methods
         self._set_columns(column_names, categ_columns, column_names_rescale)
-        self._set_dataset_kwargs(dataset_kwargs)
+        self.set_dataset_kwargs(dataset_kwargs)
 
         # sizes of dual datasets
         self.n_first, self.n_second = 0, 0
 
     @staticmethod
     @abstractmethod
-    def _return_iterator() -> Type[DualHdf5Iterator]:
+    def return_iterator() -> Type[DualHdf5Iterator]:
         """This method should be implemented in the child class by the user."""
         pass
 
-    def _set_split_n_piles(self, split_n_piles) -> None:
+    def _set_split_n_piles(self, split_n_piles: dict[str, list[int] | int] | DictConfig | None) -> None:
         if split_n_piles is None:
             self.split_n_piles = None
             self.total_split_n_piles = None
@@ -377,29 +414,29 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
 
         check_types = []
         for k in split_n_piles.keys():
-            check_types.append(type(split_n_piles[k]))
+            check_types.append(type(split_n_piles[str(k)]))
 
         if len(set(check_types)) != 1:
-            raise ValueError("All values in split_n_piles must be of the same type!")
+            raise TypeError("All values in split_n_piles must be of the same type!")
 
         is_of_type = check_types[0]
 
         if is_of_type is list or is_of_type is ListConfig:
-            self.split_n_piles = split_n_piles
-            self.total_split_n_piles = sum([len(v) for v in split_n_piles.values()])
+            self.split_n_piles = split_n_piles  # type: ignore
+            self.total_split_n_piles = sum([len(v) for v in split_n_piles.values()])  # type: ignore
             return None
 
         _split_n_piles, current_idx = {}, 0
         for k in split_n_piles.keys():
-            _split_n_piles[k] = [i for i in range(current_idx, current_idx + split_n_piles[k])]
-            current_idx += split_n_piles[k]
+            _split_n_piles[k] = [i for i in range(current_idx, current_idx + split_n_piles[k])]  # type: ignore
+            current_idx += split_n_piles[k]  # type: ignore
 
-        self.split_n_piles = _split_n_piles
+        self.split_n_piles = _split_n_piles  # type: ignore
         self.total_split_n_piles = sum([len(v) for v in _split_n_piles.values()])
         return None
 
     @abstractmethod
-    def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
+    def set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
         """This method should be implemented in the child class by the user."""
         pass
 
@@ -572,13 +609,288 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
             self.dataset_names[0],
         )
 
-        loader_iterator.set_iterator(self._return_iterator())
+        loader_iterator.set_iterator(self.return_iterator())
 
         return loader_iterator
 
 
-def tensor_collate_fn(batch: IteratorReturnType) -> WeightedBatchType:
-    X, y, w, y_aux = batch[0]
-    reports = batch[1]
+class DualHdf5Dataset(ABC, Dataset):
+    def __init__(
+        self,
+        name: str,
+        file: str,
+        dataset_names: list[str] | None = None,
+        split_n_piles: dict[str, list[int] | int] | DictConfig | None = None,
+        stage: str | None = None,
+        column_names: list[str] | ListConfig | None = None,
+        column_names_rescale: dict[str, float] | DictConfig | None = None,
+        categ_columns: list[str] | ListConfig | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__()
+        self.file = file
 
-    return X, y, w, y_aux, reports
+        if dataset_names is None:
+            dataset_names = ["data", "mc"]
+
+        if dataset_kwargs is None:
+            dataset_kwargs = {}
+
+        self.name = name
+        self.dataset_names = dataset_names
+        self.split_n_piles = split_n_piles
+        self.stage = stage
+        self.dataset_kwargs = dataset_kwargs
+
+        self.all_column_names: list[str]
+        self.used_column_names: list[str]
+        self.column_idx: np.ndarray
+        self.categ_column_idx: np.ndarray
+        self.numer_column_idx: np.ndarray
+        self.rescale_column_values: np.ndarray
+        self.weght_idx: int
+        self.type_idx: int
+
+        self._set_columns(column_names, categ_columns, column_names_rescale)
+
+        self.numer_feature_scaler: NumericalFeatureScaler | None = None
+        self.categ_feature_scaler: CategoricalFeatureScaler | None = None
+
+        self.scaler_type = dataset_kwargs.get("scaler_type", None)
+
+        if self.scaler_type is not None:
+            scaler_path = dataset_kwargs.get("scaler_path", None)
+            self._setup_scalers(scaler_path, self.scaler_type)
+        else:
+            self.numer_feature_scaler, self.categ_feature_scaler = None, None
+
+        self.n_first: int
+        self.n_second: int
+
+        self.X: torch.Tensor
+        self.y: torch.Tensor
+        self.w: torch.Tensor
+        self.y_aux: torch.Tensor
+
+        self._read_hdf5_piles_data_to_memory()
+
+    @abstractmethod
+    def get_dataset_function(self) -> DatasetFuncType:
+        """Set the dataset function to be used here."""
+        pass
+
+    @abstractmethod
+    def make_report(self) -> dict[str, Any]:
+        pass
+
+    def _set_columns(
+        self,
+        column_names: list[str] | ListConfig | None,
+        categ_columns: list[str] | ListConfig | None,
+        column_names_rescale: dict[str, float] | DictConfig | None,
+    ) -> None:
+
+        self.all_column_names, self.used_column_names, self.column_idx, self.categ_column_idx, self.numer_column_idx = (
+            get_column_selection(self.file, column_names, self.dataset_names, categ_columns=categ_columns)
+        )
+
+        for i, c in enumerate(self.all_column_names):
+            if c.endswith("_type"):
+                self.type_idx = i
+            elif c == "weights":
+                self.weght_idx = i
+            else:
+                continue
+
+        self.rescale_column_values = np.ones(len(self.all_column_names))
+
+        if column_names_rescale is not None:
+            for k, rescale_value in column_names_rescale.items():
+                if type(k) is not str:
+                    raise TypeError("Key must be of type str!")
+
+                if k not in self.all_column_names:
+                    raise ValueError(f"Column {k} not found in used columns!")
+
+                idx = self.all_column_names.index(k)
+                self.rescale_column_values[idx] = rescale_value
+
+        logging.info(f"Using X columns: {self.used_column_names}")
+
+        if column_names_rescale is not None:
+            logging.info(f"Rescaling columns: {list(column_names_rescale.keys())}")
+
+        if len(self.categ_column_idx) != 0:
+            logging.info(f"Categorical columns: {categ_columns}.")
+
+        if len(self.numer_column_idx) != 0:
+            logging.info(f"Numerical columns: {[self.used_column_names[i] for i in self.numer_column_idx]}.")
+
+    def _setup_scalers(self, scaler_path: str | None, scaler_type: str) -> None:
+        if scaler_path is None:
+            raise ValueError("scaler_path must be provided if scaler_type is provided!")
+
+        if len(self.categ_column_idx) != 0:
+            categ_column_names = [self.used_column_names[i] for i in self.categ_column_idx]
+        else:
+            categ_column_names = []
+
+        if len(self.numer_column_idx) != 0:
+            numer_column_names = [self.used_column_names[i] for i in self.numer_column_idx]
+        else:
+            numer_column_names = []
+
+        if len(self.numer_column_idx) != 0:
+            self.numer_feature_scaler = NumericalFeatureScaler(scaler_type, save_path=scaler_path)
+            self.numer_feature_scaler = self.numer_feature_scaler.load(numer_column_names)
+
+            if self.numer_feature_scaler is None:
+                raise RuntimeError("Failed to load numerical feature scaler!")
+        else:
+            self.numer_feature_scaler = None
+
+        if len(self.categ_column_idx) != 0:
+            self.categ_feature_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
+            self.categ_feature_scaler = self.categ_feature_scaler.load(categ_column_names)
+
+            if self.categ_feature_scaler is None:
+                raise RuntimeError("Failed to load categorical feature scaler!")
+        else:
+            self.categ_feature_scaler = None
+
+        self.column_names = categ_column_names + numer_column_names
+
+    def _feature_scale(self, X: np.ndarray) -> np.ndarray:
+        if self.categ_feature_scaler is not None:
+            X_categ = self.categ_feature_scaler.transform(X[:, self.categ_column_idx])
+        else:
+            X_categ = None
+
+        if self.numer_feature_scaler is not None:
+            X_numer = self.numer_feature_scaler.transform(X[:, self.numer_column_idx])
+        else:
+            X_numer = None
+
+        if X_categ is not None and X_numer is not None:
+            X = np.concatenate([X_categ, X_numer], axis=1)
+            self.categ_column_idx = np.arange(X_categ.shape[1])
+            self.numer_column_idx = np.arange(X_categ.shape[1], X_categ.shape[1] + X_numer.shape[1])
+        elif X_categ is not None:
+            X = X_categ
+        elif X_numer is not None:
+            X = X_numer
+        else:
+            raise RuntimeError("Both X_categ and X_numer are None!")
+
+        return X
+
+    def _piles_statistics(self, file_handle: h5py.File, piles: list[str]) -> None:
+        first_name, second_name = self.dataset_names[0], self.dataset_names[1]
+
+        first_piles_n, second_piles_n = [], []
+        for p in piles:
+            first_piles_n.append(file_handle[first_name][p].shape[0])
+            second_piles_n.append(file_handle[second_name][p].shape[0])
+
+        self.n_first, self.n_second = np.sum(first_piles_n), np.sum(second_piles_n)
+
+        logging.info(f"HDF5 {self.stage} pile statistics for {self.file}:")
+        logging.info(
+            f"{first_name} - events: {self.n_first}, min: {np.min(first_piles_n)}, max: {np.max(first_piles_n)}, "
+            f"mean: {np.mean(first_piles_n):.3f}, std: {np.std(first_piles_n):.3f}"
+        )
+        logging.info(
+            f"{second_name} - events: {self.n_second}, min: {np.min(second_piles_n)}, max: {np.max(second_piles_n)}, "
+            f"mean: {np.mean(second_piles_n):.3f}, std: {np.std(second_piles_n):.3f}"
+        )
+
+    def _get_split_n_piles(
+        self, split_n_piles: dict[str, list[int] | int] | DictConfig
+    ) -> tuple[dict[str, list[int]], int]:
+
+        check_types = []
+        for k in split_n_piles.keys():
+            check_types.append(type(split_n_piles[str(k)]))
+
+        if len(set(check_types)) != 1:
+            raise TypeError("All values in split_n_piles must be of the same type!")
+
+        is_of_type = check_types[0]
+
+        if is_of_type is list or is_of_type is ListConfig:
+            return split_n_piles, sum([len(v) for v in split_n_piles.values()])  # type: ignore
+
+        _split_n_piles, current_idx = {}, 0
+        for k in split_n_piles.keys():
+            _split_n_piles[k] = [i for i in range(current_idx, current_idx + split_n_piles[k])]  # type: ignore
+            current_idx += split_n_piles[k]  # type: ignore
+
+        total_split_n_piles = sum([len(v) for v in _split_n_piles.values()])
+        return _split_n_piles, total_split_n_piles  # type: ignore
+
+    def _read_hdf5_piles_data_to_memory(self) -> None:
+        file_handle = h5py.File(self.file, "r")
+
+        first_name, second_name = self.dataset_names[0], self.dataset_names[1]
+
+        first_piles = list(file_handle[first_name].keys())
+        second_piles = list(file_handle[second_name].keys())
+
+        if set(first_piles) != set(second_piles):
+            raise ValueError("Dataset piles mismatch!")
+
+        first_data, second_data = [], []
+
+        if self.split_n_piles is None:
+            current_stage_piles, n_piles = first_piles, len(first_piles)
+        else:
+            piles_idx_dct, n_piles = self._get_split_n_piles(self.split_n_piles)
+
+            if self.stage is None:
+                raise ValueError("Stage must be defined if split_n_piles is defined!")
+
+            current_stage_piles = [f"p{i}" for i in piles_idx_dct[self.stage]]
+
+        if n_piles > len(first_piles):
+            raise ValueError("Number of split_n_piles exceeds the number piles!")
+
+        self._piles_statistics(file_handle, current_stage_piles)
+
+        for p in tqdm(current_stage_piles, total=len(current_stage_piles), desc=f"Reading {self.stage} HDF5 piles"):
+            first_data.append(file_handle[first_name][p][:, self.column_idx])
+            second_data.append(file_handle[second_name][p][:, self.column_idx])
+
+        file_handle.close()
+
+        first_data_array = np.concatenate(first_data, axis=0)
+        second_data_array = np.concatenate(second_data, axis=0)
+
+        dataset_function = self.get_dataset_function()
+
+        X, y, w, y_aux = dataset_function(
+            first_data_array,
+            second_data_array,
+            self.dataset_kwargs[f"{self.dataset_names[0]}_label"],
+            self.dataset_kwargs[f"{self.dataset_names[1]}_label"],
+            self.type_idx,
+            self.weght_idx,
+            self.rescale_column_values,
+            self.dataset_kwargs.get("shuffle", True),
+        )
+
+        if self.scaler_type is not None:
+            X = self._feature_scale(X)
+
+        self.X, self.y = torch.from_numpy(X), torch.from_numpy(y)
+        self.w, self.y_aux = torch.from_numpy(w), torch.from_numpy(y_aux)
+
+    def __len__(self) -> int:
+        return len(self.X)
+
+    def __getitem__(self, idx) -> IteratorReturnType:
+        reports = self.make_report()
+
+        X_i, y_i = self.X[idx], self.y[idx]
+        w_i, y_aux_i = self.w[idx], self.y_aux[idx]
+
+        return (X_i, y_i, w_i, y_aux_i), reports

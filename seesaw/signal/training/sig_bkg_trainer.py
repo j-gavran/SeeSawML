@@ -3,12 +3,13 @@ import logging
 import os
 
 import hydra
+import lightning as L
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
 
-from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
+from seesaw.dataset_utils.data_module import SeesawHdf5DataModule, SeesawHdf5MemoryDataModule
 from seesaw.models.tracker import Tracker
-from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5IterableDataset
+from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5Dataset, SignalSeesawHdf5IterableDataset
 from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
@@ -17,7 +18,7 @@ from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, s
 
 def get_signal_data_module(
     dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
-) -> SeesawHdf5DataModule:
+) -> L.LightningDataModule:
     feature_scaling_config = dataset_conf.get("feature_scaling", None)
 
     if feature_scaling_config is not None:
@@ -37,21 +38,38 @@ def get_signal_data_module(
     with open_dict(model_conf):
         batch_size = model_conf.dataloader_config.pop("batch_size")
 
-    dm = SeesawHdf5DataModule(
-        dm_name,
-        files=dataset_conf.files,
-        batch_size=batch_size,
-        split_n_piles=dataset_conf.split_n_piles,
-        num_workers=dataset_conf.num_workers,
-        column_names=dataset_conf.column_names,
-        column_names_rescale=dataset_conf.column_names_rescale,
-        categ_columns=dataset_conf.get("categ_columns", None),
-        dataset_kwargs=dataset_kwargs,
-        dataloader_kwargs=model_conf.dataloader_config,
-    )
-    dm.set_iterable_dataset(SignalSeesawHdf5IterableDataset)
+    if dataset_conf.get("memory_piles", False):
+        dm_mem = SeesawHdf5MemoryDataModule(
+            dm_name,
+            dataset_conf.files,
+            batch_size,
+            split_n_piles=dataset_conf.split_n_piles,
+            num_workers=dataset_conf.num_workers,
+            column_names=dataset_conf.column_names,
+            column_names_rescale=dataset_conf.column_names_rescale,
+            categ_columns=dataset_conf.get("categ_columns", None),
+            dataset_kwargs=dataset_kwargs,
+            dataloader_kwargs=model_conf.dataloader_config,
+        )
+        dm_mem.set_memory_dataset(SignalSeesawHdf5Dataset)
 
-    return dm
+        return dm_mem
+    else:
+        dm_iter = SeesawHdf5DataModule(
+            dm_name,
+            dataset_conf.files,
+            batch_size,
+            split_n_piles=dataset_conf.split_n_piles,
+            num_workers=dataset_conf.num_workers,
+            column_names=dataset_conf.column_names,
+            column_names_rescale=dataset_conf.column_names_rescale,
+            categ_columns=dataset_conf.get("categ_columns", None),
+            dataset_kwargs=dataset_kwargs,
+            dataloader_kwargs=model_conf.dataloader_config,
+        )
+        dm_iter.set_iterable_dataset(SignalSeesawHdf5IterableDataset)
+
+        return dm_iter
 
 
 def build_sig_bkg_model(

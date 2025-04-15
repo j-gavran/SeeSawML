@@ -219,10 +219,10 @@ class FakesSeesawHdf5IterableDataset(DualHdf5IterableDataset):
         )
 
     @staticmethod
-    def _return_iterator() -> Type[FakesSeesawHdf5Iterator]:
+    def return_iterator() -> Type[FakesSeesawHdf5Iterator]:
         return FakesSeesawHdf5Iterator
 
-    def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
+    def set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
         default_dataset_kwargs = {
             "use_data": True,
             "use_mc": True,

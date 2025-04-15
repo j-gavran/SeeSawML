@@ -5,7 +5,12 @@ import h5py
 import numpy as np
 from omegaconf import DictConfig, ListConfig
 
-from seesaw.dataset_utils.dual_dataset import DualHdf5IterableDataset, DualHdf5Iterator
+from seesaw.dataset_utils.dual_dataset import (
+    DatasetFuncType,
+    DualHdf5Dataset,
+    DualHdf5IterableDataset,
+    DualHdf5Iterator,
+)
 from seesaw.signal.utils import handle_signal_dataset
 
 
@@ -161,10 +166,10 @@ class SignalSeesawHdf5IterableDataset(DualHdf5IterableDataset):
         )
 
     @staticmethod
-    def _return_iterator() -> Type[SignalSeesawHdf5Iterator]:
+    def return_iterator() -> Type[SignalSeesawHdf5Iterator]:
         return SignalSeesawHdf5Iterator
 
-    def _set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
+    def set_dataset_kwargs(self, dataset_kwargs: dict[str, Any] | None) -> None:
         default_dataset_kwargs = {
             "bkg_label": 0,
             "sig_label": 1,
@@ -189,3 +194,48 @@ class SignalSeesawHdf5IterableDataset(DualHdf5IterableDataset):
                     dataset_kwargs[k] = v
 
             self.dataset_kwargs = dataset_kwargs
+
+
+class SignalSeesawHdf5Dataset(DualHdf5Dataset):
+    def __init__(
+        self,
+        name: str,
+        file: str,
+        split_n_piles: dict[str, list[int] | int] | DictConfig | None = None,
+        stage: str | None = None,
+        column_names: list[str] | ListConfig | None = None,
+        column_names_rescale: dict[str, float] | DictConfig | None = None,
+        categ_columns: list[str] | ListConfig | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
+    ) -> None:
+
+        super().__init__(
+            name,
+            file,
+            dataset_names=["bkg", "sig"],
+            split_n_piles=split_n_piles,
+            stage=stage,
+            column_names=column_names,
+            column_names_rescale=column_names_rescale,
+            categ_columns=categ_columns,
+            dataset_kwargs=dataset_kwargs,
+        )
+
+    def get_dataset_function(self) -> DatasetFuncType:
+        return handle_signal_dataset
+
+    def make_report(self) -> dict[str, Any]:
+        return {
+            "bkg_label": self.dataset_kwargs["bkg_label"],
+            "sig_label": self.dataset_kwargs["sig_label"],
+            "categ_column_idx": self.categ_column_idx,
+            "numer_column_idx": self.numer_column_idx,
+            "drop_last": self.dataset_kwargs.get("drop_last", True),
+            "use_mc_weights": self.dataset_kwargs["use_mc_weights"],
+            "use_class_weights": self.dataset_kwargs["use_class_weights"],
+            "n_bkg": self.n_first,
+            "n_sig": self.n_second,
+            "column_names": self.column_names,
+            "scaler": self.numer_feature_scaler,
+            "categ_scaler": self.categ_feature_scaler,
+        }
