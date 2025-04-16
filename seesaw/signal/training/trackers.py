@@ -29,18 +29,21 @@ class SigBkgClassifierTracker(Tracker):
         self.model_conf = model_conf
         self.plotting_conf = plotting_conf
 
-        self.accumulated_true: list[torch.Tensor] = []
-        self.accumulated_pred: list[torch.Tensor] = []
+        self.sig_label: int
+        self.bkg_label: int
 
+        self.auroc, self.auprc = 0.0, 0.0
+
+        self.on_new_epoch()
+
+    def on_new_epoch(self) -> None:
         self.roc_metric = BinaryROC(thresholds=None)
         self.prc_metric = BinaryPrecisionRecallCurve(thresholds=None)
         self.auroc_metric = BinaryAUROC(thresholds=None)
         self.bcm = BinaryConfusionMatrix()
 
-        self.sig_label: int
-        self.bkg_label: int
-
-        self.auroc, self.auprc = 0.0, 0.0
+        self.accumulated_true: list[torch.Tensor] = []
+        self.accumulated_pred: list[torch.Tensor] = []
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {
@@ -137,7 +140,6 @@ class SigBkgClassifierTracker(Tracker):
             save_prefix=f"{stage}_{self.current_epoch}_",
         )
 
-        self.accumulated_pred = []
-        self.accumulated_true = []
+        self.on_new_epoch()
 
         return True
