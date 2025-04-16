@@ -152,7 +152,8 @@ class BatchSampler(Sampler):
         else:
             self.n_max = n_max
 
-        self._make_idx_batches()
+        self.dataset_len = int(np.ceil(self.n_max / self.batch_size))
+        self.run_idx = True
 
     def _make_idx_batches(self) -> None:
         if self.shuffle:
@@ -160,18 +161,20 @@ class BatchSampler(Sampler):
         else:
             idx = np.arange(self.n_max)
 
-        self.batch_idx = np.array_split(idx, np.ceil(self.n_max / self.batch_size))
+        self.batch_idx = np.array_split(idx, self.dataset_len)
 
     def __len__(self) -> int:
-        return self.batch_size
+        return self.dataset_len
 
     def __iter__(self) -> Any:
+        if self.run_idx:
+            self.run_idx = False
+            self._make_idx_batches()
+
         for idx in self.batch_idx:
-            try:
-                yield [idx]
-            except StopIteration:
-                self._make_idx_batches()
-                raise StopIteration
+            yield [idx]
+
+        self.run_idx = True
 
 
 class SeesawHdf5MemoryDataModule(L.LightningDataModule):
