@@ -166,7 +166,7 @@ class BatchSampler(Sampler):
     def __len__(self) -> int:
         return self.dataset_len
 
-    def __iter__(self) -> Any:
+    def __iter__(self) -> Iterator[list[np.ndarray]]:
         if self.run_idx:
             self.run_idx = False
             self._make_idx_batches()
