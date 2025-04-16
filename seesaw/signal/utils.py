@@ -12,7 +12,11 @@ def handle_signal_dataset(
     shuffle: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
 
-    bkg, sig = bkg.astype(np.float32), sig.astype(np.float32)
+    if bkg.dtype != np.float32:
+        bkg = bkg.astype(np.float32)
+
+    if sig.dtype != np.float32:
+        sig = sig.astype(np.float32)
 
     X = np.concatenate([bkg, sig], axis=0)
     y_bkg, y_sig = np.full(len(bkg), bkg_label, dtype=np.float32), np.full(len(sig), sig_label, dtype=np.float32)

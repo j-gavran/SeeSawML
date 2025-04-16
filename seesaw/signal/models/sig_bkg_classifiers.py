@@ -26,7 +26,10 @@ class SigBkgNNClassifier(BaseLightningModule):
         self.binary_acc = BinaryAccuracy().to(self.device)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        return self.model(X)
+        if self.training:
+            return self.model(X)
+        else:
+            return torch.sigmoid(self.model(X))
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, _, reports = batch
@@ -58,3 +61,9 @@ class SigBkgNNClassifier(BaseLightningModule):
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
+
+    def on_validation_epoch_end(self):
+        if self.tracker:
+            self.tracker.plot(stage="val")
+            self.log("val_auroc", self.tracker.auroc)
+            self.log("val_auprc", self.tracker.auprc)

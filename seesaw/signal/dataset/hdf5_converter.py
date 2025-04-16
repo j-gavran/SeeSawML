@@ -83,13 +83,12 @@ class SignalMassProcessor(Processor):
             raise RuntimeError(f"Signal mass not found in {file_name}!")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["randmsig"] = np.random.uniform(0, self.max_mass, size=len(arrays[arrays.fields[0]]))
-
         if self.reports["name"] == "signal":
             file_name = self.reports["file_path"].split("/")[-2]
             mass = self._signal_process_regex(file_name)
-            arrays["sig_type"] = mass
+            arrays["randmsig"], arrays["sig_type"] = mass, mass
         else:
+            arrays["randmsig"] = np.random.uniform(0, self.max_mass, size=len(arrays[arrays.fields[0]]))
             arrays["sig_type"] = 0.0
 
         return {"arrays": arrays}

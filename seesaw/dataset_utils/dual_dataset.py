@@ -858,8 +858,15 @@ class DualHdf5Dataset(ABC, Dataset):
         self._piles_statistics(file_handle, current_stage_piles)
 
         for p in tqdm(current_stage_piles, total=len(current_stage_piles), desc=f"Reading {self.stage} HDF5 piles"):
-            first_data.append(file_handle[first_name][p][:, self.column_idx])
-            second_data.append(file_handle[second_name][p][:, self.column_idx])
+            first = file_handle[first_name][p][:, self.column_idx]
+            second = file_handle[second_name][p][:, self.column_idx]
+
+            if self.dataset_kwargs.get("shuffle", True):
+                np.random.shuffle(first)
+                np.random.shuffle(second)
+
+            first_data.append(first)
+            second_data.append(second)
 
         file_handle.close()
 
@@ -876,7 +883,7 @@ class DualHdf5Dataset(ABC, Dataset):
             self.type_idx,
             self.weght_idx,
             self.rescale_column_values,
-            self.dataset_kwargs.get("shuffle", True),
+            False,
         )
 
         if self.scaler_type is not None:

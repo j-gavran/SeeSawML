@@ -1,0 +1,120 @@
+import matplotlib.pyplot as plt
+import mplhep as hep
+import numpy as np
+import seaborn as sns
+from f9columnar.utils.helpers import handle_plot_exception
+
+from seesaw.utils.plots_utils import atlas_label, save_plot
+
+
+@handle_plot_exception
+def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: str, save_prefix: str) -> None:
+    plt.style.use(hep.style.ATLAS)
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    ax.plot(fpr, tpr, color="C0", label="ROC curve", lw=2)
+    ax.plot([0, 1], [0, 1], color="C1", linestyle="--", label="Random guess", lw=2)
+    ax.set_xlim((0.0, 1.0))
+    ax.set_ylim((0.0, 1.05))
+    ax.set_xlabel("False Positive Rate", fontsize=16)
+    ax.set_ylabel("True Positive Rate", fontsize=16)
+    ax.set_title(f"AUROC={au_roc:.3e}", fontsize=16, loc="right")
+    ax.legend(loc="lower right")
+
+    atlas_label(ax, loc=0, fontsize=16)
+    save_plot(fig, f"{save_path}/roc_curve_{save_prefix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_binary_precision_recall(
+    precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_prefix: str
+) -> None:
+    plt.style.use(hep.style.ATLAS)
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    ax.plot(recall, precision, color="C0", lw=2)
+    ax.set_xlim((0.0, 1.0))
+    ax.set_ylim((0.0, 1.05))
+    ax.set_xlabel("Recall", fontsize=16)
+    ax.set_ylabel("Precision", fontsize=16)
+    ax.set_title(f"AUPRC={au_prc:.3e}", fontsize=16, loc="right")
+
+    atlas_label(ax, loc=0, fontsize=16)
+    save_plot(fig, f"{save_path}/precision_recall_curve_{save_prefix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_binary_confusion_matrix(
+    bcm: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_prefix: str
+) -> None:
+    plt.style.use(hep.style.ATLAS)
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    # 0, 0: True negatives
+    # 0, 1: False positives
+    # 1, 0: False negatives
+    # 1, 1: True positives
+
+    if sig_label == 0:
+        xticklabels = [f"Pred {sig_label}", f"Pred {bkg_label}"]
+        yticklabels = [f"True {sig_label}", f"True {bkg_label}"]
+    else:
+        xticklabels = [f"Pred {bkg_label}", f"Pred {sig_label}"]
+        yticklabels = [f"True {bkg_label}", f"True {sig_label}"]
+
+    sns.heatmap(
+        bcm,
+        annot=True,
+        fmt="d",
+        cmap="Blues",
+        cbar=False,
+        xticklabels=xticklabels,
+        yticklabels=yticklabels,
+    )
+
+    ax.set_xlabel("Predicted Label", fontsize=16)
+    ax.set_ylabel("True Label", fontsize=16)
+    ax.set_title(f"Signal={sig_label}, Background={bkg_label}", fontsize=16, loc="right")
+    ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
+    ax.set_yticklabels(ax.get_yticklabels(), rotation=0, ha="right")
+
+    atlas_label(ax, loc=0, fontsize=16)
+    save_plot(fig, f"{save_path}/confusion_matrix_{save_prefix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_model_score(
+    score: np.ndarray, labels: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_prefix: str
+) -> None:
+    plt.style.use(hep.style.ATLAS)
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    bins = list(np.linspace(np.min(score), np.max(score), 50))
+
+    ax.hist(
+        score[labels == sig_label],
+        bins=bins,
+        histtype="step",
+        color="C0",
+        label="Signal",
+        lw=2,
+        density=True,
+    )
+    ax.hist(
+        score[labels == bkg_label],
+        bins=bins,
+        histtype="step",
+        color="C1",
+        label="Background",
+        lw=2,
+        density=True,
+    )
+
+    ax.set_yscale("log")
+
+    ax.set_xlabel("Model Score", fontsize=16)
+    ax.set_ylabel("Normalized Events", fontsize=16)
+    ax.legend(loc="upper right")
+
+    atlas_label(ax, loc=0, fontsize=16)
+    save_plot(fig, f"{save_path}/model_score_{save_prefix}.pdf", use_format="pdf")

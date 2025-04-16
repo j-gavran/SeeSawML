@@ -11,6 +11,7 @@ from seesaw.dataset_utils.data_module import SeesawHdf5DataModule, SeesawHdf5Mem
 from seesaw.models.tracker import Tracker
 from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5Dataset, SignalSeesawHdf5IterableDataset
 from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
+from seesaw.signal.training.trackers import SigBkgClassifierTracker
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
@@ -130,7 +131,13 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
         return None
 
-    tracker = None
+    tracker = SigBkgClassifierTracker(
+        experiment_config,
+        dataset_config,
+        model_config,
+        config.plotting_config,
+        tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+    )
 
     model = build_sig_bkg_model(model_config, dataset_config, tracker=tracker)
 
