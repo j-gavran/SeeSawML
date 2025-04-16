@@ -13,7 +13,7 @@ from torch.optim import Optimizer
 
 from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.models.tracker import Tracker
-from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupSchedulerType
+from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupScheduler
 
 LossReturnType = tuple[torch.Tensor, torch.Tensor | None]
 
@@ -54,7 +54,7 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         scheduler = self.training_conf.get("scheduler", False)
         warmup_scheduler = self.training_conf.get("warmup_scheduler", False)
-        self.warmup_scheduler: WarmupSchedulerType | None = None
+        self.warmup_scheduler: WarmupScheduler | None = None
 
         if scheduler and warmup_scheduler:
             raise ValueError("Both warmup and regular schedulers cannot be used together!")

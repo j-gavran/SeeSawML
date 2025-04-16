@@ -101,6 +101,3 @@ class SqrtExpScheduler(WarmupScheduler):
 
     def _get_lr_scale(self) -> float:
         return self.a * np.sqrt(self.n_steps * self.c) * np.exp(-self.n_steps * self.c)
-
-
-WarmupSchedulerType = AttentionWarmupScheduler | SqrtExpScheduler
