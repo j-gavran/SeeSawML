@@ -563,8 +563,9 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
 
         # fix carry over events from previous worker to the next one
         to_merge_df = group_iterator_df[group_iterator_df["start"] != 0]
-        group_iterator_df.loc[to_merge_df.index - 1]["stop"] = to_merge_df["stop"]
+        group_iterator_df.loc[to_merge_df.index - 1, "stop"] = to_merge_df["stop"].values
         group_iterator_df.drop(to_merge_df.index, inplace=True)
+        group_iterator_df.reset_index(drop=True, inplace=True)
 
         # overwrite worker_id to balance groups (e.g. data and mc)
         first_iterators_df = group_iterator_df[group_iterator_df[f"is_{first_group}"] == True]

@@ -230,7 +230,7 @@ class SignalSeesawHdf5Dataset(DualHdf5Dataset):
             "sig_label": self.dataset_kwargs["sig_label"],
             "categ_column_idx": self.categ_column_idx,
             "numer_column_idx": self.numer_column_idx,
-            "drop_last": self.dataset_kwargs.get("drop_last", True),
+            "drop_last": self.dataset_kwargs.get("drop_last", False),
             "use_mc_weights": self.dataset_kwargs["use_mc_weights"],
             "use_class_weights": self.dataset_kwargs["use_class_weights"],
             "n_bkg": self.n_first,
