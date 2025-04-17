@@ -1,3 +1,5 @@
+import gc
+
 import numpy as np
 import torch
 from omegaconf import DictConfig
@@ -45,6 +47,9 @@ class SigBkgClassifierTracker(Tracker):
         self.accumulated_true: list[torch.Tensor] = []
         self.accumulated_pred: list[torch.Tensor] = []
 
+        gc.collect()
+        torch.cuda.empty_cache()
+
     def make_plotting_dirs(self) -> dict[str, str]:
         return {
             "roc": f"{self.base_dir}/roc/",
@@ -83,7 +88,7 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and self.stage != "test":
             return False
 
-        X, y_true, w, y_mass, reports = batch
+        X, y_true, _, _, reports = batch
 
         self.sig_label, self.bkg_label = reports["sig_label"], reports["bkg_label"]
 
@@ -100,12 +105,12 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
             return False
 
-        accumulated_true = torch.cat(self.accumulated_true).to(torch.int64)
-        accumulated_pred = torch.cat(self.accumulated_pred)
+        self.accumulated_true = torch.cat(self.accumulated_true).to(torch.int64)  # type: ignore
+        self.accumulated_pred = torch.cat(self.accumulated_pred)  # type: ignore
 
-        fpr, tpr = self.calculate_roc(accumulated_true, accumulated_pred)
-        precision, recall = self.calulate_prc(accumulated_true, accumulated_pred)
-        bcm = self.calculate_bcm(accumulated_true, accumulated_pred)
+        fpr, tpr = self.calculate_roc(self.accumulated_true, self.accumulated_pred)  # type: ignore
+        precision, recall = self.calulate_prc(self.accumulated_true, self.accumulated_pred)  # type: ignore
+        bcm = self.calculate_bcm(self.accumulated_true, self.accumulated_pred)  # type: ignore
 
         plot_binary_roc(
             fpr,
@@ -132,8 +137,8 @@ class SigBkgClassifierTracker(Tracker):
         )
 
         plot_model_score(
-            accumulated_pred.numpy(),
-            accumulated_true.numpy(),
+            self.accumulated_pred.numpy(),  # type: ignore
+            self.accumulated_true.numpy(),  # type: ignore
             self.sig_label,
             self.bkg_label,
             save_path=self.plotting_dirs["scores"],
