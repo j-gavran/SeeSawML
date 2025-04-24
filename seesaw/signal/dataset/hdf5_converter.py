@@ -268,7 +268,7 @@ def main(config: DictConfig) -> None:
         ntuples_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
 
     if ntuples_dir is None:
-        raise ValueError("Nntuples directory not set!")
+        raise ValueError("Ntuples directory not set!")
 
     output_dir = cfg.output_dir
     if output_dir is None:

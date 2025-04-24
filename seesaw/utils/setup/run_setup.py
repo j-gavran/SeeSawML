@@ -44,6 +44,17 @@ def check_exported_paths() -> None:
 
 
 @ignore_failed
+def create_exported_dirs() -> None:
+    for variable, desc in EXPORTED.items():
+        path = os.environ.get(variable)
+        if path:
+            try:
+                os.makedirs(path, exist_ok=True)
+            except Exception as e:
+                print(f"{desc}: {path} does not exist yet and failed to create it: {e}")
+
+
+@ignore_failed
 def check_pytorch() -> None:
     print("Checking PyTorch installation...")
 
@@ -72,6 +83,7 @@ def main() -> None:
     print()
     print_motd()
     check_exported_paths()
+    create_exported_dirs()
     check_python()
     check_pytorch()
 
