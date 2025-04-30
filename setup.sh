@@ -1,5 +1,5 @@
 export ANALYSIS_DIR="$(pwd)"
-export ANALYSIS_ML_VENV="${ANALYSIS_DIR}/venv"
+export ANALYSIS_ML_VENV="${ANALYSIS_DIR}/venv" # Path to the virtual environment, leave empty if using condor submit
 export ANALYSIS_ML_NTUPLES_DIR="${ANALYSIS_DIR}"
 
 export ANALYSIS_ML_CONFIG_DIR="${ANALYSIS_DIR}/seesaw/config"
@@ -16,9 +16,8 @@ if [ -f "$ACTIVATE_SCRIPT" ]; then
   echo "Activating ML virtual environment at $ANALYSIS_ML_VENV..."
   # shellcheck disable=SC1090
   source "$ACTIVATE_SCRIPT"
+  seesaw_ml_setup
 else
   echo "Warning: ML virtual environment not found at $ANALYSIS_ML_VENV"
   exit 1
 fi
-
-seesaw_ml_setup

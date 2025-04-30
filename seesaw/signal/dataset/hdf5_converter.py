@@ -274,6 +274,10 @@ def main(config: DictConfig) -> None:
     if output_dir is None:
         output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
 
+    if "/eos/" in ntuples_dir:
+        logging.info("Detected eos path, output will be on eos as well.")
+        output_dir = ntuples_dir
+
     convert_to_hdf5(
         analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
         ntuples_dir=ntuples_dir,
