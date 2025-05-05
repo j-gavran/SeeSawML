@@ -65,31 +65,38 @@ class WeightsProcessor(Processor):
 
 
 class SignalMassProcessor(Processor):
-    def __init__(self, signal_process: str, max_mass: float) -> None:
+    def __init__(self, signal_process: str, max_masses: tuple[float, ...]) -> None:
         super().__init__(name="signalMassProcessor")
-        self.max_mass = max_mass
+        self.max_masses = max_masses
 
         if signal_process == "typeIIseesaw":
             self.signal_regex = r"typeIIseesaw_(\d+)"
+        elif signal_process == "lrsm":
+            self.signal_regex = r"lrsm_N(\d+)_DD(\d+)"
         else:
             raise ValueError(f"Unknown signal process: {signal_process}")
 
-    def _signal_process_regex(self, file_name: str) -> float:
+    def _signal_process_regex(self, file_name: str) -> tuple[float, ...]:
         match = re.search(self.signal_regex, file_name)
 
-        if match:
-            return float(match.group(1))
+        if match and match.lastindex is not None:
+            return tuple(float(match.group(i)) for i in range(1, match.lastindex + 1))
         else:
             raise RuntimeError(f"Signal mass not found in {file_name}!")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.reports["name"] == "signal":
             file_name = self.reports["file_path"].split("/")[-2]
-            mass = self._signal_process_regex(file_name)
-            arrays["randmsig"], arrays["sig_type"] = mass, mass
+            masses = self._signal_process_regex(file_name)
+            arrays["sig_type"] = sum(masses)
+            for m, mass in enumerate(masses):
+                column_name = "randmsig" + (f"_{m}" if m > 0 else "")
+                arrays[column_name] = mass
         else:
-            arrays["randmsig"] = np.random.uniform(0, self.max_mass, size=len(arrays[arrays.fields[0]]))
             arrays["sig_type"] = 0.0
+            for m, mass in enumerate(self.max_masses):
+                column_name = "randmsig" + (f"_{m}" if m > 0 else "")
+                arrays[column_name] = np.random.uniform(0, mass, size=len(arrays[arrays.fields[0]]))
 
         return {"arrays": arrays}
 
@@ -143,14 +150,14 @@ def build_hdf_writer_analysis(
     n_piles: int,
     chunk_shape: int,
     signal_process: str,
-    max_mass: float,
+    max_masses: tuple[float, ...],
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
 
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, contents_config, signal_process)
     analysis_collection += WeightsProcessor()
-    analysis_collection += SignalMassProcessor(signal_process, max_mass)
+    analysis_collection += SignalMassProcessor(signal_process, max_masses)
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -198,7 +205,7 @@ def convert_to_hdf5(
     analysis_dir: str,
     ntuples_dir: str,
     signal_process: str,
-    max_mass: float,
+    max_masses: tuple[float, ...],
     contents_config: DictConfig,
     dataloader_config: dict[str, Any],
     max_files: int | None,
@@ -217,7 +224,7 @@ def convert_to_hdf5(
     )
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, max_mass
+        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, max_masses
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -282,7 +289,7 @@ def main(config: DictConfig) -> None:
         analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
         ntuples_dir=ntuples_dir,
         signal_process=signal_process,
-        max_mass=cfg.max_mass,
+        max_masses=cfg.max_masses,
         contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
