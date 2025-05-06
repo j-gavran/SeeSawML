@@ -105,7 +105,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     dataset_config, model_config = config.dataset_config, config.model_config
 
     dataset_name = dataset_config.name
-    if dataset_name not in ["typeIIseesawSignal"]:
+    if dataset_name not in ["typeIIseesawSignal", "lrsmSignal"]:
         raise NotImplementedError(f"Dataset {dataset_name} not implemented!")
 
     model_name = model_config.name
