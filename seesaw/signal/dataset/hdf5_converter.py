@@ -65,7 +65,7 @@ class WeightsProcessor(Processor):
 
 
 class SignalMassProcessor(Processor):
-    def __init__(self, signal_process: str, max_masses: tuple[float, ...]) -> None:
+    def __init__(self, signal_process: str, max_masses: list[float]) -> None:
         super().__init__(name="signalMassProcessor")
         self.max_masses = max_masses
 
@@ -150,7 +150,7 @@ def build_hdf_writer_analysis(
     n_piles: int,
     chunk_shape: int,
     signal_process: str,
-    max_masses: tuple[float, ...],
+    max_masses: list[float],
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
 
     analysis_collection = ProcessorsCollection("analysisCollection")
@@ -205,14 +205,29 @@ def convert_to_hdf5(
     analysis_dir: str,
     ntuples_dir: str,
     signal_process: str,
-    max_masses: tuple[float, ...],
     contents_config: DictConfig,
     dataloader_config: dict[str, Any],
     max_files: int | None,
     n_piles: int,
     chunk_shape: int,
     output_file: str,
+    max_mass: float | None = None,
+    max_masses: list[float] | None = None,
 ) -> None:
+
+    if max_mass is not None and max_masses is not None:
+        raise ValueError("Either max_mass or max_masses should be set, not both!")
+
+    _max_masses: list[float] | None = None
+
+    if max_mass is not None:
+        _max_masses = [max_mass]
+
+    if max_masses is not None:
+        _max_masses = max_masses
+
+    if _max_masses is None:
+        raise ValueError("Either max_mass or max_masses should be set!")
 
     signal_datasets, bkg_datasets = build_datasets(ntuples_dir, max_files, signal_process)
 
@@ -224,7 +239,7 @@ def convert_to_hdf5(
     )
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, max_masses
+        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, _max_masses
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -289,13 +304,14 @@ def main(config: DictConfig) -> None:
         analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
         ntuples_dir=ntuples_dir,
         signal_process=signal_process,
-        max_masses=cfg.max_masses,
         contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
         n_piles=cfg.n_piles,
         chunk_shape=cfg.chunk_shape,
         output_file=os.path.join(output_dir, cfg.output_file),
+        max_mass=cfg.get("max_mass", None),
+        max_masses=cfg.get("max_masses", None),
     )
 
 

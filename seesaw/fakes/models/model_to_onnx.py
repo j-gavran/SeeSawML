@@ -3,15 +3,16 @@ import os
 import time
 
 import hydra
-import onnxruntime
 import torch
 from f9columnar.utils.helpers import dump_json
 from omegaconf import DictConfig, open_dict
 
-from seesaw.fakes.training.fakes_trainer import load_ratio_model, setup_analysis_dirs
+from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.run_pt_sliced_training import TRIGGER_PT
 from seesaw.models.utils import load_reports
+from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
+from seesaw.utils.onnx_utils import test_onnx_export
 
 TRIGGER_PT_REVERSE = {v: k for k, v in TRIGGER_PT.items()}
 
@@ -80,20 +81,6 @@ def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extr
     dump_json(metadata, metadata_save_path)
 
     return metadata
-
-
-def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tensor:
-    onnx_input = [example_input]
-
-    ort_session = onnxruntime.InferenceSession(save_path, providers=["CPUExecutionProvider"])
-
-    onnxruntime_input = {}
-    for k, v in zip(ort_session.get_inputs(), onnx_input):
-        onnxruntime_input[k.name] = v.numpy() if isinstance(v, torch.Tensor) else v
-
-    onnxruntime_outputs = ort_session.run(None, onnxruntime_input)
-
-    return torch.tensor(onnxruntime_outputs[0], dtype=torch.float32)
 
 
 def convert_ratio_model(

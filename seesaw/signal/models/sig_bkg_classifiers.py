@@ -25,6 +25,8 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         self.binary_acc = BinaryAccuracy().to(self.device)
 
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "model"])
+
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         if self.training:
             return self.model(X)
