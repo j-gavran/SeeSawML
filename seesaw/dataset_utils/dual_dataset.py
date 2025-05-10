@@ -446,6 +446,12 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
         categ_columns: list[str] | ListConfig | None,
         column_names_rescale: dict[str, float] | DictConfig | None,
     ):
+        if column_names is not None and len(column_names) != len(set(column_names)):
+            raise ValueError("Found duplicate column names!")
+
+        if categ_columns is not None and len(categ_columns) != len(set(categ_columns)):
+            raise ValueError("Found duplicate categorical column names!")
+
         file_name = self.files[0]
         if len(self.files) > 1:
             logging.warning("Only the first file will be used to set column names and rescale values!")
@@ -690,6 +696,11 @@ class DualHdf5Dataset(ABC, Dataset):
         categ_columns: list[str] | ListConfig | None,
         column_names_rescale: dict[str, float] | DictConfig | None,
     ) -> None:
+        if column_names is not None and len(column_names) != len(set(column_names)):
+            raise ValueError("Found duplicate column names!")
+
+        if categ_columns is not None and len(categ_columns) != len(set(categ_columns)):
+            raise ValueError("Found duplicate categorical column names!")
 
         self.all_column_names, self.used_column_names, self.column_idx, self.categ_column_idx, self.numer_column_idx = (
             get_column_selection(self.file, column_names, self.dataset_names, categ_columns=categ_columns)
