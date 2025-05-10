@@ -3,43 +3,47 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 class CondorHandler:
-    """A class to submit batch jobs to a HTCondor scheduler.
+    def __init__(self, batch_path: str, log_path: str, basedir: str, output_destination: Optional[str] = None) -> None:
+        """A class to submit batch jobs to a HTCondor scheduler.
 
-    Source: https://gitlab.cern.ch/atlas-flavor-tagging-tools/algorithms/salt
+        Source: https://gitlab.cern.ch/atlas-flavor-tagging-tools/algorithms/salt
 
-    Attributes
-    ----------
-    batch_path : Path
-        Path where the batch config files which are created will be stored.
-    log_path : Path
-        Path where the batch log files will be stored.
-    base_dir : Path
-        Directory in which batch job will execute its command.
+        Attributes
+        ----------
+        batch_path : Path
+            Path where the batch config files which are created will be stored.
+        log_path : Path
+            Path where the batch log files will be stored.
+        base_dir : Path
+            Directory in which batch job will execute its command.
+        output_destination : Path | None
+            Path where the output files will be stored (optional).
 
-    Methods
-    -------
-    activate_testmode():
-        Activate test mode: check config files in dry runs, no jobs submitted.
-    deactivate_testmode():
-        Deactivate test mode, enable submitting jobs.
-    send_job(command: str, tag: str = "htcondor_job"):
-        Submit job by creating config files (bash file and HTCondor submission file) and executing condor_submit.
+        Methods
+        -------
+        activate_testmode():
+            Activate test mode: check config files in dry runs, no jobs submitted.
+        deactivate_testmode():
+            Deactivate test mode, enable submitting jobs.
+        send_job(command: str, tag: str = "htcondor_job"):
+            Submit job by creating config files (bash file and HTCondor submission file) and executing condor_submit.
+        get_ml_data_files():
+            Get ML data files from the environment variables.
 
-    References
-    ----------
-    [1] - https://htcondor.readthedocs.io/en/latest/
-    [2] - https://batchdocs.web.cern.ch/index.html
+        References
+        ----------
+        [1] - https://htcondor.readthedocs.io/en/latest/
+        [2] - https://batchdocs.web.cern.ch/index.html
 
-    """
-
-    def __init__(self, batch_path: str, log_path: str, basedir: str) -> None:
+        """
         self.batch_path = Path(batch_path)
         self.log_path = Path(log_path)
         self.base_dir = Path(basedir) if basedir else Path.cwd()
+        self.output_destination = output_destination
         self._tag = "ml_job"
 
         # Keywords to be used in HTCondor configuration file
@@ -48,7 +52,9 @@ class CondorHandler:
             "jobflavour": "+JobFlavour",
             "project": "+MyProject",
             "runtime": "+RequestRuntime",
+            "maxruntime": "+MaxRuntime",
             "memory": "Request_Memory",
+            "disk": "Request_Disk",
             "cpu": "Request_CPUs",
             "gpu": "Request_GPUs",
             "requirements": "Requirements",
@@ -88,14 +94,12 @@ class CondorHandler:
             fr.write(
                 f"""#!/bin/sh
 # {self._tag} batch run script
-#$ -cwd
-#$ -j y
-#$ -l cvmfs
 BASE_DIR={self.base_dir}
 CURRENT_DIR=$(pwd)
 pwd
 ls -l
 {command}
+pwd
 ls -l
 """
             )
@@ -113,7 +117,7 @@ ls -l
 
         if ntuple_dir is not None:
             logging.info(f"Using ntuple directory: {ntuple_dir}")
-            ml_ntuple_files = glob.glob(ntuple_dir + "/*")
+            ml_ntuple_files = glob.glob(os.path.join(ntuple_dir, "**", "*.root"), recursive=True)
 
             if len(ml_ntuple_files) == 0:
                 raise ValueError("No ML ntuple files found in the specified directory!")
@@ -134,33 +138,42 @@ ls -l
     def _make_job_file(self, run_file: Path) -> Path:
         batch_file = self.batch_path / f"batch_{self._tag}.job"
 
-        output_destination = os.environ["ANALYSIS_ML_DATA_DIR"]
-
-        if output_destination is None:
-            raise ValueError("Specify output destination!")
-
-        output_destination = f"root://eosuser.cern.ch/{output_destination}/$(ClusterId)/"
+        if self.output_destination is not None:
+            logging.info(f"Using condor output destination: {self.output_destination}")
+            output_destination = f"root://eosuser.cern.ch//{self.output_destination.strip('/')}/$(ClusterId)/"
+        else:
+            logging.info("No condor output destination specified.")
+            output_destination = None
 
         ml_data_files = self.get_ml_data_files()
 
         transfer_input_files = ""
         for f in ml_data_files:
-            transfer_input_files += f"root://eosuser.cern.ch/{f}, "
+            transfer_input_files += f"root://eosuser.cern.ch//{f.strip('/')}, "
 
         transfer_input_files += "root://eosuser.cern.ch//eos/user/j/jgavrano/batch_venv.tar.gz"
 
         with batch_file.open("w") as fs:
             for key, value in self._condor_options.items():
                 if key in self._condor_options_dict:
-                    fs.write(f"{self._condor_options_dict[key]}={value}\n")
+                    if value is None:
+                        continue
+
+                    if key in ["jobflavour"]:
+                        write_str = f'{self._condor_options_dict[key]}="{value}"\n'
+                    else:
+                        write_str = f"{self._condor_options_dict[key]}={value}\n"
+
+                    fs.write(write_str)
+
             fs.write(
-                f"""Executable          = {run_file}
-Output              = {self.log_path}/stdout_{self._tag}_$(ClusterId).txt
-Error               = {self.log_path}/stderr_{self._tag}_$(ClusterId).txt
-Log                 = {self.log_path}/batch_{self._tag}_$(ClusterId).log
-output_destination  = {output_destination}
+                f"""Executable           = {run_file}
+Output               = {self.log_path}/stdout_{self._tag}_$(ClusterId).txt
+Error                = {self.log_path}/stderr_{self._tag}_$(ClusterId).txt
+Log                  = {self.log_path}/batch_{self._tag}_$(ClusterId).log
+output_destination   = {output_destination}
 transfer_input_files = {transfer_input_files}
-MY.XRDCP_CREATE_DIR = True
+MY.XRDCP_CREATE_DIR  = True
 
 queue
 """

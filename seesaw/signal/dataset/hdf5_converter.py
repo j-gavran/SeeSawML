@@ -21,6 +21,7 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_json, open_root_file
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.split_piles import run_split_dataset_piles
 from seesaw.utils.loggers import setup_logger
 
 
@@ -76,18 +77,26 @@ class SignalMassProcessor(Processor):
         else:
             raise ValueError(f"Unknown signal process: {signal_process}")
 
-    def _signal_process_regex(self, file_name: str) -> tuple[float, ...]:
+    def _signal_process_regex(self, file_name: str) -> tuple[float, ...] | None:
         match = re.search(self.signal_regex, file_name)
 
         if match and match.lastindex is not None:
             return tuple(float(match.group(i)) for i in range(1, match.lastindex + 1))
         else:
-            raise RuntimeError(f"Signal mass not found in {file_name}!")
+            return None
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.reports["name"] == "signal":
             file_name = self.reports["file_path"].split("/")[-2]
             masses = self._signal_process_regex(file_name)
+
+            if masses is None:
+                alt_file_name = os.path.basename(self.reports["file_path"])
+                masses = self._signal_process_regex(alt_file_name)
+
+                if masses is None:
+                    raise RuntimeError(f"Could not find masses in file name: {file_name} or {alt_file_name}!")
+
             arrays["sig_type"] = sum(masses)
             for m, mass in enumerate(masses):
                 column_name = "randmsig" + (f"_{m}" if m > 0 else "")
@@ -125,14 +134,11 @@ def build_datasets(
     input_dir: str, max_files: int | None, signal_process: str
 ) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
 
-    dirs = glob.glob(f"{input_dir}/*/", recursive=True)
-    files = [os.path.join(d, "hist.root") for d in dirs]
+    files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
     signal_files, bkg_files = [], []
-
-    for f, d in zip(files, dirs):
-        base = os.path.basename(d[:-1])
-        if signal_process in base:
+    for f in files:
+        if signal_process in f:
             signal_files.append(f)
         else:
             bkg_files.append(f)
@@ -232,7 +238,7 @@ def convert_to_hdf5(
     signal_datasets, bkg_datasets = build_datasets(ntuples_dir, max_files, signal_process)
 
     dump_branches(
-        signal_datasets[0].root_files[0],
+        bkg_datasets[0].root_files[0],
         analysis_dir,
         key=dataloader_config["key"],
         signal_process=signal_process,
@@ -274,6 +280,7 @@ def main(config: DictConfig) -> None:
     setup_logger(min_level=config.min_logging_level)
 
     cfg = config.convert_config
+    ml_data_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
 
     dataloader_config = {
         "step_size": cfg.step_size,
@@ -287,21 +294,22 @@ def main(config: DictConfig) -> None:
 
     ntuples_dir = cfg.ntuples_dir
     if ntuples_dir is None:
-        ntuples_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
-
-    if ntuples_dir is None:
-        raise ValueError("Ntuples directory not set!")
+        ntuples_dir = os.environ["ANALYSIS_ML_NTUPLES_DIR"]
+        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
 
     output_dir = cfg.output_dir
     if output_dir is None:
-        output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
+        output_dir = ml_data_dir
+        logging.info(f"Using default output dir: {output_dir}. Make sure to have write access.")
 
     if "/eos/" in ntuples_dir:
-        logging.info("Detected eos path, output will be on eos as well.")
-        output_dir = ntuples_dir
+        ntuples_dir = ml_data_dir
+        logging.info(f"Detected eos, changed ntuples dir: {ntuples_dir}.")
+
+    output_file = os.path.join(output_dir, cfg.output_file)
 
     convert_to_hdf5(
-        analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
+        analysis_dir=ml_data_dir,
         ntuples_dir=ntuples_dir,
         signal_process=signal_process,
         contents_config=config.hdf5_config,
@@ -313,6 +321,15 @@ def main(config: DictConfig) -> None:
         max_mass=cfg.get("max_mass", None),
         max_masses=cfg.get("max_masses", None),
     )
+
+    split_piles = cfg.get("split_piles", False)
+
+    if split_piles:
+        logging.info("Splitting dataset into separate files.")
+        run_split_dataset_piles(output_file, output_dir, workers=cfg.num_workers)
+
+        logging.info("Splitting done, removing the original file.")
+        os.remove(output_file)
 
 
 if __name__ == "__main__":

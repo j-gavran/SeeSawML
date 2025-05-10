@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import glob
 import json
 import logging
 from abc import ABC, abstractmethod
@@ -370,9 +371,18 @@ class DualHdf5IterableDataset(ABC, Hdf5IterableDataset):
             num_workers = multiprocessing.cpu_count()
 
         if type(files) is str:
-            files = [files]
-        elif type(files) is not list:
+            if files.endswith("*"):
+                files = glob.glob(f"{files}.hdf5")
+                logging.info(f"Wildcard found {len(files)} hdf5 files.")
+            else:
+                files = [files]
+        elif type(files) is list:
+            pass
+        else:
             raise ValueError("files must be a string or a list of strings!")
+
+        if len(files) == 0:
+            raise RuntimeError("No hdf5 files found!")
 
         if dataset_names is None:
             dataset_names = ["data", "mc"]
@@ -635,6 +645,13 @@ class DualHdf5Dataset(ABC, Dataset):
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
+
+        if file.endswith("*"):
+            raise NotImplementedError("Wildcard not supported for file names!")
+
+        if type(file) is not str:
+            raise NotImplementedError("Only single file is supported!")
+
         self.file = file
 
         if dataset_names is None:

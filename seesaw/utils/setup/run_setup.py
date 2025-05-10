@@ -1,4 +1,5 @@
 import os
+import socket
 from typing import Callable
 
 EXPORTED = {
@@ -54,6 +55,11 @@ def create_exported_dirs() -> None:
                 print(f"{desc}: {path} does not exist yet and failed to create it: {e}")
 
 
+def is_lxplus():
+    hostname = socket.gethostname()
+    return "lxplus" in hostname
+
+
 @ignore_failed
 def check_pytorch() -> None:
     print("Checking PyTorch installation...")
@@ -85,7 +91,12 @@ def main() -> None:
     check_exported_paths()
     create_exported_dirs()
     check_python()
-    check_pytorch()
+
+    if is_lxplus():
+        print("Running on lxplus...")
+        print("To submit jobs with condor, use `condor_ml_sub <condor_args> -c <command> -a <command_args>`")
+    else:
+        check_pytorch()
 
 
 if __name__ == "__main__":
