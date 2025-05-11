@@ -197,6 +197,7 @@ def main() -> None:
     job_command = get_job_command(args.command, command_args=args.command_args)
 
     # run the command as a job
+    command += 'echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"\n'
     command += 'echo "Running job"\n'
     command += f"{job_command}\n"
     command += 'echo "Job done"\n'
