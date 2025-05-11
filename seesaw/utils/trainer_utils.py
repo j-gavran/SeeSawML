@@ -37,6 +37,7 @@ def get_callbacks(
     run_name: str,
     monitor: str = "val_loss",
     has_flow: bool = False,
+    tqdm_refresh_rate: int = 100,
 ) -> list[L.Callback]:
 
     logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
@@ -70,7 +71,7 @@ def get_callbacks(
             save_top_k=training_conf.get("save_top_k", 3),
             save_last=True,
         ),
-        TQDMProgressBar(refresh_rate=10),
+        TQDMProgressBar(refresh_rate=tqdm_refresh_rate),
     ]
     return callbacks
 
