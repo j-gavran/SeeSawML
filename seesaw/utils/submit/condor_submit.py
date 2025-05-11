@@ -160,6 +160,7 @@ def main() -> None:
 
     handler["universe"] = args.universe
     handler["cpu"] = args.cpu
+    handler["gpu"] = args.gpu
     handler["memory"] = args.memory
     handler["disk"] = args.disk
     handler["jobflavour"] = args.jobflavour
