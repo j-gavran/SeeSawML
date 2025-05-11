@@ -178,6 +178,11 @@ def build_datasets(input_dir: str, max_files: int | None) -> tuple[list[RootPhys
     dirs = glob.glob(f"{input_dir}/*/", recursive=True)
     files = [os.path.join(d, "hist.root") for d in dirs]
 
+    if len(files) == 0:
+        raise RuntimeError(f"No files found in {input_dir}!")
+
+    logging.info(f"Found {len(files)} files in {input_dir}.")
+
     data_files, mc_files = [], []
 
     for f, d in zip(files, dirs):

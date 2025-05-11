@@ -136,6 +136,11 @@ def build_datasets(
 
     files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
+    if len(files) == 0:
+        raise RuntimeError(f"No files found in {input_dir}!")
+
+    logging.info(f"Recursively found {len(files)} root files in {input_dir}.")
+
     signal_files, bkg_files = [], []
     for f in files:
         if signal_process in f:
