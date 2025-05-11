@@ -313,6 +313,17 @@ def convert_to_hdf5(
         mc_dataset.setup_dataloader(**dataloader_config)
         mc_dataset.init_dataloader(processors=analysis_graph)
 
+    exepected_events = chunk_shape * n_piles
+    data_events, mc_events = data_dataset.num_entries, mc_dataset.num_entries
+
+    if exepected_events > data_events:
+        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
+        raise ValueError(f"HDF5 expected events ({exepected_events}) > data events ({data_events}).")
+
+    if exepected_events > mc_events:
+        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
+        raise ValueError(f"HDF5 expected events ({exepected_events}) > MC events ({mc_events}).")
+
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,
         data_datasets=data_datasets,

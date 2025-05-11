@@ -143,6 +143,8 @@ def build_datasets(
         else:
             bkg_files.append(f)
 
+    bkg_files = bkg_files[:2]
+
     signal_datasets = _build_datasets_list(signal_files, max_files, is_signal=True)
     bkg_datasets = _build_datasets_list(bkg_files, max_files, is_signal=False)
 
@@ -260,6 +262,17 @@ def convert_to_hdf5(
     for bkg_dataset in bkg_datasets:
         bkg_dataset.setup_dataloader(**dataloader_config)
         bkg_dataset.init_dataloader(processors=analysis_graph)
+
+    exepected_events = chunk_shape * n_piles
+    sig_events, bkg_events = signal_dataset.num_entries, bkg_dataset.num_entries
+
+    if exepected_events > bkg_events:
+        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
+        raise ValueError(f"HDF5 expected events ({exepected_events}) > background events ({bkg_events}).")
+
+    if exepected_events > sig_events:
+        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
+        raise ValueError(f"HDF5 expected events ({exepected_events}) > signal events ({sig_events}).")
 
     event_loop = ColumnarEventLoop(
         mc_datasets=bkg_datasets,
