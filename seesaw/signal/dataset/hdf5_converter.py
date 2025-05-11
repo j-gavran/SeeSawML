@@ -143,8 +143,6 @@ def build_datasets(
         else:
             bkg_files.append(f)
 
-    bkg_files = bkg_files[:2]
-
     signal_datasets = _build_datasets_list(signal_files, max_files, is_signal=True)
     bkg_datasets = _build_datasets_list(bkg_files, max_files, is_signal=False)
 
