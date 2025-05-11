@@ -1,6 +1,6 @@
 import os
+import platform
 import socket
-from typing import Callable
 
 EXPORTED = {
     "ANALYSIS_DIR": "main analysis directory",
@@ -13,17 +13,11 @@ EXPORTED = {
 }
 
 
-def ignore_failed(func: Callable) -> Callable:
-    def wrapper(*args, **kwargs):
-        try:
-            return func(*args, **kwargs)
-        except Exception:
-            pass
-
-    return wrapper
+def is_lxplus():
+    hostname = socket.gethostname()
+    return "lxplus" in hostname
 
 
-@ignore_failed
 def print_motd() -> None:
     current_file_path = os.path.abspath(__file__)
     motd_file = os.path.join(os.path.dirname(current_file_path), "motd.txt")
@@ -34,7 +28,6 @@ def print_motd() -> None:
     print(motd)
 
 
-@ignore_failed
 def check_exported_paths() -> None:
     for variable, desc in EXPORTED.items():
         value = os.environ.get(variable, None)
@@ -44,23 +37,13 @@ def check_exported_paths() -> None:
             print(f"Using {desc}: {value}")
 
 
-@ignore_failed
 def create_exported_dirs() -> None:
-    for variable, desc in EXPORTED.items():
-        path = os.environ.get(variable)
-        if path:
-            try:
-                os.makedirs(path, exist_ok=True)
-            except Exception as e:
-                print(f"{desc}: {path} does not exist yet and failed to create it: {e}")
+    for variable in EXPORTED.keys():
+        path = os.environ.get(variable, None)
+        if path is not None:
+            os.makedirs(path, exist_ok=True)
 
 
-def is_lxplus():
-    hostname = socket.gethostname()
-    return "lxplus" in hostname
-
-
-@ignore_failed
 def check_pytorch() -> None:
     print("Checking PyTorch installation...")
 
@@ -68,7 +51,7 @@ def check_pytorch() -> None:
         import torch
     except ImportError:
         print("Failed to import PyTorch!")
-        raise ImportError
+        return None
 
     print(f"Using PyTorch: {torch.__version__}")
 
@@ -78,10 +61,7 @@ def check_pytorch() -> None:
         print("No GPU detected.")
 
 
-@ignore_failed
 def check_python() -> None:
-    import platform
-
     print(f"Using Python: {platform.python_version()}")
 
 
@@ -94,7 +74,7 @@ def main() -> None:
 
     if is_lxplus():
         print("Running on lxplus...")
-        print("To submit jobs with condor, use `condor_ml_sub <condor_args> -c <command> -a <command_args>`")
+        print("For HTCondor submission check `condor_ml_sub --help`")
     else:
         check_pytorch()
 

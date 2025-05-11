@@ -3,14 +3,14 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 
 class CondorHandler:
-    def __init__(self, batch_path: str, log_path: str, basedir: str, output_destination: Optional[str] = None) -> None:
+    def __init__(self, batch_path: str, log_path: str, base_dir: str, output_destination: str | None = None) -> None:
         """A class to submit batch jobs to a HTCondor scheduler.
 
-        Source: https://gitlab.cern.ch/atlas-flavor-tagging-tools/algorithms/salt
+        Inspired by https://gitlab.cern.ch/atlas-flavor-tagging-tools/algorithms/salt.
 
         Attributes
         ----------
@@ -21,7 +21,7 @@ class CondorHandler:
         base_dir : Path
             Directory in which batch job will execute its command.
         output_destination : Path | None
-            Path where the output files will be stored (optional).
+            Path where the output files will be stored (optional). Should be a path to an eos directory.
 
         Methods
         -------
@@ -42,11 +42,11 @@ class CondorHandler:
         """
         self.batch_path = Path(batch_path)
         self.log_path = Path(log_path)
-        self.base_dir = Path(basedir) if basedir else Path.cwd()
+        self.base_dir = Path(base_dir) if base_dir else Path.cwd()
         self.output_destination = output_destination
         self._tag = "ml_job"
 
-        # Keywords to be used in HTCondor configuration file
+        # keywords to be used in HTCondor configuration file
         self._condor_options_dict = {
             "universe": "Universe",
             "jobflavour": "+JobFlavour",
@@ -73,16 +73,45 @@ class CondorHandler:
         logging.info("Deactivated test mode: submitting jobs.")
         self._test_mode = False
 
+    def get_ml_data_files(self) -> list[str]:
+        ntuple_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
+        ml_data_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
+
+        if ntuple_dir is not None and ml_data_dir is not None:
+            raise ValueError("Specify either ML ntuple directory or ML data directory, not both!")
+
+        if ntuple_dir is not None:
+            logging.info(f"Using ntuple directory: {ntuple_dir}")
+            ml_ntuple_files = glob.glob(os.path.join(ntuple_dir, "**", "*.root"), recursive=True)
+
+            if len(ml_ntuple_files) == 0:
+                raise ValueError("No ML ntuple files found in the specified directory!")
+
+            logging.info(f"Found {len(ml_ntuple_files)} ntuple files in the specified directory.")
+
+            return ml_ntuple_files
+
+        if ml_data_dir is None:
+            raise ValueError("Specify ML data directory!")
+
+        logging.info(f"Using ML data directory: {ml_data_dir}")
+        ml_data_files = glob.glob(os.path.join(ml_data_dir, "*"))
+
+        if len(ml_data_files) == 0:
+            raise ValueError("No ML data files found in the specified directory!")
+
+        logging.info(f"Found {len(ml_data_files)} ML data files in the specified directory.")
+
+        return ml_data_files
+
     def send_job(self, command: str, tag: str = "ml_job") -> None:
         self._tag = tag
 
-        bashfile = self._make_bash_file(command)
-        jobfile = self._make_job_file(bashfile)
+        bash_file = self._make_bash_file(command)
+        job_file = self._make_job_file(bash_file)
 
-        if self._test_mode:
-            logging.info(f"Created job file {jobfile}")
-        else:
-            subprocess.call(f"condor_submit {jobfile}", shell=True)
+        if not self._test_mode:
+            subprocess.call(f"condor_submit {job_file}", shell=True)
 
     def __setitem__(self, key: str, value: Any) -> None:
         self._condor_options[key] = value
@@ -108,33 +137,6 @@ ls -l
 
         return run_file
 
-    def get_ml_data_files(self) -> list[str]:
-        ntuple_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
-        ml_data_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
-
-        if ntuple_dir is not None and ml_data_dir is not None:
-            raise ValueError("Specify either ML ntuple directory or ML data directory, not both!")
-
-        if ntuple_dir is not None:
-            logging.info(f"Using ntuple directory: {ntuple_dir}")
-            ml_ntuple_files = glob.glob(os.path.join(ntuple_dir, "**", "*.root"), recursive=True)
-
-            if len(ml_ntuple_files) == 0:
-                raise ValueError("No ML ntuple files found in the specified directory!")
-
-            return ml_ntuple_files
-
-        if ml_data_dir is None:
-            raise ValueError("Specify ML data directory!")
-
-        logging.info(f"Using ML data directory: {ml_data_dir}")
-        ml_data_files = glob.glob(ml_data_dir + "/*")
-
-        if len(ml_data_files) == 0:
-            raise ValueError("No ML data files found in the specified directory!")
-
-        return ml_data_files
-
     def _make_job_file(self, run_file: Path) -> Path:
         batch_file = self.batch_path / f"batch_{self._tag}.job"
 
@@ -143,7 +145,7 @@ ls -l
             output_destination = f"root://eosuser.cern.ch//{self.output_destination.strip('/')}/$(ClusterId)/"
         else:
             logging.info("No condor output destination specified.")
-            output_destination = None
+            output_destination = "none"
 
         ml_data_files = self.get_ml_data_files()
 
@@ -178,6 +180,7 @@ MY.XRDCP_CREATE_DIR  = True
 queue
 """
             )
+
         logging.info(f"Made job file {batch_file}")
 
         return batch_file

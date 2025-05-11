@@ -6,19 +6,24 @@ from pathlib import Path
 from seesaw.utils.setup.run_setup import EXPORTED
 from seesaw.utils.submit.condor_handler import CondorHandler
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
 
 
-VALID_JOBS = {
+VALID_COMMANDS = {
     "convert_signal": "seesaw.signal.dataset.hdf5_converter",
     "scale_signal": "seesaw.signal.dataset.dataset_scaling",
     "train_signal": "seesaw.signal.training.sig_bkg_trainer",
+    "onnx_signal": "seesaw.signal.models.model_to_onnx",
 }
 
 
 def get_job_command(job_name: str, command_args: list[str] | None = None) -> str:
-    valid_job = VALID_JOBS[job_name]
-    command_path = Path("/".join(valid_job.replace(".", "/").split("/")[1:]) + ".py")
+    valid_command = VALID_COMMANDS[job_name]
+    command_path = Path("/".join(valid_command.replace(".", "/").split("/")[1:]) + ".py")
 
     current_dir = Path(os.path.dirname(os.path.abspath(__file__))).parents[1]
 
@@ -34,15 +39,16 @@ def get_job_command(job_name: str, command_args: list[str] | None = None) -> str
 
 
 def main() -> None:
-    # Set up argument parser
-    parser = argparse.ArgumentParser(description="Submit batch jobs to HTCondor.")
+    parser = argparse.ArgumentParser(
+        description="Submit batch jobs to HTCondor. Docs: https://batchdocs.web.cern.ch/index.html."
+    )
     parser.add_argument(
         "-c",
         "--command",
         required=True,
         type=str,
-        choices=VALID_JOBS.keys(),
-        help="Command to run.",
+        choices=VALID_COMMANDS.keys(),
+        help="Command to submit.",
     )
     parser.add_argument(
         "-a",
@@ -50,50 +56,49 @@ def main() -> None:
         nargs="*",
         default=None,
         type=str,
-        help="Arguments for the command.",
+        help="Arguments for the submitted command.",
     )
     parser.add_argument(
         "-t",
         "--tag",
         default="ml_job",
         type=str,
-        help="Tag for job to be submitted.",
+        help="Tag for the job. Used to identify the job by name.",
     )
     parser.add_argument(
         "--dry_run",
         action="store_true",
         help="Flag for dry run.",
     )
-    # HTCondor options
     parser.add_argument(
         "--universe",
         default="vanilla",
         type=str,
-        help="Universe for job to be submitted.",
+        help="Universe for the job.",
     )
     parser.add_argument(
         "--cpu",
         default=1,
         type=int,
-        help="Number of CPUs for job to be submitted.",
+        help="Number of CPUs to use.",
     )
     parser.add_argument(
         "--gpu",
         default=None,
         type=int,
-        help="Number of GPUs for job to be submitted.",
+        help="Number of GPUs to use.",
     )
     parser.add_argument(
         "--memory",
         default=3000,
         type=int,
-        help="Memory in MiB for job to be submitted.",
+        help="Requested memory in MB.",
     )
     parser.add_argument(
         "--disk",
         default=None,
         type=int,
-        help="Disk usage in KiB for job to be submitted.",
+        help="Requested disk in KB.",
     )
     parser.add_argument(
         "-f",
@@ -101,19 +106,19 @@ def main() -> None:
         default=None,
         choices=["espresso", "microcentury", "longlunch", "workday", "tomorrow", "testmatch", "nextweek"],
         type=str,
-        help="Job flavour for job to be submitted. Espresso = 20 minutes, microcentury = 1 hour, longlunch = 2 hours, workday = 8 hours, tomorrow = 1 day, testmatch = 3 days, nextweek = 1 week",
+        help="Job flavour for the job. Espresso = 20 minutes, microcentury = 1 hour, longlunch = 2 hours, workday = 8 hours, tomorrow = 1 day, testmatch = 3 days, nextweek = 1 week",
     )
     parser.add_argument(
         "--runtime",
         default=None,
         type=int,
-        help="Runtime in seconds for job to be submitted.",
+        help="Runtime in seconds.",
     )
     parser.add_argument(
         "--maxruntime",
         default=None,
         type=int,
-        help="Max runtime in seconds for job to be submitted.",
+        help="Max runtime in seconds.",
     )
     parser.add_argument(
         "--requirements",
@@ -132,38 +137,40 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    # Define directories
-    batch_dir = Path(os.environ["ANALYSIS_DIR"]) / "condor"
+    if args.jobflavour is None and args.runtime is None and args.maxruntime is None:
+        raise ValueError("Specify job flavour or run time!")
+
+    # define directories
+    base_dir = os.environ["ANALYSIS_DIR"]
+
+    batch_dir = Path(base_dir) / "condor"
     batch_path = batch_dir / "batch"
     log_path = batch_dir / "batch_logs"
 
     for directory in [batch_path, log_path]:
         directory.mkdir(parents=True, exist_ok=True)
 
-    # Set up HTCondor options
-    job_basedir = os.environ["ANALYSIS_DIR"]
-
-    output_destination = args.output_destination
-
-    handler = CondorHandler(str(batch_path), str(log_path), str(job_basedir), output_destination=output_destination)
-
     # HTCondor options
+    handler = CondorHandler(
+        batch_path=str(batch_path),
+        log_path=str(log_path),
+        base_dir=base_dir,
+        output_destination=args.output_destination,
+    )
+
     handler["universe"] = args.universe
     handler["cpu"] = args.cpu
     handler["memory"] = args.memory
     handler["disk"] = args.disk
     handler["jobflavour"] = args.jobflavour
-    handler["requirements"] = f'OpSysAndVer == "{args.requirements}"'
     handler["runtime"] = args.runtime
     handler["maxruntime"] = args.maxruntime
+    handler["requirements"] = f'OpSysAndVer == "{args.requirements}"'
 
-    if args.jobflavour is None and args.runtime is None and args.maxruntime is None:
-        raise ValueError("Specify job flavour or run time!")
-
-    # Construct and submit the job command
+    # construct and submit the job command
     command = "export OMP_NUM_THREADS=1"
 
-    # Set up environment variables
+    # environment variables
     for export in EXPORTED.keys():
         if export == "ANALYSIS_ML_DATA_DIR":
             continue
@@ -173,7 +180,7 @@ def main() -> None:
 
     command += '\nexport ANALYSIS_ML_DATA_DIR="${CURRENT_DIR}"\n'
 
-    # Set up the environment
+    # virutual environment setup
     command += 'echo "Unpacking environment"\n'
     command += "mkdir venv\n"
     command += "tar -xzf batch_venv.tar.gz -C venv\n"
@@ -181,14 +188,14 @@ def main() -> None:
     command += "conda-unpack\n"
     command += 'echo "Unpacking done"\n'
 
-    # Set up the job path
+    # job path and python setup
     command += "cd ${BASE_DIR} \n"
     command += "export PYTHONPATH=${PYTHONPATH}:${BASE_DIR}/SeeSawAnalysis/modules/SeeSawML\n"
 
-    # Construct the job command with the specified job name and arguments
+    # construct the job command with the specified job name and arguments
     job_command = get_job_command(args.command, command_args=args.command_args)
 
-    # Run the main file
+    # run the command as a job
     command += 'echo "Running job"\n'
     command += f"{job_command}\n"
     command += 'echo "Job done"\n'
