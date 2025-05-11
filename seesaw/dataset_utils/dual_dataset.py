@@ -99,6 +99,10 @@ def get_column_selection(
     offset_for_scaler: bool = False,
 ) -> ColumnSelection:
 
+    if hdf5_file_path.endswith("*"):
+        logging.info("Wildcard found. Using the first hdf5 file for column selection.")
+        hdf5_file_path = glob.glob(f"{hdf5_file_path}.hdf5")[0]
+
     data_columns, mc_columns = get_hdf5_columns(hdf5_file_path, dataset_names)
 
     if len(mc_columns) != len(data_columns):
