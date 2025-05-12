@@ -171,7 +171,10 @@ class BaseLightningModule(ABC, L.LightningModule):
             self.tracker.plot(stage="test")
 
     def on_train_start(self) -> None:
-        self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
+        try:
+            self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore
+        except AttributeError:
+            pass
 
     def on_train_epoch_end(self) -> None:
         if self.training_conf.get("scheduler", False):

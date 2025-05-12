@@ -245,7 +245,10 @@ class NumDenTracker(Tracker):
         return True
 
     def plot(self, stage: str) -> bool:
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        try:
+            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        except AttributeError:
+            pass
 
         if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
             return False
@@ -433,7 +436,10 @@ class RatioTracker(Tracker):
         return True
 
     def plot(self, stage: str):
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        try:
+            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        except AttributeError:
+            pass
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
             return False
@@ -521,7 +527,10 @@ class FlowTracker(Tracker):
         return True
 
     def plot(self, stage: str):
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        try:
+            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        except AttributeError:
+            pass
 
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
             return False

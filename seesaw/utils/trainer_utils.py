@@ -7,7 +7,7 @@ import torch
 from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
-from lightning.pytorch.loggers import MLFlowLogger
+from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
 from omegaconf import DictConfig, open_dict
 
 
@@ -76,20 +76,37 @@ def get_callbacks(
     return callbacks
 
 
-def get_logger(experiemnt_name: str, run_name: str, save_dir: str) -> MLFlowLogger:
-    mlf_logger = MLFlowLogger(
-        experiment_name=experiemnt_name,
-        run_name=run_name,
-        save_dir=save_dir,
-        log_model=False,
-    )
-    return mlf_logger
+def get_logger(
+    experiemnt_name: str,
+    run_name: str,
+    save_dir: str,
+    comet_api_key: str | None = None,
+    comet_project_name: str | None = None,
+) -> Logger:
+    if comet_api_key is not None:
+        logging.info("[green]Using Comet logger!")
+        comet_logger = CometLogger(
+            api_key=comet_api_key,
+            project_name=comet_project_name,
+            experiment_name=run_name,
+        )
+        setattr(comet_logger, "_run_name", run_name)
+        return comet_logger
+    else:
+        logging.info("[green]Using MLFlow logger!")
+        mlf_logger = MLFlowLogger(
+            experiment_name=experiemnt_name,
+            run_name=run_name,
+            save_dir=save_dir,
+            log_model=False,
+        )
+        return mlf_logger
 
 
 def get_trainer(
     experiment_conf: DictConfig,
     training_conf: DictConfig,
-    logger: MLFlowLogger,
+    logger: Logger,
     callbacks: list[L.Callback],
 ) -> L.Trainer:
 

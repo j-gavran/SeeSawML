@@ -314,7 +314,13 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
     if trial is not None:
         callbacks.append(PyTorchLightningPruningCallback(trial, monitor=config.tuning_config.monitor))
 
-    logger = get_logger(experiment_name, experiment_config.run_name, experiment_config.save_dir)
+    logger = get_logger(
+        experiment_name,
+        experiment_config.run_name,
+        experiment_config.save_dir,
+        comet_api_key=experiment_config.get("comet_api_key", None),
+        comet_project_name=experiment_config.get("comet_project_name", None),
+    )
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
     dm = get_fakes_data_module(dataset_config, model_config, dataset_name, model_name)
