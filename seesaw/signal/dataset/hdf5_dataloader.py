@@ -56,6 +56,9 @@ class SignalSeesawHdf5Iterator(DualHdf5Iterator):
         self.use_mc_weights = dataset_kwargs["use_mc_weights"]
         self.use_class_weights = dataset_kwargs["use_class_weights"]
 
+        if self.use_class_weights and self.imbalanced_sampler is not None:
+            raise ValueError("Cannot use class weights and imbalanced sampler at the same time!")
+
         # internal setup
         self.weight_idx: int
         self.mass_idx: int
@@ -106,6 +109,7 @@ class SignalSeesawHdf5Iterator(DualHdf5Iterator):
             "use_class_weights": self.use_class_weights,
             "n_bkg": self.n_bkg,
             "n_sig": self.n_sig,
+            "imbalanced_sampler": self.used_imbalanced_sampler,
         }
 
     def on_iter_start_setup(self) -> None:
@@ -123,6 +127,7 @@ class SignalSeesawHdf5Iterator(DualHdf5Iterator):
             weight_idx=self.weight_idx,
             rescale_column_values=self.rescale_column_values,
             shuffle=self.shuffle,
+            imbalanced_sampler=self.imbalanced_sampler,
         )
 
         # feature scaling
@@ -221,6 +226,9 @@ class SignalSeesawHdf5Dataset(DualHdf5Dataset):
             dataset_kwargs=dataset_kwargs,
         )
 
+        if self.dataset_kwargs["use_class_weights"] and self.imbalanced_sampler is not None:
+            raise ValueError("Cannot use class weights and imbalanced sampler at the same time!")
+
     def get_dataset_function(self) -> DatasetFuncType:
         return handle_signal_dataset
 
@@ -238,4 +246,5 @@ class SignalSeesawHdf5Dataset(DualHdf5Dataset):
             "column_names": self.column_names,
             "scaler": self.numer_feature_scaler,
             "categ_scaler": self.categ_feature_scaler,
+            "imbalanced_sampler": self.used_imbalanced_sampler,
         }

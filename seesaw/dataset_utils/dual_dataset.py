@@ -16,6 +16,7 @@ from torch import multiprocessing
 from torch.utils.data import Dataset
 from tqdm import tqdm
 
+from seesaw.dataset_utils.imbalanced_sampler import ImbalancedSampler
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 
 ColumnSelection = tuple[
@@ -61,6 +62,7 @@ DatasetFuncType = Callable[
         int,  # weights column index
         np.ndarray,  # rescale column values
         bool,  # shuffle flag
+        ImbalancedSampler | None,  # imbalanced sampler
     ],
     tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
 ]
@@ -171,6 +173,17 @@ class DualHdf5Iterator(ABC):
         self.rescale_column_values = rescale_column_values
         self.drop_last = dataset_kwargs["drop_last"]
         self.shuffle = dataset_kwargs.get("shuffle", True)
+
+        # setup imbalanced class sampling
+        self.imbalanced_sampler: ImbalancedSampler | None
+
+        self.used_imbalanced_sampler = dataset_kwargs.get("imbalanced_sampler", None)
+
+        if self.used_imbalanced_sampler is not None:
+            imbalanced_sampler_kwargs = dataset_kwargs.get("imbalanced_sampler_kwargs", {})
+            self.imbalanced_sampler = ImbalancedSampler(self.used_imbalanced_sampler, **imbalanced_sampler_kwargs)
+        else:
+            self.imbalanced_sampler = None
 
         # physics setup
         self.categ_column_idx = dataset_kwargs["categ_column_idx"]  # discrete variables
@@ -678,6 +691,15 @@ class DualHdf5Dataset(ABC, Dataset):
         self.rescale_column_values: np.ndarray
         self.weght_idx: int
         self.type_idx: int
+        self.imbalanced_sampler: ImbalancedSampler | None
+
+        self.used_imbalanced_sampler = dataset_kwargs.get("imbalanced_sampler", None)
+
+        if self.used_imbalanced_sampler is not None:
+            imbalanced_sampler_kwargs = dataset_kwargs.get("imbalanced_sampler_kwargs", {})
+            self.imbalanced_sampler = ImbalancedSampler(self.used_imbalanced_sampler, **imbalanced_sampler_kwargs)
+        else:
+            self.imbalanced_sampler = None
 
         self._set_columns(column_names, categ_columns, column_names_rescale)
 
@@ -916,6 +938,7 @@ class DualHdf5Dataset(ABC, Dataset):
             self.weght_idx,
             self.rescale_column_values,
             False,
+            self.imbalanced_sampler,
         )
 
         if self.scaler_type is not None:
