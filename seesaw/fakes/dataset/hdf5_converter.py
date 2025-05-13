@@ -203,6 +203,7 @@ def build_hdf_writer_analysis(
     contents_config: DictConfig,
     output_file: str,
     n_piles: int,
+    pile_assignment: str,
     chunk_shape: int,
     is_legacy: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
@@ -231,6 +232,7 @@ def build_hdf_writer_analysis(
         n_piles=n_piles,
         chunk_shape=chunk_shape,
         mc_column_names=list(contents_config["output"]),
+        pile_assignment=pile_assignment,
         save_node="output",
     )
 
@@ -270,6 +272,7 @@ def convert_to_hdf5(
     dataloader_config: dict[str, Any],
     max_files: int | None,
     n_piles: int,
+    pile_assignment: str,
     chunk_shape: int,
     output_file: str,
 ) -> None:
@@ -301,6 +304,7 @@ def convert_to_hdf5(
         contents_config,
         output_file,
         n_piles,
+        pile_assignment,
         chunk_shape,
         is_legacy=is_legacy,
     )
@@ -379,6 +383,7 @@ def main(config: DictConfig) -> None:
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
         n_piles=cfg.n_piles,
+        pile_assignment=cfg.get("pile_assignment", "random"),
         chunk_shape=cfg.chunk_shape,
         output_file=os.path.join(output_dir, cfg.output_file),
     )

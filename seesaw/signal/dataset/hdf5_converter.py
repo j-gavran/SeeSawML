@@ -159,6 +159,7 @@ def build_hdf_writer_analysis(
     contents_config: DictConfig,
     output_file: str,
     n_piles: int,
+    pile_assignment: str,
     chunk_shape: int,
     signal_process: str,
     max_masses: list[float],
@@ -185,6 +186,7 @@ def build_hdf_writer_analysis(
         n_piles=n_piles,
         chunk_shape=chunk_shape,
         mc_column_names=list(contents_config["output"]) + list(contents_config.get("extra", [])),
+        pile_assignment=pile_assignment,
         save_node="output",
         dataset_names_map={"mc": "bkg", "data": "sig"},
     )
@@ -220,6 +222,7 @@ def convert_to_hdf5(
     dataloader_config: dict[str, Any],
     max_files: int | None,
     n_piles: int,
+    pile_assignment: str,
     chunk_shape: int,
     output_file: str,
     max_mass: float | None = None,
@@ -250,7 +253,7 @@ def convert_to_hdf5(
     )
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir, contents_config, output_file, n_piles, chunk_shape, signal_process, _max_masses
+        analysis_dir, contents_config, output_file, n_piles, pile_assignment, chunk_shape, signal_process, _max_masses
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -332,6 +335,7 @@ def main(config: DictConfig) -> None:
         dataloader_config=dataloader_config,
         max_files=cfg.max_files,
         n_piles=cfg.n_piles,
+        pile_assignment=cfg.get("pile_assignment", "random"),
         chunk_shape=cfg.chunk_shape,
         output_file=os.path.join(output_dir, cfg.output_file),
         max_mass=cfg.get("max_mass", None),
