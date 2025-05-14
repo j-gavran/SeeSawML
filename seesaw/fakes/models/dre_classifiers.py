@@ -36,7 +36,7 @@ class FakesNNClassifier(BatchCompletedLightningModule):
         else:
             self.flow = flow
 
-        self.binary_acc = BinaryAccuracy().to(self.device)
+        self.binary_acc = BinaryAccuracy()
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:

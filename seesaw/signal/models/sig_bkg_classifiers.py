@@ -23,7 +23,7 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
 
-        self.binary_acc = BinaryAccuracy().to(self.device)
+        self.binary_acc = BinaryAccuracy()
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "model"])
 
