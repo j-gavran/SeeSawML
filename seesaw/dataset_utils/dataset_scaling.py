@@ -181,7 +181,7 @@ def scale_dataset(config, scaling_function: ScalingFunctionType) -> None:
         numer_feature_scaler = NumericalFeatureScaler(**feature_scaling_config)
 
         if categ_scaling:
-            logging.info("Will save categoris for embedding calculation!")
+            logging.info("Will save categories for embedding calculation!")
 
         feature_closure = None
     else:

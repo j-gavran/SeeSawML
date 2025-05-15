@@ -29,6 +29,12 @@ def scale_signal_seesaw_dataset(
     categ_feature_scaler: CategoricalFeatureScaler | None = None,
     feature_closure: FeatureScalingClosure | None = None,
 ) -> None:
+
+    if dataset_config.dataset_kwargs.get("imbalanced_sampler", None) is not None:
+        logging.warning("Setting imbalanced_sampler to None in dataset_kwargs!")
+        with open_dict(dataset_config.dataset_kwargs):
+            dataset_config.dataset_kwargs["imbalanced_sampler"] = None
+
     if dataset_config.num_workers == -1:
         num_workers = multiprocessing.cpu_count()
     else:
