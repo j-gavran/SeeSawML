@@ -80,29 +80,30 @@ class CondorHandler:
         if ntuple_dir is not None and ml_data_dir is not None:
             raise ValueError("Specify either ML ntuple directory or ML data directory, not both!")
 
-        if ntuple_dir is not None:
+        elif ntuple_dir is not None:
             logging.info(f"Using ntuple directory: {ntuple_dir}")
             ml_ntuple_files = glob.glob(os.path.join(ntuple_dir, "**", "*.root"), recursive=True)
 
             if len(ml_ntuple_files) == 0:
-                raise ValueError("No ML ntuple files found in the specified directory!")
-
-            logging.info(f"Found {len(ml_ntuple_files)} ntuple files in the specified directory.")
+                logging.warning("No ML ntuple files found in the specified directory!")
+            else:
+                logging.info(f"Found {len(ml_ntuple_files)} ntuple files in the specified directory.")
 
             return ml_ntuple_files
 
-        if ml_data_dir is None:
-            raise ValueError("Specify ML data directory!")
+        elif ml_data_dir is not None:
+            logging.info(f"Using ML data directory: {ml_data_dir}")
+            ml_data_files = glob.glob(os.path.join(ml_data_dir, "*"))
 
-        logging.info(f"Using ML data directory: {ml_data_dir}")
-        ml_data_files = glob.glob(os.path.join(ml_data_dir, "*"))
+            if len(ml_data_files) == 0:
+                logging.warning("No ML data files found in the specified directory!")
+            else:
+                logging.info(f"Found {len(ml_data_files)} ML data files in the specified directory.")
 
-        if len(ml_data_files) == 0:
-            raise ValueError("No ML data files found in the specified directory!")
+            return ml_data_files
 
-        logging.info(f"Found {len(ml_data_files)} ML data files in the specified directory.")
-
-        return ml_data_files
+        else:
+            return []
 
     def send_job(self, command: str, tag: str = "ml_job") -> None:
         self._tag = tag
