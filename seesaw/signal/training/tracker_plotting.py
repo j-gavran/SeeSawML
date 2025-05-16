@@ -8,7 +8,7 @@ from seesaw.utils.plots_utils import atlas_label, save_plot
 
 
 @handle_plot_exception
-def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: str, save_prefix: str) -> None:
+def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: str, save_postfix: str) -> None:
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
@@ -22,12 +22,12 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
     ax.legend(loc="lower right")
 
     atlas_label(ax, loc=0, fontsize=16)
-    save_plot(fig, f"{save_path}/roc_curve_{save_prefix}.pdf", use_format="pdf")
+    save_plot(fig, f"{save_path}/roc_curve_{save_postfix}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
 def plot_binary_precision_recall(
-    precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_prefix: str
+    precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_postfix: str
 ) -> None:
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
@@ -40,12 +40,12 @@ def plot_binary_precision_recall(
     ax.set_title(f"AUPRC={au_prc:.3e}", fontsize=16, loc="right")
 
     atlas_label(ax, loc=0, fontsize=16)
-    save_plot(fig, f"{save_path}/precision_recall_curve_{save_prefix}.pdf", use_format="pdf")
+    save_plot(fig, f"{save_path}/precision_recall_curve_{save_postfix}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
 def plot_binary_confusion_matrix(
-    bcm: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_prefix: str
+    bcm: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_postfix: str
 ) -> None:
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
@@ -79,17 +79,27 @@ def plot_binary_confusion_matrix(
     ax.set_yticklabels(ax.get_yticklabels(), rotation=0, ha="right")
 
     atlas_label(ax, loc=0, fontsize=16)
-    save_plot(fig, f"{save_path}/confusion_matrix_{save_prefix}.pdf", use_format="pdf")
+    save_plot(fig, f"{save_path}/confusion_matrix_{save_postfix}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
 def plot_model_score(
-    score: np.ndarray, labels: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_prefix: str
+    score: np.ndarray,
+    labels: np.ndarray,
+    sig_label: int,
+    bkg_label: int,
+    save_path: str,
+    save_postfix: str,
+    density: bool = False,
+    mc_weights: np.ndarray | None = None,
 ) -> None:
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
     bins = list(np.linspace(np.min(score), np.max(score), 50))
+
+    sig_weights = None if mc_weights is None else mc_weights[labels == sig_label]
+    bkg_weights = None if mc_weights is None else mc_weights[labels == bkg_label]
 
     ax.hist(
         score[labels == sig_label],
@@ -98,7 +108,8 @@ def plot_model_score(
         color="C0",
         label="Signal",
         lw=2,
-        density=True,
+        density=density,
+        weights=sig_weights,
     )
     ax.hist(
         score[labels == bkg_label],
@@ -107,14 +118,25 @@ def plot_model_score(
         color="C1",
         label="Background",
         lw=2,
-        density=True,
+        density=density,
+        weights=bkg_weights,
     )
 
     ax.set_yscale("log")
 
     ax.set_xlabel("Model Score", fontsize=16)
-    ax.set_ylabel("Normalized Events", fontsize=16)
+
+    ylabel = ""
+    if mc_weights is not None:
+        ylabel += "MC Weighted "
+
+    if density:
+        ylabel += "Normalised "
+
+    ylabel += "Events"
+
+    ax.set_ylabel(ylabel, fontsize=16)
     ax.legend(loc="upper right")
 
     atlas_label(ax, loc=0, fontsize=16)
-    save_plot(fig, f"{save_path}/model_score_{save_prefix}.pdf", use_format="pdf")
+    save_plot(fig, f"{save_path}/model_score_{save_postfix}.pdf", use_format="pdf")

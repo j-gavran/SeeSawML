@@ -1,5 +1,3 @@
-import gc
-
 import numpy as np
 import torch
 from omegaconf import DictConfig
@@ -36,6 +34,9 @@ class SigBkgClassifierTracker(Tracker):
 
         self.auroc, self.auprc = 0.0, 0.0
 
+        # stop accumulating results after max events to avoid memory issues
+        self._current_events, self._max_events = 0, 10**7
+
         self.on_new_epoch()
 
     def on_new_epoch(self) -> None:
@@ -46,9 +47,9 @@ class SigBkgClassifierTracker(Tracker):
 
         self.accumulated_true: list[torch.Tensor] = []
         self.accumulated_pred: list[torch.Tensor] = []
+        self.accumulated_mc_weights: list[torch.Tensor] = []
 
-        gc.collect()
-        torch.cuda.empty_cache()
+        self._current_events = 0
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {
@@ -88,7 +89,10 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and self.stage != "test":
             return False
 
-        X, y_true, _, _, reports = batch
+        if self._current_events >= self._max_events:
+            return False
+
+        X, y_true, mc_weights, _, reports = batch
 
         self.sig_label, self.bkg_label = reports["sig_label"], reports["bkg_label"]
 
@@ -96,6 +100,9 @@ class SigBkgClassifierTracker(Tracker):
 
         self.accumulated_true.append(y_true.cpu())
         self.accumulated_pred.append(y_pred.cpu().squeeze())
+        self.accumulated_mc_weights.append(mc_weights.cpu())
+
+        self._current_events += X.shape[0]
 
         return True
 
@@ -108,46 +115,59 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
             return False
 
-        self.accumulated_true = torch.cat(self.accumulated_true).to(torch.int64)  # type: ignore
-        self.accumulated_pred = torch.cat(self.accumulated_pred)  # type: ignore
+        accumulated_true = torch.cat(self.accumulated_true).to(torch.int64)
+        accumulated_pred = torch.cat(self.accumulated_pred)
+        accumulated_mc_weights = torch.cat(self.accumulated_mc_weights)
 
-        fpr, tpr = self.calculate_roc(self.accumulated_true, self.accumulated_pred)  # type: ignore
-        precision, recall = self.calulate_prc(self.accumulated_true, self.accumulated_pred)  # type: ignore
-        bcm = self.calculate_bcm(self.accumulated_true, self.accumulated_pred)  # type: ignore
+        self.on_new_epoch()
+
+        fpr, tpr = self.calculate_roc(accumulated_true, accumulated_pred)
+        precision, recall = self.calulate_prc(accumulated_true, accumulated_pred)
+        bcm = self.calculate_bcm(accumulated_true, accumulated_pred)
 
         plot_binary_roc(
             fpr,
             tpr,
             self.auroc,
             save_path=self.plotting_dirs["roc"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
+            save_postfix=f"{stage}_{self.current_epoch}",
         )
-
         plot_binary_precision_recall(
             precision,
             recall,
             self.auprc,
             save_path=self.plotting_dirs["roc"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
+            save_postfix=f"{stage}_{self.current_epoch}",
         )
-
         plot_binary_confusion_matrix(
             bcm,
             self.sig_label,
             self.bkg_label,
             save_path=self.plotting_dirs["confmat"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
+            save_postfix=f"{stage}_{self.current_epoch}",
         )
 
-        plot_model_score(
-            self.accumulated_pred.numpy(),  # type: ignore
-            self.accumulated_true.numpy(),  # type: ignore
-            self.sig_label,
-            self.bkg_label,
-            save_path=self.plotting_dirs["scores"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
-        )
+        accumulated_true_np = accumulated_true.numpy()
+        accumulated_pred_np = accumulated_pred.numpy()
+        accumulated_mc_weights_np = accumulated_mc_weights.numpy()
 
-        self.on_new_epoch()
+        model_scores = {
+            "normalised_weighted": (True, True),
+            "normalised_unweighted": (True, False),
+            "unnormalised_weighted": (False, True),
+            "unnormalised_unweighted": (False, False),
+        }
+
+        for score_type, (use_density, use_mc_weights) in model_scores.items():
+            plot_model_score(
+                accumulated_pred_np,
+                accumulated_true_np,
+                self.sig_label,
+                self.bkg_label,
+                density=use_density,
+                mc_weights=accumulated_mc_weights_np if use_mc_weights else None,
+                save_path=self.plotting_dirs["scores"],
+                save_postfix=f"{stage}_{self.current_epoch}_{score_type}",
+            )
 
         return True
