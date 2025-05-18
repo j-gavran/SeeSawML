@@ -40,6 +40,21 @@ def convert_sig_bkg_classifier(
     lightning_module, checkpoint_path = load_sig_bkg_model(model_config)
     torch_model = lightning_module.model.eval().cpu()
 
+    max_mass = model_config.get("max_mass", None)
+    max_masses = model_config.get("max_masses", None)
+
+    if max_mass is not None and max_masses is not None:
+        raise ValueError("Both `max_masses` and `max_mass` are set. Please set only one of them.")
+
+    if max_mass is not None:
+        max_masses = [max_mass]
+
+    if max_masses is not None:
+        if extra_metadata is None:
+            extra_metadata = {"max_masses": list(max_masses)}
+        else:
+            extra_metadata = extra_metadata | {"max_masses": list(max_masses)}
+
     # get metadata
     metadata = get_metadata(checkpoint_path, model_save_name, onnx_dir, extra_metadata=extra_metadata)
 

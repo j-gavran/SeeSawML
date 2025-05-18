@@ -3,6 +3,7 @@ import platform
 import socket
 
 EXPORTED = {
+    "ANALYSIS_NAME": "analysis name",
     "ANALYSIS_DIR": "main analysis directory",
     "ANALYSIS_ML_NTUPLES_DIR": "Ntuples directory",
     "ANALYSIS_ML_CONFIG_DIR": "configuration from",
