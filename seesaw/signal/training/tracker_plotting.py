@@ -18,7 +18,7 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
     ax.set_ylim((0.0, 1.05))
     ax.set_xlabel("False Positive Rate", fontsize=16)
     ax.set_ylabel("True Positive Rate", fontsize=16)
-    ax.set_title(f"AUROC={au_roc:.3e}", fontsize=16, loc="right")
+    ax.set_title(f"AUROC={au_roc:.6e}", fontsize=16, loc="right")
     ax.legend(loc="lower right")
 
     atlas_label(ax, loc=0, fontsize=16)
@@ -37,7 +37,7 @@ def plot_binary_precision_recall(
     ax.set_ylim((0.0, 1.05))
     ax.set_xlabel("Recall", fontsize=16)
     ax.set_ylabel("Precision", fontsize=16)
-    ax.set_title(f"AUPRC={au_prc:.3e}", fontsize=16, loc="right")
+    ax.set_title(f"AUPRC={au_prc:.6e}", fontsize=16, loc="right")
 
     atlas_label(ax, loc=0, fontsize=16)
     save_plot(fig, f"{save_path}/precision_recall_curve_{save_postfix}.pdf", use_format="pdf")

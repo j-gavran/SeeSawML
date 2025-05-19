@@ -1,12 +1,10 @@
 import glob
 import logging
 import os
-import re
 from typing import Any
 
 import awkward as ak
 import hydra
-import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.hdf5_writer import NtupleHdf5PileWriter
 from f9columnar.processors import (
@@ -66,46 +64,27 @@ class WeightsProcessor(Processor):
 
 
 class SignalMassProcessor(Processor):
-    def __init__(self, signal_process: str, max_masses: list[float]) -> None:
+    def __init__(self, ml_mass_branches: list[str] | None) -> None:
         super().__init__(name="signalMassProcessor")
-        self.max_masses = max_masses
+        self.ml_mass_branches = ml_mass_branches
 
-        if signal_process == "typeIIseesaw":
-            self.signal_regex = r"typeIIseesaw_(\d+)"
-        elif signal_process == "lrsm":
-            self.signal_regex = r"lrsm_N(\d+)_DD(\d+)"
-        else:
-            raise ValueError(f"Unknown signal process: {signal_process}")
+    def _get_ml_mass(self, arrays: ak.Array) -> float:
+        if self.ml_mass_branches is not None:
+            for i, ml_mass_branch in enumerate(self.ml_mass_branches):
+                if i == 0:
+                    ml_mass = arrays[ml_mass_branch][0]
+                else:
+                    ml_mass += arrays[ml_mass_branch][0]
 
-    def _signal_process_regex(self, file_name: str) -> tuple[float, ...] | None:
-        match = re.search(self.signal_regex, file_name)
+            return ml_mass
 
-        if match and match.lastindex is not None:
-            return tuple(float(match.group(i)) for i in range(1, match.lastindex + 1))
-        else:
-            return None
+        return 0.0
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.reports["name"] == "signal":
-            file_name = self.reports["file_path"].split("/")[-2]
-            masses = self._signal_process_regex(file_name)
-
-            if masses is None:
-                alt_file_name = os.path.basename(self.reports["file_path"])
-                masses = self._signal_process_regex(alt_file_name)
-
-                if masses is None:
-                    raise RuntimeError(f"Could not find masses in file name: {file_name} or {alt_file_name}!")
-
-            arrays["sig_type"] = sum(masses)
-            for m, mass in enumerate(masses):
-                column_name = "randmsig" + (f"_{m}" if m > 0 else "")
-                arrays[column_name] = mass
+            arrays["sig_type"] = self._get_ml_mass(arrays)
         else:
             arrays["sig_type"] = 0.0
-            for m, mass in enumerate(self.max_masses):
-                column_name = "randmsig" + (f"_{m}" if m > 0 else "")
-                arrays[column_name] = np.random.uniform(0, mass, size=len(arrays[arrays.fields[0]]))
 
         return {"arrays": arrays}
 
@@ -162,14 +141,19 @@ def build_hdf_writer_analysis(
     pile_assignment: str,
     chunk_shape: int,
     signal_process: str,
-    max_masses: list[float],
+    ml_mass_branches: list[str] | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
+
+    if ml_mass_branches is None:
+        logging.warning("No MLMass branches found!")
+    else:
+        logging.info(f"MLMass branches: {ml_mass_branches}")
 
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, contents_config, signal_process)
     analysis_collection += WeightsProcessor()
-    analysis_collection += SignalMassProcessor(signal_process, max_masses)
+    analysis_collection += SignalMassProcessor(ml_mass_branches)
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -225,35 +209,31 @@ def convert_to_hdf5(
     pile_assignment: str,
     chunk_shape: int,
     output_file: str,
-    max_mass: float | None = None,
-    max_masses: list[float] | None = None,
 ) -> None:
-
-    if max_mass is not None and max_masses is not None:
-        raise ValueError("Either max_mass or max_masses should be set, not both!")
-
-    _max_masses: list[float] | None = None
-
-    if max_mass is not None:
-        _max_masses = [max_mass]
-
-    if max_masses is not None:
-        _max_masses = max_masses
-
-    if _max_masses is None:
-        raise ValueError("Either max_mass or max_masses should be set!")
 
     signal_datasets, bkg_datasets = build_datasets(ntuples_dir, max_files, signal_process)
 
-    dump_branches(
+    branches = dump_branches(
         bkg_datasets[0].root_files[0],
         analysis_dir,
         key=dataloader_config["key"],
         signal_process=signal_process,
     )
 
+    ml_mass_branches = []
+    for branch in branches:
+        if "mlmass" in branch.lower():
+            ml_mass_branches.append(branch)
+
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir, contents_config, output_file, n_piles, pile_assignment, chunk_shape, signal_process, _max_masses
+        analysis_dir,
+        contents_config,
+        output_file,
+        n_piles,
+        pile_assignment,
+        chunk_shape,
+        signal_process,
+        ml_mass_branches=ml_mass_branches if len(ml_mass_branches) != 0 else None,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -338,8 +318,6 @@ def main(config: DictConfig) -> None:
         pile_assignment=cfg.get("pile_assignment", "random"),
         chunk_shape=cfg.chunk_shape,
         output_file=os.path.join(output_dir, cfg.output_file),
-        max_mass=cfg.get("max_mass", None),
-        max_masses=cfg.get("max_masses", None),
     )
 
     split_piles = cfg.get("split_piles", False)
