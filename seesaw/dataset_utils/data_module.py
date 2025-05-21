@@ -98,10 +98,10 @@ class SeesawHdf5DataModule(L.LightningDataModule):
     def setup(self, stage: str | None = None) -> None:
         if stage == "fit" or stage is None:
             self.train = self._get_dataset("train", shuffle=True)
-            self.val = self._get_dataset("val", shuffle=False)
+            self.val = self._get_dataset("val", shuffle=True)
 
         if stage == "test":
-            self.test = self._get_dataset("test", shuffle=False)
+            self.test = self._get_dataset("test", shuffle=True)
 
     def teardown(self, stage: str | None = None) -> None:
         if stage == "fit" or stage is None:

@@ -148,6 +148,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         model_config.training_config,
         experiment_config.run_name,
         monitor=model_config.training_config.monitor,
+        tqdm_refresh_rate=experiment_config.get("tqdm_refresh_rate", 100),
     )
 
     logger = get_logger(

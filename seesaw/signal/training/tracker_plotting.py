@@ -26,6 +26,21 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
 
 
 @handle_plot_exception
+def plot_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, save_postfix: str) -> None:
+    plt.style.use(hep.style.ATLAS)
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    ax.plot(tpr, 1 - fpr, color="C0", lw=2)
+    ax.set_xlim((0.0, 1.0))
+    ax.set_ylim((0.0, 1.05))
+    ax.set_xlabel("Signal Efficiency", fontsize=16)
+    ax.set_ylabel("Background Rejection", fontsize=16)
+
+    atlas_label(ax, loc=0, fontsize=16)
+    save_plot(fig, f"{save_path}/bkg_rej_vs_sig_eff_curve_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
 def plot_binary_precision_recall(
     precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_postfix: str
 ) -> None:

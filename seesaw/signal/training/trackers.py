@@ -10,6 +10,7 @@ from seesaw.signal.training.tracker_plotting import (
     plot_binary_confusion_matrix,
     plot_binary_precision_recall,
     plot_binary_roc,
+    plot_bkg_rej_vs_sig_eff,
     plot_model_score,
 )
 
@@ -35,7 +36,7 @@ class SigBkgClassifierTracker(Tracker):
         self.auroc, self.auprc = 0.0, 0.0
 
         # stop accumulating results after max events to avoid memory issues
-        self._current_events, self._max_events = 0, 10**7
+        self._max_events = 10**7
 
         self.on_new_epoch()
 
@@ -129,6 +130,12 @@ class SigBkgClassifierTracker(Tracker):
             fpr,
             tpr,
             self.auroc,
+            save_path=self.plotting_dirs["roc"],
+            save_postfix=f"{stage}_{self.current_epoch}",
+        )
+        plot_bkg_rej_vs_sig_eff(
+            fpr,
+            tpr,
             save_path=self.plotting_dirs["roc"],
             save_postfix=f"{stage}_{self.current_epoch}",
         )
