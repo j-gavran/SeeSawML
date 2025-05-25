@@ -12,8 +12,8 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    ax.plot(fpr, tpr, color="C0", label="ROC curve", lw=2)
-    ax.plot([0, 1], [0, 1], color="C1", linestyle="--", label="Random guess", lw=2)
+    ax.plot(fpr, tpr, color="C0", label="ROC curve", lw=2.5)
+    ax.plot([0, 1], [0, 1], color="C1", linestyle="--", label="Random guess", lw=2.5)
     ax.set_xlim((0.0, 1.0))
     ax.set_ylim((0.0, 1.05))
     ax.set_xlabel("False Positive Rate", fontsize=16)
@@ -30,11 +30,12 @@ def plot_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, sa
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    ax.plot(tpr, 1 - fpr, color="C0", lw=2)
+    ax.plot(tpr, 1 / (fpr + 1e-6), color="C0", lw=2.5)
     ax.set_xlim((0.0, 1.0))
-    ax.set_ylim((0.0, 1.05))
-    ax.set_xlabel("Signal Efficiency", fontsize=16)
-    ax.set_ylabel("Background Rejection", fontsize=16)
+    ax.set_xlabel(r"Signal Efficiency $\varepsilon_\mathrm{sig}$", fontsize=16)
+    ax.set_ylabel(r"Background Rejection $\varepsilon_\mathrm{bkg}^{-1}$", fontsize=16)
+
+    ax.set_yscale("log")
 
     atlas_label(ax, loc=0, fontsize=16)
     save_plot(fig, f"{save_path}/bkg_rej_vs_sig_eff_curve_{save_postfix}.pdf", use_format="pdf")
@@ -47,7 +48,7 @@ def plot_binary_precision_recall(
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    ax.plot(recall, precision, color="C0", lw=2)
+    ax.plot(recall, precision, color="C0", lw=2.5)
     ax.set_xlim((0.0, 1.0))
     ax.set_ylim((0.0, 1.05))
     ax.set_xlabel("Recall", fontsize=16)
@@ -103,6 +104,9 @@ def plot_model_score(
     labels: np.ndarray,
     sig_label: int,
     bkg_label: int,
+    x_min: float,
+    x_max: float,
+    n_bins: int,
     save_path: str,
     save_postfix: str,
     density: bool = False,
@@ -111,7 +115,7 @@ def plot_model_score(
     plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    bins = list(np.linspace(np.min(score), np.max(score), 50))
+    bins = list(np.linspace(x_min, x_max, n_bins))
 
     sig_weights = None if mc_weights is None else mc_weights[labels == sig_label]
     bkg_weights = None if mc_weights is None else mc_weights[labels == bkg_label]

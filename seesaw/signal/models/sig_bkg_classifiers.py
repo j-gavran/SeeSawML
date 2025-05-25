@@ -27,11 +27,11 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "model"])
 
-    def forward(self, X: torch.Tensor) -> torch.Tensor:
-        if self.training:
-            return self.model(X)
-        else:
+    def forward(self, X: torch.Tensor, use_sigmoid: bool = True) -> torch.Tensor:
+        if not self.training and use_sigmoid:
             return torch.sigmoid(self.model(X))
+        else:
+            return self.model(X)
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, _, reports = batch

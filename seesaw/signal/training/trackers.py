@@ -48,6 +48,7 @@ class SigBkgClassifierTracker(Tracker):
 
         self.accumulated_true: list[torch.Tensor] = []
         self.accumulated_pred: list[torch.Tensor] = []
+        self.accumulated_logit_pred: list[torch.Tensor] = []
         self.accumulated_mc_weights: list[torch.Tensor] = []
 
         self._current_events = 0
@@ -97,10 +98,12 @@ class SigBkgClassifierTracker(Tracker):
 
         self.sig_label, self.bkg_label = reports["sig_label"], reports["bkg_label"]
 
-        y_pred = self.module(X)
+        y_pred_logits = self.module(X, use_sigmoid=False)
+        y_pred = torch.sigmoid(y_pred_logits)
 
         self.accumulated_true.append(y_true.cpu())
         self.accumulated_pred.append(y_pred.cpu().squeeze())
+        self.accumulated_logit_pred.append(y_pred_logits.cpu().squeeze())
         self.accumulated_mc_weights.append(mc_weights.cpu())
 
         self._current_events += X.shape[0]
@@ -118,6 +121,7 @@ class SigBkgClassifierTracker(Tracker):
 
         accumulated_true = torch.cat(self.accumulated_true).to(torch.int64)
         accumulated_pred = torch.cat(self.accumulated_pred)
+        accumulated_logit_pred = torch.cat(self.accumulated_logit_pred)
         accumulated_mc_weights = torch.cat(self.accumulated_mc_weights)
 
         self.on_new_epoch()
@@ -156,6 +160,7 @@ class SigBkgClassifierTracker(Tracker):
 
         accumulated_true_np = accumulated_true.numpy()
         accumulated_pred_np = accumulated_pred.numpy()
+        accumulated_logit_pred_np = accumulated_logit_pred.numpy()
         accumulated_mc_weights_np = accumulated_mc_weights.numpy()
 
         model_scores = {
@@ -165,16 +170,36 @@ class SigBkgClassifierTracker(Tracker):
             "unnormalised_unweighted": (False, False),
         }
 
-        for score_type, (use_density, use_mc_weights) in model_scores.items():
-            plot_model_score(
-                accumulated_pred_np,
-                accumulated_true_np,
-                self.sig_label,
-                self.bkg_label,
-                density=use_density,
-                mc_weights=accumulated_mc_weights_np if use_mc_weights else None,
-                save_path=self.plotting_dirs["scores"],
-                save_postfix=f"{stage}_{self.current_epoch}_{score_type}",
-            )
+        sigmoid_plot_conf = self.plotting_conf.score_plot.sigmoid_plot
+        logit_plot_conf = self.plotting_conf.score_plot.logit_plot
+
+        for use_sigmoid in [True, False]:
+            if use_sigmoid:
+                score, plot_conf = accumulated_pred_np, sigmoid_plot_conf
+            else:
+                score, plot_conf = accumulated_logit_pred_np, logit_plot_conf
+
+            for score_type, (use_density, use_mc_weights) in model_scores.items():
+                if not plot_conf[score_type]:
+                    continue
+
+                save_postfix = f"{stage}_{self.current_epoch}_{score_type}"
+
+                if use_sigmoid:
+                    save_postfix += "_sigmoid"
+
+                plot_model_score(
+                    score,
+                    accumulated_true_np,
+                    self.sig_label,
+                    self.bkg_label,
+                    x_min=plot_conf.x_min,
+                    x_max=plot_conf.x_max,
+                    n_bins=plot_conf.n_bins,
+                    density=use_density,
+                    mc_weights=accumulated_mc_weights_np if use_mc_weights else None,
+                    save_path=self.plotting_dirs["scores"],
+                    save_postfix=save_postfix,
+                )
 
         return True
