@@ -1,4 +1,4 @@
-export ANALYSIS_NAME="SeeSawAnalysis"
+export ANALYSIS_NAME="SeeSawAnalysis" # Name of the analysis (directory/repository name)
 export ANALYSIS_DIR="$(pwd)"
 export ANALYSIS_ML_VENV="${ANALYSIS_DIR}/venv" # Path to the virtual environment
 # export ANALYSIS_ML_NTUPLES_DIR="HDF5 CONVERTER INPUT DIR" # Directory for HDF5 converter input, use eos if running with condor

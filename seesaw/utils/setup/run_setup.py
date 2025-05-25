@@ -40,7 +40,11 @@ def check_exported_paths() -> None:
 
 def create_exported_dirs() -> None:
     for variable in EXPORTED.keys():
+        if variable == "ANALYSIS_NAME":
+            continue
+
         path = os.environ.get(variable, None)
+
         if path is not None:
             os.makedirs(path, exist_ok=True)
 
