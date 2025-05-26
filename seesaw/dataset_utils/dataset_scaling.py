@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Callable
+from typing import TYPE_CHECKING
 
 import hist
 import matplotlib.pyplot as plt
@@ -13,6 +13,9 @@ from omegaconf import DictConfig
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.training.tracker_plotting import atlas_label, make_subplots_grid, save_plot
 from seesaw.utils.helpers import get_log_binning
+
+if TYPE_CHECKING:
+    from seesaw.types import ScalingFunctionType
 
 
 class FeatureScalingClosure:
@@ -145,18 +148,6 @@ class FeatureScalingClosure:
 
             save_path = os.path.join(save_dir, f"{self.scaler_type}_{h_type}_closure.pdf")
             save_plot(fig, save_path)
-
-
-ScalingFunctionType = Callable[
-    [
-        DictConfig,
-        DictConfig,
-        NumericalFeatureScaler | None,
-        CategoricalFeatureScaler | None,
-        FeatureScalingClosure | None,
-    ],
-    None,
-]
 
 
 def scale_dataset(config, scaling_function: ScalingFunctionType) -> None:

@@ -11,11 +11,9 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
 from torch.optim import Optimizer
 
-from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.models.tracker import Tracker
 from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupScheduler
-
-LossReturnType = tuple[torch.Tensor, torch.Tensor | None]
+from seesaw.types import LossReturnType, WeightedBatchType
 
 
 class BaseLightningModule(ABC, L.LightningModule):

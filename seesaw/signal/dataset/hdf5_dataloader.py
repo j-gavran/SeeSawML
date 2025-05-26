@@ -5,13 +5,9 @@ import h5py
 import numpy as np
 from omegaconf import DictConfig, ListConfig
 
-from seesaw.dataset_utils.dual_dataset import (
-    DatasetFuncType,
-    DualHdf5Dataset,
-    DualHdf5IterableDataset,
-    DualHdf5Iterator,
-)
+from seesaw.dataset_utils.dual_dataset import DualHdf5Dataset, DualHdf5IterableDataset, DualHdf5Iterator
 from seesaw.signal.utils import handle_signal_dataset
+from seesaw.types import DatasetFuncType
 
 
 class SignalSeesawHdf5Iterator(DualHdf5Iterator):

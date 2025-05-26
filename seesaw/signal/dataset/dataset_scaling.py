@@ -11,9 +11,9 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from seesaw.dataset_utils.dataset_scaling import FeatureScalingClosure, scale_dataset
-from seesaw.dataset_utils.dual_dataset import IteratorReturnType
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5IterableDataset
+from seesaw.types import IteratorReturnType
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 

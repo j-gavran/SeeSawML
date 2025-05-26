@@ -18,12 +18,12 @@ from tqdm import tqdm
 from uncertainties import unumpy as unp
 
 from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
-from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.dataset.hdf5_dataloader import FakesSeesawHdf5IterableDataset
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
 from seesaw.fakes.utils import nn_reweight
+from seesaw.types import WeightedBatchType
 from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 

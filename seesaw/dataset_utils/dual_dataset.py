@@ -18,54 +18,13 @@ from tqdm import tqdm
 
 from seesaw.dataset_utils.imbalanced_sampler import ImbalancedSampler
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-
-ColumnSelection = tuple[
-    list[str],
-    list[str],
-    np.ndarray,
-    np.ndarray,
-    np.ndarray,
-]
-
-IteratorReturnType = tuple[
-    tuple[
-        torch.Tensor,  # feature matrix X
-        torch.Tensor,  # labels y
-        torch.Tensor,  # weights w
-        torch.Tensor,  # auxiliary labels y_aux
-    ],
-    dict[str, Any],  # reports dictionary
-]
-
-MemoryBatchSamplerType = list[
-    tuple[
-        tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
-        dict[str, Any],
-    ]
-]
-
-WeightedBatchType = tuple[
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    torch.Tensor,
-    dict[str, Any],
-]
-
-DatasetFuncType = Callable[
-    [
-        np.ndarray,  # first dataset
-        np.ndarray,  # second dataset
-        int,  # first dataset label
-        int,  # second dataset label
-        int,  # type column index
-        int,  # weights column index
-        np.ndarray,  # rescale column values
-        bool,  # shuffle flag
-        ImbalancedSampler | None,  # imbalanced sampler
-    ],
-    tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
-]
+from seesaw.types import (
+    ColumnSelectionType,
+    DatasetFuncType,
+    IteratorReturnType,
+    MemoryBatchSamplerType,
+    WeightedBatchType,
+)
 
 
 def tensor_collate_fn(batch: IteratorReturnType) -> WeightedBatchType:
@@ -99,7 +58,7 @@ def get_column_selection(
     dataset_names: list[str],
     categ_columns: list[str] | ListConfig | None = None,
     offset_for_scaler: bool = False,
-) -> ColumnSelection:
+) -> ColumnSelectionType:
 
     if hdf5_file_path.endswith("*"):
         logging.info("Wildcard found. Using the first hdf5 file for column selection.")

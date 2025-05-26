@@ -6,12 +6,12 @@ import torch
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
-from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
 from seesaw.models.nn_modules import BatchCompletedLightningModule
 from seesaw.models.tracker import Tracker
 from seesaw.models.utils import build_network
+from seesaw.types import WeightedBatchType
 
 
 class FakesNNClassifier(BatchCompletedLightningModule):

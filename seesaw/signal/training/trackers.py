@@ -4,7 +4,6 @@ from omegaconf import DictConfig
 from torcheval.metrics.functional import binary_auprc
 from torchmetrics.classification import BinaryAUROC, BinaryConfusionMatrix, BinaryPrecisionRecallCurve, BinaryROC
 
-from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.models.tracker import Tracker
 from seesaw.signal.training.tracker_plotting import (
     plot_binary_confusion_matrix,
@@ -13,6 +12,7 @@ from seesaw.signal.training.tracker_plotting import (
     plot_bkg_rej_vs_sig_eff,
     plot_model_score,
 )
+from seesaw.types import WeightedBatchType
 
 
 class SigBkgClassifierTracker(Tracker):

@@ -4,9 +4,9 @@ import normflows as nf
 import torch
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dual_dataset import WeightedBatchType
 from seesaw.models.nn_modules import BatchCompletedLightningModule
 from seesaw.models.tracker import Tracker
+from seesaw.types import WeightedBatchType
 
 
 class FlowBuilder:
