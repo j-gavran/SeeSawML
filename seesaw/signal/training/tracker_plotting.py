@@ -150,6 +150,7 @@ def plot_model_score(
         weights=bkg_weights,
     )
 
+    ax.set_ylim(bottom=1.0)
     ax.set_yscale("log")
 
     ax.set_xlabel("Model Score", fontsize=16)
