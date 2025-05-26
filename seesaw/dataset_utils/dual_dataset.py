@@ -3,6 +3,7 @@ from __future__ import annotations
 import glob
 import json
 import logging
+import os
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Type
 
@@ -52,19 +53,61 @@ def get_hdf5_columns(hdf5_file_path: str, dataset_names: list[str]) -> tuple[lis
     return metadata[f"{dataset_names[0]}_columns"], metadata[f"{dataset_names[1]}_columns"]
 
 
+def _find_first_hdf5(pattern: str) -> str | None:
+    matches = glob.glob(pattern)
+
+    if len(matches) == 0:
+        return None
+    else:
+        return matches[0]
+
+
+def resolve_hdf5_path(hdf5_file: str) -> str:
+    """Resolves path to an HDF5 file, supporting wildcards and fallback search in the ANALYSIS_ML_DATA_DIR."""
+
+    data_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
+
+    # handle wildcard path
+    if hdf5_file.endswith("*"):
+        logging.info(f"Wildcard found in {hdf5_file}. Using the first HDF5 file for column selection.")
+
+        wildcard_hdf5_file = _find_first_hdf5(f"{hdf5_file}.hdf5")
+
+        if wildcard_hdf5_file:
+            return wildcard_hdf5_file
+        else:
+            fallback_hdf5_file = _find_first_hdf5(os.path.join(data_dir, "*.hdf5"))
+
+            if fallback_hdf5_file:
+                logging.warning(f"Using fallback HDF5 file: {fallback_hdf5_file}")
+                return fallback_hdf5_file
+            else:
+                raise RuntimeError(f"No HDF5 files found matching {hdf5_file} or {data_dir}/*.hdf5!")
+
+    # handle absolute path
+    if not os.path.exists(hdf5_file):
+        fallback_hdf5_file = os.path.join(data_dir, os.path.basename(hdf5_file))
+
+        if not os.path.exists(fallback_hdf5_file):
+            raise RuntimeError(f"HDF5 file not found at '{hdf5_file}' or '{fallback_hdf5_file}'!")
+
+        logging.warning(f"Using fallback HDF5 file: {fallback_hdf5_file}")
+        return fallback_hdf5_file
+
+    return hdf5_file
+
+
 def get_column_selection(
-    hdf5_file_path: str,
+    hdf5_file: str,
     column_names: list[str] | ListConfig | None,
     dataset_names: list[str],
     categ_columns: list[str] | ListConfig | None = None,
     offset_for_scaler: bool = False,
 ) -> ColumnSelectionType:
 
-    if hdf5_file_path.endswith("*"):
-        logging.info("Wildcard found. Using the first hdf5 file for column selection.")
-        hdf5_file_path = glob.glob(f"{hdf5_file_path}.hdf5")[0]
+    resolved_hdf5_file_path = resolve_hdf5_path(hdf5_file)
 
-    data_columns, mc_columns = get_hdf5_columns(hdf5_file_path, dataset_names)
+    data_columns, mc_columns = get_hdf5_columns(resolved_hdf5_file_path, dataset_names)
 
     if len(mc_columns) != len(data_columns):
         raise ValueError("Number of data and mc piles do not match!")
