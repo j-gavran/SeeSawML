@@ -70,7 +70,6 @@ def get_numer_scaler(config: DictConfig, numer_column_names: list[str]) -> Numer
 def scale_pt_slice(
     numer_scaler: NumericalFeatureScaler, pt_slice: tuple[float, float], pt_idx: int, numer_column_idx: np.ndarray
 ) -> tuple[float, float]:
-
     X = np.ones((2, len(numer_column_idx)), dtype=np.float32)
     X[0, pt_idx], X[1, pt_idx] = pt_slice[0], pt_slice[1]
 

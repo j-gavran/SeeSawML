@@ -209,7 +209,6 @@ class SignalSeesawHdf5Dataset(DualHdf5Dataset):
         categ_columns: list[str] | ListConfig | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
     ) -> None:
-
         super().__init__(
             name,
             file,

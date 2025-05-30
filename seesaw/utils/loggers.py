@@ -44,7 +44,6 @@ def get_logger_config(
     append_custom_loggers: list[logging.Logger] | None = None,
     **kwargs: Any,
 ) -> LoggerConfig:
-
     t = datetime.datetime.now()
 
     file_name = file_name_format.format(

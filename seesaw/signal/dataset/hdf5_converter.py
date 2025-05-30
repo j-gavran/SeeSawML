@@ -112,7 +112,6 @@ def _build_datasets_list(files: list[str], max_files: int | None, is_signal: boo
 def build_datasets(
     input_dir: str, max_files: int | None, signal_process: str
 ) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
-
     files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
     if len(files) == 0:
@@ -143,7 +142,6 @@ def build_hdf_writer_analysis(
     signal_process: str,
     ml_mass_branches: list[str] | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
-
     if ml_mass_branches is None:
         logging.warning("No MLMass branches found!")
     else:
@@ -210,7 +208,6 @@ def convert_to_hdf5(
     chunk_shape: int,
     output_file: str,
 ) -> None:
-
     signal_datasets, bkg_datasets = build_datasets(ntuples_dir, max_files, signal_process)
 
     branches = dump_branches(

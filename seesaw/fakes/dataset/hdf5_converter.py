@@ -207,7 +207,6 @@ def build_hdf_writer_analysis(
     chunk_shape: int,
     is_legacy: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
-
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, contents_config)
@@ -276,7 +275,6 @@ def convert_to_hdf5(
     chunk_shape: int,
     output_file: str,
 ) -> None:
-
     particle_type = contents_config.particle_type
 
     if particle_type not in ["el", "mu"]:

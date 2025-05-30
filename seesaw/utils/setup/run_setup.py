@@ -1,6 +1,5 @@
 import os
 import platform
-import socket
 
 EXPORTED = {
     "ANALYSIS_NAME": "analysis name",
@@ -12,11 +11,6 @@ EXPORTED = {
     "ANALYSIS_ML_MODELS_DIR": "saved models directory",
     "ANALYSIS_ML_LOGS_DIR": "logs directory",
 }
-
-
-def is_lxplus():
-    hostname = socket.gethostname()
-    return "lxplus" in hostname
 
 
 def print_motd() -> None:
@@ -77,7 +71,7 @@ def main() -> None:
     create_exported_dirs()
     check_python()
 
-    if is_lxplus():
+    if os.environ["IS_LXPLUS"] == "1":
         print("Running on lxplus...")
         print("For HTCondor submission check `condor_ml_sub --help`")
     else:

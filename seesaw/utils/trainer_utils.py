@@ -39,7 +39,6 @@ def get_callbacks(
     has_flow: bool = False,
     tqdm_refresh_rate: int = 100,
 ) -> list[L.Callback]:
-
     logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
 
     if has_flow:
@@ -109,7 +108,6 @@ def get_trainer(
     logger: Logger,
     callbacks: list[L.Callback],
 ) -> L.Trainer:
-
     precision = experiment_conf.get("precision", "32-true")
 
     if "32" in str(precision):

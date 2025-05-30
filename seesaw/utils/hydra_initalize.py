@@ -56,7 +56,6 @@ def get_hydra_config(
     allow_absolute: bool = True,
     overrides: list[str] | None = None,
 ) -> DictConfig:
-
     if allow_absolute:
         with absolute_initialize(config_path, version_base=None):
             config = compose(config_name=config_name, overrides=overrides)

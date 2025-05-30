@@ -104,7 +104,6 @@ def get_column_selection(
     categ_columns: list[str] | ListConfig | None = None,
     offset_for_scaler: bool = False,
 ) -> ColumnSelectionType:
-
     resolved_hdf5_file_path = resolve_hdf5_path(hdf5_file)
 
     data_columns, mc_columns = get_hdf5_columns(resolved_hdf5_file_path, dataset_names)
@@ -864,7 +863,6 @@ class DualHdf5Dataset(ABC, Dataset):
     def _get_split_n_piles(
         self, split_n_piles: dict[str, list[int] | int] | DictConfig
     ) -> tuple[dict[str, list[int]], int]:
-
         check_types = []
         for k in split_n_piles.keys():
             check_types.append(type(split_n_piles[str(k)]))

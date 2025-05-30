@@ -119,7 +119,6 @@ def build_num_den_model(
     tracker: Tracker | None = None,
     flow: torch.nn.Module | None = None,
 ) -> NumDenClassifier:
-
     if flow is not None:
         logging.info(f"Building {model_conf.name} with flow.")
     else:
@@ -143,7 +142,6 @@ def load_num_den_model(model_conf: DictConfig) -> tuple[NumDenClassifier, str]:
 def build_ratio_model(
     model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
 ) -> RatioClassifier:
-
     logging.info(f"Building {model_conf.name}.")
 
     num_conf, den_conf = model_conf.num_config, model_conf.den_config
@@ -176,7 +174,6 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
 def build_flow_model(
     model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
 ) -> NormalizingFlow:
-
     logging.info(f"Building {model_conf.name}.")
 
     return NormalizingFlow(

@@ -75,7 +75,6 @@ def get_pt_region(reports: list[dict[str, Any]]) -> np.ndarray:
 def get_binning(
     column_names: list[str], plot_config: DictConfig, pt_cut: np.ndarray | None = None
 ) -> tuple[dict[str, np.ndarray], dict[str, bool]]:
-
     binning_dct = {}
     use_pt_met_log = {"pt": False, "met": False}
 
@@ -127,7 +126,6 @@ def get_binning(
 def get_combinations(
     binning_dct: dict[str, np.ndarray],
 ) -> tuple[list[str], list[np.ndarray], dict[str, np.ndarray], list[str], list[np.ndarray], np.ndarray]:
-
     combinatoric_binning, combinatoric_variables = [], []
     base_binning_dct, base_variables_dct = {}, {}
 
@@ -165,7 +163,6 @@ def construct_meshes(
     combinatoric_variables: list[str],
     combinations: np.ndarray,
 ) -> np.ndarray:
-
     meshes_lst = []
 
     for combination in combinations:
@@ -192,7 +189,6 @@ def scale_mesh(
     numer_scaler: FeatureScaler,
     numer_column_idx: np.ndarray,
 ) -> np.ndarray:
-
     scaled_mesh = []
 
     if categ_scaler is not None:
@@ -215,7 +211,6 @@ def calculate_ff(
     numer_column_idx: np.ndarray,
     density_ratio: DensityRatio | None,
 ) -> np.ndarray:
-
     ml_ffs = []
 
     for n_i in range(len(meshes)):
@@ -257,7 +252,6 @@ def plot_model_ff(
     ml_ffs: np.ndarray,
     density_ratio: DensityRatio | None,
 ) -> None:
-
     n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
 
     save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")

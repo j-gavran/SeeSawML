@@ -31,7 +31,6 @@ from seesaw.utils.loggers import setup_logger
 def get_data_module(
     dataset_conf: DictConfig, model_conf: DictConfig, disable_scaling: bool = False, use_all: bool = False
 ) -> SeesawHdf5DataModule:
-
     dataset_kwargs = {
         "use_data": True,
         "use_mc": True,
@@ -89,15 +88,17 @@ class BinnedFakesHistogram(HistogramProcessor):
         self.hist_names = ["data_tight", "data_loose", "mc_tight", "mc_loose"]
         self.column_names_idx: dict[str, int] = {}
 
+        # fmt: off
         for hist_name in self.hist_names:
             self.make_histNd(
                 hist_name,
                 {
-                    "pt": {"bins": [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 50, 55, 60, 65, 70, 75, 80, 85, 100, 140, 180, 220, 1000, np.inf]},  # fmt: skip
+                    "pt": {"bins": [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 50, 55, 60, 65, 70, 75, 80, 85, 100, 140, 180, 220, 1000, np.inf]},
                     "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47, np.inf]},
                     "met": {"bins": [0, 25, 1000, np.inf]},
                 },
             )
+        # fmt: on
 
     def _get_storage_type(self) -> str:
         return "weight"
@@ -221,7 +222,6 @@ class BinnedFakeFactorIndexer:
     def get_bin_indices(
         self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-
         pt_idx = np.digitize(pt, self.bins["pt"]) - 1
         abs_eta_idx = np.digitize(abs_eta, self.bins["abs_eta"]) - 1
         met_idx = np.digitize(met, self.bins["met"]) - 1
@@ -243,7 +243,6 @@ def _get_binned_closure_hists(
     names_idx: dict[str, int],
     closure_hists: dict[str, dict[str, hist.Hist]],
 ) -> dict[str, dict[str, hist.Hist]]:
-
     X_t, y_t, w_t, y_lt_t, reports = batch
     X, y, w, y_lt = X_t.numpy(), y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
 
@@ -301,7 +300,6 @@ def _get_nn_closure_hists(
     density_ratio: DensityRatio,
     closure_hists: dict[str, dict[str, hist.Hist]],
 ) -> dict[str, dict[str, hist.Hist]]:
-
     X_t, y_t, w_t, y_lt_t, reports = batch
     X, y, w, y_lt = X_t, y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
 
@@ -552,7 +550,6 @@ def plot_closure_hists(
     save_dir: str,
     is_ff_binned: bool = False,
 ) -> None:
-
     os.makedirs(save_dir, exist_ok=True)
 
     # plt.style.use(hep.style.ATLAS)

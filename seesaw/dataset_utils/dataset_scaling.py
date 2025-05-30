@@ -28,7 +28,6 @@ class FeatureScalingClosure:
         categ_columns: list[str] | None = None,
         n_max: int | float | None = None,
     ) -> None:
-
         _column_names = []
         for column_name in column_names:
             if column_name.endswith("_type") or column_name == "weights":

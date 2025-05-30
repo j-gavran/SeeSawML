@@ -22,7 +22,6 @@ def handle_fakes_dataset(
     loose_label: int = 2,
     shuffle: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-
     # handle data and mc combinations
     if use_data and use_mc:
         if data is None or mc is None:
@@ -101,7 +100,6 @@ def nn_reweight(
     density_ratio: DensityRatio,
     return_f: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
-
     with torch.no_grad():
         f = model(X)
         r = density_ratio(f)
@@ -120,7 +118,6 @@ def get_num_den_weights(
     is_data: bool = True,
     return_intermediate: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
-
     data_label, mc_label = reports["data_label"], reports["mc_label"]
 
     if return_intermediate:

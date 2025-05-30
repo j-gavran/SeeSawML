@@ -78,7 +78,6 @@ def build_sig_bkg_model(
     dataset_conf: DictConfig,
     tracker: Tracker | None = None,
 ) -> SigBkgNNClassifier:
-
     logging.info(f"Building {model_conf.name}.")
 
     return SigBkgNNClassifier(

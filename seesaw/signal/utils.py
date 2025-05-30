@@ -14,7 +14,6 @@ def handle_signal_dataset(
     shuffle: bool = True,
     imbalanced_sampler: ImbalancedSampler | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-
     if bkg.dtype != np.float32:
         bkg = bkg.astype(np.float32)
 

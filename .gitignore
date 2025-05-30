@@ -161,27 +161,6 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# internal directories
-logs/
-data/
-cache/
-outputs/
-mlruns/
-metrics/
-checkpoints/
-multirun/
-results/
-onnx_export/
-
-# plots
-*.png
-*.pdf
-*.jpg
-*.jpeg
-*.svg
-*.eps
-*.gif
-
 # large files
 *.npy
 *.npz

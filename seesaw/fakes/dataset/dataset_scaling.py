@@ -110,10 +110,7 @@ def scale_fakes_seesaw_dataset(
                 break_fit = True
 
         if categ_feature_scaler is not None and X_categ is not None:
-            categ_fit_result = categ_feature_scaler.fit(X_categ)
-
-            if categ_fit_result is None:
-                break_fit = True
+            categ_feature_scaler.fit(X_categ)
 
         if break_fit:
             break
@@ -147,7 +144,6 @@ def scale_fakes_seesaw_dataset(
 
             categ_info = "\n" + 13 * "=" + " categories info " + 13 * "=" + "\n"
             for column_idx, categ_dct in enumerate(categ_feature_scaler.categories):
-
                 categ_info += f"Column {column_idx}, {batch_categ_columns[column_idx]}:\n"
                 for k, v in categ_dct.items():
                     categ_info += f"{int(k)}: {int(v)}\n"

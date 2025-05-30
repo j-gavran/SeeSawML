@@ -145,7 +145,8 @@ class NumericalFeatureScaler(FeatureScaler):
             logging.debug("No maximum number of events provided! Using all events for scaling.")
             self.n_max = np.inf
 
-        self.n_total, self.cat_X = 0, None
+        self.n_total = 0
+        self.cat_X: np.ndarray | None = None
 
         self.scaler = self._select_scaler()
 
@@ -200,7 +201,7 @@ class NumericalFeatureScaler(FeatureScaler):
 
     def _accumulated_fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
         if self.cat_X is None:
-            self.cat_X = X  # type: ignore
+            self.cat_X = X
         else:
             self.cat_X = np.concatenate([self.cat_X, X])
 

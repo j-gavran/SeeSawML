@@ -10,10 +10,9 @@ from sklearn.model_selection import train_test_split
 def get_splits(
     n_data: int,
     train_split: float,
-    val_split: float,
+    val_split: float | None,
     shuffle: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, list] | tuple[np.ndarray, list, list]:
-
     idx = np.arange(n_data)
 
     if train_split == 1.0:
