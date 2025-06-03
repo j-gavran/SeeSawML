@@ -52,7 +52,7 @@ if [ -z "$UV_EXE" ]; then
         echo "Found SeeSawML installation"
     else
         echo "Installing SeeSawML..."
-        if [ "$IS_LXPLUS" == 0 ]; then
+        if [ "$IS_LXPLUS" = 0 ]; then
             $PYTHON_BIN -m pip install -e "${ANALYSIS_DIR}/${ANALYSIS_NAME}/modules/SeeSawML"
         else
             $PYTHON_BIN -m pip install --no-deps --no-cache-dir -e "${ANALYSIS_DIR}/${ANALYSIS_NAME}/modules/SeeSawML"
@@ -63,7 +63,7 @@ else
         echo "Found SeeSawML installation"
     else
         echo "Installing SeeSawML with TNAnalysis uv..."
-        if [ "$IS_LXPLUS" == 0 ]; then
+        if [ "$IS_LXPLUS" = 0 ]; then
             $UV_EXE pip install -e "${ANALYSIS_DIR}/${ANALYSIS_NAME}/modules/SeeSawML"
         else
             $UV_EXE pip install --no-deps --no-cache-dir -e "${ANALYSIS_DIR}/${ANALYSIS_NAME}/modules/SeeSawML"
@@ -73,7 +73,7 @@ fi
 
 seesaw_ml_setup
 
-if [ -n "$ANALYSIS_ML_LOGS_DIR" ] && [ "$IS_LXPLUS" == 0 ]; then
+if [ -n "$ANALYSIS_ML_LOGS_DIR" ] && [ "$IS_LXPLUS" = 0 ]; then
     alias track='mlflow ui --backend-store-uri file://${ANALYSIS_ML_LOGS_DIR}/mlruns -p 5000'
     echo "Use \`track\` to start the MLFlow UI."
 fi
