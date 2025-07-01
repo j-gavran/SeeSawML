@@ -75,5 +75,5 @@ seesaw_ml_setup
 
 if [ -n "$ANALYSIS_ML_LOGS_DIR" ] && [ "$IS_LXPLUS" = 0 ]; then
     alias track='mlflow ui --backend-store-uri file://${ANALYSIS_ML_LOGS_DIR}/mlruns -p 5000'
-    echo "Use \`track\` to start the MLFlow UI."
+    echo "Use \`track\` to start the MLFlow UI"
 fi

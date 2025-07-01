@@ -41,7 +41,13 @@ def convert_sig_bkg_classifier(
     torch_model = lightning_module.model.eval().cpu()
 
     # get metadata
-    metadata = get_metadata(checkpoint_path, model_save_name, onnx_dir, extra_metadata=extra_metadata)
+    metadata = get_metadata(
+        checkpoint_path=checkpoint_path,
+        model_save_name=model_save_name,
+        dataset_name="events",
+        onnx_dir=onnx_dir,
+        extra_metadata=extra_metadata,
+    )
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 

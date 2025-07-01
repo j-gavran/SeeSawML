@@ -10,7 +10,7 @@ from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
 from seesaw.models.nn_modules import BatchCompletedLightningModule
 from seesaw.models.tracker import Tracker
-from seesaw.models.utils import build_network
+from seesaw.models.utils import build_events_network
 from seesaw.types import WeightedBatchType
 
 
@@ -20,21 +20,13 @@ class FakesNNClassifier(BatchCompletedLightningModule):
         dataset_conf: DictConfig,
         model_conf: DictConfig,
         training_conf: DictConfig,
+        run_name: str | None = None,
         tracker: Tracker | None = None,
-        flow: torch.nn.Module | None = None,
     ) -> None:
         super().__init__(dataset_conf, training_conf, tracker)
 
         self.model_conf = model_conf
-        self.model, self.model_name = build_network(dataset_conf, model_conf)
-
-        self.flow: torch.nn.Module | None
-
-        if flow is not None:
-            logging.info("Using flow latent space!")
-            self.flow = flow.eval()
-        else:
-            self.flow = flow
+        self.model, self.model_name = build_events_network(dataset_conf, model_conf, run_name)
 
         self.binary_acc = BinaryAccuracy()
 
@@ -43,15 +35,7 @@ class FakesNNClassifier(BatchCompletedLightningModule):
         pass
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        if self.flow is not None:
-            categ_idx, numer_idx = self.model._categ_idx, self.model._numer_idx
-            X_categ, X_numer = X[:, categ_idx], X[:, numer_idx]
-
-            X_flow = self.flow(X_numer)
-            X = torch.cat([X_categ, X_flow], dim=1)
-
-        model_pred = self.model(X)
-        return model_pred
+        return self.model(X)
 
 
 class NumDenClassifier(FakesNNClassifier):
@@ -60,14 +44,14 @@ class NumDenClassifier(FakesNNClassifier):
         dataset_conf: DictConfig,
         model_conf: DictConfig,
         training_conf: DictConfig,
+        run_name: str | None = None,
         tracker: Tracker | None = None,
-        flow: torch.nn.Module | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
+        super().__init__(dataset_conf, model_conf, training_conf, run_name, tracker)
 
         self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
 
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "model", "flow"])
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
@@ -100,12 +84,12 @@ class RatioClassifier(FakesNNClassifier):
         dataset_conf: DictConfig,
         model_conf: DictConfig,
         training_conf: DictConfig,
+        run_name: str | None = None,
         num_model: torch.nn.Module | None = None,
         den_model: torch.nn.Module | None = None,
         tracker: Tracker | None = None,
-        flow: torch.nn.Module | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, tracker, flow)
+        super().__init__(dataset_conf, model_conf, training_conf, run_name, tracker)
 
         if num_model is not None:
             self.num_model = num_model.eval()
@@ -116,12 +100,10 @@ class RatioClassifier(FakesNNClassifier):
         self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
         self.density_ratio = DensityRatio(self.training_conf["loss"])
 
-        self.save_hyperparameters(
-            ignore=["tracker", "loss_func", "density_ratio", "model", "num_model", "den_model", "flow"]
-        )
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "density_ratio", "model", "num_model", "den_model"])
 
     def state_dict(self) -> dict[str, Any]:  # type: ignore
-        return {k: v for k, v in super().state_dict().items() if k.startswith("model.") or k.startswith("flow.")}
+        return {k: v for k, v in super().state_dict().items() if k.startswith("model.")}
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])
@@ -148,7 +130,6 @@ class RatioClassifier(FakesNNClassifier):
         tight_reweighted = get_num_den_weights(
             self.num_model,
             tight,
-            reports=reports,
             is_data=is_data,
             density_ratio=self.density_ratio,
         )
@@ -165,7 +146,6 @@ class RatioClassifier(FakesNNClassifier):
         loose_reweighted = get_num_den_weights(
             self.den_model,
             loose,
-            reports=reports,
             is_data=is_data,
             density_ratio=self.density_ratio,
         )

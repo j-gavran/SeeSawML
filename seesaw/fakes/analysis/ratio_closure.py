@@ -1,6 +1,7 @@
 import copy
 import logging
 import os
+from typing import Any
 
 import hist
 import hydra
@@ -17,20 +18,21 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from uncertainties import unumpy as unp
 
-from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
-from seesaw.fakes.dataset.hdf5_dataloader import FakesSeesawHdf5IterableDataset
+from seesaw.dataset_utils.data_module import LightningHdf5DataModule
+from seesaw.dataset_utils.dataloader_helpers import DatasetColumn
+from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
-from seesaw.fakes.utils import nn_reweight
+from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
 from seesaw.types import WeightedBatchType
-from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
+from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 
 
-def get_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, disable_scaling: bool = False, use_all: bool = False
-) -> SeesawHdf5DataModule:
+def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> LightningHdf5DataModule:
+    dataset_kwargs: dict[str, Any]
+
     dataset_kwargs = {
         "use_data": True,
         "use_mc": True,
@@ -42,48 +44,42 @@ def get_data_module(
 
     if not disable_scaling and feature_scaling_config is not None:
         feature_scaling_kwargs = {
-            "scaler_type": feature_scaling_config.scaler_config.scaler_type,
-            "scaler_path": feature_scaling_config.scaler_config.save_path,
+            "scaler_type": feature_scaling_config.scaler_type,
+            "scaler_path": feature_scaling_config.save_path,
         }
     else:
         logging.info("Feature scaling is disabled.")
         feature_scaling_kwargs = {}
 
     dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
+    dataset_kwargs["setup_func"] = handle_fakes_dataset
 
     logging.info("Setting up closure data module.")
 
-    model_conf = copy.deepcopy(model_conf)
+    dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
-    with open_dict(model_conf):
-        batch_size = model_conf.dataloader_config.pop("batch_size")
+    if "batch_size" in dataloader_kwargs:
+        logging.info("Disabling batch size, will load entire piles.")
+        dataloader_kwargs["batch_size"] = None
 
-    if use_all:
-        split_n_piles = None
-    else:
-        split_n_piles = dataset_conf.split_n_piles
-
-    dm = SeesawHdf5DataModule(
+    dm = LightningHdf5DataModule(
         "closureDataModule",
-        files=dataset_conf.files,
-        batch_size=batch_size,  # type: ignore
-        split_n_piles=split_n_piles,
-        num_workers=dataset_conf.num_workers,
-        column_names=dataset_conf.column_names,
-        column_names_rescale=dataset_conf.column_names_rescale,
-        categ_columns=dataset_conf.get("categ_columns", None),
+        dataset_conf.files,
+        dataset_conf.features,
+        stage_split_piles=dataset_conf.stage_split_piles,
+        shuffle=False,
+        collate_fn=events_collate_fn,
         dataset_kwargs=dataset_kwargs,
-        dataloader_kwargs=model_conf.dataloader_config,
+        dataloader_kwargs=dataloader_kwargs,
     )
-
-    dm.set_iterable_dataset(FakesSeesawHdf5IterableDataset)
 
     return dm
 
 
 class BinnedFakesHistogram(HistogramProcessor):
-    def __init__(self) -> None:
+    def __init__(self, events_column: DatasetColumn) -> None:
         super().__init__(name="binnedFakesHistogram", as_data=None, weights_field=None, auto_fill=False)
+        self.events_column = events_column
 
         self.hist_names = ["data_tight", "data_loose", "mc_tight", "mc_loose"]
         self.column_names_idx: dict[str, int] = {}
@@ -93,7 +89,8 @@ class BinnedFakesHistogram(HistogramProcessor):
             self.make_histNd(
                 hist_name,
                 {
-                    "pt": {"bins": [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 50, 55, 60, 65, 70, 75, 80, 85, 100, 140, 180, 220, 1000, np.inf]},
+                    "pt": {"bins": [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 50, 55,
+                                    60, 65, 70, 75, 80, 85, 100, 140, 180, 220, 1000, np.inf]},
                     "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47, np.inf]},
                     "met": {"bins": [0, 25, 1000, np.inf]},
                 },
@@ -104,15 +101,18 @@ class BinnedFakesHistogram(HistogramProcessor):
         return "weight"
 
     def run(self, batch: WeightedBatchType) -> None:
-        X, y, w, y_lt, reports = batch
+        X, y, w, y_lt, _ = batch
 
-        numer_idx = reports["numer_column_idx"]
+        column_names = np.array(sorted(set(self.events_column.used_columns) - set(self.events_column.extra_columns)))
+
+        numer_idx = self.events_column.offset_numer_columns_idx
+
+        column_names = column_names[numer_idx]
         X = X[:, numer_idx]
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()  # type: ignore
 
         if len(self.column_names_idx) == 0:
-            column_names = np.array(reports["column_names"])[numer_idx]
             for i, c in enumerate(column_names):
                 if "pt" in c:
                     self.column_names_idx["pt"] = i
@@ -123,8 +123,7 @@ class BinnedFakesHistogram(HistogramProcessor):
                 else:
                     self.column_names_idx[c] = i
 
-        data_label, mc_label = reports["data_label"], reports["mc_label"]
-        data_mask, mc_mask = y == data_label, y == mc_label
+        data_mask, mc_mask = y == 1, y == 0
         tight_mask, loose_mask = y_lt == 1, y_lt == 0
 
         tight_data_mask = data_mask & tight_mask
@@ -177,8 +176,8 @@ class BinnedFakesHistogram(HistogramProcessor):
         )
 
 
-def get_binned_closure_hists(dl: DataLoader) -> dict[str, hist.Hist]:
-    hist_processor = BinnedFakesHistogram()
+def get_binned_closure_hists(dl: DataLoader, events_column: DatasetColumn) -> dict[str, hist.Hist]:
+    hist_processor = BinnedFakesHistogram(events_column)
 
     for batch in tqdm(iter(dl), desc="Processing batches"):
         hist_processor.run(batch)
@@ -240,14 +239,15 @@ class BinnedFakeFactorIndexer:
 def _get_binned_closure_hists(
     batch: WeightedBatchType,
     binned_ff_idx: BinnedFakeFactorIndexer,
+    events_column: DatasetColumn,
     names_idx: dict[str, int],
     closure_hists: dict[str, dict[str, hist.Hist]],
 ) -> dict[str, dict[str, hist.Hist]]:
     X_t, y_t, w_t, y_lt_t, reports = batch
     X, y, w, y_lt = X_t.numpy(), y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
 
-    numer_idx = reports["numer_column_idx"]
-    column_names = np.array(reports["column_names"])[numer_idx]
+    numer_idx = events_column.offset_numer_columns_idx
+    column_names = np.array(sorted(set(events_column.used_columns) - set(events_column.extra_columns)))[numer_idx]
     scaler = reports["scaler"]
 
     # find the indices of pt, eta, met columns
@@ -260,8 +260,7 @@ def _get_binned_closure_hists(
     if scaler is not None:
         X = scaler.inverse_transform(X)
 
-    data_label, mc_label = reports["data_label"], reports["mc_label"]
-    data_mask, mc_mask = y == data_label, y == mc_label
+    data_mask, mc_mask = y == 1, y == 0
     loose_mask = y_lt == 0
 
     loose_data_mask = data_mask & loose_mask
@@ -297,18 +296,18 @@ def _get_binned_closure_hists(
 def _get_nn_closure_hists(
     batch: WeightedBatchType,
     model: torch.nn.Module,
+    events_column: DatasetColumn,
     density_ratio: DensityRatio,
     closure_hists: dict[str, dict[str, hist.Hist]],
 ) -> dict[str, dict[str, hist.Hist]]:
     X_t, y_t, w_t, y_lt_t, reports = batch
     X, y, w, y_lt = X_t, y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
 
-    numer_idx, categ_idx = reports["numer_column_idx"], reports["categ_column_idx"]
-    column_names = reports["column_names"]
+    numer_idx, categ_idx = events_column.offset_numer_columns_idx, events_column.offset_categ_columns_idx
+    column_names = sorted(set(events_column.used_columns) - set(events_column.extra_columns))
     scaler = reports["scaler"]
 
-    data_label, mc_label = reports["data_label"], reports["mc_label"]
-    data_mask, mc_mask = y == data_label, y == mc_label
+    data_mask, mc_mask = y == 1, y == 0
     tight_mask, loose_mask = y_lt == 1, y_lt == 0
 
     tight_data_mask = data_mask & tight_mask
@@ -337,7 +336,7 @@ def _get_nn_closure_hists(
     # handle scaling
     if scaler is not None:
         # if categ_idx, we need to separate the categorical and numerical columns
-        if categ_idx is not None:
+        if len(categ_idx) != 0:
             loose_categ_data, loose_categ_mc = loose_data[:, categ_idx], loose_mc[:, categ_idx]
             tight_categ_data, tight_categ_mc = tight_data[:, categ_idx], tight_mc[:, categ_idx]
 
@@ -359,8 +358,8 @@ def _get_nn_closure_hists(
             tight_data = np.concatenate([tight_categ_data, tight_numer_data], axis=1)
             tight_mc = np.concatenate([tight_categ_mc, tight_numer_mc], axis=1)
 
-            categ_column_names = list(np.array(reports["column_names"])[categ_idx])
-            numer_column_names = list(np.array(reports["column_names"])[numer_idx])
+            categ_column_names = list(np.array(column_names)[categ_idx])
+            numer_column_names = list(np.array(column_names)[numer_idx])
 
             # correct the column names order because we concatenated the columns
             column_names = categ_column_names + numer_column_names
@@ -388,6 +387,7 @@ def _get_nn_closure_hists(
 def get_closure_hists(
     dl: DataLoader,
     model: torch.nn.Module,
+    events_column: DatasetColumn,
     binned_ff_idx: BinnedFakeFactorIndexer,
     density_ratio: DensityRatio,
     plotting_conf: DictConfig,
@@ -438,13 +438,12 @@ def get_closure_hists(
     # only need numerical column names for binned closure
     numer_column_names_idx: dict[str, int] = {}
 
+    column_names = np.array(sorted(set(events_column.used_columns) - set(events_column.extra_columns)))
+    numer_idx = events_column.offset_numer_columns_idx
+    numer_column_names = column_names[numer_idx]
+
     for batch in tqdm(iter(dl), desc="Processing closure"):
-        reports = batch[-1]
-
-        numer_idx = reports["numer_column_idx"]
-
         if len(numer_column_names_idx) == 0:
-            numer_column_names = np.array(reports["column_names"])[numer_idx]
             for i, c in enumerate(numer_column_names):
                 if "pt" in c:
                     numer_column_names_idx["pt"] = i
@@ -456,12 +455,14 @@ def get_closure_hists(
         closure_hists = _get_binned_closure_hists(
             copy.deepcopy(batch),
             binned_ff_idx,
+            events_column,
             numer_column_names_idx,
             closure_hists,
         )
         closure_hists = _get_nn_closure_hists(
             copy.deepcopy(batch),
             model,
+            events_column,
             density_ratio,
             closure_hists,
         )
@@ -666,11 +667,12 @@ def main(config: DictConfig):
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
+    events_column = load_dataset_column_from_config(config, "events")
+
     save_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure")
 
     with open_dict(config):
         config.dataset_config.dataset_kwargs.drop_last = False
-        config.dataset_config.dataset_kwargs.shuffle = False
 
     dataset_config, model_config = config.dataset_config, config.model_config
     plotting_config = config.plotting_config["closure_plot"]
@@ -684,11 +686,11 @@ def main(config: DictConfig):
     logging.info("Calculating binned fake factors.")
 
     seed_everything(config.experiment_config.seed, workers=True)
-    dm = get_data_module(dataset_config, model_config, disable_scaling=True, use_all=True)
+    dm = get_data_module(dataset_config, disable_scaling=True)
     dm.setup(stage="fit")
     dl = dm.train_dataloader()
 
-    hists_dct = get_binned_closure_hists(dl)
+    hists_dct = get_binned_closure_hists(dl, events_column)
 
     logging.info("Saving hists dict.")
     dump_pickle(f"{save_dir}/closure_hists.p", hists_dct)
@@ -704,8 +706,10 @@ def main(config: DictConfig):
 
     binned_ff_idx = BinnedFakeFactorIndexer(binned_ff, ff_bins)
 
+    logging.info("Calulating ML fake factors.")
+
     seed_everything(config.experiment_config.seed, workers=True)
-    dm = get_data_module(dataset_config, model_config, disable_scaling=False, use_all=True)
+    dm = get_data_module(dataset_config, disable_scaling=False)
     dm.setup(stage="test")
     dl = dm.test_dataloader()
 
@@ -713,9 +717,11 @@ def main(config: DictConfig):
     model = model.cuda()
 
     density_ratio = DensityRatio(model_config.training_config.loss)
-    closure_hists = get_closure_hists(dl, model, binned_ff_idx, density_ratio, plotting_config)
+    closure_hists = get_closure_hists(dl, model, events_column, binned_ff_idx, density_ratio, plotting_config)
 
     plot_nn_weights(closure_hists, plotting_config, save_dir)
+
+    logging.info("Plotting closure histograms.")
 
     plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=True)
     plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=False)

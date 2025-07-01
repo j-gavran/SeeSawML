@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from typing import Any
@@ -5,20 +6,19 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
-from f9columnar.utils.helpers import load_pickle
+from f9columnar.utils.helpers import load_json, load_pickle
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dual_dataset import get_column_selection
+from seesaw.dataset_utils.dataloader_helpers import column_selection_from_dict
+from seesaw.dataset_utils.hdf5_ml_dataloader import get_column_selection
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler
 from seesaw.models.ft_transformer import FTTransformer
 from seesaw.models.mlp import MLP
 from seesaw.models.res_net import ResNet
 
 
-def get_categories(dataset_conf: DictConfig) -> np.ndarray | None:
-    categ_columns = dataset_conf.get("categ_columns", None)
-
-    if categ_columns is None:
+def get_categories(dataset_conf: DictConfig, categ_columns: list[str], postfix: str) -> np.ndarray | None:
+    if len(categ_columns) == 0:
         return None
 
     feature_scaling = dataset_conf.get("feature_scaling", None)
@@ -26,10 +26,7 @@ def get_categories(dataset_conf: DictConfig) -> np.ndarray | None:
     if feature_scaling is None:
         raise ValueError("Feature scaling must be enabled! Run the preprocessing script first.")
 
-    if feature_scaling.categ_scaling:
-        scaler_path = feature_scaling.scaler_config.save_path
-    else:
-        raise ValueError("Categorical feature scaling must be enabled! Run the preprocessing script first.")
+    scaler_path = feature_scaling.save_path
 
     if scaler_path is None:
         raise ValueError("Scaler path must be provided!")
@@ -37,7 +34,7 @@ def get_categories(dataset_conf: DictConfig) -> np.ndarray | None:
     categ_scaler: CategoricalFeatureScaler | None
 
     categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
-    categ_scaler = categ_scaler.load(categ_columns)
+    categ_scaler = categ_scaler.load(categ_columns, postfix=postfix)
 
     if categ_scaler is None:
         raise RuntimeError("Failed to load categorical feature scaler!")
@@ -49,29 +46,45 @@ def get_categories(dataset_conf: DictConfig) -> np.ndarray | None:
     return np.array(num_categories)
 
 
-def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: int = 1) -> tuple[nn.Module, str]:
-    model_name = model_conf["model"]
+def build_events_network(
+    dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None, output_dim: int = 1
+) -> tuple[nn.Module, str]:
+    architecture_config = model_conf.architecture_config
+    model_name = architecture_config["model"]
 
-    categories = get_categories(dataset_conf)
+    path_to_selection = os.path.join(model_conf.training_config.model_save_path, f"{run_name}_selection.json")
 
-    _, _, _, categ_column_idx, numer_column_idx = get_column_selection(
-        dataset_conf.files if type(dataset_conf.files) is str else dataset_conf.files[0],
-        dataset_conf.column_names,
-        dataset_names=list(dataset_conf.dataset_names),
-        categ_columns=dataset_conf.get("categ_columns", None),
-        offset_for_scaler=True,
-    )
+    if os.path.exists(path_to_selection):
+        logging.info(f"Loading saved column selection from {path_to_selection}.")
+        selection_dct = load_json(path_to_selection)
+        selection = column_selection_from_dict(selection_dct)
+    else:
+        selection = get_column_selection(dataset_conf.files, dataset_conf.features)
+        logging.info(f"Using selection {str(selection)}.")
+
+        if run_name is not None:
+            os.makedirs(model_conf.training_config.model_save_path, exist_ok=True)
+            selection.to_json(path_to_selection)
+            logging.info(f"Saved column selection to {run_name}_selection.json.")
+        else:
+            logging.warning("Run name not provided! The selection will not be saved.")
+
+    categ_columns = selection["events"].categ_columns
+    numer_column_idx = selection["events"].offset_numer_columns_idx
+    categ_column_idx = selection["events"].offset_categ_columns_idx
+
+    categories = get_categories(dataset_conf, categ_columns, postfix="events_0")
 
     model: nn.Module
 
     if model_name == "MLP":
-        if model_conf.get("layers_dim", None) is None:
+        if architecture_config.get("layers_dim", None) is None:
             layers_dim = None
         else:
-            layers_dim = [model_conf["input_dim"]] + model_conf["layers_dim"] + [output_dim]
+            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
 
-        n_layers = model_conf.get("n_layers", None)
-        n_hidden = model_conf.get("n_hidden", None)
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
 
         model = MLP(
             numer_idx=numer_column_idx,
@@ -80,26 +93,26 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             n_layers=n_layers,
             n_hidden=n_hidden,
             layers_dim=layers_dim,
-            act=model_conf["act"],
-            act_out=model_conf.get("act_out", None),
-            use_batchnorm=model_conf.get("batchnorm", False),
-            use_batchnorm_input=model_conf.get("batchnorm_input", False),
-            use_layernorm_input=model_conf.get("layernorm_input", False),
-            dropout=model_conf.get("dropout", 0.0),
-            reset_last_layer=model_conf.get("reset_last_layer", False),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", False),
+            use_batchnorm_input=architecture_config.get("batchnorm_input", False),
+            use_layernorm_input=architecture_config.get("layernorm_input", False),
+            dropout=architecture_config.get("dropout", 0.0),
+            reset_last_layer=architecture_config.get("reset_last_layer", False),
             categories=categories,
-            **model_conf.get("act_kwargs", {}),
+            **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "ResNet":
-        if model_conf.get("res_layers", None) is None:
+        if architecture_config.get("res_layers", None) is None:
             res_layers = None
         else:
-            res_layers = model_conf["res_layers"]
+            res_layers = architecture_config["res_layers"]
 
-        num_blocks = model_conf.get("num_blocks", None)
-        n_layers = model_conf.get("n_layers", None)
-        n_hidden = model_conf.get("n_hidden", None)
-        block_size = model_conf.get("block_size", 2)
+        num_blocks = architecture_config.get("num_blocks", None)
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
+        block_size = architecture_config.get("block_size", 2)
 
         if num_blocks is None and n_layers is not None:
             num_blocks = n_layers
@@ -112,42 +125,42 @@ def build_network(dataset_conf: DictConfig, model_conf: DictConfig, output_dim: 
             n_hidden=n_hidden,
             block_size=block_size,
             res_layers=res_layers,
-            act=model_conf["act"],
-            act_out=model_conf.get("act_out", None),
-            use_batchnorm=model_conf.get("batchnorm", False),
-            use_batchnorm_input=model_conf.get("batchnorm_input", False),
-            use_layernorm_input=model_conf.get("layernorm_input", False),
-            dropout=model_conf.get("dropout", 0.0),
-            reset_last_layer=model_conf.get("reset_last_layer", False),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", False),
+            use_batchnorm_input=architecture_config.get("batchnorm_input", False),
+            use_layernorm_input=architecture_config.get("layernorm_input", False),
+            dropout=architecture_config.get("dropout", 0.0),
+            reset_last_layer=architecture_config.get("reset_last_layer", False),
             categories=categories,
-            **model_conf.get("act_kwargs", {}),
+            **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "FTTransformer":
         model = FTTransformer(
             numer_idx=numer_column_idx,
             categ_idx=categ_column_idx,
-            embedding_dim=model_conf.get("embedding_dim", 32),
-            transformer_depth=model_conf.get("transformer_depth", 6),
-            ff_hidden_mult=model_conf.get("ff_hidden_mult", 4),
-            heads=model_conf.get("heads", 8),
-            dim_head=model_conf.get("dim_head", 16),
+            embedding_dim=architecture_config.get("embedding_dim", 32),
+            transformer_depth=architecture_config.get("transformer_depth", 6),
+            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            heads=architecture_config.get("heads", 8),
+            dim_head=architecture_config.get("dim_head", 16),
             dim_out=1,
-            attn_dropout=model_conf.get("attn_dropout", 0.0),
-            ff_dropout=model_conf.get("ff_dropout", 0.0),
-            reset_last_layer=model_conf.get("reset_last_layer", False),
-            act_out=model_conf.get("act_out", None),
+            attn_dropout=architecture_config.get("attn_dropout", 0.0),
+            ff_dropout=architecture_config.get("ff_dropout", 0.0),
+            reset_last_layer=architecture_config.get("reset_last_layer", False),
+            act_out=architecture_config.get("act_out", None),
             categories=categories,
         )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")
 
-    if model_conf.get("compile", False):
+    if architecture_config.get("compile", False):
         model = torch.compile(model, mode="default")  # type: ignore
 
     return model, model_name
 
 
-def load_reports(checkpoint_path: str) -> dict[str, Any]:
+def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str, Any]:
     checkpoint_path_split = checkpoint_path.split("/")
 
     match = re.match(r"^(.*?)_(epoch|last)", checkpoint_path_split[-1])
@@ -157,6 +170,15 @@ def load_reports(checkpoint_path: str) -> dict[str, Any]:
     else:
         raise ValueError("Could not extract reports path from checkpoint path!")
 
-    reports_path = os.path.join("/".join(checkpoint_path_split[:-1]), f"{match_group}_reports.p")
+    base_path = "/".join(checkpoint_path_split[:-1])
 
-    return load_pickle(reports_path)
+    reports_path = os.path.join(base_path, f"{match_group}_reports.p")
+    selection_path = os.path.join(base_path, f"{match_group}_selection.json")
+
+    reports = load_pickle(reports_path)
+
+    if add_selection:
+        selection = load_json(selection_path)
+        reports["selection"] = selection
+
+    return reports

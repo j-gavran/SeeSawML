@@ -1,5 +1,6 @@
 import logging
 import os
+from typing import Any
 
 import onnxruntime
 import torch
@@ -8,50 +9,81 @@ from f9columnar.utils.helpers import dump_json
 from seesaw.models.utils import load_reports
 
 
-def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extra_metadata: dict | None = None):
-    reports = load_reports(checkpoint_path)
+def get_metadata(
+    checkpoint_path: str,
+    model_save_name: str,
+    dataset_name: str,
+    onnx_dir: str,
+    extra_metadata: dict | None = None,
+) -> dict[str, Any]:
+    reports = load_reports(checkpoint_path, add_selection=True)
+
+    selection = reports["selection"][dataset_name]
 
     metadata = {
-        "column_names": reports["column_names"],
-        "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
-        "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
+        "column_names": selection["offset_used_columns"],
+        "numer_column_idx": [int(i) for i in selection["offset_numer_columns_idx"]],
+        "categ_column_idx": [int(i) for i in selection["offset_categ_columns_idx"]],
     }
 
     if type(extra_metadata) is dict:
         metadata.update(extra_metadata)
 
-    scaler, categ_scaler = reports["scaler"], reports["categ_scaler"]
+    scaler_dct = reports.get("numer_feature_scaler_dct", None)
+    categ_scaler_dct = reports.get("categ_feature_scaler_dct", None)
 
-    if scaler is not None:
-        scaler_type = scaler.scaler_type
-        scaler_metadata = {"scaler_type": scaler_type}
+    if scaler_dct is not None:
+        scalers = scaler_dct[dataset_name]
 
-        if scaler_type == "standard":
-            scaler_metadata["mu"] = [float(i) for i in scaler.scaler.mean_]
-            scaler_metadata["std"] = [float(i) for i in scaler.scaler.scale_]
-        elif scaler_type == "minmax":
-            scaler_metadata["min"] = [float(i) for i in scaler.scaler.data_min_]
-            scaler_metadata["max"] = [float(i) for i in scaler.scaler.data_max_]
+        scalers_lst = []
+
+        for scaler in scalers:
+            scaler_type = scaler.scaler_type
+            scaler_metadata = {"scaler_type": scaler_type}
+
+            if scaler_type == "standard":
+                scaler_metadata["mu"] = [float(i) for i in scaler.scaler.mean_]
+                scaler_metadata["std"] = [float(i) for i in scaler.scaler.scale_]
+            elif scaler_type == "minmax":
+                scaler_metadata["min"] = [float(i) for i in scaler.scaler.data_min_]
+                scaler_metadata["max"] = [float(i) for i in scaler.scaler.data_max_]
+            else:
+                raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
+
+            scalers_lst.append(scaler_metadata)
+
+        if len(scalers_lst) == 1:
+            metadata["numer_scaler"] = scalers_lst[0]
         else:
-            raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
+            metadata["numer_scaler"] = scalers_lst
 
-        metadata["numer_scaler"] = scaler_metadata
     else:
         metadata["numer_scaler"] = None
 
-    if categ_scaler is not None:
-        scaler_type = categ_scaler.scaler_type
-        categ_scaler_metadata = {"scaler_type": scaler_type}
+    if categ_scaler_dct is not None:
+        categ_scalers = categ_scaler_dct[dataset_name]
 
-        if scaler_type == "categorical":
-            categ_scaler_metadata["categories"] = categ_scaler.categories
-            categ_scaler_metadata["max_offset"] = categ_scaler.max_offset
-            categ_scaler_metadata["inverse_categories"] = categ_scaler.inverse_categories
-            categ_scaler_metadata["inverse_max_offset"] = categ_scaler.inverse_max_offset
+        categ_scalers_lst = []
+
+        for categ_scaler in categ_scalers:
+            scaler_type = categ_scaler.scaler_type
+            categ_scaler_metadata = {"scaler_type": scaler_type}
+
+            if scaler_type == "categorical":
+                categ_scaler_metadata["categories"] = categ_scaler.categories
+                categ_scaler_metadata["max_offset"] = categ_scaler.max_offset
+                categ_scaler_metadata["inverse_categories"] = categ_scaler.inverse_categories
+                categ_scaler_metadata["inverse_max_offset"] = categ_scaler.inverse_max_offset
+            else:
+                raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
+
+            categ_scalers_lst.append(categ_scaler_metadata)
+
+        if len(categ_scalers_lst) == 1:
+            metadata["categ_scaler"] = categ_scalers_lst[0]
         else:
-            raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
+            metadata["categ_scaler"] = categ_scalers_lst
 
-        metadata["categ_scaler"] = categ_scaler_metadata
     else:
         metadata["categ_scaler"] = None
 

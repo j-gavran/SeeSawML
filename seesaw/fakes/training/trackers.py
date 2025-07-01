@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import hist
 import numpy as np
 import torch
+from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.dataloader_helpers import DatasetColumn, column_selection_from_dict
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.tracker_plotting import (
     plot_1d_density_ratio,
     plot_2d_density_ratio,
-    plot_flow_latent_space,
-    plot_flow_samples,
     plot_num_den_hists,
     plot_num_den_weights,
 )
@@ -44,9 +45,21 @@ class NumDenTracker(Tracker):
 
         self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
 
+        self.events_column: DatasetColumn | None = None
+
         self.hists: dict[str, dict[str, hist.Hist]]
         self.hists_info: dict[str, dict[str, dict[str, bool | int]]]
         self.weights_hists: dict[str, hist.Hist]
+
+    def _load_events_column(self) -> DatasetColumn:
+        selection_path = os.path.join(
+            self.model_conf.training_config.model_save_path, f"{self.experiment_conf.run_name}_selection.json"
+        )
+        selection_dct = load_json(selection_path)
+
+        selection = column_selection_from_dict(selection_dct)
+
+        return selection["events"]
 
     def _get_all_weights_bins(self, name: str) -> np.ndarray:
         plot_conf = self.plotting_conf["subtraction_plot"]["weights"][name]
@@ -108,16 +121,20 @@ class NumDenTracker(Tracker):
                 else:
                     setattr(h, "logx", False)
 
-    def on_new_epoch(self, reports: dict[str, Any]) -> None:
+    def on_new_epoch(self) -> None:
+        if self.events_column is None:
+            self.events_column = self._load_events_column()
+
         self.weights_hists = {}
         self._all_weights()
 
         self.hists, self.hists_info = {}, {}
 
-        column_names = reports["column_names"]
-        categ_columns = self.dataset_conf.get("categ_columns", [])
-        column_names = [c for c in column_names if c not in categ_columns]
-
+        column_names = sorted(
+            set(self.events_column.used_columns)
+            - set(self.events_column.categ_columns)
+            - set(self.events_column.extra_columns)
+        )
         plot_columns = list(self.plotting_conf["subtraction_plot"]["variables"].keys())
 
         for plot_column in plot_columns:
@@ -135,7 +152,7 @@ class NumDenTracker(Tracker):
     def get_predictions(self, batch: WeightedBatchType) -> None:
         X, y, w, _, reports = batch
 
-        data_label, mc_label = reports["data_label"], reports["mc_label"]
+        data_label, mc_label = 1, 0
 
         data_mask, mc_mask = y == data_label, y == mc_label
 
@@ -145,7 +162,6 @@ class NumDenTracker(Tracker):
         w_nn_data, density_data, f_data = get_num_den_weights(
             self.module,
             X_data,
-            reports=reports,
             is_data=True,
             density_ratio=self.density_ratio,
             return_intermediate=True,
@@ -153,13 +169,12 @@ class NumDenTracker(Tracker):
         w_nn_mc, density_mc, f_mc = get_num_den_weights(
             self.module,
             X_mc,
-            reports=reports,
             is_data=False,
             density_ratio=self.density_ratio,
             return_intermediate=True,
         )
 
-        numer_idx = reports["numer_column_idx"]
+        numer_idx = self.events_column.offset_numer_columns_idx  # type: ignore
         X_data, X_mc = X_data[:, numer_idx], X_mc[:, numer_idx]
 
         w_nn_data, w_nn_mc = w_nn_data.flatten(), w_nn_mc.flatten()
@@ -237,7 +252,7 @@ class NumDenTracker(Tracker):
             return False
 
         if self.current_epoch != self.tracker_epoch:
-            self.on_new_epoch(batch[-1])
+            self.on_new_epoch()
             self.tracker_epoch = self.current_epoch
 
         self.get_predictions(batch)
@@ -285,6 +300,8 @@ class RatioTracker(Tracker):
 
         self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
 
+        self.events_column: DatasetColumn | None = None
+
         self.plot_1d_density: bool
         self.plot_2d_density: bool
         self.order_dct: dict[str, int]
@@ -296,6 +313,20 @@ class RatioTracker(Tracker):
 
     def make_plotting_dirs(self) -> dict[str, str]:
         return {"density1d": f"{self.base_dir}/density1d/", "density2d": f"{self.base_dir}/density2d/"}
+
+    def _load_events_column(self) -> DatasetColumn:
+        selection_path = os.path.join(
+            self.model_conf.training_config.model_save_path, f"{self.experiment_conf.run_name}_selection.json"
+        )
+        selection_dct = load_json(selection_path)
+
+        selection = column_selection_from_dict(selection_dct)
+
+        return selection["events"]
+
+    def on_first_epoch(self) -> None:
+        self.create_dirs()
+        self.events_column = self._load_events_column()
 
     def _check_density_valid(self, column_names: list[str]) -> bool:
         if len(column_names) != 3:
@@ -328,7 +359,11 @@ class RatioTracker(Tracker):
 
     def get_1d_density_predictions(self, reports: dict[str, Any]) -> None:
         self.plot_1d_density = True
-        column_names = reports["column_names"]
+
+        if self.events_column is None:
+            raise RuntimeError("Events column is not loaded!")
+
+        column_names = list(set(self.events_column.used_columns) - set(self.events_column.extra_columns))
 
         scaler = reports["scaler"]
 
@@ -373,7 +408,11 @@ class RatioTracker(Tracker):
 
     def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
         self.plot_2d_density = True
-        column_names = reports["column_names"]
+
+        if self.events_column is None:
+            raise RuntimeError("Events column is not loaded!")
+
+        column_names = list(set(self.events_column.used_columns) - set(self.events_column.extra_columns))
 
         scaler = reports["scaler"]
 
@@ -463,92 +502,5 @@ class RatioTracker(Tracker):
                 save_dir=self.plotting_dirs["density2d"],
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )
-
-        return True
-
-
-class FlowTracker(Tracker):
-    def __init__(
-        self,
-        experiment_conf: DictConfig,
-        dataset_conf: DictConfig,
-        plotting_conf: DictConfig,
-        tracker_path: str,
-    ) -> None:
-        super().__init__(experiment_conf, tracker_path)
-
-        self.dataset_conf = dataset_conf
-        self.plotting_conf = plotting_conf
-        self.tracker_epoch = -1
-
-        self.column_names: list[str]
-        self.batch_input: list[np.ndarray]
-        self.batch_latent_space: list[np.ndarray]
-        self.samples: list[np.ndarray]
-
-    def make_plotting_dirs(self) -> dict[str, str]:
-        return {"samples": f"{self.base_dir}/samples/", "inverse": f"{self.base_dir}/inverse/"}
-
-    def on_new_epoch(self, reports: dict[str, Any]) -> None:
-        self.column_names = reports["column_names"]
-        self.batch_input = []
-        self.samples = []
-        self.batch_latent_space = []
-
-    def get_latent_space(self, batch, n_batches=2) -> None:
-        if len(self.batch_latent_space) > n_batches:
-            return None
-
-        inputs = batch[0].cpu().numpy()
-        self.batch_input.append(inputs)
-
-        with torch.no_grad():
-            samples = self.module.sample(len(batch[0])).cpu().numpy()
-            batch_latent_space = self.module.inverse(batch[0], batch[-1]).cpu().numpy()
-
-        self.samples.append(samples)
-        self.batch_latent_space.append(batch_latent_space)
-
-    def compute(self, batch: WeightedBatchType, stage: str) -> bool:
-        self.stage, self.current_epoch = stage, self.module.current_epoch
-
-        if self.tracker_epoch == -1:
-            self.on_first_epoch()
-
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
-            return False
-
-        if self.current_epoch != self.tracker_epoch:
-            self.on_new_epoch(batch[-1])
-            self.tracker_epoch = self.current_epoch
-
-        self.get_latent_space(batch)
-
-        return True
-
-    def plot(self, stage: str):
-        try:
-            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
-        except AttributeError:
-            pass
-
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
-            return False
-
-        plot_flow_samples(
-            self.batch_input,
-            self.samples,
-            self.column_names,
-            save_dir=self.plotting_dirs["samples"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
-        )
-
-        plot_flow_latent_space(
-            self.batch_input,
-            self.batch_latent_space,
-            self.column_names,
-            save_dir=self.plotting_dirs["inverse"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
-        )
 
         return True

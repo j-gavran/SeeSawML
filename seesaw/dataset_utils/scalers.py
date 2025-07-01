@@ -1,3 +1,7 @@
+"""
+Part of F9Columnar - will be moved to F9Columnar package in the future.
+"""
+
 from __future__ import annotations
 
 import copy
@@ -57,6 +61,18 @@ class LogitTransform(BaseEstimator, TransformerMixin):
 
 class FeatureScaler(ABC):
     def __init__(self, scaler_type: str | None, save_path: str | None = None, **scaler_kwargs: Any):
+        """Base class for feature scalers.
+
+        TNAnalysis scalers: https://gitlab.cern.ch/tadej/TNAnalysis/-/blob/main/src/fill/ml/FeatureScalers.h?ref_type=heads
+
+        Parameters
+        ----------
+        scaler_type : str | None
+            String to identify the scaler. Should be one of the following: If None, assume loading a previously saved
+            scaler, by default None.
+        save_path : str | None, optional
+            Path to save the scaler, by default None.
+        """
         self.scaler_type = scaler_type
         self.save_path = save_path
         self.scaler_kwargs = scaler_kwargs
@@ -77,7 +93,7 @@ class FeatureScaler(ABC):
     def inverse_transform(self, X: np.ndarray) -> np.ndarray:
         pass
 
-    def save(self, column_names: list[str] | None = None) -> None:
+    def save(self, column_names: list[str] | None = None, postfix: str | None = None) -> None:
         if self.save_path is None or self.scaler_type is None:
             raise ValueError("No save path provided!")
 
@@ -85,29 +101,31 @@ class FeatureScaler(ABC):
 
         if column_names is not None:
             hash_name = hashlib.md5("".join(sorted(column_names)).encode()).hexdigest()
-            save_str = f"{self.scaler_type}_{hash_name}.p"
+            save_str = f"{self.scaler_type}_{hash_name}"
         else:
-            save_str = f"{self.scaler_type}.p"
+            save_str = f"{self.scaler_type}"
 
-        save_name = os.path.join(self.save_path, save_str)
+        if postfix is not None:
+            save_str += f"_{postfix}"
 
-        logging.debug(f"Saving {self.scaler_type} scaler as {save_name}.")
+        save_name = os.path.join(self.save_path, f"{save_str}.p")
 
         dump_pickle(save_name, self.__dict__)
 
-    def load(self, column_names: list[str] | None = None) -> Any:
+    def load(self, column_names: list[str] | None = None, postfix: str | None = None) -> Any:
         if self.save_path is None:
             raise ValueError("No save path provided!")
 
         if column_names is not None:
             hash_name = hashlib.md5("".join(sorted(column_names)).encode()).hexdigest()
-            load_str = f"{self.scaler_type}_{hash_name}.p"
+            load_str = f"{self.scaler_type}_{hash_name}"
         else:
-            load_str = f"{self.scaler_type}.p"
+            load_str = f"{self.scaler_type}"
 
-        load_name = os.path.join(self.save_path, load_str)
+        if postfix is not None:
+            load_str += f"_{postfix}"
 
-        logging.debug(f"Loading {self.scaler_type} scaler from {load_name}.")
+        load_name = os.path.join(self.save_path, f"{load_str}.p")
 
         try:
             loaded = load_pickle(load_name)
@@ -184,6 +202,9 @@ class NumericalFeatureScaler(FeatureScaler):
             raise ValueError(f"Invalid scale type: {self.scaler_type}!")
 
     def fit(self, X: np.ndarray) -> NumericalFeatureScaler | None:
+        if X.shape[0] == 0:
+            return self
+
         if self.partial_fit:
             return self._partial_fit(X)
         else:
@@ -231,8 +252,8 @@ class NumericalFeatureScaler(FeatureScaler):
 
         return self.scaler.inverse_transform(X)
 
-    def load(self, column_names: list[str] | None = None) -> NumericalFeatureScaler | None:
-        return super().load(column_names)
+    def load(self, column_names: list[str] | None = None, postfix: str | None = None) -> NumericalFeatureScaler | None:
+        return super().load(column_names, postfix)
 
 
 class CategoricalFeatureScaler(FeatureScaler):
@@ -342,9 +363,9 @@ class CategoricalFeatureScaler(FeatureScaler):
 
         return _X
 
-    def save(self, column_names: list[str] | None = None) -> None:
+    def save(self, column_names: list[str] | None = None, postfix: str | None = None) -> None:
         for k, categ_dct in enumerate(self.categories):
-            self.categories[k] = {k: v for k, v in sorted(categ_dct.items(), key=lambda item: item[1], reverse=True)}
+            self.categories[k] = {k: v for k, v in sorted(categ_dct.items(), key=lambda item: item[0], reverse=False)}
             self.categories[k] = {k: i for i, k in enumerate(self.categories[k].keys())}
 
             self._unique_categories[k] = np.array(list(categ_dct.keys()))
@@ -356,7 +377,7 @@ class CategoricalFeatureScaler(FeatureScaler):
         self.max_offset = int(np.max(max_offsets))
 
         inverse_max_offsets = []
-        for k, categ_dct in enumerate(self.categories):
+        for categ_dct in self.categories:
             inverse_counts_dct = {}
 
             total_i = 0
@@ -369,10 +390,12 @@ class CategoricalFeatureScaler(FeatureScaler):
 
         self.inverse_max_offset = int(np.max(inverse_max_offsets))
 
-        return super().save(column_names)
+        return super().save(column_names, postfix)
 
-    def load(self, column_names: list[str] | None = None) -> CategoricalFeatureScaler | None:
-        return super().load(column_names)
+    def load(
+        self, column_names: list[str] | None = None, postfix: str | None = None
+    ) -> CategoricalFeatureScaler | None:
+        return super().load(column_names, postfix)
 
     def get_unique_categories(self):
         return self._unique_categories

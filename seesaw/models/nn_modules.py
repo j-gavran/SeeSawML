@@ -13,7 +13,7 @@ from torch.optim import Optimizer
 
 from seesaw.models.tracker import Tracker
 from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupScheduler
-from seesaw.types import LossReturnType, WeightedBatchType
+from seesaw.types import WeightedBatchType
 
 
 class BaseLightningModule(ABC, L.LightningModule):
@@ -113,7 +113,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         pass
 
     @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> LossReturnType:
+    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
         pass
 
     @abstractmethod

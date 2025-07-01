@@ -1,196 +1,229 @@
+"""
+Part of F9Columnar - will be moved to F9Columnar package in the future.
+"""
+
 from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import Any
 
-import hist
-import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
-from omegaconf import DictConfig
+from torch.utils.data import DataLoader
+from tqdm import tqdm
 
-from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-from seesaw.fakes.training.tracker_plotting import atlas_label, make_subplots_grid, save_plot
-from seesaw.utils.helpers import get_log_binning
-
-if TYPE_CHECKING:
-    from seesaw.types import ScalingFunctionType
+from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, padding_mask
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
+from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
 
 
-class FeatureScalingClosure:
+class DatasetScaler:
     def __init__(
         self,
-        column_names: list[str],
+        files: str | list[str],
         scaler_type: str,
-        save_path: str,
-        plotting_config: DictConfig,
-        categ_columns: list[str] | None = None,
+        column_names: list[str],
+        scaler_save_path: str | None = None,
         n_max: int | float | None = None,
+        scaler_kwargs: dict[str, Any] | None = None,
+        dataset_kwargs: dict[str, Any] | None = None,
+        dataloader_kwargs: dict[str, Any] | None = None,
     ) -> None:
-        _column_names = []
-        for column_name in column_names:
-            if column_name.endswith("_type") or column_name == "weights":
-                continue
-            elif categ_columns is not None and column_name in categ_columns:
-                continue
-            else:
-                _column_names.append(column_name)
+        """Utility class to perform feature scaling on datasets.
 
-        self.scaler_type = scaler_type
+        Parameters
+        ----------
+        files : str | list[str]
+            List of files or a single file path to load the dataset from.
+        scaler_type : str
+            Type of the feature scaler to use, e.g. "standard", "minmax", etc.
+        column_names : list[str]
+            List of column names to use for feature scaling.
+        scaler_save_path : str | None, optional
+            Path to save the feature scaler. If None, it will be set to a default path in the analysis results directory,
+            by default None.
+        n_max : int | float | None, optional
+            Maximum number of events to use for feature scaling. If None, all events will be used, by default None.
+        perform_closure : bool, optional
+            Whether to perform feature scaling closure. If True, the `closure_config` must be provided, by default False.
+        closure_config : dict[str, dict[str, Any]] | None, optional
+            Configuration for the feature scaling closure. Needed if `perform_closure` is True.
+        scaler_kwargs : dict[str, Any] | None, optional
+            Additional keyword arguments to pass to the sklearn feature scaler, by default None.
+        dataset_kwargs : dict[str, Any] | None, optional
+            Additional keyword arguments to pass to the iterator, by default None.
+        dataloader_kwargs : dict[str, Any] | None, optional
+            Additional keyword arguments to pass to the dataloader, by default None.
+        """
+        if scaler_save_path is None:
+            scaler_save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
+            os.makedirs(scaler_save_path, exist_ok=True)
 
-        self.feature_scaler = NumericalFeatureScaler(scaler_type=self.scaler_type, save_path=save_path)
-        self.feature_scaler.load(column_names=_column_names)
+        logging.info(f"Saving scalers to {scaler_save_path}.")
 
-        self.plotting_config = plotting_config
+        if dataset_kwargs is None:
+            dataset_kwargs = {}
 
-        self.n_max: int | float
+        if dataloader_kwargs is None:
+            dataloader_kwargs = {}
 
-        if n_max is not None:
-            self.n_max = int(n_max)
-        else:
-            logging.info("No maximum number of events provided! Using all events for closure plotting.")
-            self.n_max = np.inf
-
-        self.total = 0
-
-        self._make_hists()
-
-    def _make_hists(self) -> None:
-        self.original_hists, self.scaled_hists = {}, {}
-
-        for h_type in ["original", "scaled"]:
-            if h_type == "original":
-                config = self.plotting_config.original_variables
-            else:
-                config = self.plotting_config.scaled_variables
-
-            for name, var_config in config.items():
-                x_min, x_max, nbins = var_config.x_min, var_config.x_max, var_config.nbins
-                logx = var_config.logx
-
-                if logx:
-                    bins = get_log_binning(x_min, x_max, nbins)
-                else:
-                    bins = np.linspace(x_min, x_max, nbins)
-
-                h = hist.Hist(hist.axis.Variable(bins, name=name), storage=hist.storage.Weight())
-
-                if h_type == "original":
-                    self.original_hists[name] = h
-                else:
-                    self.scaled_hists[name] = h
-
-    def fill(self, X: np.ndarray, w: np.ndarray, column_names: list[str]) -> FeatureScalingClosure | None:
-        X_scaled = self.feature_scaler.transform(X)
-
-        for column_name in column_names:
-            idx = column_names.index(column_name)
-
-            if column_name in self.original_hists:
-                self.original_hists[column_name].fill(X[:, idx], weight=w)
-
-            if column_name in self.scaled_hists:
-                self.scaled_hists[column_name].fill(X_scaled[:, idx], weight=w)
-
-        self.total += X.shape[0]
-
-        if self.total >= self.n_max:
-            logging.info(f"Reached maximum number of events: {self.total}/{self.n_max}!")
-            return None
-        else:
-            return self
-
-    def plot(self):
-        h_names = list(self.original_hists.keys())
-
-        for h_type in ["original", "scaled"]:
-            if h_type == "original":
-                plotting_config = self.plotting_config.original_variables
-            else:
-                plotting_config = self.plotting_config.scaled_variables
-
-            n_rows, n_cols = make_subplots_grid(len(h_names), ratio=1.0)
-
-            fig, axs = plt.subplots(n_cols, n_rows, figsize=(n_rows * 5.5, n_cols * 5))
-
-            if n_rows == 1 and n_cols == 1:
-                axs = np.array([axs])
-
-            axs = axs.flatten()
-
-            for i, h_name in enumerate(h_names):
-                var_config = plotting_config[h_name]
-                ax = axs[i]
-
-                if h_type == "original":
-                    h = self.original_hists[h_name]
-                else:
-                    h = self.scaled_hists[h_name]
-
-                hep.histplot(h, ax=ax, histtype="step", color=f"C{i}", lw=1.2)
-
-                if var_config.logx:
-                    ax.set_xscale("log")
-
-                if var_config.logy:
-                    ax.set_yscale("log")
-
-                ax.set_xlabel(h_name)
-                ax.set_ylabel("Events")
-
-                if i == 0:
-                    atlas_label(ax)
-
-            save_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scaling_closure")
-            os.makedirs(save_dir, exist_ok=True)
-
-            save_path = os.path.join(save_dir, f"{self.scaler_type}_{h_type}_closure.pdf")
-            save_plot(fig, save_path)
-
-
-def scale_dataset(config, scaling_function: ScalingFunctionType) -> None:
-    dataset_config = config.dataset_config
-
-    feature_scaling_config = dataset_config.feature_scaling.scaler_config
-    dataloader_config = dataset_config.feature_scaling.dataloader_config
-
-    perform_closure = dataset_config.feature_scaling.perform_closure
-
-    categ_scaling = dataset_config.feature_scaling.get("categ_scaling", False)
-
-    if categ_scaling:
-        categ_feature_scaler = CategoricalFeatureScaler("categorical", feature_scaling_config.save_path)
-    else:
-        categ_feature_scaler = None
-
-    if not perform_closure:
-        logging.info("[green]Performing feature scaling!")
-        logging.info(f"Saving scalers to: {feature_scaling_config.save_path}.")
-
-        numer_feature_scaler = NumericalFeatureScaler(**feature_scaling_config)
-
-        if categ_scaling:
-            logging.info("Will save categories for embedding calculation!")
-
-        feature_closure = None
-    else:
-        logging.info("[green]Performing feature scaling closure!")
-
-        feature_closure = FeatureScalingClosure(
-            dataset_config.column_names,
-            feature_scaling_config.scaler_type,
-            feature_scaling_config.save_path,
-            config.plotting_config.feature_scaling_closure_plot,
-            categ_columns=dataset_config.get("categ_columns", None),
-            n_max=feature_scaling_config.n_max,
+        self.hdf5_dataloader, self.selection, self.num_entries = self._get_dataloader(
+            files,
+            column_names,
+            dataset_kwargs,
+            dataloader_kwargs,
         )
-        numer_feature_scaler = None
 
-    scaling_function(
-        dataset_config,
-        dataloader_config,
-        numer_feature_scaler,
-        categ_feature_scaler,
-        feature_closure,
-    )
+        self.dataset_scalers = self._get_scalers(scaler_type, scaler_save_path, n_max, scaler_kwargs)
+        logging.info(f"Scaling datasets: {list(self.dataset_scalers.keys())}")
+
+    def _get_dataloader(
+        self,
+        files: str | list[str],
+        column_names: list[str],
+        dataset_kwargs: dict[str, Any],
+        dataloader_kwargs: dict[str, Any],
+    ) -> tuple[DataLoader, ColumnSelection, int]:
+        logging.info("[green]Initializing dataloaders...[/green]")
+        dl, selection, num_entries = get_ml_hdf5_dataloader(
+            "featureScaling",
+            files,
+            column_names,
+            stage_split_piles=None,
+            stage=None,
+            dataset_kwargs=dataset_kwargs,
+            dataloader_kwargs=dataloader_kwargs,
+        )
+        return dl, selection, num_entries
+
+    def _get_scalers(
+        self,
+        scaler_type: str,
+        scaler_save_path: str,
+        n_max: int | float | None = None,
+        scaler_kwargs: dict[str, Any] | None = None,
+    ) -> dict[str, dict[str, list[FeatureScaler | None]]]:
+        if scaler_kwargs is None:
+            scaler_kwargs = {}
+
+        dataset_scalers: dict[str, dict[str, list[FeatureScaler | None]]] = {}
+
+        for dataset_name, column_selection in self.selection.items():
+            n_objects = self.selection[dataset_name].n_objects
+
+            numer_scalers: list[FeatureScaler | None] = []
+            categ_scalers: list[FeatureScaler | None] = []
+
+            for _ in range(n_objects):
+                if len(column_selection.numer_columns) != 0:
+                    numer_feature_scaler = NumericalFeatureScaler(
+                        scaler_type,
+                        n_max=n_max,
+                        save_path=scaler_save_path,
+                        **scaler_kwargs,
+                    )
+                else:
+                    numer_feature_scaler = None
+
+                if len(column_selection.categ_columns) != 0:
+                    categ_feature_scaler = CategoricalFeatureScaler("categorical", scaler_save_path)
+                else:
+                    categ_feature_scaler = None
+
+                numer_scalers.append(numer_feature_scaler)
+                categ_scalers.append(categ_feature_scaler)
+
+            dataset_scalers[dataset_name] = {
+                "numer": numer_scalers,
+                "categ": categ_scalers,
+            }
+
+        return dataset_scalers
+
+    def _get_padding_mask(self, X: np.ndarray, dataset_name: str) -> np.ndarray | None:
+        return padding_mask(X, self.selection[dataset_name].pad_value)
+
+    def _scale_dataset_idx(self, ds_batch: WeightedDatasetBatch, dataset_name: str, idx: int) -> bool:
+        X = ds_batch[dataset_name].X.numpy()
+
+        if dataset_name != "events":
+            X = X[:, idx, :]
+            padding_mask = self._get_padding_mask(X, dataset_name)
+
+            if padding_mask is not None:
+                X = X[padding_mask]
+        else:
+            padding_mask = None
+
+        if self.selection[dataset_name].has_categ_columns:
+            categ_feature_scaler = self.dataset_scalers[dataset_name]["categ"][idx]
+
+            if categ_feature_scaler is None:
+                raise RuntimeError("Categorical feature scaler is None, but categorical columns are present!")
+
+            categ_idx = self.selection[dataset_name].offset_categ_columns_idx
+            X_categ = X[:, categ_idx]
+
+            categ_feature_scaler.fit(X_categ)
+
+        if self.selection[dataset_name].has_numer_columns:
+            numer_feature_scaler = self.dataset_scalers[dataset_name]["numer"][idx]
+
+            if numer_feature_scaler is None:
+                raise RuntimeError("Numerical feature scaler is None, but numerical columns are present!")
+
+            numer_idx = self.selection[dataset_name].offset_numer_columns_idx
+            X_numer = X[:, numer_idx]
+
+            numer_fit_result = numer_feature_scaler.fit(X_numer)
+
+            if numer_fit_result is None:
+                return True
+
+        return False
+
+    def _scale(self, ds_batch: WeightedDatasetBatch) -> bool:
+        for dataset_name in self.dataset_scalers.keys():
+            n_objects = self.selection[dataset_name].n_objects
+            for i in range(n_objects):
+                break_fit = self._scale_dataset_idx(ds_batch, dataset_name, i)
+                if break_fit:
+                    return True
+
+        return False
+
+    def feature_scale(self) -> None:
+        p_bar = tqdm(desc="Feature scaling", total=self.num_entries, leave=False)
+
+        break_fit = False
+
+        for batch in self.hdf5_dataloader:
+            ds_batch, _ = batch
+
+            break_fit = self._scale(ds_batch)
+
+            if break_fit:
+                logging.info("Breaking feature scaling loop!")
+                break
+
+            n = ds_batch.dim
+            p_bar.update(n)
+
+        p_bar.close()
+
+        for dataset_name, scalers in self.dataset_scalers.items():
+            numer_feature_scalers, categ_feature_scalers = scalers["numer"], scalers["categ"]
+
+            for i, numer_feature_scaler in enumerate(numer_feature_scalers):
+                if numer_feature_scaler is not None:
+                    numer_columns = self.selection[dataset_name].numer_columns
+                    logging.info(f"Saving numerical scaler: {dataset_name} - {i} - {numer_columns}.")
+                    numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}_{i}")
+
+            for i, categ_feature_scaler in enumerate(categ_feature_scalers):
+                if categ_feature_scaler is not None:
+                    categ_columns = self.selection[dataset_name].categ_columns
+                    logging.info(f"Saving categorical scaler: {dataset_name} - {i} - {categ_columns}.")
+                    categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}_{i}")
+
+        logging.info("[green]Done with feature scaling!")

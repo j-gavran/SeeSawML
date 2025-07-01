@@ -1,33 +1,31 @@
-import copy
 import logging
 import os
+from typing import Any
 
 import hydra
 import lightning as L
 import optuna
-import torch
 from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig
 from optuna.integration import PyTorchLightningPruningCallback
 
-from seesaw.dataset_utils.data_module import SeesawHdf5DataModule
-from seesaw.fakes.dataset.hdf5_dataloader import FakesSeesawHdf5IterableDataset
+from seesaw.dataset_utils.data_module import LightningHdf5DataModule
+from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
-from seesaw.fakes.toys.toy_data_module import ToyNpDataModule
-from seesaw.fakes.training.trackers import FlowTracker, NumDenTracker, RatioTracker
-from seesaw.models.flows import NormalizingFlow
+from seesaw.fakes.training.trackers import NumDenTracker, RatioTracker
+from seesaw.fakes.utils import handle_fakes_dataset
 from seesaw.models.tracker import Tracker
-from seesaw.utils.helpers import InvalidConfigError, setup_analysis_dirs
+from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 from seesaw.utils.tuning import suggest_to_config
 
 
-def get_fakes_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
-) -> ToyNpDataModule | SeesawHdf5DataModule:
+def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_name: str) -> LightningHdf5DataModule:
+    dataset_kwargs: dict[str, Any]
+
     if model_name == "numModel":
         dataset_kwargs = {
             "use_data": True,
@@ -43,72 +41,45 @@ def get_fakes_data_module(
             "use_tight": False,
         }
     elif model_name == "ratioModel":
-        use_data_in_ratio = dataset_conf.use_data_in_ratio
+        use_data_in_ratio = dataset_conf.dataset_kwargs.use_data_in_ratio
         dataset_kwargs = {
             "use_data": True if use_data_in_ratio else False,
             "use_mc": False if use_data_in_ratio else True,
             "use_loose": True,
             "use_tight": True,
         }
-    elif model_name == "flowModel":
-        dataset_kwargs = {
-            "use_data": True,
-            "use_mc": True,
-            "use_loose": True,
-            "use_tight": True,
-        }
     else:
-        raise InvalidConfigError
+        raise ValueError(f"Model {model_name} is not supported for dataset {dataset_name}!")
 
     feature_scaling_config = dataset_conf.get("feature_scaling", None)
 
     if feature_scaling_config is not None:
         feature_scaling_kwargs = {
-            "scaler_type": feature_scaling_config.scaler_config.scaler_type,
-            "scaler_path": feature_scaling_config.scaler_config.save_path,
+            "scaler_type": feature_scaling_config.scaler_type,
+            "scaler_path": feature_scaling_config.save_path,
         }
     else:
         logging.warning("Feature scaling is disabled!")
         feature_scaling_kwargs = {}
 
     dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
+    dataset_kwargs["setup_func"] = handle_fakes_dataset
+
+    dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
     dm_name = f"{dataset_name}{model_name[0].upper() + model_name[1:]}DataModule"
-
-    dm: ToyNpDataModule | SeesawHdf5DataModule
-
     logging.info(f"Setting up {dm_name}.")
 
-    if dataset_name == "toyPt":
-        dm = ToyNpDataModule(
-            dm_name,
-            data_file=dataset_conf.data_file,
-            mc_file=dataset_conf.mc_file,
-            num_workers=dataset_conf.num_workers,
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=model_conf.dataloader_config,
-            scaler_save_path=dataset_conf.scaler_save_path,
-        )
-    elif dataset_name == "seesawElectrons":
-        model_conf = copy.deepcopy(model_conf)
-        with open_dict(model_conf):
-            batch_size = model_conf.dataloader_config.pop("batch_size")
-
-        dm = SeesawHdf5DataModule(
-            dm_name,
-            files=dataset_conf.files,
-            batch_size=batch_size,
-            split_n_piles=dataset_conf.split_n_piles,
-            num_workers=dataset_conf.num_workers,
-            column_names=dataset_conf.column_names,
-            column_names_rescale=dataset_conf.column_names_rescale,
-            categ_columns=dataset_conf.get("categ_columns", None),
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=model_conf.dataloader_config,
-        )
-        dm.set_iterable_dataset(FakesSeesawHdf5IterableDataset)
-    else:
-        raise InvalidConfigError
+    dm = LightningHdf5DataModule(
+        dm_name,
+        dataset_conf.files,
+        dataset_conf.features,
+        stage_split_piles=dataset_conf.stage_split_piles,
+        shuffle=True,
+        collate_fn=events_collate_fn,
+        dataset_kwargs=dataset_kwargs,
+        dataloader_kwargs=dataloader_kwargs,
+    )
 
     return dm
 
@@ -117,19 +88,16 @@ def build_num_den_model(
     model_conf: DictConfig,
     dataset_conf: DictConfig,
     tracker: Tracker | None = None,
-    flow: torch.nn.Module | None = None,
+    run_name: str | None = None,
 ) -> NumDenClassifier:
-    if flow is not None:
-        logging.info(f"Building {model_conf.name} with flow.")
-    else:
-        logging.info(f"Building {model_conf.name}.")
+    logging.info(f"Building {model_conf.name}.")
 
     return NumDenClassifier(
-        dataset_conf=dataset_conf,
-        model_conf=model_conf.architecture_config,
-        training_conf=model_conf.training_config,
+        dataset_conf,
+        model_conf,
+        model_conf.training_config,
+        run_name=run_name,
         tracker=tracker,
-        flow=flow,
     )
 
 
@@ -140,7 +108,10 @@ def load_num_den_model(model_conf: DictConfig) -> tuple[NumDenClassifier, str]:
 
 
 def build_ratio_model(
-    model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
+    model_conf: DictConfig,
+    dataset_conf: DictConfig,
+    tracker: Tracker | None = None,
+    run_name: str | None = None,
 ) -> RatioClassifier:
     logging.info(f"Building {model_conf.name}.")
 
@@ -150,9 +121,10 @@ def build_ratio_model(
     den_model, _ = load_num_den_model(den_conf)
 
     return RatioClassifier(
-        dataset_conf=dataset_conf,
-        model_conf=model_conf.architecture_config,
-        training_conf=model_conf.training_config,
+        dataset_conf,
+        model_conf,
+        model_conf.training_config,
+        run_name=run_name,
         num_model=num_model,
         den_model=den_model,
         tracker=tracker,
@@ -168,26 +140,7 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
     elif model_conf.get("pt_sliced_model", None) is not None:
         return load_pt_sliced_model(conf), conf.model_config.pt_sliced_model.get("model_save_path", "none")
     else:
-        raise InvalidConfigError("No checkpoint provided for ratio model!")
-
-
-def build_flow_model(
-    model_conf: DictConfig, dataset_conf: DictConfig, tracker: Tracker | None = None
-) -> NormalizingFlow:
-    logging.info(f"Building {model_conf.name}.")
-
-    return NormalizingFlow(
-        dataset_conf=dataset_conf,
-        model_conf=model_conf,
-        training_conf=model_conf.training_config,
-        tracker=tracker,
-    )
-
-
-def load_flow_model(model_conf: DictConfig) -> tuple[NormalizingFlow, str]:
-    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
-
-    return NormalizingFlow.load_from_checkpoint(load_checkpoint), load_checkpoint
+        raise ValueError("No checkpoint provided for ratio model!")
 
 
 def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
@@ -202,13 +155,9 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
 
     dataset_config, model_config = config.dataset_config, config.model_config
 
+    experiment_name = experiment_config.experiment_name
     dataset_name = dataset_config.name
-    if dataset_name not in ["toyPt", "seesawElectrons"]:
-        raise NotImplementedError(f"Dataset {dataset_config.name} not implemented!")
-
     model_name = model_config.name
-    if model_name not in ["numModel", "denModel", "ratioModel", "flowModel"]:
-        raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     load_checkpoint = model_config.load_checkpoint
     if load_checkpoint is not None:
@@ -222,11 +171,6 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
 
     model: L.LightningModule
     tracker: Tracker
-
-    use_flow_latent_space = dataset_config.use_flow_latent_space
-
-    if use_flow_latent_space and model_name != "flowModel":
-        flow_model, _ = load_flow_model(config.model_config.flow_config)
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
@@ -251,7 +195,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
             model_config,
             dataset_config,
             tracker,
-            flow=flow_model if use_flow_latent_space else None,
+            run_name=experiment_config.run_name,
         )
 
     elif model_name == "ratioModel":
@@ -272,28 +216,10 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
         )
 
-        model = build_ratio_model(model_config, dataset_config, tracker)
+        model = build_ratio_model(model_config, dataset_config, tracker, run_name=experiment_config.run_name)
 
     else:
-        if load_checkpoint:
-            try:
-                load_flow_model(model_config)
-                logging.info("Flow model is ready to be used.")
-            except Exception as e:
-                logging.error(f"Error loading model: {e}")
-
-            return None
-
-        tracker = FlowTracker(
-            experiment_config,
-            dataset_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-        )
-
-        model = build_flow_model(model_config, dataset_config, tracker)
-
-    experiment_name = experiment_config.experiment_name
+        raise NotImplementedError(f"Model {model_config.name} not implemented!")
 
     if trial is not None:
         logging.info("[red]Using hyperparameter tunning!")
@@ -305,7 +231,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
         model_config.training_config,
         experiment_config.run_name,
         monitor=model_config.training_config.monitor if trial is None else config.tuning_config.monitor,
-        has_flow=use_flow_latent_space if model_name != "flowModel" else False,
+        tqdm_refresh_rate=experiment_config.get("tqdm_refresh_rate", 100),
     )
 
     if trial is not None:
@@ -320,22 +246,9 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
     )
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
-    dm = get_fakes_data_module(dataset_config, model_config, dataset_name, model_name)
+    dm = get_fakes_data_module(dataset_config, dataset_name, model_name)
 
     trainer.fit(model, dm)
-
-    checkpoint_dir = model_config.training_config.model_save_path
-
-    if use_flow_latent_space and model_name != "flowModel":
-        rename = f"{experiment_config.run_name}_flow_latent_last.ckpt"
-    else:
-        rename = f"{experiment_config.run_name}_last.ckpt"
-
-    try:
-        os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, rename))
-        logging.info(f"Renamed last.ckpt to {rename}.")
-    except FileNotFoundError:
-        logging.info(f"No last.ckpt file found in {checkpoint_dir}. Skipping renaming.")
 
     logging.info("[green]Done! Returning model.")
 

@@ -1,97 +1,77 @@
+import logging
 from typing import Any
 
 import numpy as np
 import torch
 
+from seesaw.dataset_utils.hdf5_ml_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
 from seesaw.fakes.models.loss import DensityRatio
 
 
-def handle_fakes_dataset(
-    data: np.ndarray | None,
-    mc: np.ndarray | None,
-    use_data: bool,
-    use_mc: bool,
-    use_loose: bool,
-    use_tight: bool,
-    data_label: int,
-    mc_label: int,
-    type_idx: int,
-    weight_idx: int,
-    rescale_column_values: np.ndarray | None = None,
-    tight_label: int = 0,
-    loose_label: int = 2,
-    shuffle: bool = True,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch | None:
+    weighted_datase_batch = WeightedDatasetBatch()
+
+    events_ds = stacked_datasets["events"]
+    X = events_ds.X
+    w, y, y_lt = events_ds.get_extra("weights"), events_ds.get_extra("data_type"), events_ds.get_extra("el_type")
+
+    if w is None or y is None or y_lt is None:
+        raise RuntimeError("Events fakes dataset must contain 'weights', 'data_type', and 'particle_type'.")
+
+    tight_label, loose_label = 0, 2
+    new_tight_label, new_loose_label = 1, 0
+
+    y_lt[y_lt == tight_label] = new_tight_label  # tight
+    y_lt[y_lt == loose_label] = new_loose_label  # loose
+
+    dataset_kwargs = ml_iterator.dataset_kwargs
+    use_mc, use_data = dataset_kwargs["use_mc"], dataset_kwargs["use_data"]
+    use_tight, use_loose = dataset_kwargs["use_tight"], dataset_kwargs["use_loose"]
+
+    mc_label, data_label = 0, 1
+
     # handle data and mc combinations
     if use_data and use_mc:
-        if data is None or mc is None:
-            raise RuntimeError("Data or MC is None!")
-
-        data, mc = data.astype(np.float32), mc.astype(np.float32)
-
-        X = np.concatenate([data, mc], axis=0)
-        y_data, y_mc = np.full(len(data), data_label, dtype=np.float32), np.full(len(mc), mc_label, dtype=np.float32)
-        y = np.concatenate([y_data, y_mc], axis=0)
-
+        pass
     elif use_data and not use_mc:
-        if data is None:
-            raise RuntimeError("Data is None!")
-
-        data = data.astype(np.float32)
-
-        X = data
-        y = np.full(len(data), data_label, dtype=np.float32)
-
+        mask = y == data_label
+        X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
     elif not use_data and use_mc:
-        if mc is None:
-            raise RuntimeError("MC is None!")
-
-        mc = mc.astype(np.float32)
-
-        X = mc
-        y = np.full(len(mc), mc_label, dtype=np.float32)
-
+        mask = y == mc_label
+        X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
     else:
-        raise ValueError("Need one or both of data or mc!")
+        raise RuntimeError("Need one or both of data or mc!")
 
-    # rescale all column values by user defined float values
-    if rescale_column_values is not None:
-        X = X * rescale_column_values.astype(np.float32)
+    if w is None or y is None or y_lt is None:
+        logging.warning("Invalid dataset! Weights, data/mc labels, or loose/tight labels are None!")
+        return None
 
     # handle loose and tight combinations
     if use_loose and use_tight:
-        y_lt = X[:, type_idx]
-        y_lt[y_lt == tight_label] = 1  # tight
-        y_lt[y_lt == loose_label] = 0  # loose
-
+        pass
     elif use_loose and not use_tight:
-        loose_idx = np.where(X[:, type_idx] == loose_label)[0]
-        X = X[loose_idx]
-        y = y[loose_idx]
-        y_lt = np.zeros(len(loose_idx), dtype=np.float32)
-
+        mask = y_lt == new_loose_label
+        X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
     elif not use_loose and use_tight:
-        tight_idx = np.where(X[:, type_idx] == tight_label)[0]
-        X = X[tight_idx]
-        y = y[tight_idx]
-        y_lt = np.ones(len(tight_idx), dtype=np.float32)
-
+        mask = y_lt == new_tight_label
+        X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
     else:
-        raise ValueError("Need one or both of loose or tight!")
+        raise RuntimeError("Need one or both of loose or tight!")
 
-    # get weights
-    w = X[:, weight_idx]
+    if w is None or y is None or y_lt is None:
+        logging.warning("Invalid dataset! Weights, data/mc labels, or loose/tight labels are None!")
+        return None
 
-    # remove weight and type columns
-    X = np.delete(X, [weight_idx, type_idx], axis=1)
-
-    # shuffle
-    if shuffle:
+    if ml_iterator.shuffle:
         shuffle_idx = np.random.permutation(len(y))
         X, y = X[shuffle_idx], y[shuffle_idx]
         w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]
 
-    return X, y, w, y_lt
+    X, y, w, y_lt = X.astype(np.float32), y.astype(np.float32), w.astype(np.float32), y_lt.astype(np.float32)
+
+    weighted_datase_batch["events"] = WeightedBatch(X, y, w, y_lt)
+
+    return weighted_datase_batch
 
 
 def nn_reweight(
@@ -113,13 +93,12 @@ def nn_reweight(
 def get_num_den_weights(
     model: torch.nn.Module,
     X: torch.Tensor,
-    reports: dict[str, Any],
     density_ratio: DensityRatio,
+    data_label: int = 1,
+    mc_label: int = 0,
     is_data: bool = True,
     return_intermediate: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | torch.Tensor:
-    data_label, mc_label = reports["data_label"], reports["mc_label"]
-
     if return_intermediate:
         r, f = nn_reweight(model, X, density_ratio, return_f=True)
     else:

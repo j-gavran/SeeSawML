@@ -36,15 +36,11 @@ def get_callbacks(
     training_conf: DictConfig,
     run_name: str,
     monitor: str = "val_loss",
-    has_flow: bool = False,
     tqdm_refresh_rate: int = 100,
 ) -> list[L.Callback]:
     logging.info(f"Monitoring {monitor} for early stopping and model checkpointing.")
 
-    if has_flow:
-        file_name = run_name + "_flow_" + "_{epoch}_{val_loss:.3f}"
-    else:
-        file_name = run_name + "_{epoch}_{val_loss:.3f}"
+    file_name = run_name + "_{epoch}_{val_loss:.3f}"
 
     model_save_path = training_conf.model_save_path
 

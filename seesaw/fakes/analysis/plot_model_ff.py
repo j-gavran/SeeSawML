@@ -15,7 +15,7 @@ from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import save_plot
 from seesaw.models.utils import load_reports
-from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
+from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 
 
@@ -305,6 +305,8 @@ def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
+    events_column = load_dataset_column_from_config(config, "events")
+
     plot_config = config.plotting_config.model_ff_plot
 
     model, _ = load_ratio_model(config)
@@ -324,7 +326,7 @@ def main(config: DictConfig) -> None:
 
     report = reports[0]
 
-    column_names = report["column_names"]
+    column_names = list(set(events_column.used_columns) - set(events_column.extra_columns))
     binning_dct, use_pt_met_log = get_binning(column_names, plot_config, pt_region)
 
     base_variables, base_binning, base_binning_dct, combinatoric_variables, _, combinations = get_combinations(
@@ -333,8 +335,8 @@ def main(config: DictConfig) -> None:
 
     meshes = construct_meshes(column_names, base_variables, base_binning, combinatoric_variables, combinations)
 
-    categ_scaler, categ_column_idx = report["categ_scaler"], report["categ_column_idx"]
-    numer_scaler, numer_column_idx = report["scaler"], report["numer_column_idx"]
+    categ_scaler, categ_column_idx = report["categ_scaler"], events_column.offset_categ_columns_idx
+    numer_scaler, numer_column_idx = report["scaler"], events_column.offset_numer_columns_idx
 
     if plot_config.use_density:
         density_ratio = DensityRatio(config.model_config.training_config.loss)

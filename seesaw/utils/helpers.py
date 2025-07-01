@@ -3,8 +3,11 @@ import os
 
 import numpy as np
 import torch
+from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig, open_dict
 from sklearn.model_selection import train_test_split
+
+from seesaw.dataset_utils.dataloader_helpers import DatasetColumn, column_selection_from_dict
 
 
 def get_splits(
@@ -34,6 +37,12 @@ def get_log_binning(x_min: float, x_max: float, nbins: int) -> np.ndarray:
     return np.logspace(np.log(x_min), np.log(x_max), nbins, base=np.e)
 
 
+def bin_edges_from_centers(bin_centers: np.ndarray) -> np.ndarray:
+    bin_width = bin_centers[1] - bin_centers[0]
+    bin_edges = np.concatenate(([bin_centers[0] - bin_width / 2], bin_centers + bin_width / 2))
+    return bin_edges
+
+
 def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
     cpu_numpy_tensors = []
     for tensor in tensors:
@@ -55,8 +64,8 @@ def setup_analysis_dirs(config: DictConfig, verbose: bool = True) -> None:
                 os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints"
             )
 
-        if config.dataset_config.feature_scaling.scaler_config.get("save_path", None) is None:
-            config.dataset_config.feature_scaling.scaler_config.save_path = os.path.join(
+        if config.dataset_config.feature_scaling.get("save_path", None) is None:
+            config.dataset_config.feature_scaling.save_path = os.path.join(
                 os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers"
             )
 
@@ -67,7 +76,24 @@ def setup_analysis_dirs(config: DictConfig, verbose: bool = True) -> None:
         logging.info(f"Saving tracker metrics in {config.experiment_config.tracker_path}.")
         logging.info(f"Checkpointing models in {config.model_config.training_config.model_save_path}.")
         logging.info(f"Using hdf5 data from {config.dataset_config.files}.")
-        logging.info(f"Using scalers from {config.dataset_config.feature_scaling.scaler_config.save_path}.")
+        logging.info(f"Using scalers from {config.dataset_config.feature_scaling.save_path}.")
+
+
+def load_dataset_column(model_save_path: str, run_name: str, dataset: str) -> DatasetColumn:
+    selection_path = os.path.join(model_save_path, f"{run_name}_selection.json")
+    selection_dct = load_json(selection_path)
+
+    selection = column_selection_from_dict(selection_dct)
+
+    return selection[dataset]
+
+
+def load_dataset_column_from_config(config: DictConfig, dataset: str) -> DatasetColumn:
+    return load_dataset_column(
+        config.model_config.training_config.model_save_path,
+        config.model_config.load_checkpoint.split("_epoch")[0],
+        dataset,
+    )
 
 
 class InvalidConfigError(Exception):

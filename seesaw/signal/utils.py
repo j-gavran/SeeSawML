@@ -1,42 +1,43 @@
 import numpy as np
 
-from seesaw.dataset_utils.imbalanced_sampler import ImbalancedSampler
+from seesaw.dataset_utils.hdf5_ml_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
 
 
-def handle_signal_dataset(
-    bkg: np.ndarray,
-    sig: np.ndarray,
-    bkg_label: int,
-    sig_label: int,
-    mass_idx: int,
-    weight_idx: int,
-    rescale_column_values: np.ndarray | None = None,
-    shuffle: bool = True,
-    imbalanced_sampler: ImbalancedSampler | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    if bkg.dtype != np.float32:
-        bkg = bkg.astype(np.float32)
+def handle_events_signal_dataset(
+    stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator
+) -> WeightedDatasetBatch | None:
+    weighted_datase_batch = WeightedDatasetBatch()
 
-    if sig.dtype != np.float32:
-        sig = sig.astype(np.float32)
+    events_ds = stacked_datasets["events"]
+    X = events_ds.X
+    w, y, y_aux = events_ds.get_extra("weights"), events_ds.get_extra("label_type"), events_ds.get_extra("sig_type")
 
-    X = np.concatenate([bkg, sig], axis=0)
-    y_bkg, y_sig = np.full(len(bkg), bkg_label, dtype=np.float32), np.full(len(sig), sig_label, dtype=np.float32)
-    y = np.concatenate([y_bkg, y_sig], axis=0)
+    if w is None or y is None or y_aux is None:
+        raise RuntimeError("Events signal dataset must contain 'weights', 'label_type', and 'sig_type'.")
 
+    binary_label = ml_iterator.dataset_kwargs.get("binary_label", None)
+
+    if binary_label is not None:
+        label_mask = y == binary_label
+        y[label_mask], y[~label_mask] = 1, 0
+    else:
+        raise RuntimeError("Binary label must be specified in dataset_kwargs!")
+
+    X, y, w, y_aux = X.astype(np.float32), y.astype(np.float32), w.astype(np.float32), y_aux.astype(np.float32)
+
+    imbalanced_sampler = ml_iterator.imbalanced_sampler
     if imbalanced_sampler is not None:
-        X, y = imbalanced_sampler.fit(X, y)
+        if len(np.unique(y)) == 2:
+            X, y = imbalanced_sampler.fit(np.concatenate([X, w[:, None], y_aux[:, None]], axis=1), y)
+            X, w, y_aux = X[:, :-2], X[:, -2], X[:, -1]
+        else:
+            return None
 
-    # rescale all column values by user defined float values
-    if rescale_column_values is not None:
-        X = X * rescale_column_values.astype(np.float32)
-
-    w, y_mass = X[:, weight_idx], X[:, mass_idx]
-    X = np.delete(X, [mass_idx, weight_idx], axis=1)
-
-    if shuffle:
+    if ml_iterator.shuffle:
         shuffle_idx = np.random.permutation(len(y))
         X, y = X[shuffle_idx], y[shuffle_idx]
-        w, y_mass = w[shuffle_idx], y_mass[shuffle_idx]
+        w, y_aux = w[shuffle_idx], y_aux[shuffle_idx]
 
-    return X, y, w, y_mass
+    weighted_datase_batch["events"] = WeightedBatch(X, y, w, y_aux)
+
+    return weighted_datase_batch

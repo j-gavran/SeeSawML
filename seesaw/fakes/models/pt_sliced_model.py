@@ -6,10 +6,10 @@ import torch
 import torch.nn as nn
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dual_dataset import get_column_selection
 from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
 from seesaw.models.utils import load_reports
+from seesaw.utils.helpers import load_dataset_column_from_config
 from seesaw.utils.hydra_initalize import get_hydra_config
 
 
@@ -89,16 +89,11 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
     if pt_sliced_model_config is None:
         raise ValueError("pt_sliced_model config not found in model_config")
 
-    dataset_config = config.dataset_config
-    _, column_names, _, _, numer_column_idx = get_column_selection(
-        dataset_config.files if type(dataset_config.files) is str else dataset_config.files[0],
-        dataset_config.column_names,
-        dataset_names=["data", "mc"],
-        categ_columns=dataset_config.get("categ_columns", None),
-        offset_for_scaler=True,
-    )
+    events_column = load_dataset_column_from_config(config, "events")
 
-    numer_column_names = np.array(column_names)[numer_column_idx].tolist()
+    column_names = sorted(set(events_column.used_columns) - set(events_column.extra_columns))
+    numer_column_names = events_column.numer_columns
+    numer_column_idx = events_column.offset_numer_columns_idx
 
     pt_idx = get_pt_idx(column_names)
     pt_numer_idx = get_pt_idx(numer_column_names)

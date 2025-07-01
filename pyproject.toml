@@ -21,8 +21,7 @@ dependencies = [
     "optuna-integration==4.1.0",
     "optuna-dashboard==0.17.0",
     "einops==0.8.0",
-    "normflows==1.7.3",
-    "f9columnar==0.2.6",
+    "f9columnar==0.2.7",
 ]
 requires-python = ">=3.10,<3.13"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
@@ -96,7 +95,9 @@ quote_representation = "'"
 seesaw_ml_setup = "seesaw.utils.setup.run_setup:main"
 config_help = "seesaw.utils.config_help:main"
 condor_ml_sub = "seesaw.utils.submit.condor_submit:main"
-rename_preselection = "seesaw.utils.rename_preselection:main"
+plot_piles = "seesaw.utils.plot_piles:main"
+plot_fakes = "seesaw.fakes.dataset.plot_fakes:main"
+plot_signal = "seesaw.signal.dataset.plot_signal:main"
 convert_fakes = "seesaw.fakes.dataset.hdf5_converter:main"
 scale_fakes = "seesaw.fakes.dataset.dataset_scaling:main"
 train_fakes_model = "seesaw.fakes.training.fakes_trainer:main"

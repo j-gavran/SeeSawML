@@ -1,8 +1,7 @@
 from typing import Any
 
-from hydra import compose
+from hydra import compose, version
 from hydra import initialize as _initialize
-from hydra import version
 from hydra._internal.hydra import Hydra
 from hydra._internal.utils import detect_calling_file_or_module_from_stack_frame, detect_task_name
 from hydra.initialize import get_gh_backup, restore_gh_from_backup

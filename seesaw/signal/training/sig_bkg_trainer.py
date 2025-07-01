@@ -1,31 +1,34 @@
-import copy
 import logging
 import os
 
 import hydra
 import lightning as L
 from lightning.pytorch import seed_everything
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig
 
-from seesaw.dataset_utils.data_module import SeesawHdf5DataModule, SeesawHdf5MemoryDataModule
+from seesaw.dataset_utils.data_module import LightningHdf5DataModule
+from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
 from seesaw.models.tracker import Tracker
-from seesaw.signal.dataset.hdf5_dataloader import SignalSeesawHdf5Dataset, SignalSeesawHdf5IterableDataset
 from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
 from seesaw.signal.training.trackers import SigBkgClassifierTracker
+from seesaw.signal.utils import handle_events_signal_dataset
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 
 
 def get_signal_data_module(
-    dataset_conf: DictConfig, model_conf: DictConfig, dataset_name: str, model_name: str
+    dataset_conf: DictConfig,
+    dataset_name: str,
+    model_name: str,
+    events_only: bool = True,
 ) -> L.LightningDataModule:
     feature_scaling_config = dataset_conf.get("feature_scaling", None)
 
     if feature_scaling_config is not None:
         feature_scaling_kwargs = {
-            "scaler_type": feature_scaling_config.scaler_config.scaler_type,
-            "scaler_path": feature_scaling_config.scaler_config.save_path,
+            "scaler_type": feature_scaling_config.scaler_type,
+            "scaler_path": feature_scaling_config.save_path,
         }
     else:
         logging.warning("Feature scaling is disabled!")
@@ -33,59 +36,40 @@ def get_signal_data_module(
 
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"]) | feature_scaling_kwargs
 
-    dm_name = f"{dataset_name}{model_name[0].upper() + model_name[1:]}DataModule"
-
-    model_conf = copy.deepcopy(model_conf)
-    with open_dict(model_conf):
-        batch_size = model_conf.dataloader_config.pop("batch_size")
-
-    if dataset_conf.get("memory_piles", False):
-        dm_mem = SeesawHdf5MemoryDataModule(
-            dm_name,
-            dataset_conf.files,
-            batch_size,
-            split_n_piles=dataset_conf.split_n_piles,
-            num_workers=dataset_conf.num_workers,
-            column_names=dataset_conf.column_names,
-            column_names_rescale=dataset_conf.column_names_rescale,
-            categ_columns=dataset_conf.get("categ_columns", None),
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=model_conf.dataloader_config,
-        )
-        dm_mem.set_memory_dataset(SignalSeesawHdf5Dataset)
-
-        return dm_mem
+    if events_only:
+        dataset_kwargs["setup_func"] = handle_events_signal_dataset
+        collate_func = events_collate_fn
     else:
-        dm_iter = SeesawHdf5DataModule(
-            dm_name,
-            dataset_conf.files,
-            batch_size,
-            split_n_piles=dataset_conf.split_n_piles,
-            num_workers=dataset_conf.num_workers,
-            column_names=dataset_conf.column_names,
-            column_names_rescale=dataset_conf.column_names_rescale,
-            categ_columns=dataset_conf.get("categ_columns", None),
-            dataset_kwargs=dataset_kwargs,
-            dataloader_kwargs=model_conf.dataloader_config,
-        )
-        dm_iter.set_iterable_dataset(SignalSeesawHdf5IterableDataset)
+        collate_func = None
+        raise NotImplementedError("Jagged datasets are not implemented yet!")
 
-        return dm_iter
+    dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
+
+    dm_name = f"{dataset_name} - {model_name[0].upper() + model_name[1:]}"
+
+    dm_iter = LightningHdf5DataModule(
+        dm_name,
+        dataset_conf.files,
+        dataset_conf.features,
+        stage_split_piles=dataset_conf.stage_split_piles,
+        shuffle=True,
+        collate_fn=collate_func,
+        dataset_kwargs=dataset_kwargs,
+        dataloader_kwargs=dataloader_kwargs,
+    )
+
+    return dm_iter
 
 
 def build_sig_bkg_model(
     model_conf: DictConfig,
     dataset_conf: DictConfig,
+    run_name: str,
     tracker: Tracker | None = None,
 ) -> SigBkgNNClassifier:
     logging.info(f"Building {model_conf.name}.")
 
-    return SigBkgNNClassifier(
-        dataset_conf,
-        model_conf.architecture_config,
-        model_conf.training_config,
-        tracker=tracker,
-    )
+    return SigBkgNNClassifier(dataset_conf, model_conf, run_name=run_name, tracker=tracker)
 
 
 def load_sig_bkg_model(model_conf: DictConfig) -> tuple[SigBkgNNClassifier, str]:
@@ -104,8 +88,6 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     dataset_config, model_config = config.dataset_config, config.model_config
 
     dataset_name = dataset_config.name
-    if dataset_name not in ["typeIIseesawSignal", "lrsmSignal"]:
-        raise NotImplementedError(f"Dataset {dataset_name} not implemented!")
 
     model_name = model_config.name
     if model_name != "sigBkgClassifier":
@@ -138,7 +120,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         tracker_path=os.path.join(experiment_config.tracker_path, model_name),
     )
 
-    model = build_sig_bkg_model(model_config, dataset_config, tracker=tracker)
+    model = build_sig_bkg_model(model_config, dataset_config, run_name=experiment_config.run_name, tracker=tracker)
 
     experiment_name = experiment_config.experiment_name
     logging.info(f"[bold green]Starting experiment {experiment_name}")
@@ -159,20 +141,11 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     )
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
-    dm = get_signal_data_module(dataset_config, model_config, dataset_name, model_name)
+    dm = get_signal_data_module(dataset_config, dataset_name, model_name)
 
     trainer.fit(model, dm)
 
-    checkpoint_dir = model_config.training_config.model_save_path
-    rename = f"{experiment_config.run_name}_last.ckpt"
-
-    try:
-        os.rename(os.path.join(checkpoint_dir, "last.ckpt"), os.path.join(checkpoint_dir, rename))
-        logging.info(f"Renamed last.ckpt to {rename}.")
-    except FileNotFoundError:
-        logging.info(f"No last.ckpt file found in {checkpoint_dir}. Skipping renaming.")
-
-    logging.info("[green]Done! Returning model.")
+    logging.info("[green]Done!")
 
 
 @hydra.main(

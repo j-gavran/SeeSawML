@@ -5,8 +5,8 @@ from typing import Any
 
 import awkward as ak
 import hydra
+import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.hdf5_writer import NtupleHdf5PileWriter
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -19,14 +19,14 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_json, open_root_file
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.hdf5_writer import Hdf5WriterPostprocessor
 from seesaw.utils.loggers import setup_logger
 
 
 class BranchesProcessor(Processor):
-    def __init__(self, analysis_dir: str, contents_config: DictConfig, is_legacy: bool = False) -> None:
+    def __init__(self, analysis_dir: str, contents_config: DictConfig) -> None:
         super().__init__(name="branchesProcessor")
         self.analysis_dir = analysis_dir
-        self.is_legacy = is_legacy
 
         self.particle_type = contents_config.particle_type
 
@@ -45,10 +45,6 @@ class BranchesProcessor(Processor):
     def _validate_input_branches(self, input_data_branches: list[str], input_mc_branches: list[str]) -> None:
         data_file_name = f"{self.analysis_dir}/data_branches"
         mc_file_name = f"{self.analysis_dir}/mc_branches"
-
-        if self.is_legacy:
-            data_file_name += "_legacy"
-            mc_file_name += "_legacy"
 
         data_branches = load_json(f"{data_file_name}.json")["branches"]
         mc_branches = load_json(f"{mc_file_name}.json")["branches"]
@@ -78,13 +74,16 @@ class BranchesProcessor(Processor):
 
 
 class WeightProcessor(Processor):
-    def __init__(self, is_legacy: bool = False) -> None:
+    def __init__(self) -> None:
         super().__init__(name="weightProcessor")
         self.data_weights = ["correctionWeight"]
-        self.mc_weights = ["correctionWeight", "generatorWeight", "pileupWeight", "luminosityWeight"]
-
-        if not is_legacy:
-            self.mc_weights.append("weight_beamspot")
+        self.mc_weights = [
+            "correctionWeight",
+            "generatorWeight",
+            "pileupWeight",
+            "luminosityWeight",
+            "weight_beamspot",
+        ]
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.is_data:
@@ -118,25 +117,12 @@ class AbsEtaProcessor(Processor):
         return {"arrays": arrays}
 
 
-class METProcessor(Processor):
-    def __init__(self, is_legacy: bool = False) -> None:
-        super().__init__(name="METProcessor")
-        self.is_legacy = is_legacy
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        if self.is_legacy:
-            arrays["met"] = arrays["met"][:, -1]
-            arrays["met_phi"] = arrays["met_phi"][:, -1]
-
-        return {"arrays": arrays}
-
-
 class NJetsProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="nJetsProcessor")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["N_jets"] = ak.num(arrays["jet_selected"])
+        arrays["njets"] = ak.num(arrays["jet_selected"])
 
         arrays = ak.without_field(arrays, "jet_selected")
 
@@ -154,8 +140,48 @@ class RavelProcessor(Processor):
         return {"arrays": arrays}
 
 
-def _build_datasets_list(files: list[str], max_files: int | None, is_data: bool) -> list[RootPhysicsDataset]:
-    name = "data" if is_data else "mc"
+class DataMCProcessor(Processor):
+    def __init__(self):
+        super().__init__(name="dataMCProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if self.is_data:
+            arrays["data_type"] = ak.ones_like(arrays["weights"], dtype=np.int64)
+        else:
+            arrays["data_type"] = ak.zeros_like(arrays["weights"], dtype=np.int64)
+
+        return {"arrays": arrays}
+
+
+class ScaleWjetsProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="scaleWjetsProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if "Wjets" in self.reports["file_path"]:
+            arrays["weights"] = arrays["weights"] * 0.95
+
+        return {"arrays": arrays}
+
+
+class ScaleBranchProcessor(Processor):
+    def __init__(self, scale_dct: dict[str, float]) -> None:
+        super().__init__(name="scaleBranchProcessor")
+        self.scale_dct = scale_dct
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for branch, scale in self.scale_dct.items():
+            if branch in arrays.fields:
+                elements_type = str(ak.type(arrays[branch])).split("*")[-1].strip()
+                arrays[branch] = arrays[branch] * getattr(np, elements_type)(scale)
+            else:
+                raise RuntimeError(f"Branch {branch} not found in arrays, cannot scale!")
+
+        return {"arrays": arrays}
+
+
+def _build_datasets_list(files: list[str], max_files: int | None, name: str, is_data: bool) -> list[RootPhysicsDataset]:
+    name = f"MC{name}" if not is_data else f"Data{name}"
 
     if max_files is None:
         return [RootPhysicsDataset(name, files, is_data=is_data)]
@@ -174,7 +200,9 @@ def _build_datasets_list(files: list[str], max_files: int | None, is_data: bool)
     return datasets
 
 
-def build_datasets(input_dir: str, max_files: int | None) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
+def build_datasets(
+    input_dir: str, max_files: int | None, name: str
+) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
     dirs = glob.glob(f"{input_dir}/*/", recursive=True)
     files = [os.path.join(d, "hist.root") for d in dirs]
 
@@ -192,8 +220,8 @@ def build_datasets(input_dir: str, max_files: int | None) -> tuple[list[RootPhys
         else:
             mc_files.append(f)
 
-    data_datasets = _build_datasets_list(data_files, max_files, is_data=True)
-    mc_datasets = _build_datasets_list(mc_files, max_files, is_data=False)
+    data_datasets = _build_datasets_list(data_files, max_files, name, is_data=True)
+    mc_datasets = _build_datasets_list(mc_files, max_files, name, is_data=False)
 
     return data_datasets, mc_datasets
 
@@ -205,16 +233,22 @@ def build_hdf_writer_analysis(
     n_piles: int,
     pile_assignment: str,
     chunk_shape: int,
-    is_legacy: bool = False,
+    merge_piles: bool,
+    enforced_types_dct: dict[str, str] | None = None,
+    scale_dct: dict[str, float] | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, contents_config)
-    analysis_collection += WeightProcessor(is_legacy)
+    analysis_collection += WeightProcessor()
     analysis_collection += AbsEtaProcessor()
-    analysis_collection += METProcessor(is_legacy)
     analysis_collection += NJetsProcessor()
     analysis_collection += RavelProcessor()
+    analysis_collection += DataMCProcessor()
+    analysis_collection += ScaleWjetsProcessor()
+
+    if scale_dct is not None:
+        analysis_collection += ScaleBranchProcessor(scale_dct)
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -226,12 +260,15 @@ def build_hdf_writer_analysis(
 
     analysis_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_analysis_graph.pdf"))
 
-    hdf5_writer = NtupleHdf5PileWriter(
-        file_path=output_file,
-        n_piles=n_piles,
+    hdf5_writer = Hdf5WriterPostprocessor(
+        output_file,
+        flat_column_names=list(contents_config.output),
+        jagged_column_names=None,
         chunk_shape=chunk_shape,
-        mc_column_names=list(contents_config["output"]),
+        n_piles=n_piles,
         pile_assignment=pile_assignment,
+        merge_piles=merge_piles,
+        enforce_dtypes=enforced_types_dct,
         save_node="output",
     )
 
@@ -247,16 +284,13 @@ def build_hdf_writer_analysis(
     return analysis_collection, analysis_graph, postprocessors_graph
 
 
-def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str, is_legacy: bool = False) -> list[str]:
+def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) -> list[str]:
     name = "data" if is_data else "mc"
 
     f_data = open_root_file(root_file, to_arrays=False, key=key)
     branches = f_data.keys()
 
     file_name = os.path.join(analysis_dir, f"{name}_branches")
-
-    if is_legacy:
-        file_name += "_legacy"
 
     dump_json({"branches": branches}, f"{file_name}.json")
 
@@ -266,13 +300,15 @@ def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str, is
 def convert_to_hdf5(
     analysis_dir: str,
     ntuples_dir: str,
-    is_legacy: bool,
     contents_config: DictConfig,
     dataloader_config: dict[str, Any],
     max_files: int | None,
     n_piles: int,
     pile_assignment: str,
     chunk_shape: int,
+    merge_piles: bool,
+    enforced_types_dct: dict[str, str] | None,
+    scale_dct: dict[str, float] | None,
     output_file: str,
 ) -> None:
     particle_type = contents_config.particle_type
@@ -280,21 +316,19 @@ def convert_to_hdf5(
     if particle_type not in ["el", "mu"]:
         raise ValueError("Invalid particle type!")
 
-    data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files)
+    data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files, "ROOTDataset")
 
     dump_branches(
         data_datasets[0].root_files[0],
         analysis_dir,
         is_data=True,
         key=dataloader_config["key"],
-        is_legacy=is_legacy,
     )
     dump_branches(
         mc_datasets[0].root_files[0],
         analysis_dir,
         is_data=False,
         key=dataloader_config["key"],
-        is_legacy=is_legacy,
     )
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
@@ -304,7 +338,9 @@ def convert_to_hdf5(
         n_piles,
         pile_assignment,
         chunk_shape,
-        is_legacy=is_legacy,
+        merge_piles,
+        enforced_types_dct=enforced_types_dct,
+        scale_dct=scale_dct,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -320,17 +356,6 @@ def convert_to_hdf5(
         mc_dataset.setup_dataloader(**dataloader_config)
         mc_dataset.init_dataloader(processors=analysis_graph)
 
-    exepected_events = chunk_shape * n_piles
-    data_events, mc_events = data_dataset.num_entries, mc_dataset.num_entries
-
-    if exepected_events > data_events:
-        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
-        raise ValueError(f"HDF5 expected events ({exepected_events}) > data events ({data_events}).")
-
-    if exepected_events > mc_events:
-        logging.critical("Decrease chunk shape or number of piles to avoid empty piles.")
-        raise ValueError(f"HDF5 expected events ({exepected_events}) > MC events ({mc_events}).")
-
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,
         data_datasets=data_datasets,
@@ -339,6 +364,8 @@ def convert_to_hdf5(
         cut_flow=False,
     )
     event_loop.run()
+
+    postprocessors_graph["hdf5WriterPostprocessor"].close()
 
 
 @hydra.main(
@@ -349,41 +376,51 @@ def convert_to_hdf5(
 def main(config: DictConfig) -> None:
     setup_logger(min_level=config.min_logging_level)
 
-    cfg = config.convert_config
+    convert_config = config.convert_config
+    ml_data_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
 
     dataloader_config = {
-        "step_size": cfg.step_size,
-        "key": cfg.key,
-        "num_workers": cfg.num_workers,
-        "dataloader_kwargs": {"multiprocessing_context": cfg.multiprocessing_context},
+        "step_size": convert_config.step_size,
+        "key": convert_config.key,
+        "num_workers": convert_config.num_workers,
+        "dataloader_kwargs": {"multiprocessing_context": convert_config.multiprocessing_context},
     }
 
-    ntuples_dir = cfg.ntuples_dir
+    ntuples_dir = convert_config.ntuples_dir
     if ntuples_dir is None:
-        ntuples_dir = os.environ.get("ANALYSIS_ML_NTUPLES_DIR", None)
+        ntuples_dir = os.environ["ANALYSIS_ML_NTUPLES_DIR"]
+        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
 
-    if ntuples_dir is None:
-        raise ValueError("Ntuples directory not set!")
-
-    output_dir = cfg.output_dir
+    output_dir = convert_config.output_dir
     if output_dir is None:
-        output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", None)
+        output_dir = ml_data_dir
+        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
+
+    if not os.path.exists(output_dir):
+        raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
 
     if "/eos/" in ntuples_dir:
-        logging.info("Detected eos path, output will be on eos as well.")
-        output_dir = ntuples_dir
+        ntuples_dir = ml_data_dir
+        logging.info(f"Detected eos, changed ntuples dir: {ntuples_dir}.")
+
+    output_file = os.path.join(output_dir, convert_config.output_file)
+    merge_piles = convert_config.get("merge_piles", False)
+    enforced_types_dct = config.hdf5_config.get("enforce_types", None)
+    scale_dct = config.hdf5_config.get("scale", None)
 
     convert_to_hdf5(
-        analysis_dir=os.environ["ANALYSIS_ML_DATA_DIR"],
+        analysis_dir=ml_data_dir,
         ntuples_dir=ntuples_dir,
-        is_legacy=cfg.is_legacy,
         contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
-        max_files=cfg.max_files,
-        n_piles=cfg.n_piles,
-        pile_assignment=cfg.get("pile_assignment", "random"),
-        chunk_shape=cfg.chunk_shape,
-        output_file=os.path.join(output_dir, cfg.output_file),
+        max_files=convert_config.max_files,
+        n_piles=convert_config.n_piles,
+        pile_assignment=convert_config.get("pile_assignment", "random"),
+        chunk_shape=convert_config.chunk_shape,
+        merge_piles=merge_piles,
+        enforced_types_dct=enforced_types_dct,
+        scale_dct=scale_dct,
+        output_file=output_file,
     )
 
 

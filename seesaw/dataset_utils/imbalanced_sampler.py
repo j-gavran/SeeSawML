@@ -1,3 +1,7 @@
+"""
+Part of F9Columnar - will be moved to F9Columnar package in the future.
+"""
+
 from typing import Any
 
 import numpy as np

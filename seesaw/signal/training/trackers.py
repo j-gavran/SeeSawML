@@ -96,7 +96,8 @@ class SigBkgClassifierTracker(Tracker):
 
         X, y_true, mc_weights, _, reports = batch
 
-        self.sig_label, self.bkg_label = reports["sig_label"], reports["bkg_label"]
+        self.sig_label = reports["binary_label"]
+        self.bkg_label = 1 - self.sig_label
 
         y_pred_logits = self.module(X, use_sigmoid=False)
         y_pred = torch.sigmoid(y_pred_logits)

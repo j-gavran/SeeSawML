@@ -4,7 +4,7 @@ from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.models.nn_modules import BaseLightningModule
 from seesaw.models.tracker import Tracker
-from seesaw.models.utils import build_network
+from seesaw.models.utils import build_events_network
 from seesaw.types import WeightedBatchType
 
 
@@ -13,13 +13,13 @@ class SigBkgNNClassifier(BaseLightningModule):
         self,
         dataset_conf: DictConfig,
         model_conf: DictConfig,
-        training_conf: DictConfig,
+        run_name: str | None = None,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf.training_config, tracker)
 
         self.model_conf = model_conf
-        self.model, self.model_name = build_network(dataset_conf, model_conf)
+        self.model, self.model_name = build_events_network(dataset_conf, model_conf, run_name=run_name)
 
         self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
 
