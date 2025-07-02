@@ -1,7 +1,10 @@
+import logging
+
 import torch
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
+from seesaw.models.loss import select_nn_loss
 from seesaw.models.nn_modules import BaseLightningModule
 from seesaw.models.tracker import Tracker
 from seesaw.models.utils import build_events_network
@@ -21,7 +24,15 @@ class SigBkgNNClassifier(BaseLightningModule):
         self.model_conf = model_conf
         self.model, self.model_name = build_events_network(dataset_conf, model_conf, run_name=run_name)
 
-        self.loss_func = torch.nn.BCEWithLogitsLoss(reduction="none")
+        if type(model_conf.training_config.loss) is str:
+            loss_name = model_conf.training_config.loss
+            loss_params = {}
+        else:
+            loss_name = model_conf.training_config.loss.loss_name
+            loss_params = dict(model_conf.training_config.loss.get("loss_params", {}))
+
+        logging.info(f"Using {loss_name} loss function with parameters: {loss_params}.")
+        self.loss_func = select_nn_loss(loss_name, **loss_params)
 
         self.binary_acc = BinaryAccuracy()
 
