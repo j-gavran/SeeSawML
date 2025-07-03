@@ -1,5 +1,6 @@
 import logging
 import os
+from typing import Any
 
 import hydra
 import lightning as L
@@ -72,10 +73,10 @@ def build_sig_bkg_model(
     return SigBkgNNClassifier(dataset_conf, model_conf, run_name=run_name, tracker=tracker)
 
 
-def load_sig_bkg_model(model_conf: DictConfig) -> tuple[SigBkgNNClassifier, str]:
+def load_sig_bkg_model(model_conf: DictConfig, **kwargs: Any) -> tuple[SigBkgNNClassifier, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return SigBkgNNClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
+    return SigBkgNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint
 
 
 def sig_bkg_trainer(config: DictConfig) -> None:

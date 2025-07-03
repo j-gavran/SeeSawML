@@ -32,6 +32,8 @@ def get_bins(column_name: str, nbins: int, logx: bool = False) -> np.ndarray:
         x_min, x_max = 100.0, 2100.0
     elif "met" in column_name:
         x_min, x_max = 10.0, 1000.0
+    elif "mva_score" in column_name:
+        x_min, x_max = 0.0, 1.0
     elif "charge" in column_name:
         bins = bin_edges_from_centers(np.array([-1.0, 1.0]))
     elif column_name.startswith("n"):
@@ -59,6 +61,8 @@ def get_scaled_bins(column_name: str, nbins: int) -> np.ndarray:
         x_min, x_max = -5.0, 5.0
     elif "phi" in column_name:
         x_min, x_max = -5.0, 5.0
+    elif "mva_score" in column_name:
+        x_min, x_max = 0.0, 1.0
     elif "charge" in column_name:
         bins = bin_edges_from_centers(np.array([0.0, 1.0]))
     elif column_name.startswith("n"):

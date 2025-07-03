@@ -217,11 +217,17 @@ class ColumnSelection:
     def keys(self) -> list[str]:
         return list(self._selection.keys())
 
+    def __len__(self) -> int:
+        return len(self._selection)
+
     def __setitem__(self, dataset_name: str, dataset_column: DatasetColumn) -> None:
         self._selection[dataset_name] = dataset_column
 
     def __getitem__(self, dataset_name: str) -> Any:
         return self._selection[dataset_name]
+
+    def __contains__(self, dataset_name: str) -> bool:
+        return dataset_name in self._selection
 
     def __repr__(self) -> str:
         columns_repr = ", ".join([f"{k}: {v.__repr__()}" for k, v in self._selection.items()])

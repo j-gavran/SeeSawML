@@ -1,15 +1,17 @@
 import argparse
+import copy
 import logging
 import os
 
 import hist
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import get_color_palette, plot_model
 from tqdm import tqdm
 
-from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
+from seesaw.dataset_utils.dataloader_helpers import column_selection_from_dict, get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import (
     MLHdf5Iterator,
     StackedDatasets,
@@ -17,6 +19,7 @@ from seesaw.dataset_utils.hdf5_ml_dataloader import (
     WeightedDatasetBatch,
     get_ml_hdf5_dataloader,
 )
+from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
@@ -59,6 +62,7 @@ def plot_signal_hists(
     scale: bool,
     weighted: bool,
     signal_name: str | None,
+    is_closure: bool = False,
 ) -> None:
     figs, axs = [], []
 
@@ -165,6 +169,9 @@ def plot_signal_hists(
     else:
         save_name += "_unweighted"
 
+    if is_closure:
+        save_name += "_closure"
+
     with PdfPages(os.path.join(save_dir, f"{save_name}.pdf")) as pdf:
         for fig in tqdm(figs, total=len(figs), desc="Saving figures to PDF", leave=False):
             pdf.savefig(fig, bbox_inches="tight")
@@ -180,13 +187,11 @@ def run_plot_signal(
     weighted: bool = False,
     signal_name: str | None = None,
     signal_label: int | None = None,
+    model: torch.nn.Module | None = None,
+    model_cut: float = 0.5,
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
-
-    if dataloader_kwargs is not None and "batch_size" in dataloader_kwargs:
-        logging.info("Disabling batch size, will load entire piles.")
-        dataloader_kwargs["batch_size"] = None
 
     metadata = get_hdf5_metadata(files, resolve_path=True)
     labels = metadata.get("labels", None)
@@ -235,11 +240,31 @@ def run_plot_signal(
         dataloader_kwargs=dataloader_kwargs,
     )
 
+    if model is not None:
+        if len(selection) != 1:
+            raise NotImplementedError(f"Expected only one dataset in the selection, got {len(selection)}.")
+
+        if "events" not in selection:
+            raise NotImplementedError("The selection must contain only the 'events' dataset with features and labels.")
+
+        dct_selection = copy.deepcopy(selection["events"]).to_dict()
+        dct_selection["all_columns"].append("mva_score")
+        dct_selection["used_columns"].append("mva_score")
+        dct_selection["numer_columns"].append("mva_score")
+        dct_selection["shape"] = (dct_selection["shape"][0], dct_selection["shape"][1] + 1)
+
+        numer_columns_lst = list(dct_selection["numer_columns_idx"])
+        dct_selection["numer_columns_idx"] = numer_columns_lst + [len(dct_selection["used_columns"])]
+
+        model_selection = column_selection_from_dict({"events": dct_selection})
+
     # label name: variable name: list of histograms
     hs_labels: dict[str, dict[str, list[hist.Hist]]] = {}
     for label_name in labels.keys():
-        hs, _ = make_hists(selection, nbins, scale, logx=False if scale else True)
+        hs, _ = make_hists(model_selection if model else selection, nbins, scale, logx=False if scale else True)
         hs_labels[label_name] = hs
+
+    counts = {label_name: 0 for label_name in labels.keys()}
 
     p_bar = tqdm(desc="Iterating events", total=num_entries, leave=False)
 
@@ -253,14 +278,46 @@ def run_plot_signal(
             mask = ds_batch["events"].y == label_value
             ds_masked_batch = ds_batch.mask(mask)
 
-            fill_hists(ds_masked_batch, selection, hs_labels[label_name], weighted)
+            if model is not None:
+                X = ds_masked_batch["events"].X.to(model.device)
+
+                with torch.no_grad():
+                    y_model = torch.sigmoid(model(X))
+
+                X = torch.concatenate(
+                    [
+                        X[:, selection["events"].offset_numer_columns_idx],
+                        y_model,
+                        X[:, selection["events"].offset_categ_columns_idx],
+                    ],
+                    dim=1,
+                )
+
+                y_model_cut = y_model >= model_cut
+
+                ds_masked_batch["events"] = WeightedBatch(
+                    X.cpu().numpy(),
+                    ds_masked_batch["events"].y,
+                    ds_masked_batch["events"].w,
+                    ds_masked_batch["events"].y_aux,
+                )
+
+                ds_masked_batch = ds_masked_batch.mask(y_model_cut.flatten().cpu().numpy())
+
+            counts[label_name] += ds_masked_batch["events"].y.shape[0]
+
+            fill_hists(ds_masked_batch, model_selection if model else selection, hs_labels[label_name], weighted)
 
     p_bar.close()
 
     if signal_name is not None:
         labels.pop(signal_name)
 
-    plot_signal_hists(hs_labels, labels, scale, weighted, signal_name)
+    percent_counts = {k: float(f"{v / num_entries * 100:.3f}") for k, v in counts.items()}
+    logging.info(f"Counts: {counts}.")
+    logging.info(f"Percent counts: {percent_counts} %.")
+
+    plot_signal_hists(hs_labels, labels, scale, weighted, signal_name, is_closure=True if model is not None else False)
 
 
 def main():
@@ -299,6 +356,18 @@ def main():
         default=None,
         help="Label of the signal process to plot. If not provided, all processes will be plotted.",
     )
+    parser.add_argument(
+        "--closure",
+        action="store_true",
+        help="Perform classification closure test. Model information must be provided in the config.",
+    )
+    parser.add_argument(
+        "--closure_cut",
+        required=False,
+        type=float,
+        default=0.5,
+        help="Classification cut for closure test. Default is 0.5.",
+    )
 
     args = parser.parse_args()
 
@@ -311,21 +380,40 @@ def main():
 
     dataset_kwargs = dict(config.dataset_config.dataset_kwargs)
 
+    if args.closure and not args.scale:
+        logging.warning("Feature scaling is recommended for closure test. Force enabling scaling.")
+        args.scale = True
+
     if args.scale:
         logging.info("Using feature scaling.")
         dataset_kwargs["scaler_type"] = config.dataset_config.feature_scaling.scaler_type
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.save_path
 
+    if args.closure:
+        logging.info("[green]Performing classification closure test.")
+        device = "cuda" if config.experiment_config.accelerator == "gpu" else "cpu"
+        model, load_checkpoint = load_sig_bkg_model(config.model_config, map_location=device)
+        logging.info(f"Loaded model {os.path.basename(load_checkpoint)} on {device}.")
+    else:
+        model = None
+
+    dataloader_kwargs = dict(config.dataset_config.dataloader_kwargs)
+
+    if "batch_size" in dataloader_kwargs and dataloader_kwargs["batch_size"] is not None:
+        logging.warning("Batch size is set, consider setting it to None for plotting.")
+
     run_plot_signal(
         config.dataset_config.files,
         config.dataset_config.features,
         dataset_kwargs=dataset_kwargs,
-        dataloader_kwargs=dict(config.dataset_config.dataloader_kwargs),
+        dataloader_kwargs=dataloader_kwargs,
         nbins=args.nbins,
         scale=args.scale,
         weighted=args.weighted,
         signal_name=args.signal_name,
         signal_label=args.signal_label,
+        model=model,
+        model_cut=args.closure_cut,
     )
 
 
