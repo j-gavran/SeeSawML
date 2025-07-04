@@ -101,12 +101,16 @@ class SignalMassProcessor(Processor):
 
 
 class LabelsProcessor(Processor):
-    def __init__(self, signal_label: str | None, labels: list[str]) -> None:
+    def __init__(self, signal_label: str | None, labels: list[str], write_data: bool = False) -> None:
         super().__init__(name="labelsProcessor")
         self.signal_label = signal_label
         self.labels = labels
+        self.write_data = write_data
 
         self.is_binary = len(labels) == 0
+
+        if self.write_data:
+            logging.info("Data mode enabled. Assigning label -1 to data events.")
 
         if self.is_binary:
             logging.info("Binary classification mode enabled. Background will be labeled as 0.")
@@ -127,6 +131,10 @@ class LabelsProcessor(Processor):
 
     def _get_label(self) -> int:
         current_file = self.reports["file_path"]
+
+        if self.write_data:
+            if "data.Nominal" in current_file or "_Nominal_data_" in current_file:
+                return -1
 
         if self.signal_label is not None and self.signal_label in current_file:
             return 1
@@ -187,6 +195,17 @@ class ScaleBranchProcessor(Processor):
         return {"arrays": arrays}
 
 
+class ScaleWZjetsProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="scaleWjetsProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if "Wjets" in self.reports["file_path"] or "Zjets" in self.reports["file_path"]:
+            arrays["weights"] = arrays["weights"] * 0.95
+
+        return {"arrays": arrays}
+
+
 def build_datasets(input_dir: str, max_files: int | None, dataset_name: str) -> list[RootPhysicsDataset]:
     files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
@@ -226,6 +245,7 @@ def build_hdf_writer_analysis(
     ml_mass_branches: list[str] | None = None,
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
+    write_data: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -244,13 +264,15 @@ def build_hdf_writer_analysis(
     if len(flat_branches) != 0:
         analysis_collection += WeightsProcessor()
         analysis_collection += SignalMassProcessor(signal_label, ml_mass_branches)
-        analysis_collection += LabelsProcessor(signal_label, labels)
+        analysis_collection += LabelsProcessor(signal_label, labels, write_data)
 
     if len(jagged_branches) != 0:
         analysis_collection += UnknownLeptonProcessor()
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
+
+    analysis_collection += ScaleWZjetsProcessor()
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -323,6 +345,7 @@ def convert_to_hdf5(
     chunk_shape: int,
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
+    write_data: bool,
     output_file: str,
 ) -> None:
     datasets = build_datasets(ntuples_dir, max_files, "ROOTDataset")
@@ -352,6 +375,7 @@ def convert_to_hdf5(
         ml_mass_branches=ml_mass_branches if len(ml_mass_branches) != 0 else None,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
+        write_data=write_data,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -478,6 +502,7 @@ def main(config: DictConfig) -> None:
         chunk_shape=convert_config.chunk_shape,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
+        write_data=convert_config.get("write_data", False),
         output_file=os.path.join(output_dir, convert_config.output_file),
     )
 

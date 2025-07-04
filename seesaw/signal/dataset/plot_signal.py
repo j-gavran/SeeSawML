@@ -8,7 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.backends.backend_pdf import PdfPages
-from plothist import get_color_palette, plot_model
+from plothist import get_color_palette, plot_error_hist, plot_model
 from tqdm import tqdm
 
 from seesaw.dataset_utils.dataloader_helpers import column_selection_from_dict, get_hdf5_metadata
@@ -33,16 +33,22 @@ def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf
 
     binary_label = ml_iterator.dataset_kwargs.get("binary_label", None)
 
-    X = stacked_datasets["events"].X.astype(np.float32)
-    y = stacked_datasets["events"].get_extra("label_type")
-    w = stacked_datasets["events"].get_extra("weights")
+    X: np.ndarray = stacked_datasets["events"].X.astype(np.float32)
+    y: np.ndarray = stacked_datasets["events"].get_extra("label_type")  # type: ignore[assignment]
+    w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
 
-    if y is None or w is None:
-        raise RuntimeError("Events dataset must contain 'label_type' and 'weights'!")
+    blinded = ml_iterator.dataset_kwargs.get("blinded", True)
+
+    if blinded:
+        data_mask = y != -1
+        X, w, y = X[data_mask], w[data_mask], y[data_mask]
 
     if binary_label is not None:
         label_mask = y == binary_label
-        y[label_mask], y[~label_mask] = 1, 0
+        if blinded:
+            y[label_mask], y[~label_mask] = 1, 0
+        else:
+            y[label_mask & (y != -1)], y[~label_mask & (y != -1)] = 1, 0
 
     weighted_datase_batch["events"] = WeightedBatch(X, y, w, None)
 
@@ -64,6 +70,7 @@ def plot_signal_hists(
     weighted: bool,
     signal_name: str | None,
     is_closure: bool = False,
+    blinded: bool = True,
 ) -> None:
     figs, axs = [], []
 
@@ -73,6 +80,9 @@ def plot_signal_hists(
     else:
         stacked_labels = [label for label in labels.keys() if label != signal_name]
         unstacked_labels = [signal_name]
+
+    if not blinded:
+        stacked_labels = [label for label in stacked_labels if label != "data"]
 
     if len(stacked_labels) == 1:
         colors = [get_color_palette("YlGnBu_r", 10)[4]]
@@ -91,8 +101,12 @@ def plot_signal_hists(
     for h_name, labels_dct in tqdm(
         variable_label_hs.items(), total=len(variable_label_hs), desc="Plotting histograms", leave=False
     ):
-        stacked_components_obj_lst, unstacked_components_obj_lst = [], []
+        stacked_components_obj_lst, unstacked_components_obj_lst, data = [], [], None
         for label_name, h_lst in labels_dct.items():
+            if not blinded and label_name == "data":
+                data = h_lst
+                continue
+
             stacked_lst, unstacked_lst = [], []
             for h in h_lst:
                 if signal_name is not None and label_name == signal_name:
@@ -115,6 +129,9 @@ def plot_signal_hists(
                 unstacked_components = []
 
             stacked_components = [h[i] for h in stacked_components_obj_lst]
+
+            if data is not None:
+                data_i = data[i]
 
             xlabel_name = str(stacked_components[0].axes[0].name)
 
@@ -142,6 +159,9 @@ def plot_signal_hists(
                     model_sum_kwargs={"show": False},
                     model_uncertainty_label="Stat. unc.",
                 )
+
+                if data is not None:
+                    plot_error_hist(data_i, ax=ax, label="Data", color="black")
 
                 if logy:
                     ax.set_yscale("log")
@@ -192,7 +212,7 @@ def run_plot_signal(
     signal_label: int | None = None,
     rescale: bool = False,
     model: torch.nn.Module | None = None,
-    model_cut: float = 0.5,
+    model_cut: tuple[float, float] = (0.5, 1.0),
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
@@ -201,6 +221,7 @@ def run_plot_signal(
     labels = metadata.get("labels", None)
 
     binary_label = dataset_kwargs.get("binary_label", None)
+    blinded = dataset_kwargs.get("blinded", True)
 
     if labels is None:
         raise ValueError("No labels found in the metadata of the provided files!")
@@ -232,6 +253,10 @@ def run_plot_signal(
         logging.info(f"Background: {list(labels.keys())}.")
     else:
         logging.info(f"Background: {list(set(labels.keys()) - {signal_name})}.")
+
+    if not blinded:
+        logging.warning("[yellow]Using unblinded dataset!")
+        labels["data"] = -1
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
@@ -268,9 +293,9 @@ def run_plot_signal(
         "mva_score": PhysicsFeature(
             "mva_score",
             nbins,
-            x_range=(model_cut, 1),
-            x_range_scaled=(model_cut, 1),
-            latex_name=f"MVA binary score cut at {model_cut:.2f}",
+            x_range=model_cut,
+            x_range_scaled=model_cut,
+            latex_name=f"MVA score cut in range {model_cut}",
             logx=False,
         )
     }
@@ -310,7 +335,7 @@ def run_plot_signal(
                     dim=1,
                 )
 
-                y_model_cut = y_model >= model_cut
+                y_model_cut = (model_cut[0] <= y_model) & (y_model <= model_cut[1])
 
                 ds_masked_batch["events"] = WeightedBatch(
                     X.cpu().numpy(),
@@ -382,7 +407,15 @@ def run_plot_signal(
     logging.info(f"Counts: {counts}.")
     logging.info(f"Percent counts: {percent_counts} %.")
 
-    plot_signal_hists(hs_labels, labels, scale, weighted, signal_name, is_closure=True if model is not None else False)
+    plot_signal_hists(
+        hs_labels,
+        labels,
+        scale,
+        weighted,
+        signal_name,
+        is_closure=True if model is not None else False,
+        blinded=blinded,
+    )
 
 
 def main():
@@ -432,11 +465,18 @@ def main():
         help="Perform classification closure test. Model information must be provided in the config.",
     )
     parser.add_argument(
-        "--closure_cut",
+        "--cut_low",
         required=False,
         type=float,
         default=0.5,
-        help="Classification cut for closure test. Default is 0.5.",
+        help="Lower classification cut for closure test. Default is 0.5.",
+    )
+    parser.add_argument(
+        "--cut_high",
+        required=False,
+        type=float,
+        default=1.0,
+        help="Upper classification cut for closure test. Default is 1.0.",
     )
 
     args = parser.parse_args()
@@ -480,6 +520,8 @@ def main():
     if "batch_size" in dataloader_kwargs and dataloader_kwargs["batch_size"] is not None:
         logging.warning("Batch size is set, consider setting it to None for plotting.")
 
+    closure_cut = (args.cut_low, args.cut_high)
+
     run_plot_signal(
         config.dataset_config.files,
         config.dataset_config.features,
@@ -492,7 +534,7 @@ def main():
         signal_label=args.signal_label,
         rescale=args.rescale,
         model=model,
-        model_cut=args.closure_cut,
+        model_cut=closure_cut,
     )
 
 
