@@ -4,80 +4,25 @@ import os
 
 import hist
 import matplotlib.pyplot as plt
-import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import plot_hist
 from tqdm import tqdm
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
-from seesaw.utils.helpers import bin_edges_from_centers, get_log_binning, setup_analysis_dirs
+from seesaw.utils.features import PhysicsFeature, get_feature
+from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
 from seesaw.utils.plots_utils import atlas_label
 
 
-def get_bins(column_name: str, nbins: int, logx: bool = False) -> np.ndarray:
-    bins: np.ndarray | None = None
-
-    if "deta" in column_name or "dphi" in column_name or "dR" in column_name:
-        x_min, x_max = 0.0, 5.0
-    elif "eta" in column_name and "abs" in column_name:
-        x_min, x_max = 0.0, 2.47
-    elif "eta" in column_name:
-        x_min, x_max = -2.47, 2.47
-    elif "phi" in column_name:
-        x_min, x_max = -3.14, 3.14
-    elif "mll" in column_name or "mlmass" in column_name:
-        x_min, x_max = 100.0, 2100.0
-    elif "met" in column_name:
-        x_min, x_max = 10.0, 1000.0
-    elif "mva_score" in column_name:
-        x_min, x_max = 0.0, 1.0
-    elif "charge" in column_name:
-        bins = bin_edges_from_centers(np.array([-1.0, 1.0]))
-    elif column_name.startswith("n"):
-        bins = bin_edges_from_centers(np.arange(0, 10, 1))
-    else:
-        x_min, x_max = 10.0, 2000.0
-
-    if bins is None:
-        if logx and x_min > 0:
-            bins = get_log_binning(x_min, x_max, nbins)
-        else:
-            bins = np.linspace(x_min, x_max, nbins)
-
-    return bins
-
-
-def get_scaled_bins(column_name: str, nbins: int) -> np.ndarray:
-    bins: np.ndarray | None = None
-
-    if "deta" in column_name or "dphi" in column_name or "dR" in column_name:
-        x_min, x_max = -5.0, 5.0
-    elif "eta" in column_name and "abs" in column_name:
-        x_min, x_max = -5.0, 5.0
-    elif "eta" in column_name:
-        x_min, x_max = -5.0, 5.0
-    elif "phi" in column_name:
-        x_min, x_max = -5.0, 5.0
-    elif "mva_score" in column_name:
-        x_min, x_max = 0.0, 1.0
-    elif "charge" in column_name:
-        bins = bin_edges_from_centers(np.array([0.0, 1.0]))
-    elif column_name.startswith("n"):
-        bins = bin_edges_from_centers(np.arange(0, 10, 1))
-    else:
-        x_min, x_max = -2.0, 10.0
-
-    if bins is None:
-        bins = np.linspace(x_min, x_max, nbins)
-
-    return bins
-
-
 def make_hists(
-    selection: ColumnSelection, nbins: int, scale: bool, logx: bool = False
+    selection: ColumnSelection,
+    nbins: int,
+    scale: bool,
+    logx: bool = False,
+    feature_dct: dict[str, PhysicsFeature] | None = None,
 ) -> tuple[dict[str, list[hist.Hist]], int]:
     hs: dict[str, list[hist.Hist]] = {}
 
@@ -85,14 +30,19 @@ def make_hists(
 
     for k in selection.keys():
         for column_name in selection[k].offset_used_columns:
-            if scale:
-                bins = get_scaled_bins(column_name, nbins)
+            if feature_dct is not None and column_name in feature_dct:
+                feature = feature_dct[column_name]
             else:
-                bins = get_bins(column_name, nbins, logx=logx)
+                feature = get_feature(column_name, nbins, logx=logx)
+
+            if scale:
+                bins = feature.binning(scaled=True)
+            else:
+                bins = feature.binning(scaled=False)
 
             hs[column_name] = []
             for _ in range(selection[k].n_objects):
-                h = hist.Hist(hist.axis.Variable(bins, name=column_name), storage=hist.storage.Weight())
+                h = hist.Hist(hist.axis.Variable(bins, name=str(feature), overflow=True), storage=hist.storage.Weight())
                 hs[column_name].append(h)
                 total_hists += 1
 

@@ -776,7 +776,7 @@ def get_hdf5_dataloader(
         name,
         files,
         dataset_names,
-        num_workers=num_workers,
+        num_workers=num_workers if num_workers > 0 else 1,
         chunk_size=chunk_size,
         use_piles=use_piles,
         stage_split_piles=stage_split_piles,

@@ -20,6 +20,7 @@ from seesaw.dataset_utils.hdf5_ml_dataloader import (
     get_ml_hdf5_dataloader,
 )
 from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
+from seesaw.utils.features import PhysicsFeature
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
@@ -115,10 +116,12 @@ def plot_signal_hists(
 
             stacked_components = [h[i] for h in stacked_components_obj_lst]
 
+            xlabel_name = str(stacked_components[0].axes[0].name)
+
             if n_objects > 1:
-                xlabel = f"{h_name} (particle {i + 1})"
+                xlabel = f"{xlabel_name} (particle {i + 1})"
             else:
-                xlabel = h_name
+                xlabel = xlabel_name
 
             idx = np.argsort([h.values().sum() for h in stacked_components])
 
@@ -149,7 +152,7 @@ def plot_signal_hists(
                 else:
                     ax.set_ylim(0, None)
 
-                ax.legend(loc="upper right", fontsize=8)
+                ax.legend(loc="upper right", fontsize=7, ncol=2)
 
                 atlas_label(ax, loc=1, fontsize=10)
 
@@ -187,6 +190,7 @@ def run_plot_signal(
     weighted: bool = False,
     signal_name: str | None = None,
     signal_label: int | None = None,
+    rescale: bool = False,
     model: torch.nn.Module | None = None,
     model_cut: float = 0.5,
 ) -> None:
@@ -258,10 +262,23 @@ def run_plot_signal(
 
         model_selection = column_selection_from_dict({"events": dct_selection})
 
+    used_selection = model_selection if model else selection
+
+    feature_dct = {
+        "mva_score": PhysicsFeature(
+            "mva_score",
+            nbins,
+            x_range=(model_cut, 1),
+            x_range_scaled=(model_cut, 1),
+            latex_name=f"MVA binary score cut at {model_cut:.2f}",
+            logx=False,
+        )
+    }
+
     # label name: variable name: list of histograms
     hs_labels: dict[str, dict[str, list[hist.Hist]]] = {}
     for label_name in labels.keys():
-        hs, _ = make_hists(model_selection if model else selection, nbins, scale, logx=False if scale else True)
+        hs, _ = make_hists(used_selection, nbins, scale, feature_dct=feature_dct)
         hs_labels[label_name] = hs
 
     counts = {label_name: 0 for label_name in labels.keys()}
@@ -269,7 +286,7 @@ def run_plot_signal(
     p_bar = tqdm(desc="Iterating events", total=num_entries, leave=False)
 
     for batch in hdf5_dataloader:
-        ds_batch, _ = batch
+        ds_batch, reports = batch
 
         n = ds_batch.dim
         p_bar.update(n)
@@ -306,14 +323,62 @@ def run_plot_signal(
 
             counts[label_name] += ds_masked_batch["events"].y.shape[0]
 
-            fill_hists(ds_masked_batch, model_selection if model else selection, hs_labels[label_name], weighted)
+            if rescale:
+                for dataset_name in ds_masked_batch.keys():
+                    numer_scalers = reports["numer_feature_scaler_dct"][dataset_name]
+                    categ_scalers = reports["categ_feature_scaler_dct"][dataset_name]
+
+                    offset_numer_columns_idx = used_selection[dataset_name].offset_numer_columns_idx
+                    offset_categ_columns_idx = used_selection[dataset_name].offset_categ_columns_idx
+
+                    n_objects = used_selection[dataset_name].n_objects
+
+                    if model is not None:
+                        if n_objects != 1:
+                            raise NotImplementedError("Model rescaling not implemented for multi-object datasets.")
+
+                        y_model = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx[-1]].numpy()
+                        offset_numer_columns_idx = offset_numer_columns_idx[:-1]
+
+                    if n_objects == 1:
+                        X_numer = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx].numpy()
+                        X_categ = ds_masked_batch[dataset_name].X[:, offset_categ_columns_idx].numpy()
+
+                        X_numer_scaled = numer_scalers[0].inverse_transform(X_numer)
+                        X_categ_scaled = categ_scalers[0].inverse_transform(X_categ)
+
+                        if model is not None:
+                            X_scaled = np.concatenate([X_numer_scaled, y_model[:, None], X_categ_scaled], axis=1)
+                        else:
+                            X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=1)
+                    else:
+                        X_numer = ds_masked_batch[dataset_name].X[:, :, offset_numer_columns_idx].numpy()
+                        X_categ = ds_masked_batch[dataset_name].X[:, :, offset_categ_columns_idx].numpy()
+
+                        X_numer_scaled = np.empty_like(X_numer)
+                        X_categ_scaled = np.empty_like(X_categ)
+
+                        for i in range(n_objects):
+                            X_numer_scaled[:, i, :] = numer_scalers[i].inverse_transform(X_numer[:, i, :])
+                            X_categ_scaled[:, i, :] = categ_scalers[i].inverse_transform(X_categ[:, i, :])
+
+                        X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=2)
+
+                    ds_masked_batch[dataset_name] = WeightedBatch(
+                        X_scaled,
+                        ds_masked_batch[dataset_name].y,
+                        ds_masked_batch[dataset_name].w,
+                        ds_masked_batch[dataset_name].y_aux,
+                    )
+
+            fill_hists(ds_masked_batch, used_selection, hs_labels[label_name], weighted)
 
     p_bar.close()
 
     if signal_name is not None:
         labels.pop(signal_name)
 
-    percent_counts = {k: float(f"{v / num_entries * 100:.3f}") for k, v in counts.items()}
+    percent_counts = {k: float(f"{v / num_entries * 100:.2e}") for k, v in counts.items()}
     logging.info(f"Counts: {counts}.")
     logging.info(f"Percent counts: {percent_counts} %.")
 
@@ -357,6 +422,11 @@ def main():
         help="Label of the signal process to plot. If not provided, all processes will be plotted.",
     )
     parser.add_argument(
+        "--rescale",
+        action="store_true",
+        help="Rescale features to the original range for plotting.",
+    )
+    parser.add_argument(
         "--closure",
         action="store_true",
         help="Perform classification closure test. Model information must be provided in the config.",
@@ -380,14 +450,22 @@ def main():
 
     dataset_kwargs = dict(config.dataset_config.dataset_kwargs)
 
+    scale = args.scale
+
     if args.closure and not args.scale:
         logging.warning("Feature scaling is recommended for closure test. Force enabling scaling.")
-        args.scale = True
+        scale = True
 
-    if args.scale:
+    if args.rescale:
+        scale = True
+
+    if scale:
         logging.info("Using feature scaling.")
         dataset_kwargs["scaler_type"] = config.dataset_config.feature_scaling.scaler_type
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.save_path
+
+    if args.rescale:
+        logging.info("Using feature rescaling to the original range.")
 
     if args.closure:
         logging.info("[green]Performing classification closure test.")
@@ -408,10 +486,11 @@ def main():
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
         nbins=args.nbins,
-        scale=args.scale,
+        scale=False if args.rescale else scale,
         weighted=args.weighted,
         signal_name=args.signal_name,
         signal_label=args.signal_label,
+        rescale=args.rescale,
         model=model,
         model_cut=args.closure_cut,
     )
