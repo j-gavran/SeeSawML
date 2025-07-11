@@ -11,9 +11,9 @@ from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
 from torch.optim import Optimizer
 
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.models.tracker import Tracker
 from seesaw.models.warmup import AttentionWarmupScheduler, SqrtExpScheduler, WarmupScheduler
-from seesaw.types import WeightedBatchType
 
 
 class BaseLightningModule(ABC, L.LightningModule):

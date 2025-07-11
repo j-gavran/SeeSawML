@@ -1,3 +1,7 @@
+"""
+Part of F9Columnar - will be moved to F9Columnar package in the future.
+"""
+
 from __future__ import annotations
 
 import glob
@@ -26,60 +30,6 @@ def padding_mask(X: np.ndarray, pad_value: float | None) -> np.ndarray | None:
         return None
 
     return ~(X == pad_value).all(axis=1)
-
-
-def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = False) -> dict[str, Any]:
-    if resolve_path:
-        hdf5_file_path = resolve_hdf5_path(hdf5_file_path)
-
-    with h5py.File(hdf5_file_path, "r") as f:
-        metadata = json.loads(f["metadata"][()])
-
-    return metadata
-
-
-def get_hdf5_columns(hdf5_file: str) -> dict[str, list[str]]:
-    columns_dct = {}
-
-    with h5py.File(hdf5_file, "r") as f:
-        for dataset_name in f.keys():
-            if dataset_name == "metadata":
-                continue
-
-            dataset = f[dataset_name]
-            columns_dct[dataset_name] = list(dataset.dtype.names)
-
-    return columns_dct
-
-
-def get_hdf5_dtypes(hdf5_file: str) -> dict[str, dict[str, str]]:
-    dtypes_dct = {}
-
-    with h5py.File(hdf5_file, "r") as f:
-        for dataset_name in f.keys():
-            if dataset_name == "metadata":
-                continue
-
-            dataset = f[dataset_name]
-            dtypes_dct[dataset_name] = {col: str(dataset[col].dtype) for col in dataset.dtype.names}
-
-    return dtypes_dct
-
-
-def get_hdf5_shapes(hdf5_file: str) -> dict[str, tuple[int, ...]]:
-    shapes_dct = {}
-
-    with h5py.File(hdf5_file, "r") as f:
-        for dataset_name in f.keys():
-            if dataset_name == "metadata":
-                continue
-
-            dataset_shape = f[dataset_name].shape
-            feature_shape = len(f[dataset_name].dtype.names)
-
-            shapes_dct[dataset_name] = (*dataset_shape, feature_shape)
-
-    return shapes_dct
 
 
 def _find_first_hdf5(pattern: str) -> str | None:
@@ -135,6 +85,69 @@ def resolve_hdf5_path(hdf5_files: str | list[str], environ_resolve_variable: str
     return hdf5_file
 
 
+def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = False) -> dict[str, Any]:
+    if resolve_path:
+        hdf5_file_path = resolve_hdf5_path(hdf5_file_path)
+
+    with h5py.File(hdf5_file_path, "r") as f:
+        metadata = json.loads(f["metadata"][()])
+
+    return metadata
+
+
+def get_hdf5_columns(hdf5_file: str, resolve_path: bool = False) -> dict[str, list[str]]:
+    if resolve_path:
+        hdf5_file = resolve_hdf5_path(hdf5_file)
+
+    columns_dct = {}
+
+    with h5py.File(hdf5_file, "r") as f:
+        for dataset_name in f.keys():
+            if dataset_name == "metadata":
+                continue
+
+            dataset = f[dataset_name]
+            columns_dct[dataset_name] = list(dataset.dtype.names)
+
+    return columns_dct
+
+
+def get_hdf5_dtypes(hdf5_file: str, resolve_path: bool = False) -> dict[str, dict[str, str]]:
+    if resolve_path:
+        hdf5_file = resolve_hdf5_path(hdf5_file)
+
+    dtypes_dct = {}
+
+    with h5py.File(hdf5_file, "r") as f:
+        for dataset_name in f.keys():
+            if dataset_name == "metadata":
+                continue
+
+            dataset = f[dataset_name]
+            dtypes_dct[dataset_name] = {col: str(dataset[col].dtype) for col in dataset.dtype.names}
+
+    return dtypes_dct
+
+
+def get_hdf5_shapes(hdf5_file: str, resolve_path: bool = False) -> dict[str, tuple[int, ...]]:
+    if resolve_path:
+        hdf5_file = resolve_hdf5_path(hdf5_file)
+
+    shapes_dct = {}
+
+    with h5py.File(hdf5_file, "r") as f:
+        for dataset_name in f.keys():
+            if dataset_name == "metadata":
+                continue
+
+            dataset_shape = f[dataset_name].shape
+            feature_shape = len(f[dataset_name].dtype.names)
+
+            shapes_dct[dataset_name] = (*dataset_shape, feature_shape)
+
+    return shapes_dct
+
+
 @dataclass(slots=True, eq=False)
 class DatasetColumn:
     """Container representing the columns of a dataset in an HDF5 file."""
@@ -149,6 +162,7 @@ class DatasetColumn:
     categ_columns_idx: np.ndarray
     shape: tuple[int, ...]
     pad_value: float | None
+    labels: dict[str, int] | None
 
     offset_used_columns: list[str] = field(init=False)
     offset_numer_columns_idx: np.ndarray = field(init=False)
@@ -264,6 +278,7 @@ def column_selection_from_dict(columns_dct: dict[str, Any]) -> ColumnSelection:
             np.array(dataset_columns["categ_columns_idx"]),
             tuple(dataset_columns["shape"]),
             dataset_columns.get("pad_value", None),
+            dataset_columns.get("labels", None),
         )
 
     return selection
@@ -359,7 +374,8 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
     shapes_dct = get_hdf5_shapes(resolved_hdf5_file_path)
 
     metadata = get_hdf5_metadata(resolved_hdf5_file_path)
-    pad_values = metadata.get("pad_values", {})
+    pad_values = metadata.get("pad_values", None)
+    labels = metadata.get("labels", None)
 
     selection = ColumnSelection()
 
@@ -374,7 +390,8 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
             numer_columns_idx_dct[dataset_name],
             categ_columns_idx_dct[dataset_name],
             shapes_dct[dataset_name],
-            pad_values.get(dataset_name, None),
+            pad_values,
+            labels,
         )
 
     return selection

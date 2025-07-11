@@ -10,8 +10,8 @@ from f9columnar.utils.helpers import dump_pickle, load_pickle
 from torch import multiprocessing
 from torch.utils.data import DataLoader, Dataset, Sampler
 
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.dataset_utils.scalers import NumericalFeatureScaler
-from seesaw.types import WeightedBatchType
 from seesaw.utils.helpers import get_splits
 
 IteratorReturnType = tuple[

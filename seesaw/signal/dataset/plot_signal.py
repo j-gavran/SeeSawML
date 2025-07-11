@@ -2,27 +2,32 @@ import argparse
 import copy
 import logging
 import os
+from typing import Any
 
 import hist
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from matplotlib.backends.backend_pdf import PdfPages
-from plothist import get_color_palette, plot_error_hist, plot_model
+from omegaconf import ListConfig
+from plothist import get_color_palette, plot_data_model_comparison, plot_model
 from tqdm import tqdm
 
-from seesaw.dataset_utils.dataloader_helpers import column_selection_from_dict, get_hdf5_metadata
+from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import (
     MLHdf5Iterator,
     StackedDatasets,
     WeightedBatch,
     WeightedDatasetBatch,
     get_ml_hdf5_dataloader,
+    remap_labels_lookup,
 )
 from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
+from seesaw.signal.utils import get_classifier_labels
 from seesaw.utils.features import PhysicsFeature
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
+from seesaw.utils.labels import get_label
 from seesaw.utils.loggers import setup_logger
 from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
@@ -31,24 +36,16 @@ from seesaw.utils.plots_utils import atlas_label
 def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:
     weighted_datase_batch = WeightedDatasetBatch()
 
-    binary_label = ml_iterator.dataset_kwargs.get("binary_label", None)
-
     X: np.ndarray = stacked_datasets["events"].X.astype(np.float32)
     y: np.ndarray = stacked_datasets["events"].get_extra("label_type")  # type: ignore[assignment]
     w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
 
-    blinded = ml_iterator.dataset_kwargs.get("blinded", True)
+    remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
 
-    if blinded:
-        data_mask = y != -1
-        X, w, y = X[data_mask], w[data_mask], y[data_mask]
-
-    if binary_label is not None:
-        label_mask = y == binary_label
-        if blinded:
-            y[label_mask], y[~label_mask] = 1, 0
-        else:
-            y[label_mask & (y != -1)], y[~label_mask & (y != -1)] = 1, 0
+    if remap_labels is not None:
+        max_label = ml_iterator.dataset_kwargs["max_label"]
+        y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+        X, w = X[mask_unmapped], w[mask_unmapped]
 
     weighted_datase_batch["events"] = WeightedBatch(X, y, w, None)
 
@@ -87,7 +84,7 @@ def plot_signal_hists(
     if len(stacked_labels) == 1:
         colors = [get_color_palette("YlGnBu_r", 10)[4]]
     else:
-        colors = get_color_palette("YlGnBu_r", len(stacked_labels))
+        colors = get_color_palette("YlGnBu_r", len(stacked_labels) + 1)[1:]
 
     # variable name: label name: list of histograms
     variable_label_hs: dict[str, dict[str, list[hist.Hist]]] = {}
@@ -145,23 +142,40 @@ def plot_signal_hists(
             sorted_stacked_components = [stacked_components[j] for j in idx]
             sorted_stacked_labels = [stacked_labels[j] for j in idx]
 
-            for logy in [False, True]:
-                fig, ax = plot_model(
-                    stacked_components=sorted_stacked_components,
-                    stacked_labels=sorted_stacked_labels,
-                    stacked_colors=colors,
-                    unstacked_components=unstacked_components,
-                    unstacked_labels=unstacked_labels,
-                    unstacked_colors=["red"],
-                    unstacked_kwargs_list=[{"linestyle": "dotted", "linewidth": 1.2}],
-                    xlabel=xlabel,
-                    ylabel="Events",
-                    model_sum_kwargs={"show": False},
-                    model_uncertainty_label="Stat. unc.",
-                )
+            stacked_labels_plot = [get_label(l).latex_name for l in sorted_stacked_labels]
+            unstacked_labels_plot = [get_label(l).latex_name for l in unstacked_labels]
 
-                if data is not None:
-                    plot_error_hist(data_i, ax=ax, label="Data", color="black")
+            for logy in [False, True]:
+                if data is None:
+                    fig, ax = plot_model(
+                        stacked_components=sorted_stacked_components,
+                        stacked_labels=stacked_labels_plot,
+                        stacked_colors=colors,
+                        unstacked_components=unstacked_components,
+                        unstacked_labels=unstacked_labels_plot,
+                        unstacked_colors=["red"],
+                        unstacked_kwargs_list=[{"linestyle": "dotted", "linewidth": 1.2}],
+                        xlabel=xlabel,
+                        ylabel="Events",
+                        model_sum_kwargs={"show": False},
+                        model_uncertainty_label="Stat. unc.",
+                    )
+                else:
+                    fig, ax, _ = plot_data_model_comparison(
+                        data_hist=data_i,
+                        stacked_components=sorted_stacked_components,
+                        stacked_labels=stacked_labels_plot,
+                        stacked_colors=colors,
+                        unstacked_components=unstacked_components,
+                        unstacked_labels=unstacked_labels_plot,
+                        unstacked_colors=["red"],
+                        unstacked_kwargs_list=[{"linestyle": "dotted", "linewidth": 1.2}],
+                        xlabel=xlabel,
+                        ylabel="Events",
+                        model_sum_kwargs={"show": False},
+                        model_uncertainty_label="Stat. unc.",
+                        data_uncertainty_type="symmetrical",
+                    )
 
                 if logy:
                     ax.set_yscale("log")
@@ -200,6 +214,71 @@ def plot_signal_hists(
             pdf.savefig(fig, bbox_inches="tight")
 
 
+def rescale_dataset_batch(
+    ds_masked_batch: WeightedDatasetBatch,
+    used_selection: ColumnSelection,
+    reports: dict[str, Any],
+    has_model: bool = False,
+    inverse: bool = True,
+) -> WeightedDatasetBatch:
+    for dataset_name in ds_masked_batch.keys():
+        numer_scalers = reports["numer_feature_scaler_dct"][dataset_name]
+        categ_scalers = reports["categ_feature_scaler_dct"][dataset_name]
+
+        offset_numer_columns_idx = used_selection[dataset_name].offset_numer_columns_idx
+        offset_categ_columns_idx = used_selection[dataset_name].offset_categ_columns_idx
+
+        n_objects = used_selection[dataset_name].n_objects
+
+        if has_model:
+            if n_objects != 1:
+                raise NotImplementedError("Model rescaling not implemented for multi-object datasets.")
+
+            y_model = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx[-1]].numpy()
+            offset_numer_columns_idx = offset_numer_columns_idx[:-1]
+
+        if n_objects == 1:
+            X_numer = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx].numpy()
+            X_categ = ds_masked_batch[dataset_name].X[:, offset_categ_columns_idx].numpy()
+
+            if inverse:
+                X_numer_scaled = numer_scalers[0].inverse_transform(X_numer)
+                X_categ_scaled = categ_scalers[0].inverse_transform(X_categ)
+            else:
+                X_numer_scaled = numer_scalers[0].transform(X_numer)
+                X_categ_scaled = categ_scalers[0].transform(X_categ)
+
+            if has_model:
+                X_scaled = np.concatenate([X_numer_scaled, y_model[:, None], X_categ_scaled], axis=1)
+            else:
+                X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=1)
+        else:
+            X_numer = ds_masked_batch[dataset_name].X[:, :, offset_numer_columns_idx].numpy()
+            X_categ = ds_masked_batch[dataset_name].X[:, :, offset_categ_columns_idx].numpy()
+
+            X_numer_scaled = np.empty_like(X_numer)
+            X_categ_scaled = np.empty_like(X_categ)
+
+            for i in range(n_objects):
+                if inverse:
+                    X_numer_scaled[:, i, :] = numer_scalers[i].inverse_transform(X_numer[:, i, :])
+                    X_categ_scaled[:, i, :] = categ_scalers[i].inverse_transform(X_categ[:, i, :])
+                else:
+                    X_numer_scaled[:, i, :] = numer_scalers[i].transform(X_numer[:, i, :])
+                    X_categ_scaled[:, i, :] = categ_scalers[i].transform(X_categ[:, i, :])
+
+            X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=2)
+
+        ds_masked_batch[dataset_name] = WeightedBatch(
+            X_scaled,
+            ds_masked_batch[dataset_name].y,
+            ds_masked_batch[dataset_name].w,
+            ds_masked_batch[dataset_name].y_aux,
+        )
+
+    return ds_masked_batch
+
+
 def run_plot_signal(
     files: str | list[str],
     column_names: list[str],
@@ -209,10 +288,11 @@ def run_plot_signal(
     scale: bool = False,
     weighted: bool = False,
     signal_name: str | None = None,
-    signal_label: int | None = None,
     rescale: bool = False,
     model: torch.nn.Module | None = None,
     model_cut: tuple[float, float] = (0.5, 1.0),
+    ml_mass: list[float] | None = None,
+    classes: ListConfig | None = None,
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
@@ -220,32 +300,20 @@ def run_plot_signal(
     metadata = get_hdf5_metadata(files, resolve_path=True)
     labels = metadata.get("labels", None)
 
-    binary_label = dataset_kwargs.get("binary_label", None)
-    blinded = dataset_kwargs.get("blinded", True)
-
     if labels is None:
         raise ValueError("No labels found in the metadata of the provided files!")
 
-    inverse_labels = {v: k for k, v in labels.items()}
+    dataset_kwargs["max_label"] = max(labels.values())
+
+    if classes is not None:
+        labels, remap_labels, _ = get_classifier_labels(classes, labels)
+    else:
+        remap_labels = None
 
     if signal_name is not None and signal_name not in labels:
         raise ValueError(f"Signal name '{signal_name}' not found in the labels: {list(labels.keys())}.")
 
-    if signal_label is not None and signal_label not in inverse_labels:
-        raise ValueError(f"Signal label '{signal_label}' not found in the labels: {list(inverse_labels.keys())}.")
-
-    if binary_label is not None and (signal_name is not None or signal_label is not None):
-        raise ValueError("Provide either 'binary_label' in dataset_kwargs or 'signal_name'/'signal_label', not both.")
-
-    if signal_label is not None:
-        signal_name = inverse_labels[signal_label]
-
-    if binary_label is not None:
-        logging.info(f"Using binary label: {binary_label}.")
-
-        signal_name = inverse_labels[binary_label]
-        inverse_labels.pop(binary_label)
-        labels = {signal_name: 1, "background": 0}
+    dataset_kwargs["remap_labels"] = remap_labels
 
     logging.info(f"Signal: {signal_name}.")
 
@@ -254,9 +322,27 @@ def run_plot_signal(
     else:
         logging.info(f"Background: {list(set(labels.keys()) - {signal_name})}.")
 
-    if not blinded:
+    if "data" in labels:
+        blinded = False
         logging.warning("[yellow]Using unblinded dataset!")
-        labels["data"] = -1
+    else:
+        blinded = True
+
+    if len(labels) == 2:
+        logging.info("Running closure for binary classification.")
+        is_multiclass = False
+    elif len(labels) > 2:
+        logging.info("Running closure for multiclass classification.")
+        is_multiclass = True
+
+        signal_idx = labels.get(signal_name, None)
+        if signal_idx is None:
+            raise ValueError(f"Signal name '{signal_name}' not found in the labels: {list(labels.keys())}.")
+        else:
+            logging.info(f"Multiclass signal index: {signal_idx}.")
+
+    else:
+        raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
@@ -289,6 +375,20 @@ def run_plot_signal(
 
     used_selection = model_selection if model else selection
 
+    if ml_mass is not None:
+        columns = selection["events"].offset_used_columns
+        ml_mass_indices = []
+        for i, c in enumerate(columns):
+            if "mlmass" in c:
+                ml_mass_indices.append(i)
+
+        if len(ml_mass_indices) != len(ml_mass):
+            raise ValueError("Number of ML mass values does not match the number of ML mass indices!")
+
+        logging.info(f"Setting ML mass values to {ml_mass} at indices {ml_mass_indices}.")
+    else:
+        ml_mass_indices = []
+
     feature_dct = {
         "mva_score": PhysicsFeature(
             "mva_score",
@@ -310,6 +410,9 @@ def run_plot_signal(
 
     p_bar = tqdm(desc="Iterating events", total=num_entries, leave=False)
 
+    if model is not None:
+        device = str(model.device)
+
     for batch in hdf5_dataloader:
         ds_batch, reports = batch
 
@@ -321,10 +424,32 @@ def run_plot_signal(
             ds_masked_batch = ds_batch.mask(mask)
 
             if model is not None:
-                X = ds_masked_batch["events"].X.to(model.device)
+                if ml_mass is not None:
+                    ds_masked_batch = rescale_dataset_batch(ds_masked_batch, selection, reports, has_model=False)
+
+                    X = ds_masked_batch["events"].X
+
+                    for i, ml_mass_idx in enumerate(ml_mass_indices):
+                        X[:, ml_mass_idx] = torch.tensor(ml_mass[i], device=X.device, dtype=X.dtype)
+
+                    ds_masked_batch["events"] = WeightedBatch(
+                        X,
+                        ds_masked_batch["events"].y,
+                        ds_masked_batch["events"].w,
+                        ds_masked_batch["events"].y_aux,
+                    )
+
+                    ds_masked_batch = rescale_dataset_batch(
+                        ds_masked_batch, selection, reports, has_model=False, inverse=False
+                    )
+
+                X = ds_masked_batch["events"].X.to(device)
 
                 with torch.no_grad():
-                    y_model = torch.sigmoid(model(X))
+                    if is_multiclass:
+                        y_model = torch.softmax(model(X), dim=1)[:, signal_idx].unsqueeze(1)
+                    else:
+                        y_model = torch.sigmoid(model(X))
 
                 X = torch.concatenate(
                     [
@@ -349,52 +474,7 @@ def run_plot_signal(
             counts[label_name] += ds_masked_batch["events"].y.shape[0]
 
             if rescale:
-                for dataset_name in ds_masked_batch.keys():
-                    numer_scalers = reports["numer_feature_scaler_dct"][dataset_name]
-                    categ_scalers = reports["categ_feature_scaler_dct"][dataset_name]
-
-                    offset_numer_columns_idx = used_selection[dataset_name].offset_numer_columns_idx
-                    offset_categ_columns_idx = used_selection[dataset_name].offset_categ_columns_idx
-
-                    n_objects = used_selection[dataset_name].n_objects
-
-                    if model is not None:
-                        if n_objects != 1:
-                            raise NotImplementedError("Model rescaling not implemented for multi-object datasets.")
-
-                        y_model = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx[-1]].numpy()
-                        offset_numer_columns_idx = offset_numer_columns_idx[:-1]
-
-                    if n_objects == 1:
-                        X_numer = ds_masked_batch[dataset_name].X[:, offset_numer_columns_idx].numpy()
-                        X_categ = ds_masked_batch[dataset_name].X[:, offset_categ_columns_idx].numpy()
-
-                        X_numer_scaled = numer_scalers[0].inverse_transform(X_numer)
-                        X_categ_scaled = categ_scalers[0].inverse_transform(X_categ)
-
-                        if model is not None:
-                            X_scaled = np.concatenate([X_numer_scaled, y_model[:, None], X_categ_scaled], axis=1)
-                        else:
-                            X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=1)
-                    else:
-                        X_numer = ds_masked_batch[dataset_name].X[:, :, offset_numer_columns_idx].numpy()
-                        X_categ = ds_masked_batch[dataset_name].X[:, :, offset_categ_columns_idx].numpy()
-
-                        X_numer_scaled = np.empty_like(X_numer)
-                        X_categ_scaled = np.empty_like(X_categ)
-
-                        for i in range(n_objects):
-                            X_numer_scaled[:, i, :] = numer_scalers[i].inverse_transform(X_numer[:, i, :])
-                            X_categ_scaled[:, i, :] = categ_scalers[i].inverse_transform(X_categ[:, i, :])
-
-                        X_scaled = np.concatenate([X_numer_scaled, X_categ_scaled], axis=2)
-
-                    ds_masked_batch[dataset_name] = WeightedBatch(
-                        X_scaled,
-                        ds_masked_batch[dataset_name].y,
-                        ds_masked_batch[dataset_name].w,
-                        ds_masked_batch[dataset_name].y_aux,
-                    )
+                ds_masked_batch = rescale_dataset_batch(ds_masked_batch, used_selection, reports, has_model=True)
 
             fill_hists(ds_masked_batch, used_selection, hs_labels[label_name], weighted)
 
@@ -403,7 +483,7 @@ def run_plot_signal(
     if signal_name is not None:
         labels.pop(signal_name)
 
-    percent_counts = {k: float(f"{v / num_entries * 100:.2e}") for k, v in counts.items()}
+    percent_counts = {k: float(f"{v / num_entries * 100:.3e}") for k, v in counts.items()}
     logging.info(f"Counts: {counts}.")
     logging.info(f"Percent counts: {percent_counts} %.")
 
@@ -448,13 +528,6 @@ def main():
         help="Name of the signal process to plot. If not provided, all processes will be plotted.",
     )
     parser.add_argument(
-        "--signal_label",
-        required=False,
-        type=int,
-        default=None,
-        help="Label of the signal process to plot. If not provided, all processes will be plotted.",
-    )
-    parser.add_argument(
         "--rescale",
         action="store_true",
         help="Rescale features to the original range for plotting.",
@@ -478,11 +551,14 @@ def main():
         default=1.0,
         help="Upper classification cut for closure test. Default is 1.0.",
     )
+    parser.add_argument(
+        "--ml_mass",
+        required=False,
+        type=str,
+        help="Comma-separated ML mass values to set at inference for parameterized models.",
+    )
 
     args = parser.parse_args()
-
-    if args.signal_name is not None and args.signal_label is not None:
-        raise ValueError("Please provide either 'signal_name' or 'signal_label', not both.")
 
     config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
     setup_logger(config.min_logging_level)
@@ -522,6 +598,8 @@ def main():
 
     closure_cut = (args.cut_low, args.cut_high)
 
+    ml_mass = [float(mass) for mass in args.ml_mass.split(",")] if args.ml_mass else None
+
     run_plot_signal(
         config.dataset_config.files,
         config.dataset_config.features,
@@ -531,10 +609,11 @@ def main():
         scale=False if args.rescale else scale,
         weighted=args.weighted,
         signal_name=args.signal_name,
-        signal_label=args.signal_label,
         rescale=args.rescale,
         model=model,
         model_cut=closure_cut,
+        ml_mass=ml_mass,
+        classes=config.dataset_config.get("classes", None),
     )
 
 

@@ -5,7 +5,9 @@ import hydra
 from f9columnar.utils.loggers import timeit
 from omegaconf import DictConfig
 
+from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
 from seesaw.dataset_utils.dataset_scaling import DatasetScaler
+from seesaw.signal.utils import get_classifier_labels
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 
@@ -35,6 +37,18 @@ def main(config: DictConfig) -> None:
         logging.info("Disabling batch size, will load entire piles.")
         dataloader_kwargs["batch_size"] = None
 
+    dataset_kwargs = {}
+
+    metadata = get_hdf5_metadata(dataset_config.files, resolve_path=True)
+    labels = metadata.get("labels", None)
+
+    if labels is not None:
+        classes = dataset_config.get("classes", None)
+        if classes is not None:
+            _, remap_labels, _ = get_classifier_labels(classes, labels)
+            dataset_kwargs["remap_labels"] = remap_labels
+            dataset_kwargs["max_label"] = max(labels.values())
+
     ds_scaler = DatasetScaler(
         dataset_config.files,
         feature_scaling_config.scaler_type,
@@ -42,6 +56,7 @@ def main(config: DictConfig) -> None:
         scaler_save_path=feature_scaling_config.save_path,
         n_max=feature_scaling_config.get("n_max", None),
         scaler_kwargs=scaler_kwargs,
+        dataset_kwargs=None if len(dataset_kwargs) == 0 else dataset_kwargs,
         dataloader_kwargs=dict(dataset_config.dataloader_kwargs),
     )
     ds_scaler.feature_scale()

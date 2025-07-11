@@ -8,11 +8,12 @@ from lightning.pytorch import seed_everything
 from omegaconf import DictConfig
 
 from seesaw.dataset_utils.data_module import LightningHdf5DataModule
+from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
 from seesaw.models.tracker import Tracker
 from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
-from seesaw.signal.training.trackers import SigBkgClassifierTracker
-from seesaw.signal.utils import handle_events_signal_dataset
+from seesaw.signal.training.trackers import SigBkgClassifierTracker, SigBkgMulticlassClassifierTracker
+from seesaw.signal.utils import get_classifier_labels, handle_events_signal_dataset
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
@@ -36,6 +37,17 @@ def get_signal_data_module(
         feature_scaling_kwargs = {}
 
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"]) | feature_scaling_kwargs
+
+    metadata = get_hdf5_metadata(dataset_conf.files, resolve_path=True)
+    labels = metadata.get("labels", None)
+
+    if labels is not None:
+        classes = dataset_conf.get("classes", None)
+        if classes is not None:
+            class_labels, remap_labels, _ = get_classifier_labels(classes, labels)
+            dataset_kwargs["remap_labels"] = remap_labels
+            dataset_kwargs["max_label"] = max(labels.values())
+            dataset_kwargs["class_labels"] = class_labels
 
     if events_only:
         dataset_kwargs["setup_func"] = handle_events_signal_dataset
@@ -70,7 +82,14 @@ def build_sig_bkg_model(
 ) -> SigBkgNNClassifier:
     logging.info(f"Building {model_conf.name}.")
 
-    return SigBkgNNClassifier(dataset_conf, model_conf, run_name=run_name, tracker=tracker)
+    return SigBkgNNClassifier(
+        dataset_conf,
+        model_conf,
+        run_name=run_name,
+        tracker=tracker,
+        use_mc_weights=dataset_conf.get("use_mc_weights", False),
+        use_class_weights=dataset_conf.get("use_class_weights", False),
+    )
 
 
 def load_sig_bkg_model(model_conf: DictConfig, **kwargs: Any) -> tuple[SigBkgNNClassifier, str]:
@@ -113,18 +132,42 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
         return None
 
-    tracker = SigBkgClassifierTracker(
-        experiment_config,
-        dataset_config,
+    classes = dataset_config.get("classes", None)
+    if classes is not None and len(classes) > 2:
+        logging.info("[yellow]Detected multiclass classification problem.")
+        is_multiclass = True
+    else:
+        logging.info("[yellow]Detected binary classification problem.")
+        is_multiclass = False
+
+    tracker: Tracker
+
+    if is_multiclass:
+        tracker = SigBkgMulticlassClassifierTracker(
+            experiment_config,
+            dataset_config,
+            model_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
+    else:
+        tracker = SigBkgClassifierTracker(
+            experiment_config,
+            dataset_config,
+            model_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
+
+    model = build_sig_bkg_model(
         model_config,
-        config.plotting_config,
-        tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        dataset_config,
+        run_name=experiment_config.run_name,
+        tracker=tracker,
     )
 
-    model = build_sig_bkg_model(model_config, dataset_config, run_name=experiment_config.run_name, tracker=tracker)
-
     experiment_name = experiment_config.experiment_name
-    logging.info(f"[bold green]Starting experiment {experiment_name}")
+    logging.info(f"[bold green]Starting experiment: {experiment_name}.")
 
     callbacks = get_callbacks(
         model_config.training_config,

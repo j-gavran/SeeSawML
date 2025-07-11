@@ -9,7 +9,7 @@ import torch.nn as nn
 from f9columnar.utils.helpers import load_json, load_pickle
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dataloader_helpers import column_selection_from_dict
+from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, column_selection_from_dict
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_column_selection
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler
 from seesaw.models.ft_transformer import FTTransformer
@@ -47,8 +47,8 @@ def get_categories(dataset_conf: DictConfig, categ_columns: list[str], postfix: 
 
 
 def build_events_network(
-    dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None, output_dim: int = 1
-) -> tuple[nn.Module, str]:
+    dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None
+) -> tuple[nn.Module, str, ColumnSelection]:
     architecture_config = model_conf.architecture_config
     model_name = architecture_config["model"]
 
@@ -69,11 +69,27 @@ def build_events_network(
         else:
             logging.warning("Run name not provided! The selection will not be saved.")
 
+    for c in selection["events"].used_columns:
+        if "mlmass" in c:
+            logging.info("[yellow]Using parametrized neural network.")
+            break
+
     categ_columns = selection["events"].categ_columns
     numer_column_idx = selection["events"].offset_numer_columns_idx
     categ_column_idx = selection["events"].offset_categ_columns_idx
 
     categories = get_categories(dataset_conf, categ_columns, postfix="events_0")
+
+    classes = dataset_conf.get("classes", None)
+    if classes is not None:
+        output_dim = len(classes)
+    else:
+        output_dim = 1
+
+    if output_dim == 2:
+        output_dim = 1
+
+    logging.info(f"Model output dimension {output_dim}.")
 
     model: nn.Module
 
@@ -144,7 +160,7 @@ def build_events_network(
             ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
             heads=architecture_config.get("heads", 8),
             dim_head=architecture_config.get("dim_head", 16),
-            dim_out=1,
+            dim_out=output_dim,
             attn_dropout=architecture_config.get("attn_dropout", 0.0),
             ff_dropout=architecture_config.get("ff_dropout", 0.0),
             reset_last_layer=architecture_config.get("reset_last_layer", False),
@@ -157,7 +173,7 @@ def build_events_network(
     if architecture_config.get("compile", False):
         model = torch.compile(model, mode="default")  # type: ignore
 
-    return model, model_name
+    return model, model_name, selection
 
 
 def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str, Any]:

@@ -1,6 +1,14 @@
 import numpy as np
+from omegaconf import DictConfig, ListConfig
+from sklearn.preprocessing import OneHotEncoder
 
-from seesaw.dataset_utils.hdf5_ml_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
+from seesaw.dataset_utils.hdf5_ml_dataloader import (
+    MLHdf5Iterator,
+    StackedDatasets,
+    WeightedBatch,
+    WeightedDatasetBatch,
+    remap_labels_lookup,
+)
 
 
 def handle_events_signal_dataset(
@@ -9,44 +17,90 @@ def handle_events_signal_dataset(
     weighted_datase_batch = WeightedDatasetBatch()
 
     events_ds = stacked_datasets["events"]
+
     X = events_ds.X
-
+    y: np.ndarray = events_ds.get_extra("label_type")  # type: ignore[assignment]
     w: np.ndarray = events_ds.get_extra("weights")  # type: ignore[assignment]
-    y: np.ndarray = events_ds.get_extra("labels")  # type: ignore[assignment]
-    y_aux: np.ndarray = events_ds.get_extra("aux_labels")  # type: ignore[assignment]
-
-    blinded = ml_iterator.dataset_kwargs.get("blinded", True)
-
-    if blinded:
-        data_mask = y != -1
-        X, w, y, y_aux = X[data_mask], w[data_mask], y[data_mask], y_aux[data_mask]
-
-    binary_label = ml_iterator.dataset_kwargs.get("binary_label", None)
-
-    if binary_label is not None:
-        label_mask = y == binary_label
-        if blinded:
-            y[label_mask], y[~label_mask] = 1, 0
-        else:
-            y[label_mask & (y != -1)], y[~label_mask & (y != -1)] = 1, 0
-    else:
-        raise RuntimeError("Binary label must be specified in dataset_kwargs!")
-
-    X, y, w, y_aux = X.astype(np.float32), y.astype(np.float32), w.astype(np.float32), y_aux.astype(np.float32)
 
     imbalanced_sampler = ml_iterator.imbalanced_sampler
+    remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+
+    y_classes: np.ndarray | None = None
+
+    if remap_labels is not None:
+        max_label = ml_iterator.dataset_kwargs["max_label"]
+        y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+        X, w = X[mask_unmapped], w[mask_unmapped]
+        y_classes = y.copy()
+
+    X, y, w = X.astype(np.float32), y.astype(np.float32), w.astype(np.float32)
+
     if imbalanced_sampler is not None:
-        if len(np.unique(y)) == 2:
-            X, y = imbalanced_sampler.fit(np.concatenate([X, w[:, None], y_aux[:, None]], axis=1), y)
-            X, w, y_aux = X[:, :-2], X[:, -2], X[:, -1]
+        if len(np.unique(y)) >= 2:
+            X = np.concatenate([X, w[:, None]], axis=1)
+            X, y = imbalanced_sampler.fit(X, y)
+            X, w = X[:, :-1], X[:, -1]
         else:
             return None
 
+    if remap_labels is not None:
+        label_values = np.unique(list(remap_labels.values()))
+
+        if len(label_values) > 2:
+            enc = OneHotEncoder(handle_unknown="ignore")
+            enc.fit(label_values[:, None])
+            y = enc.transform(y[:, None]).toarray()
+
     if ml_iterator.shuffle:
         shuffle_idx = np.random.permutation(len(y))
-        X, y = X[shuffle_idx], y[shuffle_idx]
-        w, y_aux = w[shuffle_idx], y_aux[shuffle_idx]
+        X[:], y[:], w[:] = X[shuffle_idx], y[shuffle_idx], w[shuffle_idx]
 
-    weighted_datase_batch["events"] = WeightedBatch(X, y, w, y_aux)
+        if y_classes is not None:
+            y_classes[:] = y_classes[shuffle_idx]
+
+    weighted_datase_batch["events"] = WeightedBatch(X, y, w, y_classes)
 
     return weighted_datase_batch
+
+
+def get_classifier_labels(
+    config_classes: ListConfig, labels: dict[str, int]
+) -> tuple[dict[str, int], dict[int, int], dict[str, int]]:
+    """Get classifier labels from the configuration.
+
+    Parameters
+    ----------
+    config_classes : ListConfig
+        Configuration containing class labels.
+    labels : dict[str, int]
+        HDF5 metadata labels.
+
+    Returns
+    -------
+    tuple[dict[str, int], dict[int, int], dict[str, int]]
+        A tuple containing:
+        - class_labels: A dictionary mapping new class names to their new indices.
+        - remap_class_labels: A dictionary mapping original label indices to new indices.
+        - remap_class_labels_names: A dictionary mapping original class names to their new indices.
+    """
+    class_labels, remap_class_labels, remap_class_labels_names = {}, {}, {}
+
+    for i, config_key in enumerate(config_classes):
+        if isinstance(config_key, str):
+            class_labels[config_key] = i
+            remap_class_labels[labels[config_key]] = i
+            remap_class_labels_names[config_key] = i
+        elif isinstance(config_key, DictConfig):
+            if len(config_key.keys()) != 1:
+                raise ValueError(f"Expected a single key in the class configuration: {config_key}.")
+
+            k = str(list(config_key.keys())[0])
+            class_labels[k] = i
+
+            for v in list(config_key.values())[0]:
+                remap_class_labels[labels[str(v)]] = i
+                remap_class_labels_names[str(v)] = i
+        else:
+            raise ValueError(f"Unsupported class key type: {type(config_key)}.")
+
+    return class_labels, remap_class_labels, remap_class_labels_names

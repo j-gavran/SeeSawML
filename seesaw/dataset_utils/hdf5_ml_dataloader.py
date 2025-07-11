@@ -24,7 +24,14 @@ from seesaw.dataset_utils.hdf5_dataloader import (
 )
 from seesaw.dataset_utils.imbalanced_sampler import ImbalancedSampler
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-from seesaw.types import WeightedBatchType
+
+WeightedBatchType = tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    dict[str, Any],
+]
 
 
 @dataclass(frozen=True, slots=True, repr=False, eq=False)
@@ -599,6 +606,19 @@ class MLHdf5Iterator(Hdf5Iterator):
         return iter_weighted_dataset_batch, reports
 
 
+def remap_labels_lookup(y: np.ndarray, max_label: int, remap_labels: dict[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    lookup = np.full(max_label + 1, -1)
+
+    for old_label, new_label in remap_labels.items():
+        lookup[old_label] = new_label
+
+    y = lookup[y]
+
+    mask_unmapped = y != -1
+
+    return y[mask_unmapped], mask_unmapped
+
+
 def events_collate_fn(batch: Any) -> WeightedBatchType:
     ds, reports = batch[0]["events"], batch[1]
 
@@ -620,14 +640,23 @@ def default_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Ite
         w = ds.get_extra("weights", None)
         y_aux = None
 
+        if y is not None:
+            remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+            if remap_labels is not None:
+                max_label = ml_iterator.dataset_kwargs["max_label"]
+                y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+                X = X[mask_unmapped]
+                if w is not None:
+                    w = w[mask_unmapped]
+
         if ml_iterator.shuffle:
             shuffle_idx = np.random.permutation(len(X))
-            X = X[shuffle_idx]
+            X[:] = X[shuffle_idx]
 
             if y is not None:
-                y = y[shuffle_idx]
+                y[:] = y[shuffle_idx]
             if w is not None:
-                w = w[shuffle_idx]
+                w[:] = w[shuffle_idx]
 
         weighted_datase_batch[ds_name] = WeightedBatch(X, y, w, y_aux)
 

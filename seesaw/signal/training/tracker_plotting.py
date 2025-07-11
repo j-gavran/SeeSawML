@@ -1,15 +1,19 @@
 import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
 import seaborn as sns
 from f9columnar.utils.helpers import handle_plot_exception
+from matplotlib.backends.backend_pdf import PdfPages
+from plothist import get_color_palette
+from sklearn.decomposition import PCA
+from sklearn.manifold import TSNE
+from sklearn.metrics import auc, roc_curve
 
-from seesaw.utils.plots_utils import atlas_label, save_plot
+from seesaw.utils.labels import get_label
+from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
 
 
 @handle_plot_exception
 def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: str, save_postfix: str) -> None:
-    plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
     ax.plot(fpr, tpr, color="C0", label="ROC curve", lw=2.5)
@@ -26,8 +30,7 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
 
 
 @handle_plot_exception
-def plot_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, save_postfix: str) -> None:
-    plt.style.use(hep.style.ATLAS)
+def plot_binary_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, save_postfix: str) -> None:
     fig, ax = plt.subplots(figsize=(8, 7))
 
     ax.plot(tpr, 1 / (fpr + 1e-6), color="C0", lw=2.5)
@@ -45,7 +48,6 @@ def plot_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, sa
 def plot_binary_precision_recall(
     precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_postfix: str
 ) -> None:
-    plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
     ax.plot(recall, precision, color="C0", lw=2.5)
@@ -63,8 +65,6 @@ def plot_binary_precision_recall(
 def plot_binary_confusion_matrix(
     bcm: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_postfix: str
 ) -> None:
-    plt.style.use(hep.style.ATLAS)
-
     for to_perc in [True, False]:
         fig, ax = plt.subplots(figsize=(8, 7))
 
@@ -108,7 +108,7 @@ def plot_binary_confusion_matrix(
 
 
 @handle_plot_exception
-def plot_model_score(
+def plot_binary_model_score(
     score: np.ndarray,
     labels: np.ndarray,
     sig_label: int,
@@ -121,7 +121,6 @@ def plot_model_score(
     density: bool = False,
     mc_weights: np.ndarray | None = None,
 ) -> None:
-    plt.style.use(hep.style.ATLAS)
     fig, ax = plt.subplots(figsize=(8, 7))
 
     bins = list(np.linspace(x_min, x_max, n_bins))
@@ -169,3 +168,341 @@ def plot_model_score(
 
     atlas_label(ax, loc=0, fontsize=16)
     save_plot(fig, f"{save_path}/model_score_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_multiclass_confusion_matrix(cm: np.ndarray, labels: dict[str, int], save_path: str, save_postfix: str) -> None:
+    labels_lst = list(labels.keys())
+
+    for i, label in enumerate(labels_lst):
+        labels_lst[i] = get_label(label).latex_name
+
+    for to_perc in [True, False]:
+        fig, ax = plt.subplots(figsize=(len(labels_lst) * 0.9, len(labels_lst) * 0.9))
+
+        if to_perc:
+            cm_perc = cm / cm.sum(axis=1, keepdims=True)
+            cm_perc = np.nan_to_num(cm_perc, nan=0.0, posinf=0.0, neginf=0.0)
+
+        sns.heatmap(
+            cm_perc if to_perc else cm,
+            annot=True,
+            fmt=".2%" if to_perc else "d",
+            cmap="Blues",
+            cbar=False,
+            linewidths=0.5,
+            linecolor="lightgray",
+            square=True,
+            xticklabels=labels_lst,
+            yticklabels=labels_lst,
+            annot_kws={"fontsize": 10, "weight": "bold"},
+        )
+
+        ax.set_xlabel("Predicted Label", fontsize=16)
+        ax.set_ylabel("True Label", fontsize=16)
+
+        ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha="right")
+        ax.set_yticklabels(ax.get_yticklabels(), rotation=0, ha="right")
+
+        plt.xlabel("Predicted")
+        plt.ylabel("True")
+
+        atlas_label(ax, loc=0, fontsize=16)
+        if to_perc:
+            save_plot(fig, f"{save_path}/confusion_matrix_{save_postfix}_perc.pdf", use_format="pdf")
+        else:
+            save_plot(fig, f"{save_path}/confusion_matrix_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_multiclass_model_score(
+    scores: np.ndarray,
+    labels: dict[str, int],
+    save_path: str,
+    save_postfix: str,
+    nbins: int = 100,
+    is_softmax: bool = True,
+) -> None:
+    labels_lst = list(labels.keys())
+
+    if is_softmax:
+        bins = list(np.linspace(0, 1, nbins))
+    else:
+        bins = list(np.linspace(-100, 50, nbins))
+
+    fig, ax = plt.subplots(figsize=(8.25, 6.25))
+
+    colors = get_color_palette("cubehelix", len(labels_lst) - 1)
+
+    for i, label in enumerate(labels_lst):
+        label = get_label(label).latex_name
+
+        ax.hist(
+            scores[:, i],
+            bins=bins,
+            label=label,
+            color="r" if i == 0 else colors[i - 1],
+            lw=1.25,
+            histtype="step",
+            zorder=len(labels_lst) - i,
+        )
+
+    ax.set_xlabel("Model Score", fontsize=16)
+    ax.set_ylabel("Events", fontsize=16)
+    ax.set_yscale("log")
+
+    ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left", borderaxespad=0.0, fontsize=12)
+
+    atlas_label(ax, loc=0, fontsize=14)
+    if is_softmax:
+        save_plot(fig, f"{save_path}/multiclass_model_score_{save_postfix}.pdf", use_format="pdf")
+    else:
+        save_plot(fig, f"{save_path}/multiclass_model_score_logits_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_multiclass_tsne_pca(
+    X: np.ndarray,
+    y_pred: np.ndarray,
+    y_true: np.ndarray,
+    class_labels: dict[str, int],
+    save_path: str,
+    save_postfix: str,
+    n_max: int = 4096,
+    use_pca: bool = False,
+) -> None:
+    n_samples = min(n_max, len(X))
+
+    X = X[:n_samples]
+    y_true = y_true[:n_samples]
+    y_pred = y_pred[:n_samples]
+
+    inverse_class_labels = {v: k for k, v in class_labels.items()}
+
+    label_combos = []
+    for t, p in zip(y_true, y_pred):
+        true_label = get_label(inverse_class_labels[t]).latex_name
+        pred_label = get_label(inverse_class_labels[p]).latex_name
+
+        label_combos.append(f"{true_label} / {pred_label}")
+
+    if use_pca:
+        pca = PCA(n_components=2)
+        X_embedded = pca.fit_transform(X)
+    else:
+        tsne = TSNE(n_components=2, perplexity=30, max_iter=1000)
+        X_embedded = tsne.fit_transform(X)
+
+    unique_combos = sorted(set(label_combos))
+    palette = get_color_palette("cubehelix", len(unique_combos))
+    combo_to_color = {combo: palette[i] for i, combo in enumerate(unique_combos)}
+
+    markers = {}
+    for combo in unique_combos:
+        t, p = combo.split(" / ")
+        if t == p:
+            markers[combo] = "o"
+        else:
+            markers[combo] = "X"
+
+    fig, ax = plt.subplots(figsize=(15, 9))
+    sns.scatterplot(
+        x=X_embedded[:, 0],
+        y=X_embedded[:, 1],
+        hue=label_combos,
+        palette=combo_to_color,
+        style=label_combos,
+        markers=markers,
+        ax=ax,
+        s=60,
+        linewidth=0.5,
+        edgecolor="gray",
+        alpha=0.9,
+        legend="brief",
+    )
+
+    if use_pca:
+        ax.set_title("PCA: True vs. Predicted Classes", fontsize=18, loc="right")
+    else:
+        ax.set_title("t-SNE: True vs. Predicted Classes", fontsize=18, loc="right")
+
+    ax.set_xlabel("Component 1", fontsize=18)
+    ax.set_ylabel("Component 2", fontsize=18)
+
+    ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left", borderaxespad=0.0, title="True / Predicted", fontsize=16)
+
+    atlas_label(ax, loc=0, fontsize=16)
+
+    if use_pca:
+        save_plot(fig, f"{save_path}/pca_{save_postfix}.pdf", use_format="pdf")
+    else:
+        save_plot(fig, f"{save_path}/tsne_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_multiclass_one_vs_rest_roc(
+    y_pred: np.ndarray,
+    y_true: np.ndarray,
+    class_labels: dict[str, int],
+    save_path: str,
+    save_postfix: str,
+) -> None:
+    num_classes = len(class_labels)
+    fpr, tpr, roc_auc = {}, {}, {}
+
+    for i in range(num_classes):
+        fpr[i], tpr[i], _ = roc_curve(y_true[:, i], y_pred[:, i])
+        roc_auc[i] = auc(fpr[i], tpr[i])
+
+    inverse_class_labels = {v: k for k, v in class_labels.items()}
+
+    colors = get_color_palette("cubehelix", num_classes - 1)
+
+    fig, ax = plt.subplots(figsize=(7, 6.25))
+
+    for i in range(num_classes):
+        label = get_label(inverse_class_labels[i]).latex_name
+
+        if i == 0:
+            c, ls = "r", "--"
+        else:
+            c, ls = colors[i - 1], "-"
+
+        ax.plot(fpr[i], tpr[i], label=f"{label} (AUC = {roc_auc[i]:.4e})", c=c, ls=ls, zorder=num_classes - i)
+
+    ax.plot([0, 1], [0, 1], "k--")
+    ax.set_title("ROC Curve (One-vs-Rest)", loc="right")
+    ax.set_xlabel("False Positive Rate")
+    ax.set_ylabel("True Positive Rate")
+    ax.legend()
+
+    atlas_label(ax, loc=0, fontsize=14)
+
+    save_plot(fig, f"{save_path}/multiclass_roc_curve_{save_postfix}.pdf", use_format="pdf")
+
+
+def multiclass_log_discriminant(x: np.ndarray, epsilon: float = 1e-12, clip: bool = False) -> list[np.ndarray]:
+    ds = []
+
+    for i in range(x.shape[1]):
+        numerator = x[:, i]
+        denominator = np.sum(x, axis=1) - x[:, i] + epsilon
+        ratio = numerator / denominator
+
+        if clip:
+            ratio = np.clip(ratio, epsilon, None)
+        else:
+            ratio = ratio[ratio != 0]
+
+        d = np.log(ratio)
+        ds.append(d)
+
+    return ds
+
+
+@handle_plot_exception
+def plot_multiclass_discriminant(
+    y_pred: np.ndarray, class_labels: dict[str, int], save_path: str, save_postfix: str, nbins: int = 60
+) -> None:
+    ds = multiclass_log_discriminant(y_pred)
+
+    labels = list(class_labels.keys())
+    colors = get_color_palette("cubehelix", len(labels) - 1)
+
+    fig, ax = plt.subplots(figsize=(8.25, 6.25))
+
+    for i, label in enumerate(labels):
+        label = get_label(label).latex_name
+
+        if i == 0:
+            c = "r"
+        else:
+            c = colors[i - 1]
+
+        bins = list(np.linspace(np.min(ds[i]), np.max(ds[i]), nbins))
+
+        ax.hist(
+            ds[i],
+            bins=bins,
+            histtype="step",
+            label=label,
+            lw=1.25,
+            alpha=0.7,
+            color=c,
+            zorder=len(labels) - i,
+        )
+
+    ax.set_xlabel("Discriminant Score", fontsize=16)
+    ax.set_ylabel("Events", fontsize=16)
+    ax.set_yscale("log")
+
+    ax.legend(bbox_to_anchor=(1.05, 1), loc="upper left", borderaxespad=0.0, fontsize=12)
+    atlas_label(ax, loc=0, fontsize=14)
+    save_plot(fig, f"{save_path}/multiclass_log_discriminant_{save_postfix}.pdf", use_format="pdf")
+
+
+@handle_plot_exception
+def plot_multilcass_one_vs_rest_score(
+    y_pred: np.ndarray,
+    class_labels: dict[str, int],
+    save_path: str,
+    save_postfix: str,
+    nbins: int = 100,
+) -> None:
+    num_classes = len(class_labels)
+    inverse_class_labels = {v: k for k, v in class_labels.items()}
+
+    bins = list(np.linspace(0, 1, nbins))
+
+    figs, axs = [], []
+
+    for class_i in range(num_classes):
+        score_i = y_pred[:, class_i]
+        label_i = get_label(inverse_class_labels[class_i]).latex_name
+
+        scores_j = np.zeros_like(score_i)
+        labels_j = []
+
+        fig, ax = plt.subplots(figsize=(7, 6.25))
+        for class_j in range(num_classes):
+            if class_i == class_j:
+                continue
+
+            scores_j += y_pred[:, class_j]
+            label_j = get_label(inverse_class_labels[class_j]).latex_name
+            labels_j.append(label_j)
+
+        ax.hist(
+            score_i,
+            bins=bins,
+            histtype="step",
+            label=f"{label_i} (One-vs-Rest)",
+            lw=2.0,
+            color=get_color("Blue").rgb,
+            density=True,
+        )
+        ax.hist(
+            scores_j,
+            bins=bins,
+            histtype="step",
+            label=f"Rest ({', '.join(labels_j)})",
+            lw=2.0,
+            color=get_color("Red").rgb,
+            density=True,
+        )
+
+        ax.set_xlabel("Model Score", fontsize=16)
+        ax.set_ylabel("Events (normalized)", fontsize=16)
+
+        ax.set_yscale("log")
+        ax.legend(loc="upper right", fontsize=12)
+
+        atlas_label(ax, loc=0, fontsize=14)
+
+        figs.append(fig)
+        axs.append(ax)
+        plt.close(fig)
+
+    with PdfPages(f"{save_path}/one_vs_rest_score_{save_postfix}.pdf") as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")

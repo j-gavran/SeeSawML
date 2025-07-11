@@ -172,12 +172,14 @@ def main():
     parser.add_argument(
         "-c",
         "--config",
+        required=True,
         type=str,
         help="Configuration to use.",
     )
     parser.add_argument(
         "-p",
         "--piles",
+        required=True,
         type=int,
         help="Number of piles to plot.",
     )

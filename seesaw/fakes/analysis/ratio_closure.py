@@ -20,12 +20,11 @@ from uncertainties import unumpy as unp
 
 from seesaw.dataset_utils.data_module import LightningHdf5DataModule
 from seesaw.dataset_utils.dataloader_helpers import DatasetColumn
-from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType, events_collate_fn
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
-from seesaw.types import WeightedBatchType
 from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 

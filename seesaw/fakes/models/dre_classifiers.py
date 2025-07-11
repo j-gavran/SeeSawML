@@ -1,4 +1,3 @@
-import logging
 from abc import abstractmethod
 from typing import Any
 
@@ -6,12 +5,12 @@ import torch
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
 from seesaw.models.nn_modules import BatchCompletedLightningModule
 from seesaw.models.tracker import Tracker
 from seesaw.models.utils import build_events_network
-from seesaw.types import WeightedBatchType
 
 
 class FakesNNClassifier(BatchCompletedLightningModule):
@@ -26,7 +25,7 @@ class FakesNNClassifier(BatchCompletedLightningModule):
         super().__init__(dataset_conf, training_conf, tracker)
 
         self.model_conf = model_conf
-        self.model, self.model_name = build_events_network(dataset_conf, model_conf, run_name)
+        self.model, self.model_name, _ = build_events_network(dataset_conf, model_conf, run_name)
 
         self.binary_acc = BinaryAccuracy()
 

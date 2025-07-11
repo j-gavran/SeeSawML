@@ -225,7 +225,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
         logging.info("[red]Using hyperparameter tunning!")
         experiment_name = f"sweep{experiment_name[0].upper() + experiment_name[1:]}"
 
-    logging.info(f"[bold green]Starting experiment {experiment_name}")
+    logging.info(f"[bold green]Starting experiment: {experiment_name}.")
 
     callbacks = get_callbacks(
         model_config.training_config,

@@ -1,14 +1,19 @@
+import hashlib
 import logging
+import os
 
 import torch
+from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig
-from torchmetrics.classification import BinaryAccuracy
+from torchmetrics.classification import BinaryAccuracy, MulticlassAccuracy
 
+from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
+from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
+from seesaw.models.disco import distance_corr
 from seesaw.models.loss import select_nn_loss
 from seesaw.models.nn_modules import BaseLightningModule
 from seesaw.models.tracker import Tracker
 from seesaw.models.utils import build_events_network
-from seesaw.types import WeightedBatchType
 
 
 class SigBkgNNClassifier(BaseLightningModule):
@@ -18,11 +23,12 @@ class SigBkgNNClassifier(BaseLightningModule):
         model_conf: DictConfig,
         run_name: str | None = None,
         tracker: Tracker | None = None,
+        use_mc_weights: bool = False,
+        use_class_weights: bool = False,
     ) -> None:
         super().__init__(dataset_conf, model_conf.training_config, tracker)
-
         self.model_conf = model_conf
-        self.model, self.model_name = build_events_network(dataset_conf, model_conf, run_name=run_name)
+        self.model, self.model_name, selection = build_events_network(dataset_conf, model_conf, run_name=run_name)
 
         if type(model_conf.training_config.loss) is str:
             loss_name = model_conf.training_config.loss
@@ -34,49 +40,144 @@ class SigBkgNNClassifier(BaseLightningModule):
         logging.info(f"Using {loss_name} loss function with parameters: {loss_params}.")
         self.loss_func = select_nn_loss(loss_name, **loss_params)
 
-        self.binary_acc = BinaryAccuracy()
-
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "model"])
-
-    def forward(self, X: torch.Tensor, use_sigmoid: bool = True) -> torch.Tensor:
-        if not self.training and use_sigmoid:
-            return torch.sigmoid(self.model(X))
+        classes = dataset_conf.get("classes", None)
+        if classes is not None:
+            self.num_classes = len(classes)
         else:
+            self.num_classes = 2
+
+        self.binary_acc: BinaryAccuracy | None = None
+        self.multi_acc: MulticlassAccuracy | None = None
+
+        if self.num_classes == 2:
+            self.binary_acc = BinaryAccuracy()
+        else:
+            self.multi_acc = MulticlassAccuracy(num_classes=self.num_classes)
+
+        self.setup_weights(use_mc_weights, use_class_weights)
+        self.setup_disco(selection)
+
+        classes = dataset_conf.get("classes", None)
+        if classes is not None:
+            self.is_multiclass = True if len(classes) > 2 else False
+        else:
+            self.is_multiclass = False
+
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
+
+    def setup_weights(self, use_mc_weights: bool = False, use_class_weights: bool = False) -> None:
+        self.use_mc_weights = use_mc_weights
+        self.use_class_weights = use_class_weights
+
+        if use_class_weights:
+            classes = self.dataset_conf.get("classes", None)
+            if classes is None:
+                raise ValueError("No classes defined in the dataset configuration for class weights.")
+
+            class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
+            class_weights_file_name = hashlib.md5("".join(str(classes)).encode()).hexdigest()
+
+            logging.info("Loading class weights.")
+            try:
+                self.class_weights = load_pickle(os.path.join(class_weights_dir, f"{class_weights_file_name}.p"))
+            except FileNotFoundError:
+                logging.error(
+                    f"Class weights file not found in {class_weights_dir}. Please run calculate_class_weights first."
+                )
+                raise FileNotFoundError("Could not load class weights.")
+
+    def setup_disco(self, selection: ColumnSelection) -> None:
+        disco_config = self.model_conf.training_config.get("disco", None)
+
+        if disco_config is None:
+            self.use_disco = False
+            return None
+
+        used_columns = selection["events"].offset_used_columns
+        disco_variables = disco_config["variables"]
+
+        disco_idx = []
+        for v in disco_variables:
+            disco_idx.append(used_columns.index(v))
+
+        if len(disco_idx) != len(disco_variables):
+            raise ValueError(f"Disco variables {disco_variables} not found in used columns {used_columns}. ")
+
+        self.disco_idx = torch.tensor(disco_idx, dtype=torch.long)
+        self.disco_lambda = disco_config["lambda"]
+        self.disco_power = disco_config.get("power", 1.0)
+        self.disco_weighted = disco_config.get("weighted", False)
+
+        self.use_disco = True
+        logging.info(f"Decorrelating variables: {disco_config['variables']}.")
+
+    def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
+        if self.training:
             return self.model(X)
 
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
-        X, y, w, _, reports = batch
+        if use_sigmoid:
+            return torch.sigmoid(self.model(X))
 
-        y_hat = self(X).flatten()
+        if use_softmax:
+            return torch.softmax(self.model(X), dim=1)
+
+        return self.model(X)
+
+    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+        X, y, w, y_classes, _ = batch
+
+        y_hat = self(X)
+
+        if not self.is_multiclass:
+            y_hat = y_hat.squeeze(1)
 
         loss = self.loss_func(y_hat, y)
 
-        if reports["use_mc_weights"]:
+        if self.use_mc_weights:
             loss = torch.abs(w) * loss
 
-        if reports["use_class_weights"]:
-            n_bkg, n_sig = reports["n_bkg"], reports["n_sig"]
+        if self.use_class_weights:
+            class_weights = torch.zeros_like(y_classes, dtype=X.dtype)
 
-            if reports["sig_label"] == 1:
-                class_weight = n_sig / (n_bkg + n_sig)
+            for class_label, class_weight in self.class_weights.items():
+                class_weights[y_classes == class_label] = class_weight
+
+            loss = class_weights * loss
+
+        if self.use_disco:
+            disco_vars = X[:, self.disco_idx]
+            dcorr = torch.zeros_like(loss)
+
+            if self.disco_weighted:
+                disco_weights = class_weights
             else:
-                class_weight = n_bkg / (n_bkg + n_sig)
+                disco_weights = None
 
-            pos_weight, neg_weight = 1 / class_weight, 1 / (1 - class_weight)
+            if self.is_multiclass:
+                y_disco_hat = torch.max(torch.softmax(y_hat, dim=1), dim=1)[0]
+            else:
+                y_disco_hat = torch.sigmoid(y_hat)
 
-            pos_loss, neg_loss = loss[y == 1.0], loss[y == 0.0]
-            pos_loss, neg_loss = pos_weight * pos_loss, neg_weight * neg_loss
-            loss = torch.cat([pos_loss, neg_loss])
+            for i in range(len(self.disco_idx)):
+                dcorr += distance_corr(disco_vars[:, i].squeeze(), y_disco_hat, self.disco_power, disco_weights)
+
+            loss = loss + self.disco_lambda * dcorr
 
         loss = torch.mean(loss)
 
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        return self.binary_acc(y_hat, batch[1])
+        if self.binary_acc is not None:
+            return self.binary_acc(y_hat, batch[1])
+        elif self.multi_acc is not None:
+            return self.multi_acc(y_hat, torch.argmax(batch[1], dim=1))
+        else:
+            raise RuntimeError("No accuracy metric defined for this model!")
 
     def on_validation_epoch_end(self):
         if self.tracker:
             self.tracker.plot(stage="val")
-            self.log("val_auroc", self.tracker.auroc)
-            self.log("val_auprc", self.tracker.auprc)
+            if self.num_classes == 2:
+                self.log("val_auroc", self.tracker.auroc)
+                self.log("val_auprc", self.tracker.auprc)

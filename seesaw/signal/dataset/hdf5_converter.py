@@ -1,4 +1,6 @@
+import copy
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -36,7 +38,7 @@ class BranchesProcessor(Processor):
         self.branch_name = config_branches
 
     def _validate_input_branches(self, branches: list[str]) -> None:
-        label_id = "_".join(self.labels)
+        label_id = hashlib.md5("".join(sorted(self.labels)).encode()).hexdigest()
         branches_file_name = f"{self.analysis_dir}/{label_id}_branches.json"
 
         test_branches = load_json(branches_file_name)["branches"]
@@ -101,16 +103,13 @@ class SignalMassProcessor(Processor):
 
 
 class LabelsProcessor(Processor):
-    def __init__(self, signal_label: str | None, labels: list[str], write_data: bool = False) -> None:
+    def __init__(self, labels: list[str], signal_label: str | None = None, other_label: bool = False) -> None:
         super().__init__(name="labelsProcessor")
+        self.labels = copy.deepcopy(labels)
         self.signal_label = signal_label
-        self.labels = labels
-        self.write_data = write_data
+        self.other_label = other_label
 
         self.is_binary = len(labels) == 0
-
-        if self.write_data:
-            logging.info("Data mode enabled. Assigning label -1 to data events.")
 
         if self.is_binary:
             logging.info("Binary classification mode enabled. Background will be labeled as 0.")
@@ -119,25 +118,40 @@ class LabelsProcessor(Processor):
             raise ValueError("If labels are empty, signal_label must be provided!")
 
         if self.signal_label is not None:
-            logging.info(f"Using signal {self.signal_label} with label 1.")
             self.offset = 2
         else:
             self.offset = 1
 
+        if not self.other_label:
+            self.offset = self.offset - 1
+
+        if self.signal_label is not None:
+            self.signal_int_label = 1 if self.other_label or self.is_binary else 0
+            logging.info(f"Using signal {self.signal_label} with label {self.signal_int_label}.")
+
         if not self.is_binary:
             _label_dct = {label: i + self.offset for i, label in enumerate(self.labels)}
             logging.info(f"Multi-class classification mode enabled with labels: {_label_dct}.")
-            logging.info("Label 0 will be assigned to events that do not match any label.")
+
+            if self.other_label:
+                logging.info("Label 0 will be assigned to events that do not match any label.")
+
+        if "data" in self.labels:
+            self.write_data = True
+            self.data_int_label = self.labels.index("data") + self.offset
+            self.labels.remove("data")
+            logging.info(f"[yellow]Data mode enabled. Data will be labeled as {self.data_int_label}.")
+        else:
+            self.write_data = False
 
     def _get_label(self) -> int:
         current_file = self.reports["file_path"]
 
-        if self.write_data:
-            if "data.Nominal" in current_file or "_Nominal_data_" in current_file:
-                return -1
+        if self.write_data and "data.Nominal" in current_file or "_Nominal_data_" in current_file:
+            return self.data_int_label
 
         if self.signal_label is not None and self.signal_label in current_file:
-            return 1
+            return self.signal_int_label
 
         if self.is_binary:
             return 0
@@ -145,6 +159,9 @@ class LabelsProcessor(Processor):
         for i, label in enumerate(self.labels):
             if label in current_file:
                 return i + self.offset
+
+        if not self.other_label:
+            raise RuntimeError(f"Label not found in file {current_file}!")
 
         return 0
 
@@ -206,7 +223,38 @@ class ScaleWZjetsProcessor(Processor):
         return {"arrays": arrays}
 
 
-def build_datasets(input_dir: str, max_files: int | None, dataset_name: str) -> list[RootPhysicsDataset]:
+class SameSignProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="sameSignProcessor")
+
+    @staticmethod
+    def same_sign_pairs_mask(lep1: ak.Array, lep2: ak.Array) -> ak.Array:
+        charges = ak.concatenate((lep1, lep2), axis=1)
+
+        # count number of +1 and -1
+        count_pos = ak.sum(charges == 1, axis=1)
+        count_neg = ak.sum(charges == -1, axis=1)
+
+        # count how many full same-sign pairs we can form
+        same_sign_pairs = (count_pos // 2) + (count_neg // 2)
+
+        # total number of full pairs we can possibly form from all charges
+        total_pairs = ak.num(charges) // 2
+
+        # it's valid only if all pairs we can form are same-sign pairs
+        return same_sign_pairs == total_pairs
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if "el_charge" in arrays.fields and "mu_charge" in arrays.fields:
+            ss_pair_mask = self.same_sign_pairs_mask(arrays["el_charge"], arrays["mu_charge"])
+            arrays = arrays[ss_pair_mask]
+
+        return {"arrays": arrays}
+
+
+def build_datasets(
+    input_dir: str, max_files: int | None, dataset_name: str, filter_labels: list[str] | None = None
+) -> tuple[list[RootPhysicsDataset], bool]:
     files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
     if len(files) == 0:
@@ -214,8 +262,17 @@ def build_datasets(input_dir: str, max_files: int | None, dataset_name: str) -> 
 
     logging.info(f"Recursively found {len(files)} root files in {input_dir}.")
 
+    other_label = False
+
+    if filter_labels is not None:
+        filter_files = [f for f in files if any(label in f for label in filter_labels)]
+        other_label_files = set(files) - set(filter_files)
+        if len(other_label_files) != 0:
+            logging.info(f"Using label 0 for files: {list(other_label_files)}.")
+            other_label = True
+
     if max_files is None:
-        return [RootPhysicsDataset(f"{dataset_name}", files, is_data=False)]
+        return [RootPhysicsDataset(f"{dataset_name}", files, is_data=False)], other_label
 
     if max_files > len(files):
         raise ValueError("max_files should be less than the number of files!")
@@ -229,7 +286,7 @@ def build_datasets(input_dir: str, max_files: int | None, dataset_name: str) -> 
         name = f"{dataset_name}_{i}"
         datasets.append(RootPhysicsDataset(name, files[i * max_files : (i + 1) * max_files], is_data=False))
 
-    return datasets
+    return datasets, other_label
 
 
 def build_hdf_writer_analysis(
@@ -240,12 +297,13 @@ def build_hdf_writer_analysis(
     pile_assignment: str,
     merge_piles: bool,
     chunk_shape: int,
-    signal_label: str | None,
     labels: list[str],
+    signal_label: str | None = None,
+    other_label: bool = False,
     ml_mass_branches: list[str] | None = None,
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
-    write_data: bool = False,
+    same_sign_leptons: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -264,10 +322,17 @@ def build_hdf_writer_analysis(
     if len(flat_branches) != 0:
         analysis_collection += WeightsProcessor()
         analysis_collection += SignalMassProcessor(signal_label, ml_mass_branches)
-        analysis_collection += LabelsProcessor(signal_label, labels, write_data)
+        analysis_collection += LabelsProcessor(labels, signal_label=signal_label, other_label=other_label)
 
     if len(jagged_branches) != 0:
         analysis_collection += UnknownLeptonProcessor()
+        if same_sign_leptons and "el_charge" in input_branches and "mu_charge" in input_branches:
+            logging.info("Same sign leptons enabled.")
+            analysis_collection += SameSignProcessor()
+        elif same_sign_leptons and ("el_charge" not in input_branches or "mu_charge" not in input_branches):
+            logging.warning("Same sign leptons enabled, but charge branches are not present in the input data.")
+        else:
+            logging.info("No restriction on lepton charges.")
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
@@ -281,8 +346,6 @@ def build_hdf_writer_analysis(
         CheckpointProcessor("output", save_arrays=True),
     )
     analysis_graph.chain()
-
-    analysis_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_signal_analysis_graph.pdf"))
 
     if len(flat_branches) != 0:
         flat_output_columns = flat_branches["output"] + flat_branches["extra_output"]
@@ -314,8 +377,6 @@ def build_hdf_writer_analysis(
     )
     postprocessors_graph.chain()
 
-    postprocessors_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_signal_post_analysis_graph.pdf"))
-
     return analysis_collection, analysis_graph, postprocessors_graph
 
 
@@ -323,7 +384,7 @@ def dump_branches(root_file: str, analysis_dir: str, key: str, labels: list[str]
     f_data = open_root_file(root_file, to_arrays=False, key=key)
     branches = f_data.keys()
 
-    label_id = "_".join(labels)
+    label_id = hashlib.md5("".join(sorted(labels)).encode()).hexdigest()
     file_name = os.path.join(analysis_dir, f"{label_id}_branches")
 
     dump_json({"branches": branches}, f"{file_name}.json")
@@ -332,6 +393,7 @@ def dump_branches(root_file: str, analysis_dir: str, key: str, labels: list[str]
 
 
 def convert_to_hdf5(
+    *,
     analysis_dir: str,
     ntuples_dir: str,
     signal_label: str | None,
@@ -345,10 +407,25 @@ def convert_to_hdf5(
     chunk_shape: int,
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
-    write_data: bool,
+    same_sign_leptons: bool = False,
     output_file: str,
-) -> None:
-    datasets = build_datasets(ntuples_dir, max_files, "ROOTDataset")
+) -> bool:
+    if signal_label and any(signal_label in label for label in labels):
+        raise ValueError(f"Signal label '{signal_label}' cannot be part of labels: {labels}.")
+
+    if len(labels) != 0 and signal_label is not None:
+        filter_labels = [signal_label] + labels
+    elif len(labels) != 0 and signal_label is None:
+        filter_labels = labels
+    else:
+        filter_labels = None
+
+    datasets, other_label = build_datasets(
+        ntuples_dir,
+        max_files,
+        "ROOTDataset",
+        filter_labels=filter_labels,
+    )
 
     branches = dump_branches(
         datasets[0].root_files[0],
@@ -370,12 +447,13 @@ def convert_to_hdf5(
         pile_assignment,
         merge_piles,
         chunk_shape,
-        signal_label,
         labels,
+        signal_label=signal_label,
+        other_label=other_label,
         ml_mass_branches=ml_mass_branches if len(ml_mass_branches) != 0 else None,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
-        write_data=write_data,
+        same_sign_leptons=same_sign_leptons,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -406,19 +484,36 @@ def convert_to_hdf5(
 
     postprocessors_graph["hdf5WriterPostprocessor"].close()
 
+    return other_label
 
-def add_labels_to_metadata(file_path: str, labels: list[str], merge_piles: bool, signal_label: str | None) -> None:
+
+def add_labels_to_metadata(
+    file_path: str,
+    labels: list[str],
+    merge_piles: bool,
+    signal_label: str | None,
+    other_label: bool = False,
+) -> None:
     logging.info("Adding labels to metadata.")
 
-    labels_dct = {"other": 0}
+    if signal_label is None:
+        offset = 1
+    else:
+        offset = 2
+
+    if other_label:
+        labels_dct = {"other": 0}
+    else:
+        labels_dct = {}
+        offset = offset - 1
 
     if signal_label is None:
-        labels_dct = labels_dct | {label: i + 1 for i, label in enumerate(labels)}
+        labels_dct = labels_dct | {label: i + offset for i, label in enumerate(labels)}
     elif len(labels) == 0:
-        labels_dct = labels_dct | {signal_label: 1}
+        labels_dct = {"background": 0, signal_label: 1}
     else:
-        labels_dct = labels_dct | {signal_label: 1}
-        labels_dct = labels_dct | {label: i + 2 for i, label in enumerate(labels)}
+        labels_dct = labels_dct | {signal_label: 1 if other_label else 0}
+        labels_dct = labels_dct | {label: i + offset for i, label in enumerate(labels)}
 
     if merge_piles:
         with h5py.File(file_path, "r+") as f:
@@ -488,7 +583,7 @@ def main(config: DictConfig) -> None:
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
 
-    convert_to_hdf5(
+    other_label = convert_to_hdf5(
         analysis_dir=ml_data_dir,
         ntuples_dir=ntuples_dir,
         signal_label=signal_label,
@@ -502,11 +597,11 @@ def main(config: DictConfig) -> None:
         chunk_shape=convert_config.chunk_shape,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
-        write_data=convert_config.get("write_data", False),
+        same_sign_leptons=convert_config.get("same_sign_leptons", False),
         output_file=os.path.join(output_dir, convert_config.output_file),
     )
 
-    add_labels_to_metadata(output_file, labels, merge_piles, signal_label)
+    add_labels_to_metadata(output_file, labels, merge_piles, signal_label, other_label)
 
 
 if __name__ == "__main__":
