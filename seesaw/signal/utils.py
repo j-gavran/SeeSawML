@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from omegaconf import DictConfig, ListConfig
 from sklearn.preprocessing import OneHotEncoder
 
@@ -104,3 +105,41 @@ def get_classifier_labels(
             raise ValueError(f"Unsupported class key type: {type(config_key)}.")
 
     return class_labels, remap_class_labels, remap_class_labels_names
+
+
+def multiclass_discriminant(X: np.ndarray, epsilon: float = 1e-12, clip: bool = False) -> list[np.ndarray]:
+    ds = []
+
+    for i in range(X.shape[1]):
+        numerator = X[:, i]
+        denominator = np.sum(X, axis=1) - X[:, i] + epsilon
+        ratio = numerator / denominator
+
+        if clip:
+            ratio = np.clip(ratio, epsilon, None)
+        else:
+            ratio = ratio + epsilon
+
+        d = np.log(ratio)
+        ds.append(d)
+
+    return ds
+
+
+def torch_multiclass_discriminant(X: torch.Tensor, epsilon: float = 1e-12, clip: bool = False) -> list[torch.Tensor]:
+    ds = []
+
+    for i in range(X.shape[1]):
+        numerator = X[:, i]
+        denominator = torch.sum(X, dim=1) - X[:, i] + epsilon
+        ratio = numerator / denominator
+
+        if clip:
+            ratio = torch.clamp(ratio, min=epsilon)
+        else:
+            ratio = ratio[ratio != 0]
+
+        d = torch.log(ratio)
+        ds.append(d)
+
+    return ds

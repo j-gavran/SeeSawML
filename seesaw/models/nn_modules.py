@@ -122,7 +122,7 @@ class BaseLightningModule(ABC, L.LightningModule):
 
     def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
         loss, _ = self.get_loss(batch)
-        self.log("train_loss", loss, batch_size=batch[0].size()[0])
+        self.log("train_loss", loss, batch_size=batch[0].size()[0], prog_bar=True)
 
         if self.global_step == 0:
             try:
@@ -138,7 +138,7 @@ class BaseLightningModule(ABC, L.LightningModule):
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
         loss, y_hat = self.get_loss(batch)
-        self.log("val_loss", loss, batch_size=batch[0].size()[0])
+        self.log("val_loss", loss, batch_size=batch[0].size()[0], prog_bar=True)
 
         if y_hat is not None:
             val_acc = self.get_accuracy(y_hat, batch)

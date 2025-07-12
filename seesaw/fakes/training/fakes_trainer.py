@@ -170,7 +170,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
     model: L.LightningModule
-    tracker: Tracker
+    tracker: Tracker | None
 
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
@@ -182,14 +182,17 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
 
             return None
 
-        tracker = NumDenTracker(
-            experiment_config,
-            dataset_config,
-            model_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-            num_den="num" if model_name == "numModel" else "den",
-        )
+        if config.experiment_config.plot_metrics_n_epoch is None:
+            tracker = None
+        else:
+            tracker = NumDenTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+                num_den="num" if model_name == "numModel" else "den",
+            )
 
         model = build_num_den_model(
             model_config,
@@ -208,13 +211,16 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
 
             return None
 
-        tracker = RatioTracker(
-            experiment_config,
-            dataset_config,
-            model_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-        )
+        if config.experiment_config.plot_metrics_n_epoch is None:
+            tracker = None
+        else:
+            tracker = RatioTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            )
 
         model = build_ratio_model(model_config, dataset_config, tracker, run_name=experiment_config.run_name)
 

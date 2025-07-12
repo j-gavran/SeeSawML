@@ -140,9 +140,11 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         logging.info("[yellow]Detected binary classification problem.")
         is_multiclass = False
 
-    tracker: Tracker
+    tracker: Tracker | None
 
-    if is_multiclass:
+    if config.experiment_config.plot_metrics_n_epoch is None:
+        tracker = None
+    elif is_multiclass:
         tracker = SigBkgMulticlassClassifierTracker(
             experiment_config,
             dataset_config,

@@ -4,11 +4,13 @@ import time
 
 import lightning as L
 import torch
-from lightning.pytorch.callbacks import ModelCheckpoint, TQDMProgressBar
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
 from omegaconf import DictConfig, open_dict
+
+from seesaw.utils.loggers import CustomRichProgressBar
 
 
 def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictConfig:
@@ -66,7 +68,7 @@ def get_callbacks(
             save_top_k=training_conf.get("save_top_k", 3),
             save_last=True,
         ),
-        TQDMProgressBar(refresh_rate=tqdm_refresh_rate),
+        CustomRichProgressBar(refresh_rate=tqdm_refresh_rate),
     ]
     return callbacks
 

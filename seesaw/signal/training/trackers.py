@@ -23,10 +23,11 @@ from seesaw.signal.training.tracker_plotting import (
     plot_binary_roc,
     plot_multiclass_confusion_matrix,
     plot_multiclass_discriminant,
+    plot_multiclass_discriminant_one_vs_rest,
     plot_multiclass_model_score,
     plot_multiclass_one_vs_rest_roc,
+    plot_multiclass_one_vs_rest_score,
     plot_multiclass_tsne_pca,
-    plot_multilcass_one_vs_rest_score,
 )
 
 
@@ -371,8 +372,16 @@ class SigBkgMulticlassClassifierTracker(Tracker):
             save_path=self.plotting_dirs["scores"],
             save_postfix=f"{stage}_{self.current_epoch}",
         )
-        plot_multilcass_one_vs_rest_score(
+        plot_multiclass_one_vs_rest_score(
             np_accumulated_pred,
+            np_accumulated_true,
+            self.class_labels,
+            save_path=self.plotting_dirs["scores"],
+            save_postfix=f"{stage}_{self.current_epoch}",
+        )
+        plot_multiclass_discriminant_one_vs_rest(
+            np_accumulated_pred,
+            np_accumulated_true,
             self.class_labels,
             save_path=self.plotting_dirs["scores"],
             save_postfix=f"{stage}_{self.current_epoch}",

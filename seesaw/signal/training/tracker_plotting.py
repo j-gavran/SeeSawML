@@ -1,3 +1,5 @@
+import copy
+
 import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
@@ -8,8 +10,9 @@ from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from sklearn.metrics import auc, roc_curve
 
+from seesaw.signal.utils import multiclass_discriminant
 from seesaw.utils.labels import get_label
-from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
+from seesaw.utils.plots_utils import atlas_label, get_color, iqr_remove_outliers, save_plot
 
 
 @handle_plot_exception
@@ -226,9 +229,7 @@ def plot_multiclass_model_score(
     labels_lst = list(labels.keys())
 
     if is_softmax:
-        bins = list(np.linspace(0, 1, nbins))
-    else:
-        bins = list(np.linspace(-100, 50, nbins))
+        bins = np.linspace(0, 1, nbins)
 
     fig, ax = plt.subplots(figsize=(8.25, 6.25))
 
@@ -237,8 +238,14 @@ def plot_multiclass_model_score(
     for i, label in enumerate(labels_lst):
         label = get_label(label).latex_name
 
+        if not is_softmax:
+            score = iqr_remove_outliers(scores[:, i])
+            bins = np.linspace(np.min(score), np.max(score), nbins)
+        else:
+            score = scores[:, i]
+
         ax.hist(
-            scores[:, i],
+            score,
             bins=bins,
             label=label,
             color="r" if i == 0 else colors[i - 1],
@@ -255,9 +262,9 @@ def plot_multiclass_model_score(
 
     atlas_label(ax, loc=0, fontsize=14)
     if is_softmax:
-        save_plot(fig, f"{save_path}/multiclass_model_score_{save_postfix}.pdf", use_format="pdf")
+        save_plot(fig, f"{save_path}/multiclass_score_{save_postfix}.pdf", use_format="pdf")
     else:
-        save_plot(fig, f"{save_path}/multiclass_model_score_logits_{save_postfix}.pdf", use_format="pdf")
+        save_plot(fig, f"{save_path}/multiclass_logits_{save_postfix}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
@@ -381,30 +388,11 @@ def plot_multiclass_one_vs_rest_roc(
     save_plot(fig, f"{save_path}/multiclass_roc_curve_{save_postfix}.pdf", use_format="pdf")
 
 
-def multiclass_log_discriminant(x: np.ndarray, epsilon: float = 1e-12, clip: bool = False) -> list[np.ndarray]:
-    ds = []
-
-    for i in range(x.shape[1]):
-        numerator = x[:, i]
-        denominator = np.sum(x, axis=1) - x[:, i] + epsilon
-        ratio = numerator / denominator
-
-        if clip:
-            ratio = np.clip(ratio, epsilon, None)
-        else:
-            ratio = ratio[ratio != 0]
-
-        d = np.log(ratio)
-        ds.append(d)
-
-    return ds
-
-
 @handle_plot_exception
 def plot_multiclass_discriminant(
     y_pred: np.ndarray, class_labels: dict[str, int], save_path: str, save_postfix: str, nbins: int = 60
 ) -> None:
-    ds = multiclass_log_discriminant(y_pred)
+    ds = multiclass_discriminant(y_pred)
 
     labels = list(class_labels.keys())
     colors = get_color_palette("cubehelix", len(labels) - 1)
@@ -419,7 +407,8 @@ def plot_multiclass_discriminant(
         else:
             c = colors[i - 1]
 
-        bins = list(np.linspace(np.min(ds[i]), np.max(ds[i]), nbins))
+        ds[i] = iqr_remove_outliers(ds[i])
+        bins = np.linspace(min(ds[i]), max(ds[i]), nbins)
 
         ax.hist(
             ds[i],
@@ -442,67 +431,157 @@ def plot_multiclass_discriminant(
 
 
 @handle_plot_exception
-def plot_multilcass_one_vs_rest_score(
+def plot_multiclass_one_vs_rest_score(
     y_pred: np.ndarray,
+    y_true: np.ndarray,
     class_labels: dict[str, int],
     save_path: str,
     save_postfix: str,
     nbins: int = 100,
 ) -> None:
-    num_classes = len(class_labels)
     inverse_class_labels = {v: k for k, v in class_labels.items()}
+    plot_labels = [get_label(inverse_class_labels[i]).latex_name for i in range(len(class_labels))]
 
-    bins = list(np.linspace(0, 1, nbins))
+    bins = np.linspace(0, 1, nbins)
 
-    figs, axs = [], []
+    y_true_class_indices = np.argmax(y_true, axis=1)
 
-    for class_i in range(num_classes):
-        score_i = y_pred[:, class_i]
-        label_i = get_label(inverse_class_labels[class_i]).latex_name
+    figs = []
+    for class_idx in range(len(class_labels)):
+        signal_label = plot_labels[class_idx]
+        background_labels = set(plot_labels) - {signal_label}
 
-        scores_j = np.zeros_like(score_i)
-        labels_j = []
+        class_scores = y_pred[:, class_idx]
+
+        signal_mask = y_true_class_indices == class_idx
+        signal_scores = class_scores[signal_mask]
+
+        background_mask = y_true_class_indices != class_idx
+        background_scores = class_scores[background_mask]
 
         fig, ax = plt.subplots(figsize=(7, 6.25))
-        for class_j in range(num_classes):
-            if class_i == class_j:
-                continue
-
-            scores_j += y_pred[:, class_j]
-            label_j = get_label(inverse_class_labels[class_j]).latex_name
-            labels_j.append(label_j)
 
         ax.hist(
-            score_i,
+            signal_scores,
             bins=bins,
             histtype="step",
-            label=f"{label_i} (One-vs-Rest)",
+            label=f"Signal: {signal_label} (One-vs-Rest)",
             lw=2.0,
             color=get_color("Blue").rgb,
             density=True,
         )
         ax.hist(
-            scores_j,
+            background_scores,
             bins=bins,
             histtype="step",
-            label=f"Rest ({', '.join(labels_j)})",
+            label=f"Background: {', '.join(background_labels)}",
             lw=2.0,
             color=get_color("Red").rgb,
             density=True,
         )
 
-        ax.set_xlabel("Model Score", fontsize=16)
-        ax.set_ylabel("Events (normalized)", fontsize=16)
+        signal_min_max = (min(signal_scores), max(signal_scores))
+        ax.text(
+            0.05,
+            0.05,
+            f"Signal: {signal_label}\nMin: {signal_min_max[0]:.3f}, Max: {signal_min_max[1]:.3f}",
+            transform=ax.transAxes,
+            fontsize=12,
+            verticalalignment="bottom",
+        )
 
+        ax.set_xlabel(f"Model Score for {signal_label}", fontsize=16)
+        ax.set_ylabel("Events (normalized)", fontsize=16)
         ax.set_yscale("log")
         ax.legend(loc="upper right", fontsize=12)
-
         atlas_label(ax, loc=0, fontsize=14)
 
         figs.append(fig)
-        axs.append(ax)
         plt.close(fig)
 
     with PdfPages(f"{save_path}/one_vs_rest_score_{save_postfix}.pdf") as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")
+
+
+@handle_plot_exception
+def plot_multiclass_discriminant_one_vs_rest(
+    y_pred: np.ndarray,
+    y_true: np.ndarray,
+    class_labels: dict[str, int],
+    save_path: str,
+    save_postfix: str,
+    nbins: int = 100,
+) -> None:
+    ds = multiclass_discriminant(y_pred)
+
+    inverse_class_labels = {v: k for k, v in class_labels.items()}
+    labels = [get_label(inverse_class_labels[i]).latex_name for i in range(len(class_labels))]
+
+    y_true_class_indices = np.argmax(y_true, axis=1)
+
+    figs = []
+    for i, label in enumerate(labels):
+        signal_label = label
+        background_labels = set(labels) - {signal_label}
+
+        class_scores = ds[i]
+
+        signal_mask = y_true_class_indices == i
+        signal_scores = class_scores[signal_mask]
+
+        background_mask = y_true_class_indices != i
+        background_scores = class_scores[background_mask]
+
+        fig, ax = plt.subplots(figsize=(7, 6.25))
+
+        signal_scores = iqr_remove_outliers(signal_scores)
+        background_scores = iqr_remove_outliers(background_scores)
+
+        signal_min_max = (min(signal_scores), max(signal_scores))
+        background_min_max = (min(background_scores), max(background_scores))
+
+        bins = np.linspace(
+            min(signal_min_max[0], background_min_max[0]),
+            max(signal_min_max[1], background_min_max[1]),
+            nbins,
+        )
+
+        ax.hist(
+            signal_scores,
+            bins=bins,
+            histtype="step",
+            label=f"Signal: {signal_label} (One-vs-Rest)",
+            lw=2.0,
+            color=get_color("Blue").rgb,
+        )
+        ax.hist(
+            background_scores,
+            bins=bins,
+            histtype="step",
+            label=f"Background: {', '.join(background_labels)}",
+            lw=2.0,
+            color=get_color("Red").rgb,
+        )
+
+        ax.text(
+            0.05,
+            0.05,
+            f"Signal: {signal_label}\nMin: {signal_min_max[0]:.3f}, Max: {signal_min_max[1]:.3f}",
+            transform=ax.transAxes,
+            fontsize=12,
+            verticalalignment="bottom",
+        )
+
+        ax.set_xlabel(f"Discriminant Score for {signal_label}", fontsize=16)
+        ax.set_ylabel("Events", fontsize=16)
+        ax.set_yscale("log")
+        ax.legend(loc="upper right", fontsize=12)
+        atlas_label(ax, loc=0, fontsize=14)
+
+        figs.append(fig)
+        plt.close(fig)
+
+    with PdfPages(f"{save_path}/one_vs_rest_discriminant_{save_postfix}.pdf") as pdf:
         for fig in figs:
             pdf.savefig(fig, bbox_inches="tight")

@@ -23,12 +23,12 @@ from seesaw.dataset_utils.hdf5_ml_dataloader import (
     remap_labels_lookup,
 )
 from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
-from seesaw.signal.utils import get_classifier_labels
+from seesaw.signal.utils import get_classifier_labels, torch_multiclass_discriminant
 from seesaw.utils.features import PhysicsFeature
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.labels import get_label
-from seesaw.utils.loggers import setup_logger
+from seesaw.utils.loggers import get_batch_progress, setup_logger
 from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
 
@@ -292,6 +292,7 @@ def run_plot_signal(
     model: torch.nn.Module | None = None,
     model_cut: tuple[float, float] = (0.5, 1.0),
     ml_mass: list[float] | None = None,
+    use_discriminant: bool = False,
     classes: ListConfig | None = None,
 ) -> None:
     if dataset_kwargs is None:
@@ -343,6 +344,9 @@ def run_plot_signal(
 
     else:
         raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
+
+    if use_discriminant and not is_multiclass:
+        raise ValueError("Discriminant can only be used for multiclass classification!")
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
@@ -408,16 +412,15 @@ def run_plot_signal(
 
     counts = {label_name: 0 for label_name in labels.keys()}
 
-    p_bar = tqdm(desc="Iterating events", total=num_entries, leave=False)
-
     if model is not None:
         device = str(model.device)
 
+    progress = get_batch_progress()
+    progress.start()
+    bar = progress.add_task("Processing batches", total=None)
+
     for batch in hdf5_dataloader:
         ds_batch, reports = batch
-
-        n = ds_batch.dim
-        p_bar.update(n)
 
         for label_name, label_value in labels.items():
             mask = ds_batch["events"].y == label_value
@@ -446,8 +449,11 @@ def run_plot_signal(
                 X = ds_masked_batch["events"].X.to(device)
 
                 with torch.no_grad():
-                    if is_multiclass:
+                    if is_multiclass and not use_discriminant:
                         y_model = torch.softmax(model(X), dim=1)[:, signal_idx].unsqueeze(1)
+                    elif is_multiclass and use_discriminant:
+                        y_model = torch.softmax(model(X), dim=1)
+                        y_model = torch_multiclass_discriminant(y_model)[signal_idx].unsqueeze(1)
                     else:
                         y_model = torch.sigmoid(model(X))
 
@@ -478,14 +484,19 @@ def run_plot_signal(
 
             fill_hists(ds_masked_batch, used_selection, hs_labels[label_name], weighted)
 
-    p_bar.close()
+            progress.update(bar, advance=1)
+
+    progress.stop()
 
     if signal_name is not None:
         labels.pop(signal_name)
 
-    percent_counts = {k: float(f"{v / num_entries * 100:.3e}") for k, v in counts.items()}
-    logging.info(f"Counts: {counts}.")
-    logging.info(f"Percent counts: {percent_counts} %.")
+    counts_num_entries = sum(counts.values())
+    percent_counts = {k: float(f"{v / counts_num_entries * 100:.3e}") for k, v in counts.items()}
+
+    logging.info("Counts per label:")
+    for label, count in counts.items():
+        logging.info(f"  {label}: {count}, {percent_counts[label]} %")
 
     plot_signal_hists(
         hs_labels,
@@ -557,6 +568,11 @@ def main():
         type=str,
         help="Comma-separated ML mass values to set at inference for parameterized models.",
     )
+    parser.add_argument(
+        "--disc",
+        action="store_true",
+        help="Cut on the discriminant score instead of the MVA score.",
+    )
 
     args = parser.parse_args()
 
@@ -613,6 +629,7 @@ def main():
         model=model,
         model_cut=closure_cut,
         ml_mass=ml_mass,
+        use_discriminant=args.disc,
         classes=config.dataset_config.get("classes", None),
     )
 
