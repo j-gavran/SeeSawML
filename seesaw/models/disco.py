@@ -75,4 +75,7 @@ def distance_corr(
             / torch.sqrt((torch.mean(AAavg * normedweight) * torch.mean(BBavg * normedweight)))
         ) ** power
 
+    if torch.isnan(dCorr):
+        dCorr = torch.tensor(0.0, dtype=var_1.dtype, device=var_1.device)
+
     return dCorr
