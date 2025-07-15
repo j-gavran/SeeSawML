@@ -108,10 +108,10 @@ class SigBkgNNClassifier(BaseLightningModule):
         self.disco_lambda = disco_config["lambda"]
         self.disco_power = disco_config.get("power", 1.0)
         self.disco_weighted = disco_config.get("weighted", False)
-        self.disco_entropy = disco_config.get("multiclass_entropy", True)
+        self.disco_multiclass_reduction = disco_config.get("multiclass_reduction", "argmax")
 
         self.use_disco = True
-        logging.info(f"Decorrelating variables: {disco_config['variables']}.")
+        logging.info(f"Decorrelating variables: {disco_config['variables']} ({self.disco_multiclass_reduction}).")
 
     def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
         if self.training:
@@ -140,8 +140,8 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         disco_vars = X[:, self.disco_idx]
 
-        if self.disco_weighted:
-            disco_weights = class_weights
+        if self.disco_weighted and class_weights is not None:
+            disco_weights = class_weights[y_bkg_idx]
         else:
             disco_weights = None
 
@@ -158,8 +158,20 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             return dcorr
 
+        # decorrelate against argmax of logits
+        elif self.disco_multiclass_reduction == "argmax":
+            y_disco_hat = torch.argmax(y_hat, dim=1)
+
+            for i in range(disco_vars.shape[1]):
+                a = disco_vars[:, i].squeeze()
+                dcorrs.append(distance_corr(a, y_disco_hat, self.disco_power, disco_weights))
+
+            dcorr = torch.stack(dcorrs).sum()
+
+            return dcorr
+
         # decorrelate against entropy
-        if self.disco_entropy:
+        elif self.disco_multiclass_reduction == "entropy":
             probs = torch.softmax(y_hat, dim=1)
             entropy = -torch.sum(probs * torch.log(probs + 1e-6), dim=1)
             y_disco_hat = entropy
@@ -172,18 +184,20 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             return dcorr
 
-        y_disco_hat = torch.softmax(y_hat, dim=1)
-
         # decorrelate all logits
-        for i in range(disco_vars.shape[1]):
-            a = disco_vars[:, i].squeeze()
-            for c in range(y_disco_hat.shape[1]):
-                b = y_disco_hat[:, c]
-                dcorrs.append(distance_corr(a, b, self.disco_power, disco_weights))
+        elif self.disco_multiclass_reduction == "all_logits":
+            for i in range(disco_vars.shape[1]):
+                a = disco_vars[:, i].squeeze()
+                for c in range(y_hat.shape[1]):
+                    b = y_hat[:, c]
+                    dcorrs.append(distance_corr(a, b, self.disco_power, disco_weights))
 
-        dcorr = torch.stack(dcorrs).sum()
+            dcorr = torch.stack(dcorrs).sum()
 
-        return dcorr
+            return dcorr
+
+        else:
+            raise ValueError(f"Invalid disco multiclass reduction method: {self.disco_multiclass_reduction}. ")
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, y_classes, reports = batch
