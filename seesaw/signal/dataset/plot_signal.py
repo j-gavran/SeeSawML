@@ -484,7 +484,7 @@ def run_plot_signal(
 
             fill_hists(ds_masked_batch, used_selection, hs_labels[label_name], weighted)
 
-            progress.update(bar, advance=1)
+        progress.update(bar, advance=1)
 
     progress.stop()
 
