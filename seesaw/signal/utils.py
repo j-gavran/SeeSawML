@@ -36,11 +36,22 @@ def handle_events_signal_dataset(
 
     X, y, w = X.astype(np.float32), y.astype(np.float32), w.astype(np.float32)
 
+    if y_classes is not None:
+        y_classes = y_classes.astype(np.float32)
+
     if imbalanced_sampler is not None:
         if len(np.unique(y)) >= 2:
-            X = np.concatenate([X, w[:, None]], axis=1)
+            if y_classes is not None:
+                X = np.concatenate([X, y_classes[:, None], w[:, None]], axis=1)
+            else:
+                X = np.concatenate([X, w[:, None]], axis=1)
+
             X, y = imbalanced_sampler.fit(X, y)
-            X, w = X[:, :-1], X[:, -1]
+
+            if y_classes is not None:
+                X, w, y_classes = X[:, :-2], X[:, -1], X[:, -2]
+            else:
+                X, w = X[:, :-1], X[:, -1]
         else:
             return None
 
