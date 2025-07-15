@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import os
+from typing import Any
 
 import torch
 from f9columnar.utils.helpers import load_pickle
@@ -128,8 +129,15 @@ class SigBkgNNClassifier(BaseLightningModule):
         self,
         X: torch.Tensor,
         y_hat: torch.Tensor,
+        y_classes: torch.Tensor,
+        reports: dict[str, Any],
         class_weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        signal_idx = reports["class_labels"]["signal"]
+
+        y_bkg_idx = torch.where(y_classes != signal_idx)[0]
+        X, y_hat = X[y_bkg_idx], y_hat[y_bkg_idx]
+
         disco_vars = X[:, self.disco_idx]
 
         if self.disco_weighted:
@@ -178,7 +186,7 @@ class SigBkgNNClassifier(BaseLightningModule):
         return dcorr
 
     def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
-        X, y, w, y_classes, _ = batch
+        X, y, w, y_classes, reports = batch
 
         y_hat = self(X)
 
@@ -200,7 +208,7 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         if self.use_disco:
             disco_weights = class_weights if self.use_class_weights else None
-            dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, class_weights=disco_weights)
+            dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, class_weights=disco_weights)
             loss = loss + dcorr
             self.log("dcorr", dcorr.item(), batch_size=batch[0].size()[0])
 
