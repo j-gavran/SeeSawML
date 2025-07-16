@@ -329,7 +329,10 @@ def run_plot_signal(
     else:
         blinded = True
 
-    if len(labels) == 2:
+    if classes is None:
+        is_multiclass = False
+        logging.info("Running closure without classes (assuming binary classification).")
+    elif len(labels) == 2:
         logging.info("Running closure for binary classification.")
         is_multiclass = False
     elif len(labels) > 2:
@@ -341,7 +344,6 @@ def run_plot_signal(
             raise ValueError(f"Signal name '{signal_name}' not found in the labels: {list(labels.keys())}.")
         else:
             logging.info(f"Multiclass signal index: {signal_idx}.")
-
     else:
         raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
 
@@ -351,7 +353,7 @@ def run_plot_signal(
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, num_entries = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, _ = get_ml_hdf5_dataloader(
         name="signalPlotter",
         files=files,
         column_names=column_names,
