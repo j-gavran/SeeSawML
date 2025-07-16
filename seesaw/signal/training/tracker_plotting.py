@@ -84,9 +84,9 @@ def plot_binary_confusion_matrix(
         # 1, 1: True positives
 
         sns.heatmap(
-            bcm / bcm.sum() * 100 if to_perc else bcm,
+            bcm / bcm.sum(axis=1, keepdims=True) if to_perc else bcm,
             annot=True,
-            fmt=".3f" if to_perc else "d",
+            fmt=".2%" if to_perc else "d",
             cmap="Blues",
             cbar=False,
             linewidths=0.5,
@@ -229,7 +229,7 @@ def plot_multiclass_model_score(
     labels_lst = list(labels.keys())
 
     if is_softmax:
-        bins = np.linspace(0, 1, nbins)
+        bins = list(np.linspace(0, 1, nbins))
 
     fig, ax = plt.subplots(figsize=(8.25, 6.25))
 
@@ -240,7 +240,7 @@ def plot_multiclass_model_score(
 
         if not is_softmax:
             score = iqr_remove_outliers(scores[:, i])
-            bins = np.linspace(np.min(score), np.max(score), nbins)
+            bins = list(np.linspace(np.min(score), np.max(score), nbins))
         else:
             score = scores[:, i]
 
@@ -442,7 +442,7 @@ def plot_multiclass_one_vs_rest_score(
     inverse_class_labels = {v: k for k, v in class_labels.items()}
     plot_labels = [get_label(inverse_class_labels[i]).latex_name for i in range(len(class_labels))]
 
-    bins = np.linspace(0, 1, nbins)
+    bins = list(np.linspace(0, 1, nbins))
 
     y_true_class_indices = np.argmax(y_true, axis=1)
 
