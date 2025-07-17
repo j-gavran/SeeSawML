@@ -347,9 +347,6 @@ def run_plot_signal(
     else:
         raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
 
-    if use_discriminant and not is_multiclass:
-        raise ValueError("Discriminant can only be used for multiclass classification!")
-
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
     logging.info("[green]Initializing dataloaders...[/green]")
@@ -456,8 +453,10 @@ def run_plot_signal(
                     elif is_multiclass and use_discriminant:
                         y_model = torch.softmax(model(X), dim=1)
                         y_model = torch_multiclass_discriminant(y_model)[signal_idx].unsqueeze(1)
-                    else:
+                    elif not is_multiclass and not use_discriminant:
                         y_model = torch.sigmoid(model(X))
+                    else:
+                        y_model = model(X)
 
                 X = torch.concatenate(
                     [

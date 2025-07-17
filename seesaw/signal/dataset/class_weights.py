@@ -1,25 +1,20 @@
+import argparse
 import hashlib
 import logging
 import os
 
-import hydra
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig
-from tqdm import tqdm
 
 from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
 from seesaw.signal.utils import get_classifier_labels
 from seesaw.utils.helpers import setup_analysis_dirs
-from seesaw.utils.loggers import setup_logger
+from seesaw.utils.hydra_initalize import get_hydra_config
+from seesaw.utils.loggers import get_batch_progress, setup_logger
 
 
-@hydra.main(
-    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
-    config_name="training_config",
-    version_base=None,
-)
-def main(config: DictConfig) -> None:
+def main(config: DictConfig, norm: bool = False) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
@@ -49,7 +44,7 @@ def main(config: DictConfig) -> None:
         logging.warning("Batch size is set, consider setting it to None.")
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, _, num_entries = get_ml_hdf5_dataloader(
+    hdf5_dataloader, _, _ = get_ml_hdf5_dataloader(
         name="classWeights",
         files=config.dataset_config.files,
         column_names=config.dataset_config.features,
@@ -57,21 +52,22 @@ def main(config: DictConfig) -> None:
         dataloader_kwargs=dataloader_kwargs,
     )
 
-    p_bar = tqdm(desc="Iterating events", total=num_entries, leave=False)
+    progress = get_batch_progress()
+    progress.start()
+    bar = progress.add_task("Processing batches", total=None)
 
     counts = {label: 0 for label in labels.values()}
 
     for batch in hdf5_dataloader:
         ds_batch, _ = batch
 
-        n = ds_batch.dim
-        p_bar.update(n)
-
         y = ds_batch["events"].y
         for label in labels.values():
             counts[label] += (y == label).sum().item()
 
-    p_bar.close()
+        progress.update(bar, advance=1)
+
+    progress.stop()
 
     total = sum(counts.values())
 
@@ -83,10 +79,15 @@ def main(config: DictConfig) -> None:
     num_classes = len(counts)
     logging.info(f"Total number of classes: {num_classes}.")
 
+    inv_counts_sum = sum(1 / count for count in counts.values())
+
     class_weights = {}
     for label, count in counts.items():
         if count > 0:
-            class_weights[label] = total / (count * num_classes)
+            if norm:
+                class_weights[label] = (1 / count) / inv_counts_sum
+            else:
+                class_weights[label] = total / (count * num_classes)
         else:
             logging.warning(f"Class {inverse_labels[label]} has no samples. Assigning weight of 0.")
             class_weights[label] = 0.0
@@ -106,4 +107,16 @@ def main(config: DictConfig) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Calculate class weights for a dataset.")
+
+    parser.add_argument(
+        "--norm",
+        action="store_true",
+        help="Normalize class weights to sum to 1.",
+    )
+
+    args = parser.parse_args()
+
+    config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
+
+    main(config, norm=args.norm)

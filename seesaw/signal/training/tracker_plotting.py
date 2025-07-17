@@ -1,5 +1,3 @@
-import copy
-
 import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
@@ -12,7 +10,7 @@ from sklearn.metrics import auc, roc_curve
 
 from seesaw.signal.utils import multiclass_discriminant
 from seesaw.utils.labels import get_label
-from seesaw.utils.plots_utils import atlas_label, get_color, iqr_remove_outliers, save_plot
+from seesaw.utils.plots_utils import atlas_label, get_color, iqr_remove_outliers, iqr_remove_outliers_mask, save_plot
 
 
 @handle_plot_exception
@@ -116,8 +114,6 @@ def plot_binary_model_score(
     labels: np.ndarray,
     sig_label: int,
     bkg_label: int,
-    x_min: float,
-    x_max: float,
     n_bins: int,
     save_path: str,
     save_postfix: str,
@@ -126,33 +122,52 @@ def plot_binary_model_score(
 ) -> None:
     fig, ax = plt.subplots(figsize=(8, 7))
 
-    bins = list(np.linspace(x_min, x_max, n_bins))
-
     sig_weights = None if mc_weights is None else mc_weights[labels == sig_label]
     bkg_weights = None if mc_weights is None else mc_weights[labels == bkg_label]
 
+    score_sig = score[labels == sig_label]
+    score_bkg = score[labels == bkg_label]
+
+    if "sigmoid" not in save_postfix:
+        sig_mask = iqr_remove_outliers_mask(score_sig)
+        bkg_mask = iqr_remove_outliers_mask(score_bkg)
+
+        score_sig = score_sig[sig_mask]
+        score_bkg = score_bkg[bkg_mask]
+
+        if sig_weights is not None and bkg_weights is not None:
+            sig_weights = sig_weights[sig_mask]
+            bkg_weights = bkg_weights[bkg_mask]
+
+        x_min = min(np.min(score_sig), np.min(score_bkg))
+        x_max = max(np.max(score_sig), np.max(score_bkg))
+    else:
+        x_min, x_max = 0.0, 1.0
+
+    bins = list(np.linspace(x_min, x_max, n_bins))
+
     ax.hist(
-        score[labels == sig_label],
+        score_sig,
         bins=bins,
         histtype="step",
-        color="C0",
+        color=get_color("Blue").rgb,
         label="Signal",
         lw=2,
         density=density,
         weights=sig_weights,
     )
     ax.hist(
-        score[labels == bkg_label],
+        score_bkg,
         bins=bins,
         histtype="step",
-        color="C1",
+        color=get_color("Red").rgb,
         label="Background",
         lw=2,
         density=density,
         weights=bkg_weights,
     )
 
-    ax.set_ylim(bottom=1.0)
+    # ax.set_ylim(bottom=1.0)
     ax.set_yscale("log")
 
     ax.set_xlabel("Model Score", fontsize=16)

@@ -214,8 +214,6 @@ class SigBkgClassifierTracker(Tracker):
                     accumulated_true_np,
                     self.sig_label,
                     self.bkg_label,
-                    x_min=plot_conf.x_min,
-                    x_max=plot_conf.x_max,
                     n_bins=plot_conf.n_bins,
                     density=use_density,
                     mc_weights=accumulated_mc_weights_np if use_mc_weights else None,

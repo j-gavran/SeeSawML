@@ -55,14 +55,14 @@ class SigBkgNNClassifier(BaseLightningModule):
         else:
             self.multi_acc = MulticlassAccuracy(num_classes=self.num_classes)
 
-        self.setup_weights(use_mc_weights, use_class_weights)
-        self.setup_disco(selection)
-
         classes = dataset_conf.get("classes", None)
         if classes is not None:
             self.is_multiclass = True if len(classes) > 2 else False
         else:
             self.is_multiclass = False
+
+        self.setup_weights(use_mc_weights, use_class_weights)
+        self.setup_disco(selection)
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
@@ -108,10 +108,14 @@ class SigBkgNNClassifier(BaseLightningModule):
         self.disco_lambda = disco_config["lambda"]
         self.disco_power = disco_config.get("power", 1.0)
         self.disco_weighted = disco_config.get("weighted", False)
-        self.disco_multiclass_reduction = disco_config.get("multiclass_reduction", "argmax")
+
+        logging.info(f"Decorrelating variables: {disco_config['variables']}.")
+
+        if self.is_multiclass:
+            self.disco_multiclass_reduction = disco_config.get("multiclass_reduction", "argmax")
+            logging.info(f"Using multiclass disco reduction method: {self.disco_multiclass_reduction}.")
 
         self.use_disco = True
-        logging.info(f"Decorrelating variables: {disco_config['variables']} ({self.disco_multiclass_reduction}).")
 
     def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
         if self.training:
@@ -158,18 +162,6 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             return dcorr
 
-        # decorrelate against argmax of logits
-        elif self.disco_multiclass_reduction == "argmax":
-            y_disco_hat = torch.argmax(y_hat, dim=1)
-
-            for i in range(disco_vars.shape[1]):
-                a = disco_vars[:, i].squeeze()
-                dcorrs.append(distance_corr(a, y_disco_hat, self.disco_power, disco_weights))
-
-            dcorr = torch.stack(dcorrs).sum()
-
-            return dcorr
-
         # decorrelate against entropy
         elif self.disco_multiclass_reduction == "entropy":
             probs = torch.softmax(y_hat, dim=1)
@@ -184,13 +176,19 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             return dcorr
 
-        # decorrelate all logits
-        elif self.disco_multiclass_reduction == "all_logits":
+        # decorrelate against softmax probabilities
+        elif self.disco_multiclass_reduction == "softmax":
+            y_disco_hat = torch.softmax(y_hat, dim=1)
+
             for i in range(disco_vars.shape[1]):
                 a = disco_vars[:, i].squeeze()
-                for c in range(y_hat.shape[1]):
-                    b = y_hat[:, c]
-                    dcorrs.append(distance_corr(a, b, self.disco_power, disco_weights))
+                logit_dcorrs = torch.zeros(y_hat.shape[1], dtype=y_hat.dtype, device=y_hat.device)
+
+                for c in range(y_disco_hat.shape[1]):
+                    dcorr = distance_corr(a, y_disco_hat[:, c], self.disco_power, disco_weights)
+                    logit_dcorrs[c] = dcorr
+
+                dcorrs.append(torch.mean(logit_dcorrs))
 
             dcorr = torch.stack(dcorrs).sum()
 
@@ -223,7 +221,7 @@ class SigBkgNNClassifier(BaseLightningModule):
         if self.use_disco:
             disco_weights = class_weights if self.use_class_weights else None
             dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, class_weights=disco_weights)
-            loss = loss + dcorr
+            loss = loss - dcorr
             self.log("dcorr", dcorr.item(), batch_size=batch[0].size()[0])
 
         loss = torch.mean(loss)
@@ -241,6 +239,6 @@ class SigBkgNNClassifier(BaseLightningModule):
     def on_validation_epoch_end(self):
         if self.tracker:
             self.tracker.plot(stage="val")
-            if self.num_classes == 2:
+            if not self.is_multiclass:
                 self.log("val_auroc", self.tracker.auroc)
                 self.log("val_auprc", self.tracker.auprc)

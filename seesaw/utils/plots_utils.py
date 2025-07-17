@@ -32,6 +32,15 @@ def iqr_remove_outliers(data: np.ndarray, q1_set: float = 5.0, q3_set: float = 9
     return data[(data >= lower_bound) & (data <= upper_bound)]
 
 
+def iqr_remove_outliers_mask(data: np.ndarray, q1_set: float = 5.0, q3_set: float = 95.0) -> np.ndarray:
+    q1 = np.percentile(data, q1_set)
+    q3 = np.percentile(data, q3_set)
+    iqr = q3 - q1
+    lower_bound = q1 - 1.5 * iqr
+    upper_bound = q3 + 1.5 * iqr
+    return (data >= lower_bound) & (data <= upper_bound)
+
+
 def atlas_label(
     ax: plt.Axes, loc: int = 0, llabel: str = "Internal", rlabel: str = "", fontsize: int = 12, **kwargs: Any
 ) -> None:

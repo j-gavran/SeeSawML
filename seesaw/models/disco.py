@@ -31,7 +31,7 @@ def distance_corr(
         return torch.tensor(1.0, dtype=var_1.dtype, device=var_1.device)
 
     if normedweight is None:
-        normedweight = torch.ones_like(var_1) / var_1.shape[0]
+        normedweight = torch.ones_like(var_1)
 
     xx = var_1.view(-1, 1).repeat(1, len(var_1)).view(len(var_1), len(var_1))
     yy = var_1.repeat(len(var_1), 1).view(len(var_1), len(var_1))
