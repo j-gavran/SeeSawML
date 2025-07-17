@@ -4,7 +4,6 @@ import logging
 import os
 
 from f9columnar.utils.helpers import dump_pickle
-from omegaconf import DictConfig
 
 from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
@@ -14,7 +13,20 @@ from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import get_batch_progress, setup_logger
 
 
-def main(config: DictConfig, norm: bool = False) -> None:
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Calculate class weights for a dataset.")
+
+    parser.add_argument(
+        "--norm",
+        action="store_true",
+        help="Normalize class weights to sum to 1.",
+    )
+
+    args = parser.parse_args()
+    norm = args.norm
+
+    config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
+
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
@@ -107,16 +119,4 @@ def main(config: DictConfig, norm: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Calculate class weights for a dataset.")
-
-    parser.add_argument(
-        "--norm",
-        action="store_true",
-        help="Normalize class weights to sum to 1.",
-    )
-
-    args = parser.parse_args()
-
-    config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
-
-    main(config, norm=args.norm)
+    main()
