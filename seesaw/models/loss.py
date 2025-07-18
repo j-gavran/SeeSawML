@@ -4,15 +4,15 @@ from torch import nn
 
 
 def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
-    if loss_name == "bce":
+    if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
         return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
-    elif loss_name == "mse":
+    elif loss_name == "mse" or loss_name == "MSELoss":
         return torch.nn.MSELoss(reduction=reduction, **kwargs)
-    elif loss_name == "ce":
+    elif loss_name == "ce" or loss_name == "CrossEntropyLoss":
         return torch.nn.CrossEntropyLoss(reduction=reduction, **kwargs)
-    elif loss_name == "focal":
+    elif loss_name == "focal" or loss_name == "SigmoidFocalLoss":
         return FocalLoss(reduction=reduction, **kwargs)
-    elif loss_name == "multiclass_focal":
+    elif loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
         return MulticlassFocalLoss(reduction=reduction, **kwargs)
     else:
         raise ValueError(f"Loss function {loss_name} not supported!")

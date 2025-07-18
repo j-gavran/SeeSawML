@@ -10,11 +10,11 @@ from typing import Any
 
 import numpy as np
 from torch.utils.data import DataLoader
-from tqdm import tqdm
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, padding_mask
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, FeatureScaler, NumericalFeatureScaler
+from seesaw.utils.loggers import get_batch_progress
 
 
 class DatasetScaler:
@@ -193,7 +193,9 @@ class DatasetScaler:
         return False
 
     def feature_scale(self) -> None:
-        p_bar = tqdm(desc="Feature scaling", total=self.num_entries, leave=False)
+        progress = get_batch_progress()
+        progress.start()
+        bar = progress.add_task("Processing batches", total=None)
 
         break_fit = False
 
@@ -206,10 +208,9 @@ class DatasetScaler:
                 logging.info("Breaking feature scaling loop!")
                 break
 
-            n = ds_batch.dim
-            p_bar.update(n)
+            progress.update(bar, advance=1)
 
-        p_bar.close()
+        progress.stop()
 
         for dataset_name, scalers in self.dataset_scalers.items():
             numer_feature_scalers, categ_feature_scalers = scalers["numer"], scalers["categ"]

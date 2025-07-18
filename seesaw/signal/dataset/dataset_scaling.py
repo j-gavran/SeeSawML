@@ -34,8 +34,7 @@ def main(config: DictConfig) -> None:
     dataloader_kwargs = dict(dataset_config.dataloader_kwargs)
 
     if "batch_size" in dataloader_kwargs:
-        logging.info("Disabling batch size, will load entire piles.")
-        dataloader_kwargs["batch_size"] = None
+        logging.warning("Batch size is set, consider setting it to None.")
 
     dataset_kwargs = {}
 
@@ -57,7 +56,7 @@ def main(config: DictConfig) -> None:
         n_max=feature_scaling_config.get("n_max", None),
         scaler_kwargs=scaler_kwargs,
         dataset_kwargs=None if len(dataset_kwargs) == 0 else dataset_kwargs,
-        dataloader_kwargs=dict(dataset_config.dataloader_kwargs),
+        dataloader_kwargs=dataloader_kwargs,
     )
     ds_scaler.feature_scale()
 
