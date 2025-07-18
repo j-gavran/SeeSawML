@@ -109,11 +109,14 @@ class SigBkgNNClassifier(BaseLightningModule):
         self.disco_power = disco_config.get("power", 1.0)
         self.disco_weighted = disco_config.get("weighted", False)
 
-        logging.info(f"Decorrelating variables: {disco_config['variables']}.")
+        logging.info(f"Decorrelating variables: {disco_config['variables']} using disco.")
 
         if self.is_multiclass:
-            self.disco_multiclass_reduction = disco_config.get("multiclass_reduction", "argmax")
+            self.disco_multiclass_reduction = disco_config.get("multiclass_reduction", "logits")
             logging.info(f"Using multiclass disco reduction method: {self.disco_multiclass_reduction}.")
+            if self.disco_weighted:
+                self.disco_weighted = False
+                logging.warning("Setting disco_weighted to False for multiclass disco!")
 
         self.use_disco = True
 
@@ -135,60 +138,52 @@ class SigBkgNNClassifier(BaseLightningModule):
         y_hat: torch.Tensor,
         y_classes: torch.Tensor,
         reports: dict[str, Any],
-        class_weights: torch.Tensor | None = None,
+        weights: torch.Tensor | None = None,
     ) -> torch.Tensor:
         signal_idx = reports["class_labels"]["signal"]
 
         y_bkg_idx = torch.where(y_classes != signal_idx)[0]
         X, y_hat = X[y_bkg_idx], y_hat[y_bkg_idx]
 
-        disco_vars = X[:, self.disco_idx]
+        if weights is not None:
+            weights = weights[y_bkg_idx]
 
-        if self.disco_weighted and class_weights is not None:
-            disco_weights = class_weights[y_bkg_idx]
-        else:
-            disco_weights = None
+        disco_vars = X[:, self.disco_idx]
 
         dcorrs = []
 
         if not self.is_multiclass:
-            y_disco_hat = torch.sigmoid(y_hat)
-
             for i in range(len(self.disco_idx)):
-                a = disco_vars[:, i].squeeze()
-                dcorrs.append(distance_corr(a, y_disco_hat, self.disco_power, disco_weights))
+                target_var = disco_vars[:, i].squeeze()
+                dcorrs.append(distance_corr(target_var, y_hat, self.disco_power, weights))
 
             dcorr = torch.stack(dcorrs).sum()
 
             return dcorr
 
-        # decorrelate against entropy
         elif self.disco_multiclass_reduction == "entropy":
             probs = torch.softmax(y_hat, dim=1)
             entropy = -torch.sum(probs * torch.log(probs + 1e-6), dim=1)
-            y_disco_hat = entropy
 
             for i in range(disco_vars.shape[1]):
-                a = disco_vars[:, i].squeeze()
-                dcorrs.append(distance_corr(a, y_disco_hat, self.disco_power, disco_weights))
+                target_var = disco_vars[:, i].squeeze()
+                dcorrs.append(distance_corr(target_var, entropy, self.disco_power, weights))
 
             dcorr = torch.stack(dcorrs).sum()
 
             return dcorr
 
-        # decorrelate against softmax probabilities
-        elif self.disco_multiclass_reduction == "softmax":
-            y_disco_hat = torch.softmax(y_hat, dim=1)
-
+        elif self.disco_multiclass_reduction == "logits":
             for i in range(disco_vars.shape[1]):
-                a = disco_vars[:, i].squeeze()
-                logit_dcorrs = torch.zeros(y_hat.shape[1], dtype=y_hat.dtype, device=y_hat.device)
+                target_var = disco_vars[:, i].squeeze()
 
-                for c in range(y_disco_hat.shape[1]):
-                    dcorr = distance_corr(a, y_disco_hat[:, c], self.disco_power, disco_weights)
-                    logit_dcorrs[c] = dcorr
+                logit_dcorrs = []
+                for c in range(y_hat.shape[1]):
+                    dcorr = distance_corr(target_var, y_hat[:, c], self.disco_power, weights)
+                    logit_dcorrs.append(dcorr)
 
-                dcorrs.append(torch.mean(logit_dcorrs))
+                logit_dcorr = torch.stack(logit_dcorrs).sum()
+                dcorrs.append(logit_dcorr)
 
             dcorr = torch.stack(dcorrs).sum()
 
@@ -219,12 +214,18 @@ class SigBkgNNClassifier(BaseLightningModule):
             loss = class_weights * loss
 
         if self.use_disco:
-            disco_weights = class_weights if self.use_class_weights else None
-            dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, class_weights=disco_weights)
-            loss = loss - dcorr
-            self.log("dcorr", dcorr.item(), batch_size=batch[0].size()[0])
+            disco_weights = torch.ones_like(w, dtype=X.dtype)
 
-        loss = torch.mean(loss)
+            if self.disco_weighted and self.use_mc_weights:
+                disco_weights = disco_weights * torch.abs(w)
+            if self.disco_weighted and self.use_class_weights:
+                disco_weights = disco_weights * class_weights
+
+            dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, weights=disco_weights)
+            loss = torch.mean(loss) + dcorr
+            self.log("dcorr", dcorr.item(), batch_size=batch[0].size()[0])
+        else:
+            loss = torch.mean(loss)
 
         return loss, y_hat
 
