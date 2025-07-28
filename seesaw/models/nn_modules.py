@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Iterator
 
 import lightning as L
+import psutil
 import torch
 from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.core.optimizer import LightningOptimizer
@@ -37,13 +38,19 @@ class BaseLightningModule(ABC, L.LightningModule):
         """
         super().__init__()
         self.dataset_conf, self.training_conf = dataset_conf, training_conf
-        self.tracker = tracker
+
+        self._log_train_memory = self.training_conf.get("log_train_memory", False)
 
         self.loss_func: Callable[..., torch.Tensor]
         self.model: torch.nn.Module
 
-        if self.tracker is not None:
-            self.tracker = self.tracker(self)
+        self.set_tracker(tracker)
+
+    def set_tracker(self, tracker: Tracker | None) -> None:
+        if tracker is None:
+            self.tracker = None
+        else:
+            self.tracker = tracker(self)
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         get_optimizer = getattr(torch.optim, self.training_conf["optimizer"])
@@ -113,7 +120,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         pass
 
     @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
         pass
 
     @abstractmethod
@@ -121,7 +128,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         return None
 
     def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
-        loss, _ = self.get_loss(batch)
+        loss, _ = self.get_loss(batch, "train")
         self.log("train_loss", loss, batch_size=batch[0].size()[0], prog_bar=True)
 
         if self.global_step == 0:
@@ -134,10 +141,20 @@ class BaseLightningModule(ABC, L.LightningModule):
             except Exception as e:
                 logging.warning(f"Could not save reports: {e}")
 
+        if self._log_train_memory:
+            process = psutil.Process()
+            self.log(
+                "train_memory_usage",
+                process.memory_info().rss / 1024**2,
+                on_step=True,
+                on_epoch=True,
+                batch_size=batch[0].size()[0],
+            )
+
         return loss
 
     def validation_step(self, batch: WeightedBatchType, *args: Any) -> None:
-        loss, y_hat = self.get_loss(batch)
+        loss, y_hat = self.get_loss(batch, "val")
         self.log("val_loss", loss, batch_size=batch[0].size()[0], prog_bar=True)
 
         if y_hat is not None:
@@ -153,7 +170,7 @@ class BaseLightningModule(ABC, L.LightningModule):
             self.tracker.plot(stage="val")
 
     def test_step(self, batch: WeightedBatchType, *args: Any) -> None:
-        loss, y_hat = self.get_loss(batch)
+        loss, y_hat = self.get_loss(batch, "test")
         self.log("test_loss", loss, batch_size=batch[0].size()[0])
 
         if y_hat is not None:
@@ -196,7 +213,7 @@ class BatchCompletedLightningModule(BaseLightningModule):
         super().__init__(dataset_conf, training_conf, tracker)
 
     @abstractmethod
-    def get_loss(self, batch: WeightedBatchType) -> Any:
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> Any:
         pass
 
     @staticmethod
@@ -248,7 +265,7 @@ class BatchCompletedLightningModule(BaseLightningModule):
 
         cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
 
-        loss, extra = self.get_loss(cat_batch)
+        loss, extra = self.get_loss(cat_batch, "train")
         self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
 
         if type(extra) is dict:

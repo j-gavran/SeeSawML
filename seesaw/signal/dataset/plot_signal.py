@@ -1,17 +1,17 @@
-import argparse
 import copy
 import logging
 import os
 from typing import Any
 
 import hist
+import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from f9columnar.utils.loggers import get_progress
 from matplotlib.backends.backend_pdf import PdfPages
-from omegaconf import ListConfig
+from omegaconf import DictConfig, ListConfig
 from plothist import get_color_palette, plot_data_model_comparison, plot_model
-from tqdm import tqdm
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import (
@@ -26,7 +26,6 @@ from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesaw.signal.utils import get_classifier_labels, torch_multiclass_discriminant
 from seesaw.utils.features import PhysicsFeature
 from seesaw.utils.helpers import setup_analysis_dirs
-from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.labels import get_label
 from seesaw.utils.loggers import get_batch_progress, setup_logger
 from seesaw.utils.plot_piles import fill_hists, make_hists
@@ -95,9 +94,11 @@ def plot_signal_hists(
 
             variable_label_hs[h_name][label_name] = h_lst
 
-    for h_name, labels_dct in tqdm(
-        variable_label_hs.items(), total=len(variable_label_hs), desc="Plotting histograms", leave=False
-    ):
+    progress = get_progress()
+    progress.start()
+    bar = progress.add_task("Plotting histograms", total=len(variable_label_hs))
+
+    for h_name, labels_dct in variable_label_hs.items():
         stacked_components_obj_lst, unstacked_components_obj_lst, data = [], [], None
         for label_name, h_lst in labels_dct.items():
             if not blinded and label_name == "data":
@@ -194,7 +195,12 @@ def plot_signal_hists(
                 axs.append(ax)
                 plt.close(fig)
 
-    save_dir = os.environ["ANALYSIS_ML_RESULTS_DIR"]
+        progress.update(bar, advance=1)
+
+    progress.stop()
+
+    save_dir = f"{os.environ['ANALYSIS_ML_RESULTS_DIR']}/signal_plots"
+    os.makedirs(save_dir, exist_ok=True)
 
     if scale:
         save_name = "scaled_signal"
@@ -206,12 +212,22 @@ def plot_signal_hists(
     else:
         save_name += "_unweighted"
 
+    if not blinded:
+        save_name += "_unblinded"
+
     if is_closure:
         save_name += "_closure"
 
+    progress = get_progress()
+    progress.start()
+    bar = progress.add_task("Saving figures to PDF", total=len(figs))
+
     with PdfPages(os.path.join(save_dir, f"{save_name}.pdf")) as pdf:
-        for fig in tqdm(figs, total=len(figs), desc="Saving figures to PDF", leave=False):
+        for fig in figs:
             pdf.savefig(fig, bbox_inches="tight")
+            progress.update(bar, advance=1)
+
+    progress.stop()
 
 
 def rescale_dataset_batch(
@@ -329,23 +345,24 @@ def run_plot_signal(
     else:
         blinded = True
 
-    if classes is None:
-        is_multiclass = False
-        logging.info("Running closure without classes (assuming binary classification).")
-    elif len(labels) == 2:
-        logging.info("Running closure for binary classification.")
-        is_multiclass = False
-    elif len(labels) > 2:
-        logging.info("Running closure for multiclass classification.")
-        is_multiclass = True
+    if model is not None:
+        if classes is None:
+            is_multiclass = False
+            logging.info("Running closure without classes (assuming binary classification).")
+        elif len(labels) == 2:
+            logging.info("Running closure for binary classification.")
+            is_multiclass = False
+        elif len(labels) > 2:
+            logging.info("Running closure for multiclass classification.")
+            is_multiclass = True
 
-        signal_idx = labels.get(signal_name, None)
-        if signal_idx is None:
-            raise ValueError(f"Signal name '{signal_name}' not found in the labels: {list(labels.keys())}.")
+            signal_idx = labels.get(signal_name, None)
+            if signal_idx is None:
+                raise ValueError(f"Signal name '{signal_name}' not found in the labels: {list(labels.keys())}.")
+            else:
+                logging.info(f"Multiclass signal index: {signal_idx}.")
         else:
-            logging.info(f"Multiclass signal index: {signal_idx}.")
-    else:
-        raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
+            raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
@@ -510,86 +527,26 @@ def run_plot_signal(
     )
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Plot hdf5 signal dataset.")
-
-    parser.add_argument(
-        "-n",
-        "--nbins",
-        type=int,
-        default=100,
-        help="Number of bins for histograms.",
-    )
-    parser.add_argument(
-        "-s",
-        "--scale",
-        action="store_true",
-        help="Scale the features.",
-    )
-    parser.add_argument(
-        "-w",
-        "--weighted",
-        action="store_true",
-        help="Scale the features.",
-    )
-    parser.add_argument(
-        "--signal_name",
-        required=False,
-        type=str,
-        default=None,
-        help="Name of the signal process to plot. If not provided, all processes will be plotted.",
-    )
-    parser.add_argument(
-        "--rescale",
-        action="store_true",
-        help="Rescale features to the original range for plotting.",
-    )
-    parser.add_argument(
-        "--closure",
-        action="store_true",
-        help="Perform classification closure test. Model information must be provided in the config.",
-    )
-    parser.add_argument(
-        "--cut_low",
-        required=False,
-        type=float,
-        default=0.5,
-        help="Lower classification cut for closure test. Default is 0.5.",
-    )
-    parser.add_argument(
-        "--cut_high",
-        required=False,
-        type=float,
-        default=1.0,
-        help="Upper classification cut for closure test. Default is 1.0.",
-    )
-    parser.add_argument(
-        "--ml_mass",
-        required=False,
-        type=str,
-        help="Comma-separated ML mass values to set at inference for parameterized models.",
-    )
-    parser.add_argument(
-        "--disc",
-        action="store_true",
-        help="Cut on the discriminant score instead of the MVA score.",
-    )
-
-    args = parser.parse_args()
-
-    config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
+    config_name="training_config",
+    version_base=None,
+)
+def main(config: DictConfig):
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
+    signal_plot_conf = config.plotting_config.signal_plot
+
     dataset_kwargs = dict(config.dataset_config.dataset_kwargs)
 
-    scale = args.scale
+    scale = signal_plot_conf.scale
 
-    if args.closure and not args.scale:
+    if signal_plot_conf.closure and not signal_plot_conf.scale:
         logging.warning("Feature scaling is recommended for closure test. Force enabling scaling.")
         scale = True
 
-    if args.rescale:
+    if signal_plot_conf.rescale:
         scale = True
 
     if scale:
@@ -597,10 +554,10 @@ def main():
         dataset_kwargs["scaler_type"] = config.dataset_config.feature_scaling.scaler_type
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.save_path
 
-    if args.rescale:
+    if signal_plot_conf.rescale:
         logging.info("Using feature rescaling to the original range.")
 
-    if args.closure:
+    if signal_plot_conf.closure:
         logging.info("[green]Performing classification closure test.")
         device = "cuda" if config.experiment_config.accelerator == "gpu" else "cpu"
         model, load_checkpoint = load_sig_bkg_model(config.model_config, map_location=device)
@@ -613,24 +570,24 @@ def main():
     if "batch_size" in dataloader_kwargs and dataloader_kwargs["batch_size"] is not None:
         logging.warning("Batch size is set, consider setting it to None for plotting.")
 
-    closure_cut = (args.cut_low, args.cut_high)
+    closure_cut = (signal_plot_conf.cut_low, signal_plot_conf.cut_high)
 
-    ml_mass = [float(mass) for mass in args.ml_mass.split(",")] if args.ml_mass else None
+    ml_mass = [float(mass) for mass in signal_plot_conf.ml_mass.split(",")] if signal_plot_conf.ml_mass else None
 
     run_plot_signal(
         config.dataset_config.files,
         config.dataset_config.features,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
-        nbins=args.nbins,
-        scale=False if args.rescale else scale,
-        weighted=args.weighted,
-        signal_name=args.signal_name,
-        rescale=args.rescale,
+        nbins=signal_plot_conf.nbins,
+        scale=False if signal_plot_conf.rescale else scale,
+        weighted=signal_plot_conf.weighted,
+        signal_name=signal_plot_conf.signal_name,
+        rescale=signal_plot_conf.rescale,
         model=model,
         model_cut=closure_cut,
         ml_mass=ml_mass,
-        use_discriminant=args.disc,
+        use_discriminant=signal_plot_conf.disc,
         classes=config.dataset_config.get("classes", None),
     )
 

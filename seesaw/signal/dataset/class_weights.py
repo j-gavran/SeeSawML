@@ -1,32 +1,24 @@
-import argparse
 import hashlib
 import logging
 import os
 
+import hydra
 from f9columnar.utils.helpers import dump_pickle
+from omegaconf import DictConfig
 
 from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
 from seesaw.signal.utils import get_classifier_labels
 from seesaw.utils.helpers import setup_analysis_dirs
-from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import get_batch_progress, setup_logger
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Calculate class weights for a dataset.")
-
-    parser.add_argument(
-        "--norm",
-        action="store_true",
-        help="Normalize class weights to sum to 1.",
-    )
-
-    args = parser.parse_args()
-    norm = args.norm
-
-    config = get_hydra_config(os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"), "training_config")
-
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
+    config_name="training_config",
+    version_base=None,
+)
+def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
@@ -54,6 +46,10 @@ def main() -> None:
 
     if "batch_size" in dataloader_kwargs and dataloader_kwargs["batch_size"] is not None:
         logging.warning("Batch size is set, consider setting it to None.")
+
+    norm = config.dataset_config.get("norm_class_weights", False)
+    if norm:
+        logging.info("Normalizing class weights to sum to 1.")
 
     logging.info("[green]Initializing dataloaders...[/green]")
     hdf5_dataloader, _, _ = get_ml_hdf5_dataloader(

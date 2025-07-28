@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from abc import ABC, abstractmethod
 from typing import Any
@@ -13,49 +14,95 @@ class Tracker(ABC):
         self.experiment_conf = experiment_conf
         self.tracker_path = tracker_path
 
-        self.module: L.LightningModule
+        self.check_metrics_n_epoch = experiment_conf.get("check_metrics_n_epoch", None)
+        self.plot_metrics_n_epoch = experiment_conf.get("plot_metrics_n_epoch", None)
 
+        self.skip_check_metrics = True if self.check_metrics_n_epoch is None else False
+        self.skip_plot_metrics = True if self.plot_metrics_n_epoch is None else False
+
+        if self.skip_check_metrics and not self.skip_plot_metrics:
+            raise ValueError("Cannot skip metric checks while plotting metrics. Set both to None or specify epochs.")
+
+        if self.skip_check_metrics:
+            logging.info("Skipping metric checks.")
+        else:
+            logging.info(f"Tracking metrics every: {self.check_metrics_n_epoch} epochs.")
+
+        if self.skip_plot_metrics:
+            logging.info("Skipping metric plotting.")
+        else:
+            logging.info(f"Plotting metrics every: {self.plot_metrics_n_epoch} epochs.")
+
+        self.module: L.LightningModule
         self.current_epoch: int
-        self.plotting_dirs: dict[str, str]
         self.stage: str
 
         self.base_dir = f"{self.tracker_path}/{self.experiment_conf['run_name']}/"
+
+        self._create_plotting_dirs()
 
     def __call__(self, module: L.LightningModule) -> Tracker:
         self.module = module
         return self
 
-    def on_first_epoch(self) -> None:
-        self.create_dirs()
-
-    def create_dirs(self) -> None:
-        self.plotting_dirs = self.make_plotting_dirs()
-
+    def _create_plotting_dirs(self) -> None:
         for d in list(self.plotting_dirs.values()):
             os.makedirs(d, exist_ok=True)
 
+    @property
     @abstractmethod
-    def make_plotting_dirs(self) -> dict[str, str]:
+    def plotting_dirs(self) -> dict[str, str]:
         pass
 
-    def get_predictions(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    def validate_compute(self) -> bool:
+        if self.stage == "test":
+            return True
+        elif self.skip_check_metrics:
+            return False
+        elif self.current_epoch % self.check_metrics_n_epoch != 0:
+            return False
+        else:
+            return True
+
+    def validate_plot(self) -> bool:
+        if self.stage == "test":
+            return True
+        elif self.skip_plot_metrics:
+            return False
+        elif self.current_epoch % self.plot_metrics_n_epoch != 0:
+            return False
+        else:
+            return True
+
+    def log_artifacts(self) -> None:
+        try:
+            local_path, run_id = self.base_dir, self.module.logger.run_id  # type: ignore
+            self.module.logger.experiment.log_artifact(local_path=local_path, run_id=run_id)  # type: ignore
+        except AttributeError:
+            pass
 
     @abstractmethod
     def compute(self, batch: Any, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.current_epoch == 0:
-            self.on_first_epoch()
-
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and self.stage != "test":
+        if not self.validate_compute():
             return False
-
-        self.get_predictions(stage)
 
         return True
 
     @abstractmethod
     def plot(self, stage: str) -> bool:
-        self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
+        if not self.validate_plot():
+            return False
+
+        self.log_artifacts()
+
         return True
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Reset the tracker state."""
+        # Reset any accumulated state here if necessary
+        # For example, if you have lists or tensors to accumulate results, clear them.
+        # self.accumulated_results.clear()  # Example placeholder
+        pass

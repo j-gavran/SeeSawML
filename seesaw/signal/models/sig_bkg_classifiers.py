@@ -192,7 +192,7 @@ class SigBkgNNClassifier(BaseLightningModule):
         else:
             raise ValueError(f"Invalid disco multiclass reduction method: {self.disco_multiclass_reduction}. ")
 
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, y_classes, reports = batch
 
         y_hat = self(X)
@@ -223,7 +223,7 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, weights=disco_weights)
             loss = torch.mean(loss) + dcorr
-            self.log("dcorr", dcorr.item(), batch_size=batch[0].size()[0])
+            self.log(f"{stage}_dcorr", dcorr.item(), batch_size=batch[0].size()[0])
         else:
             loss = torch.mean(loss)
 
@@ -240,6 +240,3 @@ class SigBkgNNClassifier(BaseLightningModule):
     def on_validation_epoch_end(self):
         if self.tracker:
             self.tracker.plot(stage="val")
-            if not self.is_multiclass:
-                self.log("val_auroc", self.tracker.auroc)
-                self.log("val_auprc", self.tracker.auprc)

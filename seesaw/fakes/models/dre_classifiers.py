@@ -55,7 +55,7 @@ class NumDenClassifier(FakesNNClassifier):
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[1])
 
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         X, y, w, _, reports = batch
 
         if reports["use_data"] is False or reports["use_mc"] is False:
@@ -107,7 +107,7 @@ class RatioClassifier(FakesNNClassifier):
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         return self.binary_acc(y_hat, batch[3])
 
-    def get_loss(self, batch: WeightedBatchType) -> tuple[torch.Tensor, torch.Tensor]:
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         X, _, w, y_lt, reports = batch
 
         if reports["use_loose"] is False or reports["use_tight"] is False:

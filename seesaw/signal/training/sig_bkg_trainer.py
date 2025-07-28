@@ -5,7 +5,7 @@ from typing import Any
 import hydra
 import lightning as L
 from lightning.pytorch import seed_everything
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from seesaw.dataset_utils.data_module import LightningHdf5DataModule
 from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
@@ -98,6 +98,22 @@ def load_sig_bkg_model(model_conf: DictConfig, **kwargs: Any) -> tuple[SigBkgNNC
     return SigBkgNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint
 
 
+def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
+    loss_conf = model_conf.training_config.loss
+
+    if type(loss_conf) is str:
+        loss_name = loss_conf
+    else:
+        loss_name = loss_conf.loss_name
+
+    if is_multiclass:
+        if loss_name not in ["ce", "CrossEntropyLoss", "multiclass_focal", "MulticlassFocalLoss", "mse", "MSELoss"]:
+            raise ValueError(f"Loss function {loss_name} is not supported for multiclass classification!")
+    else:
+        if loss_name not in ["bce", "BCEWithLogitsLoss", "focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
+            raise ValueError(f"Loss function {loss_name} is not supported for binary classification!")
+
+
 def sig_bkg_trainer(config: DictConfig) -> None:
     setup_analysis_dirs(config)
     log_hydra_config(config)
@@ -113,6 +129,8 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     if model_name != "sigBkgClassifier":
         raise NotImplementedError(f"Model {model_name} not implemented!")
 
+    train_stage = True
+
     load_checkpoint = model_config.load_checkpoint
     if load_checkpoint is not None:
         model_save_file = os.path.join(model_config.training_config.model_save_path, load_checkpoint)
@@ -123,14 +141,21 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         else:
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
-    if load_checkpoint:
+    if load_checkpoint is not None:
         try:
-            load_sig_bkg_model(model_config)
+            model, _ = load_sig_bkg_model(model_config)
             logging.info("Sig/bkg model is ready to be used.")
         except Exception as e:
             logging.error(f"Error loading model: {e}")
 
-        return None
+    continue_train = model_config.get("continue_training", False)
+
+    if load_checkpoint is None and continue_train:
+        raise ValueError("Cannot continue training without a valid checkpoint.")
+
+    if load_checkpoint is not None and not continue_train:
+        train_stage = False
+        logging.info("Proceeding to testing stage.")
 
     classes = dataset_config.get("classes", None)
     if classes is not None and len(classes) > 2:
@@ -142,9 +167,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
     tracker: Tracker | None
 
-    if config.experiment_config.plot_metrics_n_epoch is None:
-        tracker = None
-    elif is_multiclass:
+    if is_multiclass:
         tracker = SigBkgMulticlassClassifierTracker(
             experiment_config,
             dataset_config,
@@ -161,15 +184,21 @@ def sig_bkg_trainer(config: DictConfig) -> None:
             tracker_path=os.path.join(experiment_config.tracker_path, model_name),
         )
 
-    model = build_sig_bkg_model(
-        model_config,
-        dataset_config,
-        run_name=experiment_config.run_name,
-        tracker=tracker,
-    )
+    verify_loss(is_multiclass, model_config)
+
+    if train_stage and not continue_train:
+        model = build_sig_bkg_model(
+            model_config,
+            dataset_config,
+            run_name=experiment_config.run_name,
+            tracker=tracker,
+        )
 
     experiment_name = experiment_config.experiment_name
-    logging.info(f"[bold green]Starting experiment: {experiment_name}.")
+    if train_stage:
+        logging.info(f"[bold green]Starting experiment: {experiment_name}.")
+    else:
+        experiment_name = f"{experiment_name}_test"
 
     callbacks = get_callbacks(
         model_config.training_config,
@@ -189,7 +218,28 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
     dm = get_signal_data_module(dataset_config, dataset_name, model_name)
 
-    trainer.fit(model, dm)
+    if continue_train:
+        logging.info("[yellow]Continuing training from the loaded model...")
+
+    if train_stage:
+        trainer.fit(model, dm)
+
+        best_model_path = trainer.checkpoint_callback.best_model_path  # type: ignore
+        logging.info(f"Best model saved at: {best_model_path}")
+
+        with open_dict(model_config):
+            model_config.training_config.model_save_path = os.path.dirname(best_model_path)
+            model_config.load_checkpoint = os.path.basename(best_model_path)
+
+        logging.info("[green]Loading best model for testing.")
+        model, _ = load_sig_bkg_model(model_config)
+
+    if dataset_config.stage_split_piles.get("test", 0) > 0:
+        logging.info("[bold green]Testing trained model.")
+        model.set_tracker(tracker)
+        trainer.test(model, dm)
+    else:
+        logging.info("No test data available. Skipping testing.")
 
     logging.info("[green]Done!")
 

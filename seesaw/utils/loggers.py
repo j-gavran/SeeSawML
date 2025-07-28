@@ -17,6 +17,7 @@ from pytorch_lightning.callbacks.progress.rich_progress import (
 )
 from pytorch_lightning.trainer import Trainer
 from rich.console import RenderableType
+from rich.highlighter import ReprHighlighter
 from rich.logging import RichHandler
 from rich.progress import (
     Progress,
@@ -54,6 +55,12 @@ class LoggerConfig:
         self.level = LOGGING_LEVEL[level.lower()]
 
 
+class CustomReprHighlighter(ReprHighlighter):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.highlights.pop(1)
+
+
 def get_logger_config(
     min_level: str,
     override: bool,
@@ -89,6 +96,7 @@ def get_logger_config(
         tracebacks_show_locals=True,
         show_time=False,
         markup=True,
+        highlighter=CustomReprHighlighter(),
         **kwargs,
     )
 

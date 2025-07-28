@@ -146,7 +146,8 @@ class NumDenTracker(Tracker):
             self.hists[plot_column], self.hists_info[plot_column] = {}, {}
             self._data_mc_reweighted(plot_column, column_names)
 
-    def make_plotting_dirs(self) -> dict[str, str]:
+    @property
+    def plotting_dirs(self) -> dict[str, str]:
         return {"hists": f"{self.base_dir}/hists/"}
 
     def get_predictions(self, batch: WeightedBatchType) -> None:
@@ -245,10 +246,7 @@ class NumDenTracker(Tracker):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.tracker_epoch == -1:
-            self.on_first_epoch()
-
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+        if not self.validate_compute():
             return False
 
         if self.current_epoch != self.tracker_epoch:
@@ -260,12 +258,7 @@ class NumDenTracker(Tracker):
         return True
 
     def plot(self, stage: str) -> bool:
-        try:
-            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
-        except AttributeError:
-            pass
-
-        if self.current_epoch % self.experiment_conf["plot_metrics_n_epoch"] != 0 and stage != "test":
+        if not self.validate_plot():
             return False
 
         plot_num_den_weights(
@@ -279,7 +272,12 @@ class NumDenTracker(Tracker):
             save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
         )
 
+        self.log_artifacts()
+
         return True
+
+    def reset(self):
+        return super().reset()
 
 
 class RatioTracker(Tracker):
@@ -311,7 +309,8 @@ class RatioTracker(Tracker):
         self.mesh: np.ndarray
         self.density: np.ndarray
 
-    def make_plotting_dirs(self) -> dict[str, str]:
+    @property
+    def plotting_dirs(self) -> dict[str, str]:
         return {"density1d": f"{self.base_dir}/density1d/", "density2d": f"{self.base_dir}/density2d/"}
 
     def _load_events_column(self) -> DatasetColumn:
@@ -325,7 +324,6 @@ class RatioTracker(Tracker):
         return selection["events"]
 
     def on_first_epoch(self) -> None:
-        self.create_dirs()
         self.events_column = self._load_events_column()
 
     def _check_density_valid(self, column_names: list[str]) -> bool:
@@ -463,7 +461,7 @@ class RatioTracker(Tracker):
         if self.tracker_epoch == -1:
             self.on_first_epoch()
 
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+        if not self.validate_compute():
             return False
 
         if self.current_epoch != self.tracker_epoch:
@@ -475,12 +473,7 @@ class RatioTracker(Tracker):
         return True
 
     def plot(self, stage: str):
-        try:
-            self.module.logger.experiment.log_artifact(local_path=self.base_dir, run_id=self.module.logger.run_id)  # type: ignore
-        except AttributeError:
-            pass
-
-        if self.current_epoch % self.experiment_conf["check_metrics_n_epoch"] != 0 and stage != "test":
+        if not self.validate_plot():
             return False
 
         if self.plot_1d_density:
@@ -503,4 +496,9 @@ class RatioTracker(Tracker):
                 save_prefix=f"{stage}_{self.current_epoch}_",
             )
 
+        self.log_artifacts()
+
         return True
+
+    def reset(self):
+        return super().reset()
