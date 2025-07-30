@@ -91,6 +91,23 @@ def build_events_network(
 
     logging.info(f"Model output dimension {output_dim}.")
 
+    numer_embedding_config = architecture_config.get("numer_embedding", None)
+    categ_embedding_config = architecture_config.get("categ_embedding", None)
+
+    ple_config = architecture_config.get("ple", None)
+
+    if numer_embedding_config is not None:
+        logging.info("Using numerical embeddings.")
+        numer_embedding_config = dict(numer_embedding_config)
+
+    if categ_embedding_config is not None:
+        logging.info("Using categorical embeddings.")
+        categ_embedding_config = dict(categ_embedding_config)
+
+    if ple_config is not None:
+        logging.info("Enabling Piecewise Encoding Layer (PLE).")
+        ple_config = dict(ple_config)
+
     model: nn.Module
 
     if model_name == "MLP":
@@ -115,8 +132,11 @@ def build_events_network(
             use_batchnorm_input=architecture_config.get("batchnorm_input", False),
             use_layernorm_input=architecture_config.get("layernorm_input", False),
             dropout=architecture_config.get("dropout", 0.0),
-            reset_last_layer=architecture_config.get("reset_last_layer", False),
+            input_dropout=architecture_config.get("dropout_input", 0.0),
             categories=categories,
+            numer_embedding_config_dct=numer_embedding_config,
+            categ_embedding_config_dct=categ_embedding_config,
+            ple_config_dct=ple_config,
             **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "ResNet":
@@ -146,9 +166,12 @@ def build_events_network(
             use_batchnorm=architecture_config.get("batchnorm", False),
             use_batchnorm_input=architecture_config.get("batchnorm_input", False),
             use_layernorm_input=architecture_config.get("layernorm_input", False),
-            dropout=architecture_config.get("dropout", 0.0),
-            reset_last_layer=architecture_config.get("reset_last_layer", False),
+            dropout=architecture_config.get("dropout_input", 0.0),
+            input_dropout=architecture_config.get("input_dropout", 0.0),
             categories=categories,
+            numer_embedding_config_dct=numer_embedding_config,
+            categ_embedding_config_dct=categ_embedding_config,
+            ple_config_dct=ple_config,
             **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "FTTransformer":
@@ -163,9 +186,11 @@ def build_events_network(
             dim_out=output_dim,
             attn_dropout=architecture_config.get("attn_dropout", 0.0),
             ff_dropout=architecture_config.get("ff_dropout", 0.0),
-            reset_last_layer=architecture_config.get("reset_last_layer", False),
             act_out=architecture_config.get("act_out", None),
             categories=categories,
+            numer_embedding_config_dct=numer_embedding_config,
+            categ_embedding_config_dct=categ_embedding_config,
+            ple_config_dct=ple_config,
         )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")

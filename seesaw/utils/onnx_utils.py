@@ -32,8 +32,19 @@ def get_metadata(
     scaler_dct = reports.get("numer_feature_scaler_dct", None)
     categ_scaler_dct = reports.get("categ_feature_scaler_dct", None)
 
-    if scaler_dct is not None:
+    if scaler_dct is None:
+        scalers = reports.get("scaler", None)
+    else:
         scalers = scaler_dct[dataset_name]
+
+    if categ_scaler_dct is None:
+        categ_scalers = reports.get("categ_scaler", None)
+    else:
+        categ_scalers = categ_scaler_dct[dataset_name]
+
+    if scalers is not None:
+        if type(scalers) is not list:
+            scalers = [scalers]
 
         scalers_lst = []
 
@@ -60,8 +71,9 @@ def get_metadata(
     else:
         metadata["numer_scaler"] = None
 
-    if categ_scaler_dct is not None:
-        categ_scalers = categ_scaler_dct[dataset_name]
+    if categ_scalers is not None:
+        if type(categ_scalers) is not list:
+            categ_scalers = [categ_scalers]
 
         categ_scalers_lst = []
 

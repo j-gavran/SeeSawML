@@ -1,10 +1,14 @@
+from typing import Any
+
 import numpy as np
 import torch
 from einops import rearrange, repeat
 from torch import einsum, nn
 
 from seesaw.models.activations import GeGLU, get_activation
-from seesaw.models.categ_embeddings import CategoricalEmbedder
+from seesaw.models.categ_embeddings import setup_categ_embeddings
+from seesaw.models.numer_embeddings import setup_numer_embeddings
+from seesaw.models.ple import PiecewiseEncodingLayer
 
 
 class FTFeedForward(nn.Module):
@@ -94,17 +98,6 @@ class Transformer(nn.Module):
         return x, torch.stack(post_softmax_attns)
 
 
-class NumericalEmbedder(nn.Module):
-    def __init__(self, dim: int, num_numerical_types: int) -> None:
-        super().__init__()
-        self.weights = nn.Parameter(torch.randn(num_numerical_types, dim))
-        self.biases = nn.Parameter(torch.randn(num_numerical_types, dim))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = rearrange(x, "b n -> b n 1")
-        return x * self.weights + self.biases
-
-
 class FTTransformer(nn.Module):
     def __init__(
         self,
@@ -118,9 +111,11 @@ class FTTransformer(nn.Module):
         dim_out: int = 1,
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
-        reset_last_layer: bool = False,
         act_out: str | None = None,
         categories: np.ndarray | None = None,
+        numer_embedding_config_dct: dict[str, Any] | None = None,
+        categ_embedding_config_dct: dict[str, Any] | None = None,
+        ple_config_dct: dict[str, Any] | None = None,
     ) -> None:
         """Feature Tokenizer Transformer model.
 
@@ -152,32 +147,64 @@ class FTTransformer(nn.Module):
             Post-attention dropout, by default 0.0.
         ff_dropout : float, optional
             Feed forward dropout, by default 0.0.
-        reset_last_layer : bool, optional
-            If True will set weights to 1 and bias to 0 in the output layer, by default False.
         act_out : str, optional
             Activation function for the output layer, by default None. If None, Identity is applied.
         categories : np.ndarray, optional
             Array of categories, by default None. If None, no categorical embeddings are used.
+        numer_embedding_config_dct : dict[str, Any] | None, optional
+            Configuration dictionary for numerical embeddings, by default None.
+        categ_embedding_config_dct : dict[str, Any] | None, optional
+            Configuration dictionary for categorical embeddings, by default None.
+        ple_config_dct : dict[str, Any] | None, optional
+            Configuration dictionary for Piecewise Encoding Layer, by default None. If None, no PLE is used.
         """
         super().__init__()
-
-        if len(numer_idx) == 0:
-            raise NotImplementedError("No numerical features found!")
-
-        input_dim = len(numer_idx)
+        self.has_numer, self.has_categ = len(numer_idx) > 0, len(categ_idx) > 0
 
         self.numer_idx = nn.parameter.Parameter(torch.tensor(numer_idx, dtype=torch.int64), requires_grad=False)
         self.categ_idx = nn.parameter.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
 
+        self.ple: PiecewiseEncodingLayer | None = None
+
+        if ple_config_dct is not None:
+            if not self.has_numer:
+                raise ValueError("PiecewiseEncodingLayer requires numerical features!")
+
+            if ple_config_dct.get("per_feature", False):
+                ple_config_dct["num_features"] = len(numer_idx)
+
+            ple_config_dct.pop("per_feature", None)
+            self.ple = PiecewiseEncodingLayer(**ple_config_dct)
+
         # categorical embedding
-        if categories is not None:
-            self.embed = True
-            self.categorical_embedder = CategoricalEmbedder(categories, embedding_dim, sum_embeddings=False)
-        else:
-            self.embed = False
+        categorical_embedder = setup_categ_embeddings(
+            categ_idx,
+            categories,
+            embedding_dim,
+            categ_embedding_config_dct=categ_embedding_config_dct,
+            valid_reductions=[None, "none", "single"],
+        )
+
+        if categorical_embedder is None and self.has_categ:
+            raise ValueError("Transformer model requires categorical embeddings!")
+
+        self.categorical_embedder = categorical_embedder
+
+        if self.ple is not None and numer_embedding_config_dct is not None:
+            numer_embedding_config_dct["input_dim"] = self.ple.bins
 
         # numerical embedding
-        self.numerical_embedder = NumericalEmbedder(embedding_dim, input_dim)
+        numerical_embedder = setup_numer_embeddings(
+            numer_idx,
+            embedding_dim,
+            numer_embedding_config_dct=numer_embedding_config_dct,
+            valid_reductions=[None, "none", "single"],
+        )
+
+        if numerical_embedder is None and self.has_numer:
+            raise ValueError("Transformer model requires numerical embeddings!")
+
+        self.numerical_embedder = numerical_embedder
 
         # cls token
         self.cls_token = nn.Parameter(torch.randn(1, 1, embedding_dim))
@@ -199,25 +226,28 @@ class FTTransformer(nn.Module):
 
         self.to_logits = nn.Sequential(*last_layer)
 
-        self.reset_last_layer = reset_last_layer
-        self.reset_parameters()
-
-    def reset_parameters(self) -> None:
-        if self.reset_last_layer:
-            self.to_logits[-1].weight.data.fill_(1.0)
-            self.to_logits[-1].bias.data.fill_(0.0)
-
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        if self.embed:
-            X_categ = X[:, self.categ_idx].to(torch.int64)
+        if self.has_categ:
+            X_categ = X[:, self.categ_idx]
+
+        if self.has_numer:
             X_numer = X[:, self.numer_idx]
 
+        if self.ple is not None:
+            X_numer = self.ple(X_numer)
+
+        if self.categorical_embedder is not None:
             X_categ = self.categorical_embedder(X_categ)
+
+        if self.numerical_embedder is not None:
             X_numer = self.numerical_embedder(X_numer)
 
+        if self.has_categ and self.has_numer:
             X = torch.cat([X_categ, X_numer], dim=1)
+        elif self.has_categ:
+            X = X_categ
         else:
-            X = self.numerical_embedder(X)
+            X = X_numer
 
         # append cls tokens
         b = X.shape[0]
