@@ -21,7 +21,7 @@ dependencies = [
     "optuna-integration==4.1.0",
     "optuna-dashboard==0.17.0",
     "einops==0.8.0",
-    "psutil==7.0.0",
+    "psutil>=6.1.0",
     "f9columnar==0.2.7",
 ]
 requires-python = ">=3.10,<3.13"
