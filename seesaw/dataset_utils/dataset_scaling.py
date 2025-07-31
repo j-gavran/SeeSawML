@@ -217,6 +217,8 @@ class DatasetScaler:
 
             for i, numer_feature_scaler in enumerate(numer_feature_scalers):
                 if numer_feature_scaler is not None:
+                    if not numer_feature_scaler.is_fitted:
+                        numer_feature_scaler.force_fit()
                     numer_columns = self.selection[dataset_name].numer_columns
                     logging.info(f"Saving numerical scaler: {dataset_name} - {i} - {numer_columns}.")
                     numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}_{i}")

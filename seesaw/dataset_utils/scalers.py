@@ -77,9 +77,15 @@ class FeatureScaler(ABC):
         self.save_path = save_path
         self.scaler_kwargs = scaler_kwargs
 
+        self.is_fitted = False
+
     @abstractmethod
     def fit(self, X: np.ndarray) -> FeatureScaler | None:
         pass
+
+    def force_fit(self) -> None:
+        """Force fit the scaler. Should be implemented in subclasses if needed."""
+        raise NotImplementedError("force_fit method not implemented in subclass!")
 
     @abstractmethod
     def transform(self, X: np.ndarray) -> np.ndarray:
@@ -214,6 +220,8 @@ class NumericalFeatureScaler(FeatureScaler):
         self.scaler.partial_fit(X)
         self.n_total += X.shape[0]
 
+        self.is_fitted = True
+
         if self.n_total >= self.n_max:
             logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
             return None
@@ -232,9 +240,18 @@ class NumericalFeatureScaler(FeatureScaler):
             logging.info(f"Reached maximum number of events: {self.n_total}/{self.n_max}!")
             self.scaler.fit(self.cat_X)
             self.cat_X = None
+            self.is_fitted = True
             return None
         else:
             return self
+
+    def force_fit(self) -> None:
+        if self.is_fitted:
+            logging.warning("Scaler is already fitted!")
+            return None
+        self.scaler.fit(self.cat_X)
+        self.cat_X = None
+        self.is_fitted = True
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         if X.shape[0] == 0:
@@ -299,6 +316,7 @@ class CategoricalFeatureScaler(FeatureScaler):
 
                 counts_dct[u] += int(counts)
 
+        self.is_fitted = True
         return self
 
     def transform(self, X: np.ndarray, inplace: bool = True, to_int: bool = False) -> np.ndarray:
