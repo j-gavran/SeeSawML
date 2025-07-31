@@ -310,6 +310,7 @@ def run_plot_signal(
     ml_mass: list[float] | None = None,
     use_discriminant: bool = False,
     classes: ListConfig | None = None,
+    force_is_multiclass: bool = False,
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
@@ -363,6 +364,14 @@ def run_plot_signal(
                 logging.info(f"Multiclass signal index: {signal_idx}.")
         else:
             raise ValueError(f"Expected at least two labels, got {len(labels)}: {list(labels.keys())}.")
+
+        if force_is_multiclass:
+            is_multiclass = True
+            logging.info("Forcing multiclass classification.")
+        else:
+            is_multiclass = False
+            signal_idx = None
+            logging.info("Forcing binary classification (no signal index).")
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
@@ -589,6 +598,7 @@ def main(config: DictConfig):
         ml_mass=ml_mass,
         use_discriminant=signal_plot_conf.disc,
         classes=config.dataset_config.get("classes", None),
+        force_is_multiclass=signal_plot_conf.get("is_multiclass", False),
     )
 
 
