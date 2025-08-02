@@ -135,6 +135,9 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     if load_checkpoint is not None:
         model_save_file = os.path.join(model_config.training_config.model_save_path, load_checkpoint)
 
+        if not model_save_file.endswith(".ckpt"):
+            raise ValueError(f"Checkpoint {load_checkpoint} does not have a valid .ckpt extension!")
+
         if not os.path.exists(model_save_file):
             logging.warning(f"Checkpoint {load_checkpoint} does not exist! Training from scratch.")
             load_checkpoint = None
