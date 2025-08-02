@@ -28,15 +28,15 @@ def main(config: DictConfig) -> None:
         raise ValueError("No classes defined in the dataset configuration.")
 
     metadata = get_hdf5_metadata(config.dataset_config.files, resolve_path=True)
-    labels = metadata.get("labels", None)
+    start_labels = metadata.get("labels", None)
 
-    if labels is None:
+    if start_labels is None:
         raise ValueError("No labels found in the metadata of the provided files!")
 
     dataset_kwargs = {}
-    dataset_kwargs["max_label"] = max(labels.values())
+    dataset_kwargs["max_label"] = max(start_labels.values())
 
-    labels, remap_labels, _ = get_classifier_labels(classes, labels)
+    labels, remap_labels, _ = get_classifier_labels(classes, start_labels)
 
     inverse_labels = {v: k for k, v in labels.items()}
 

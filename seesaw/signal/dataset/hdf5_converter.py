@@ -129,20 +129,20 @@ class LabelsProcessor(Processor):
             self.signal_int_label = 1 if self.other_label or self.is_binary else 0
             logging.info(f"Using signal {self.signal_label} with label {self.signal_int_label}.")
 
+        if "data" in self.labels:
+            self.write_data = True
+            self.data_int_label = len(self.labels) + self.offset - 1
+            self.labels.remove("data")
+            logging.info(f"[yellow]Data mode enabled. Data will be labeled as {self.data_int_label}.")
+        else:
+            self.write_data = False
+
         if not self.is_binary:
             _label_dct = {label: i + self.offset for i, label in enumerate(self.labels)}
             logging.info(f"Multi-class classification mode enabled with labels: {_label_dct}.")
 
             if self.other_label:
                 logging.info("Label 0 will be assigned to events that do not match any label.")
-
-        if "data" in self.labels:
-            self.write_data = True
-            self.data_int_label = self.labels.index("data") + self.offset
-            self.labels.remove("data")
-            logging.info(f"[yellow]Data mode enabled. Data will be labeled as {self.data_int_label}.")
-        else:
-            self.write_data = False
 
     def _get_label(self) -> int:
         current_file = self.reports["file_path"]
