@@ -126,12 +126,13 @@ class ArraysHdf5Writer:
 
         return keys
 
-    def close_write_handle(self) -> None:
+    def close_write_handle(self) -> bool:
         if self._write_handle is not None:
             self._write_handle.close()
             self._write_handle = None
+            return True
         else:
-            raise RuntimeError("Write handle is not initialized or already closed!")
+            return False
 
 
 class Hdf5WriterPostprocessor(Postprocessor):
@@ -689,10 +690,21 @@ class Hdf5WriterPostprocessor(Postprocessor):
         return {"processors": processors}
 
     def close(self) -> None:
-        for w in self.writers:
-            w.close_write_handle()
+        n_closed = 0
 
-        logging.info(f"Closed {len(self.writers)} HDF5 files.")
+        for w in self.writers:
+            has_closed = w.close_write_handle()
+            if not has_closed:
+                logging.warning(f"Failed to close writer for {w.file_path}!")
+                os.remove(w.file_path)
+            else:
+                n_closed += 1
+
+        if n_closed != len(self.writers):
+            logging.warning("Not all HDF5 files were filled with data, removed them!")
+            logging.info(f"[yellow]Successfully wrote {n_closed} HDF5 files out of {len(self.writers)} requested.")
+        else:
+            logging.info(f"[green]Successfully wrote {n_closed} HDF5 files out of {len(self.writers)} requested.")
 
         return None
 

@@ -253,7 +253,11 @@ class SameSignProcessor(Processor):
 
 
 def build_datasets(
-    input_dir: str, max_files: int | None, dataset_name: str, filter_labels: list[str] | None = None
+    input_dir: str,
+    max_files: int | None,
+    dataset_name: str,
+    filter_labels: list[str] | None = None,
+    disable_other_label: bool = False,
 ) -> tuple[list[RootPhysicsDataset], bool]:
     files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
@@ -267,9 +271,14 @@ def build_datasets(
     if filter_labels is not None:
         filter_files = [f for f in files if any(label in f for label in filter_labels)]
         other_label_files = set(files) - set(filter_files)
+
         if len(other_label_files) != 0:
-            logging.info(f"Using label 0 for files: {list(other_label_files)}.")
-            other_label = True
+            if disable_other_label:
+                logging.info("Disabling other label, not using files that do not match any labels.")
+                files = filter_files
+            else:
+                logging.info(f"Using label 0 for files: {list(other_label_files)}.")
+                other_label = True
 
     if max_files is None:
         return [RootPhysicsDataset(f"{dataset_name}", files, is_data=False)], other_label
@@ -408,6 +417,7 @@ def convert_to_hdf5(
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
     same_sign_leptons: bool = False,
+    disable_other_label: bool = False,
     output_file: str,
 ) -> bool:
     if signal_label and any(signal_label in label for label in labels):
@@ -425,6 +435,7 @@ def convert_to_hdf5(
         max_files,
         "ROOTDataset",
         filter_labels=filter_labels,
+        disable_other_label=disable_other_label,
     )
 
     branches = dump_branches(
@@ -501,10 +512,11 @@ def add_labels_to_metadata(
     else:
         offset = 2
 
+    labels_dct: dict[str, int] = {}
+
     if other_label:
-        labels_dct = {"other": 0}
+        labels_dct["other"] = 0
     else:
-        labels_dct = {}
         offset = offset - 1
 
     if signal_label is None:
@@ -514,6 +526,19 @@ def add_labels_to_metadata(
     else:
         labels_dct = labels_dct | {signal_label: 1 if other_label else 0}
         labels_dct = labels_dct | {label: i + offset for i, label in enumerate(labels)}
+
+    if "data" in labels_dct:
+        _labels_dct: dict[str, int] = {}
+        i = 0
+        for k in labels_dct.keys():
+            if k != "data":
+                _labels_dct[k] = i
+                i += 1
+
+        _labels_dct["data"] = len(labels_dct) + offset - 1
+        labels_dct = _labels_dct
+
+    logging.info(f"Labels dictionary: {labels_dct}")
 
     if merge_piles:
         with h5py.File(file_path, "r+") as f:
@@ -598,6 +623,7 @@ def main(config: DictConfig) -> None:
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         same_sign_leptons=convert_config.get("same_sign_leptons", False),
+        disable_other_label=convert_config.get("disable_other_label", False),
         output_file=os.path.join(output_dir, convert_config.output_file),
     )
 
