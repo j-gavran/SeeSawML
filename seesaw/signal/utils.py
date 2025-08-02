@@ -31,6 +31,10 @@ def handle_events_signal_dataset(
     if remap_labels is not None:
         max_label = ml_iterator.dataset_kwargs["max_label"]
         y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+
+        if y.shape[0] == 0:
+            return None
+
         X, w = X[mask_unmapped], w[mask_unmapped]
         y_classes = y.copy()
 
