@@ -562,6 +562,7 @@ def main(config: DictConfig):
         logging.info("Using feature scaling.")
         dataset_kwargs["scaler_type"] = config.dataset_config.feature_scaling.scaler_type
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.save_path
+        dataset_kwargs["scalers_extra_hash"] = str(config.dataset_config.files)
 
     if signal_plot_conf.rescale:
         logging.info("Using feature rescaling to the original range.")
