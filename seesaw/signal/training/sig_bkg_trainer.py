@@ -31,6 +31,7 @@ def get_signal_data_module(
         feature_scaling_kwargs = {
             "scaler_type": feature_scaling_config.scaler_type,
             "scaler_path": feature_scaling_config.save_path,
+            "scalers_extra_hash": str(dataset_conf.files),
         }
     else:
         logging.warning("Feature scaling is disabled!")

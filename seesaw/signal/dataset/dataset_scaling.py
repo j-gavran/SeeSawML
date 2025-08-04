@@ -54,6 +54,7 @@ def main(config: DictConfig) -> None:
         dataset_config.features,
         scaler_save_path=feature_scaling_config.save_path,
         n_max=feature_scaling_config.get("n_max", None),
+        extra_hash=str(config.dataset_config.files),
         scaler_kwargs=scaler_kwargs,
         dataset_kwargs=None if len(dataset_kwargs) == 0 else dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,

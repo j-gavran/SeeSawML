@@ -34,7 +34,7 @@ def get_categories(dataset_conf: DictConfig, categ_columns: list[str], postfix: 
     categ_scaler: CategoricalFeatureScaler | None
 
     categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
-    categ_scaler = categ_scaler.load(categ_columns, postfix=postfix)
+    categ_scaler = categ_scaler.load(categ_columns, postfix=postfix, extra_hash=str(dataset_conf.files))
 
     if categ_scaler is None:
         raise RuntimeError("Failed to load categorical feature scaler!")

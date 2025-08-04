@@ -76,7 +76,9 @@ class SigBkgNNClassifier(BaseLightningModule):
                 raise ValueError("No classes defined in the dataset configuration for class weights.")
 
             class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
-            class_weights_file_name = hashlib.md5("".join(str(classes)).encode()).hexdigest()
+
+            hash_name = "".join(str(classes)) + str(self.dataset_conf.files)
+            class_weights_file_name = hashlib.md5(hash_name.encode()).hexdigest()
 
             logging.info("Loading class weights.")
             try:

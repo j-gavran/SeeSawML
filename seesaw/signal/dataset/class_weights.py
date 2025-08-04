@@ -107,7 +107,8 @@ def main(config: DictConfig) -> None:
     class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
     os.makedirs(class_weights_dir, exist_ok=True)
 
-    class_weights_file_name = hashlib.md5("".join(str(classes)).encode()).hexdigest()
+    hash_name = "".join(str(classes)) + str(config.dataset_config.files)
+    class_weights_file_name = hashlib.md5(hash_name.encode()).hexdigest()
 
     class_weights_file_path = os.path.join(class_weights_dir, f"{class_weights_file_name}.p")
     logging.info(f"Saving class weights to {class_weights_file_path}.")

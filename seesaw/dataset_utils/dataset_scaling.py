@@ -25,6 +25,7 @@ class DatasetScaler:
         column_names: list[str],
         scaler_save_path: str | None = None,
         n_max: int | float | None = None,
+        extra_hash: str | None = None,
         scaler_kwargs: dict[str, Any] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
@@ -58,6 +59,11 @@ class DatasetScaler:
         if scaler_save_path is None:
             scaler_save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
             os.makedirs(scaler_save_path, exist_ok=True)
+
+        if extra_hash is None:
+            self.extra_hash = ""
+        else:
+            self.extra_hash = extra_hash
 
         logging.info(f"Saving scalers to {scaler_save_path}.")
 
@@ -221,12 +227,12 @@ class DatasetScaler:
                         numer_feature_scaler.force_fit()
                     numer_columns = self.selection[dataset_name].numer_columns
                     logging.info(f"Saving numerical scaler: {dataset_name} - {i} - {numer_columns}.")
-                    numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}_{i}")
+                    numer_feature_scaler.save(numer_columns, postfix=f"{dataset_name}_{i}", extra_hash=self.extra_hash)
 
             for i, categ_feature_scaler in enumerate(categ_feature_scalers):
                 if categ_feature_scaler is not None:
                     categ_columns = self.selection[dataset_name].categ_columns
                     logging.info(f"Saving categorical scaler: {dataset_name} - {i} - {categ_columns}.")
-                    categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}_{i}")
+                    categ_feature_scaler.save(categ_columns, postfix=f"{dataset_name}_{i}", extra_hash=self.extra_hash)
 
         logging.info("[green]Done with feature scaling!")
