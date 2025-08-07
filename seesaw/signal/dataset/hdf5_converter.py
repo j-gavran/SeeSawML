@@ -313,6 +313,7 @@ def build_hdf_writer_analysis(
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
     same_sign_leptons: bool = False,
+    scale_wzjets: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -346,7 +347,9 @@ def build_hdf_writer_analysis(
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
 
-    analysis_collection += ScaleWZjetsProcessor()
+    if scale_wzjets:
+        logging.info("Scaling Wjets and Zjets events by k-factor.")
+        analysis_collection += ScaleWZjetsProcessor()
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -417,6 +420,7 @@ def convert_to_hdf5(
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
     same_sign_leptons: bool = False,
+    scale_wzjets: bool = False,
     disable_other_label: bool = False,
     output_file: str,
 ) -> bool:
@@ -465,6 +469,7 @@ def convert_to_hdf5(
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         same_sign_leptons=same_sign_leptons,
+        scale_wzjets=scale_wzjets,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -623,6 +628,7 @@ def main(config: DictConfig) -> None:
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         same_sign_leptons=convert_config.get("same_sign_leptons", False),
+        scale_wzjets=convert_config.get("scale_wzjets", False),
         disable_other_label=convert_config.get("disable_other_label", False),
         output_file=os.path.join(output_dir, convert_config.output_file),
     )

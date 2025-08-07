@@ -236,6 +236,7 @@ def build_hdf_writer_analysis(
     merge_piles: bool,
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
+    scale_wzjets: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -245,7 +246,10 @@ def build_hdf_writer_analysis(
     analysis_collection += NJetsProcessor()
     analysis_collection += RavelProcessor()
     analysis_collection += DataMCProcessor()
-    analysis_collection += ScaleWjetsProcessor()
+
+    if scale_wzjets:
+        logging.info("Scaling Wjets and Zjets events by k-factor.")
+        analysis_collection += ScaleWjetsProcessor()
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
@@ -298,6 +302,7 @@ def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) ->
 
 
 def convert_to_hdf5(
+    *,
     analysis_dir: str,
     ntuples_dir: str,
     contents_config: DictConfig,
@@ -309,6 +314,7 @@ def convert_to_hdf5(
     merge_piles: bool,
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
+    scale_wzjets: bool,
     output_file: str,
 ) -> None:
     particle_type = contents_config.particle_type
@@ -341,6 +347,7 @@ def convert_to_hdf5(
         merge_piles,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
+        scale_wzjets=scale_wzjets,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -420,6 +427,7 @@ def main(config: DictConfig) -> None:
         merge_piles=merge_piles,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
+        scale_wzjets=convert_config.get("scale_wzjets", False),
         output_file=output_file,
     )
 
