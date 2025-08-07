@@ -90,6 +90,6 @@ if [ -n "$ANALYSIS_ML_LOGS_DIR" ] && [ "$IS_LXPLUS" = 0 ]; then
         done
         mlflow ui --backend-store-uri "file://${ANALYSIS_ML_LOGS_DIR}/mlruns" -p "$port"
     }
-    export -f track
+
     echo "Use \`track -p <PORT>\` to start the MLFlow UI"
 fi
