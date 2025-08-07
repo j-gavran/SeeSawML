@@ -2,7 +2,7 @@ import os
 import platform
 
 EXPORTED = {
-    "ANALYSIS_NAME": "analysis name",
+    "ANALYSIS_REPOSITORY_NAME": "analysis name",
     "ANALYSIS_DIR": "main analysis directory",
     "ANALYSIS_ML_NTUPLES_DIR": "Ntuples directory",
     "ANALYSIS_ML_CONFIG_DIR": "configuration from",
@@ -34,7 +34,7 @@ def check_exported_paths() -> None:
 
 def create_exported_dirs() -> None:
     for variable in EXPORTED.keys():
-        if variable == "ANALYSIS_NAME":
+        if variable == "ANALYSIS_REPOSITORY_NAME":
             continue
 
         path = os.environ.get(variable, None)

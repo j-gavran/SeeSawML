@@ -43,7 +43,7 @@ def import_from_source_file(module_name: str, file_path: str) -> object:
 
 
 def import_tnanalysis() -> object:
-    analysis_name, analysis_dir = os.environ["ANALYSIS_NAME"], os.environ["ANALYSIS_DIR"]
+    analysis_name, analysis_dir = os.environ["ANALYSIS_REPOSITORY_NAME"], os.environ["ANALYSIS_DIR"]
 
     tnanalysis = import_from_source_file(
         module_name="tnanalysis",

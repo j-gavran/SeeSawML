@@ -1,4 +1,4 @@
-export ANALYSIS_NAME="SeeSawAnalysis" # Name of the analysis (directory/repository name)
+export ANALYSIS_REPOSITORY_NAME="SeeSawAnalysis" # Name of the analysis (directory/repository name)
 export ANALYSIS_DIR="path/to/your/analysis" # Path to the analysis directory
 export ANALYSIS_ML_VENV_PATH="${ANALYSIS_DIR}/venv" # Path to the virtual environment, set to TNAnalysis venv if not set
 
@@ -10,4 +10,4 @@ export ANALYSIS_ML_LOGS_DIR="${ANALYSIS_ML_RESULTS_DIR}/logs"
 
 export ANALYSIS_ML_NTUPLES_DIR="path/to/your/ntuples" # Directory for HDF5 converter input, if not set will be ANALYSIS_ML_DATA_DIR, use eos if running with condor
 
-source "${ANALYSIS_DIR}/${ANALYSIS_NAME}/modules/SeeSawML/seesaw/utils/setup/setup.sh"
+source "${ANALYSIS_DIR}/${ANALYSIS_REPOSITORY_NAME}/modules/SeeSawML/seesaw/utils/setup/setup.sh"

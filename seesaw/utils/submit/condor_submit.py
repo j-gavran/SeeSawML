@@ -191,7 +191,7 @@ def main() -> None:
 
     # job path and python setup
     command += "cd ${BASE_DIR} \n"
-    analysis_name = os.environ["ANALYSIS_NAME"]
+    analysis_name = os.environ["ANALYSIS_REPOSITORY_NAME"]
     command += "export PYTHONPATH=${PYTHONPATH}:${BASE_DIR}/" + f"{analysis_name}/modules/SeeSawML\n"
 
     # construct the job command with the specified job name and arguments
