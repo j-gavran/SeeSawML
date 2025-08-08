@@ -141,7 +141,7 @@ def main() -> None:
         raise ValueError("Specify job flavour or run time!")
 
     # define directories
-    base_dir = os.environ["ANALYSIS_DIR"]
+    base_dir = os.environ["ANALYSIS_ML_OUTPUT_DIR"]
 
     batch_dir = Path(base_dir) / "condor"
     batch_path = batch_dir / "batch"
@@ -191,8 +191,8 @@ def main() -> None:
 
     # job path and python setup
     command += "cd ${BASE_DIR} \n"
-    analysis_name = os.environ["ANALYSIS_REPOSITORY_NAME"]
-    command += "export PYTHONPATH=${PYTHONPATH}:${BASE_DIR}/" + f"{analysis_name}/modules/SeeSawML\n"
+    analysis_code_dir = os.environ["ANALYSIS_ML_CODE_DIR"]
+    command += "export PYTHONPATH=${PYTHONPATH}:${BASE_DIR}/" + f"{analysis_code_dir}/modules/SeeSawML\n"
 
     # construct the job command with the specified job name and arguments
     job_command = get_job_command(args.command, command_args=args.command_args)
