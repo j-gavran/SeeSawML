@@ -672,6 +672,9 @@ class Hdf5WriterPostprocessor(Postprocessor):
         else:
             raise AttributeError("Arrays attribute not found in the processor!")
 
+        if len(arrays) == 0:
+            return {"processors": processors}
+
         if self.n_piles is not None:
             n_add_iters = (len(arrays) + self.chunk_shape - 1) // self.chunk_shape
             pile_idx_lst = [self._get_pile_idx() for _ in range(n_add_iters)]

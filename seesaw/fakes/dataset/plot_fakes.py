@@ -146,6 +146,10 @@ def main():
     setup_analysis_dirs(config, verbose=False)
 
     dataset_kwargs = dict(config.dataset_config.dataset_kwargs)
+    dataloader_kwargs = dict(config.dataset_config.dataloader_kwargs)
+
+    if dataloader_kwargs.get("batch_size", None) is not None:
+        logging.warning("Batch size is set, consider setting it to None for plotting.")
 
     if args.scale:
         logging.info("Using feature scaling.")
@@ -156,7 +160,7 @@ def main():
         config.dataset_config.files,
         config.dataset_config.features,
         dataset_kwargs=dataset_kwargs,
-        dataloader_kwargs=dict(config.dataset_config.dataloader_kwargs),
+        dataloader_kwargs=dataloader_kwargs,
         nbins=args.nbins,
         scale=args.scale,
     )

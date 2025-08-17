@@ -57,6 +57,7 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
         feature_scaling_kwargs = {
             "scaler_type": feature_scaling_config.scaler_type,
             "scaler_path": feature_scaling_config.save_path,
+            "scalers_extra_hash": str(dataset_conf.files),
         }
     else:
         logging.warning("Feature scaling is disabled!")
@@ -64,6 +65,10 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
 
     dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
     dataset_kwargs["setup_func"] = handle_fakes_dataset
+
+    pt_cut = dataset_conf.dataset_kwargs.get("pt_cut", None)
+    if pt_cut is not None:
+        dataset_kwargs["pt_cut"] = dict(pt_cut)
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 

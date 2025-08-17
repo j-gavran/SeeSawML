@@ -115,6 +115,8 @@ def get_uniform_color(name: str, n) -> UniformColor:
 
 def switch_on_color(name: str) -> Color:
     match name:
+        case "Black":
+            return Color(name, rgb_value=(0, 0, 0))
         case "Green":
             return Color(name, rgb_value=(154 / 255, 245 / 255, 164 / 255))
         case "Yellow":

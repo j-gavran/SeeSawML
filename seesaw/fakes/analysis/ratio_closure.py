@@ -27,6 +27,7 @@ from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_d
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
 from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
+from seesaw.utils.plots_utils import get_color
 
 
 def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> LightningHdf5DataModule:
@@ -45,6 +46,7 @@ def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> 
         feature_scaling_kwargs = {
             "scaler_type": feature_scaling_config.scaler_type,
             "scaler_path": feature_scaling_config.save_path,
+            "scalers_extra_hash": str(dataset_conf.files),
         }
     else:
         logging.info("Feature scaling is disabled.")
@@ -76,25 +78,30 @@ def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> 
 
 
 class BinnedFakesHistogram(HistogramProcessor):
-    def __init__(self, events_column: DatasetColumn) -> None:
+    def __init__(self, events_column: DatasetColumn, binning_dct: DictConfig) -> None:
         super().__init__(name="binnedFakesHistogram", as_data=None, weights_field=None, auto_fill=False)
         self.events_column = events_column
+
+        unsorted_column_names = set(self.events_column.used_columns) - set(self.events_column.extra_columns)
+        self.column_names = np.array([str(c) for c in self.events_column.used_columns if c in unsorted_column_names])
 
         self.hist_names = ["data_tight", "data_loose", "mc_tight", "mc_loose"]
         self.column_names_idx: dict[str, int] = {}
 
-        # fmt: off
+        pt_bins, abs_eta_bins, met_bins = binning_dct.pt_bins, binning_dct.abs_eta_bins, binning_dct.met_bins
+        pt_bins.append(float("inf"))
+        abs_eta_bins.append(float("inf"))
+        met_bins.append(float("inf"))
+
         for hist_name in self.hist_names:
             self.make_histNd(
                 hist_name,
                 {
-                    "pt": {"bins": [10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44, 46, 50, 55,
-                                    60, 65, 70, 75, 80, 85, 100, 140, 180, 220, 1000, np.inf]},
-                    "abs_eta": {"bins": [0.0, 0.7, 1.37, 1.52, 2.01, 2.47, np.inf]},
-                    "met": {"bins": [0, 25, 1000, np.inf]},
+                    "pt": {"bins": pt_bins},
+                    "abs_eta": {"bins": abs_eta_bins},
+                    "met": {"bins": met_bins},
                 },
             )
-        # fmt: on
 
     def _get_storage_type(self) -> str:
         return "weight"
@@ -102,11 +109,9 @@ class BinnedFakesHistogram(HistogramProcessor):
     def run(self, batch: WeightedBatchType) -> None:
         X, y, w, y_lt, _ = batch
 
-        column_names = np.array(sorted(set(self.events_column.used_columns) - set(self.events_column.extra_columns)))
-
         numer_idx = self.events_column.offset_numer_columns_idx
 
-        column_names = column_names[numer_idx]
+        column_names = self.column_names[numer_idx]
         X = X[:, numer_idx]
 
         X, y, w, y_lt = X.numpy(), y.numpy(), w.numpy(), y_lt.numpy()  # type: ignore
@@ -175,8 +180,10 @@ class BinnedFakesHistogram(HistogramProcessor):
         )
 
 
-def get_binned_closure_hists(dl: DataLoader, events_column: DatasetColumn) -> dict[str, hist.Hist]:
-    hist_processor = BinnedFakesHistogram(events_column)
+def get_binned_closure_hists(
+    dl: DataLoader, events_column: DatasetColumn, binning_dct: DictConfig
+) -> dict[str, hist.Hist]:
+    hist_processor = BinnedFakesHistogram(events_column, binning_dct)
 
     for batch in tqdm(iter(dl), desc="Processing batches"):
         hist_processor.run(batch)
@@ -246,7 +253,10 @@ def _get_binned_closure_hists(
     X, y, w, y_lt = X_t.numpy(), y_t.numpy(), w_t.numpy(), y_lt_t.numpy()
 
     numer_idx = events_column.offset_numer_columns_idx
-    column_names = np.array(sorted(set(events_column.used_columns) - set(events_column.extra_columns)))[numer_idx]
+
+    unsorted_column_names = set(events_column.used_columns) - set(events_column.extra_columns)
+    column_names = np.array([str(c) for c in events_column.used_columns if c in unsorted_column_names])[numer_idx]
+
     scaler = reports["scaler"]
 
     # find the indices of pt, eta, met columns
@@ -437,7 +447,9 @@ def get_closure_hists(
     # only need numerical column names for binned closure
     numer_column_names_idx: dict[str, int] = {}
 
-    column_names = np.array(sorted(set(events_column.used_columns) - set(events_column.extra_columns)))
+    unsorted_column_names = set(events_column.used_columns) - set(events_column.extra_columns)
+    column_names = np.array([str(c) for c in events_column.used_columns if c in unsorted_column_names])
+
     numer_idx = events_column.offset_numer_columns_idx
     numer_column_names = column_names[numer_idx]
 
@@ -474,24 +486,27 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
     binned_ff = ff_dct["ff"]
     hists = load_pickle(f"{save_dir}/closure_hists.p")
 
-    eta_bins = hists["data_tight"].axes[1].edges
+    eta_bins = ff_dct["bins"]["abs_eta"]
+    met_bins = ff_dct["bins"]["met"]
 
     w = hists["data_tight"].axes[0].widths
     c = hists["data_tight"].axes[0].centers
 
-    eta_indices, met_indices = [0, 1, 3, 4], [0, 1]
+    eta_indices = [i for i in range(len(eta_bins) - 1)]
+    met_indices = [i for i in range(len(met_bins) - 1)]
 
-    fig, axs = plt.subplots(1, 2, figsize=(12, 5.5))
+    fig, axs = plt.subplots(1, len(met_indices) - 1, figsize=(6 * (len(met_indices) - 1), 5.5))
+    if type(axs) is not np.ndarray:
+        axs = np.array([axs])
 
-    for j, eta_idx in enumerate(eta_indices):
-        for i, met_idx in enumerate(met_indices):
+    for j, eta_idx in enumerate(eta_indices[:-1]):
+        for i, met_idx in enumerate(met_indices[:-1]):
             ff_pt = binned_ff[:, eta_idx, met_idx]
             ff_pt_nom, ff_pt_std = unp.nominal_values(ff_pt), unp.std_devs(ff_pt)
 
-            if i == 0:
-                label = rf"{eta_bins[j]} $<|\eta|<$ {eta_bins[j + 1]}" + r",  $E^{\mathrm{miss}}_{\mathrm{T}} < 25$ GeV"
-            else:
-                label = rf"{eta_bins[j]} $<|\eta|<$ {eta_bins[j + 1]}" + r",  $E^{\mathrm{miss}}_{\mathrm{T}} > 25$ GeV"
+            eta_label = rf"{eta_bins[eta_idx]} $<|\eta|<$ {eta_bins[eta_idx + 1]}"
+            met_label = rf", {met_bins[met_idx]} $<E^{{\mathrm{{miss}}}}_{{\mathrm{{T}}}}<$ {met_bins[met_idx + 1]} GeV"
+            label = eta_label + met_label
 
             axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
 
@@ -505,15 +520,12 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
             ax.set_xlim(pt_cut["min"], pt_cut["max"])
 
     atlas_label(axs[0], loc=1)
-    atlas_label(axs[1], loc=1)
 
     save_plot(fig, f"{save_dir}/binned_ff.pdf")
 
 
 def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_conf: DictConfig, save_dir: str) -> None:
     os.makedirs(save_dir, exist_ok=True)
-
-    # plt.style.use(hep.style.ATLAS)
 
     fig, ax = plt.subplots(figsize=(7, 6))
 
@@ -525,6 +537,7 @@ def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_con
         ax=ax,
         histtype="step",
         label=["Loose data", "Loose MC"],
+        color=[get_color("Red").rgb, get_color("Blue").rgb],
         density=True,
         lw=2,
     )
@@ -552,7 +565,7 @@ def plot_closure_hists(
 ) -> None:
     os.makedirs(save_dir, exist_ok=True)
 
-    # plt.style.use(hep.style.ATLAS)
+    color = [get_color("Blue").rgb, get_color("Pink").rgb]
 
     for variable_name, hists in closure_hists.items():
         if variable_name not in plotting_conf.variables:
@@ -576,7 +589,7 @@ def plot_closure_hists(
         fig, axs = plt.subplots(
             nrows=2,
             ncols=1,
-            figsize=(6, 7.5),
+            figsize=(5.6, 6.3),
             sharex=True,
             gridspec_kw={"height_ratios": [4, 1]},
         )
@@ -589,7 +602,9 @@ def plot_closure_hists(
             stack=True,
             histtype="fill",
             label=["MC", "Fakes"],
-            lw=1,
+            color=color,
+            edgecolor="k",
+            lw=0.5,
         )
         plot_error_hist(tight_data_h, ax=ax_main, color="black", label="data")
 
@@ -626,7 +641,7 @@ def plot_closure_hists(
         else:
             ax_ratio.set_xlabel(variable_name)
 
-        ax_main.set_ylabel("Events")
+        ax_main.set_ylabel(r"$\mathrm{Events}$")
         ax_main.set_xlabel("")
 
         ax_main.legend()
@@ -645,11 +660,11 @@ def plot_closure_hists(
         ax_ratio.set_ylim(0.45, 1.55)
 
         if is_ff_binned:
-            ax_main.set_title("Binned fake factors", fontsize=14)
+            ax_main.set_title("Binned fake factors", fontsize=12)
         else:
-            ax_main.set_title("ML fake factors", fontsize=14)
+            ax_main.set_title("ML fake factors", fontsize=12)
 
-        atlas_label(ax_main, loc=0)
+        atlas_label(ax_main, fontsize=10, loc=0)
 
         if is_ff_binned:
             save_plot(fig, f"{save_dir}/binned_ff_closure_{variable_name}.pdf")
@@ -689,7 +704,7 @@ def main(config: DictConfig):
     dm.setup(stage="fit")
     dl = dm.train_dataloader()
 
-    hists_dct = get_binned_closure_hists(dl, events_column)
+    hists_dct = get_binned_closure_hists(dl, events_column, plotting_config.ff_standard_binning)
 
     logging.info("Saving hists dict.")
     dump_pickle(f"{save_dir}/closure_hists.p", hists_dct)
@@ -699,7 +714,7 @@ def main(config: DictConfig):
     logging.info("Saving binned fake factors.")
     dump_pickle(f"{save_dir}/binned_ff.p", {"ff": binned_ff, "bins": ff_bins})
 
-    plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.pt_cut)
+    plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.get("pt_cut", None))
 
     logging.info("Calculating closure histograms.")
 
@@ -707,10 +722,23 @@ def main(config: DictConfig):
 
     logging.info("Calulating ML fake factors.")
 
+    n_val_piles, n_test_piles = dataset_config.stage_split_piles["val"], dataset_config.stage_split_piles["test"]
+    if n_test_piles == 0:
+        if n_val_piles == 0:
+            raise ValueError("No validation or test piles found in the dataset configuration!")
+        logging.warning("No test piles found, using validation piles for testing.")
+        ml_stage = "val"
+    else:
+        ml_stage = "test"
+
     seed_everything(config.experiment_config.seed, workers=True)
     dm = get_data_module(dataset_config, disable_scaling=False)
-    dm.setup(stage="test")
-    dl = dm.test_dataloader()
+    dm.setup(stage=ml_stage)
+
+    if ml_stage == "test":
+        dl = dm.test_dataloader()
+    else:
+        dl = dm.val_dataloader()
 
     model, _ = load_ratio_model(config)
     model = model.cuda()

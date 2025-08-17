@@ -7,14 +7,15 @@ import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 from tqdm import tqdm
 
 from seesaw.dataset_utils.scalers import FeatureScaler
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
-from seesaw.fakes.training.tracker_plotting import save_plot
 from seesaw.models.utils import load_reports
+from seesaw.utils.features import get_feature
 from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 
@@ -191,13 +192,13 @@ def scale_mesh(
 ) -> np.ndarray:
     scaled_mesh = []
 
-    if categ_scaler is not None:
-        categ_mesh = mesh[:, categ_column_idx]
-        scaled_mesh.append(categ_scaler.transform(categ_mesh))
-
     if numer_scaler is not None:
         numer_mesh = mesh[:, numer_column_idx]
         scaled_mesh.append(numer_scaler.transform(numer_mesh))
+
+    if categ_scaler is not None:
+        categ_mesh = mesh[:, categ_column_idx]
+        scaled_mesh.append(categ_scaler.transform(categ_mesh))
 
     return np.column_stack(scaled_mesh)
 
@@ -220,9 +221,9 @@ def calculate_ff(
 
         with torch.no_grad():
             if density_ratio is not None:
-                ml_ff = density_ratio(model(scaled_tensor_mesh).flatten())
+                ml_ff = density_ratio(model(scaled_tensor_mesh).squeeze())
             else:
-                ml_ff = model(scaled_tensor_mesh).flatten()
+                ml_ff = model(scaled_tensor_mesh).squeeze()
 
         ml_ffs.append(ml_ff.cpu().numpy())
 
@@ -257,6 +258,7 @@ def plot_model_ff(
     save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")
     os.makedirs(save_path, exist_ok=True)
 
+    figs = []
     for n_i in tqdm(range(len(combinations)), total=len(combinations), desc="Plotting"):
         combination = combinations[n_i]
 
@@ -281,19 +283,31 @@ def plot_model_ff(
 
         title = ""
 
-        for c, c_name in zip(combination, combinatoric_variables):
-            title += f" {c_name}: {c:.2f}"
+        for i, (c, c_name) in enumerate(zip(combination, combinatoric_variables)):
+            if "njets" in c_name:
+                c = int(c)
+            else:
+                c = f"{c:.2f}"
+
+            _title = f"{get_feature(c_name).latex_name}: {c}"
+            if i == 0:
+                title += f"{_title}"
+            else:
+                title += f", {_title}"
 
         ax.set_title(title, fontsize=14)
         ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]")
         ax.set_ylabel("MET [GeV]")
+        ax.set_rasterized(True)
 
-        save_plot(
-            fig,
-            os.path.join(save_path, f"ff_density_{n_i}_pt_{int(np.min(pt))}_{int(np.max(pt))}.png"),
-            use_format="png",
-            dpi=200,
-        )
+        figs.append(fig)
+        plt.close(fig)
+
+    save_name = "ff_density.pdf" if density_ratio is not None else "ff_logits.pdf"
+
+    with PdfPages(os.path.join(save_path, save_name)) as pdf:
+        for fig in tqdm(figs, desc="Saving plots", total=len(figs), leave=False):
+            pdf.savefig(fig, bbox_inches="tight", dpi=200)
 
 
 @hydra.main(
@@ -326,7 +340,9 @@ def main(config: DictConfig) -> None:
 
     report = reports[0]
 
-    column_names = list(set(events_column.used_columns) - set(events_column.extra_columns))
+    unsorted_column_names = list(set(events_column.used_columns) - set(events_column.extra_columns))
+    column_names = [c for c in events_column.used_columns if c in unsorted_column_names]
+
     binning_dct, use_pt_met_log = get_binning(column_names, plot_config, pt_region)
 
     base_variables, base_binning, base_binning_dct, combinatoric_variables, _, combinations = get_combinations(

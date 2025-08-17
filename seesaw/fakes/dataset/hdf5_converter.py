@@ -118,13 +118,52 @@ class AbsEtaProcessor(Processor):
 
 
 class NJetsProcessor(Processor):
-    def __init__(self) -> None:
+    def __init__(self, njets_cut: tuple[int, int | str] | None = None) -> None:
         super().__init__(name="nJetsProcessor")
+        if njets_cut is not None and len(njets_cut) != 2:
+            raise ValueError("njets_cut should be a tuple of two values (min, max)!")
+
+        self.njets_cut: tuple[float, float] | None = None
+
+        if njets_cut is not None:
+            if njets_cut[1] == "inf":
+                self.njets_cut = (float(njets_cut[0]), float("inf"))
+            else:
+                self.njets_cut = (float(njets_cut[0]), float(njets_cut[1]))
+
+            logging.info(f"Number of jets cut set to {self.njets_cut}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         arrays["njets"] = ak.num(arrays["jet_selected"])
 
         arrays = ak.without_field(arrays, "jet_selected")
+
+        if self.njets_cut is not None:
+            mask = (arrays["njets"] >= self.njets_cut[0]) & (arrays["njets"] <= self.njets_cut[1])
+            arrays = arrays[mask]
+
+        return {"arrays": arrays}
+
+
+class METProcessor(Processor):
+    def __init__(self, met_cut: tuple[float, float | str]) -> None:
+        super().__init__(name="metProcessor")
+        if len(met_cut) != 2:
+            raise ValueError("met_cut should be a tuple of two values (min, max)!")
+
+        if met_cut[1] == "inf":
+            self.met_cut = (float(met_cut[0]), float("inf"))
+        else:
+            self.met_cut = (float(met_cut[0]), float(met_cut[1]))
+
+        logging.info(f"MET cut set to {self.met_cut}.")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        if "met" not in arrays.fields:
+            raise ValueError("MET branch not found in arrays!")
+
+        mask = (arrays["met"] * 1e-3 >= self.met_cut[0]) & (arrays["met"] * 1e-3 <= self.met_cut[1])
+        arrays = arrays[mask]
 
         return {"arrays": arrays}
 
@@ -203,22 +242,23 @@ def _build_datasets_list(files: list[str], max_files: int | None, name: str, is_
 def build_datasets(
     input_dir: str, max_files: int | None, name: str
 ) -> tuple[list[RootPhysicsDataset], list[RootPhysicsDataset]]:
-    dirs = glob.glob(f"{input_dir}/*/", recursive=True)
-    files = [os.path.join(d, "hist.root") for d in dirs]
+    files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
 
     if len(files) == 0:
         raise RuntimeError(f"No files found in {input_dir}!")
 
+    logging.info(f"Recursively found {len(files)} root files in {input_dir}.")
     logging.info(f"Found {len(files)} files in {input_dir}.")
 
     data_files, mc_files = [], []
 
-    for f, d in zip(files, dirs):
-        base = os.path.basename(d[:-1])
-        if "data" in base:
+    for f in files:
+        if "data.Nominal" in f or "_Nominal_data_" in f:
             data_files.append(f)
         else:
             mc_files.append(f)
+
+    logging.info(f"Found {len(data_files)} data files and {len(mc_files)} mc files.")
 
     data_datasets = _build_datasets_list(data_files, max_files, name, is_data=True)
     mc_datasets = _build_datasets_list(mc_files, max_files, name, is_data=False)
@@ -237,13 +277,19 @@ def build_hdf_writer_analysis(
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
     scale_wzjets: bool = False,
+    njets_cut: tuple[int, int | str] | None = None,
+    met_cut: tuple[float, float | str] | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     analysis_collection += BranchesProcessor(analysis_dir, contents_config)
     analysis_collection += WeightProcessor()
     analysis_collection += AbsEtaProcessor()
-    analysis_collection += NJetsProcessor()
+    analysis_collection += NJetsProcessor(njets_cut)
+
+    if met_cut is not None:
+        analysis_collection += METProcessor(met_cut)
+
     analysis_collection += RavelProcessor()
     analysis_collection += DataMCProcessor()
 
@@ -315,6 +361,8 @@ def convert_to_hdf5(
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
     scale_wzjets: bool,
+    njets_cut: tuple[int, int | str] | None,
+    met_cut: tuple[float, float | str] | None,
     output_file: str,
 ) -> None:
     particle_type = contents_config.particle_type
@@ -348,6 +396,8 @@ def convert_to_hdf5(
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         scale_wzjets=scale_wzjets,
+        njets_cut=njets_cut,
+        met_cut=met_cut,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -428,6 +478,8 @@ def main(config: DictConfig) -> None:
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         scale_wzjets=convert_config.get("scale_wzjets", False),
+        njets_cut=convert_config.get("njets_cut", None),
+        met_cut=convert_config.get("met_cut", None),
         output_file=output_file,
     )
 

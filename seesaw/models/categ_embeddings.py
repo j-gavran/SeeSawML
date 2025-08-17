@@ -93,19 +93,19 @@ class CategoricalEmbedder(nn.Module):
 
             self.embeddings = nn.ModuleList(column_embeddings)
 
-        post_embeddings = []
+        post_embeddings = nn.Sequential()
+
+        if layernorm:
+            post_embeddings.append(nn.LayerNorm(embedding_dim))
 
         if act is not None:
             act_func = get_activation(act)
             post_embeddings.append(act_func)
 
-        if layernorm:
-            post_embeddings.append(nn.LayerNorm(embedding_dim))
-
         if dropout > 0.0:
             post_embeddings.append(nn.Dropout(dropout))
 
-        self.post_embeddings = nn.Sequential(*post_embeddings) if len(post_embeddings) > 0 else None
+        self.post_embeddings = post_embeddings if len(post_embeddings) > 0 else None
 
         if (self.single_embedding or self.sum_embedding) and self.post_embeddings is not None:
             raise ValueError("Post-embeddings are not supported with single or sum embedding reductions!")

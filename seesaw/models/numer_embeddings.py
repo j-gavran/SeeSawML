@@ -26,6 +26,7 @@ class NumericalEmbedder(nn.Module):
         embedding_dim: int,
         embedding_reduction: str | None = None,
         embedding_bias: bool = False,
+        single_embedding: bool = False,
         input_dim: int = 1,
         act: str | None = None,
         layernorm: bool = False,
@@ -64,14 +65,12 @@ class NumericalEmbedder(nn.Module):
         self.input_dim = input_dim
         self.embedding_reduction = embedding_reduction
 
-        self.reshape_embedding, self.single_embedding = False, False
+        self.reshape_embedding = False
         self.sum_embedding, self.mean_embedding = False, False
 
-        if embedding_reduction == "single":
-            self.single_embedding = True
-            if input_dim != 1:
-                raise ValueError("Single embedding reduction requires input_dim to be 1.")
-        elif embedding_reduction == "reshape":
+        self.single_embedding = single_embedding
+
+        if embedding_reduction == "reshape":
             self.reshape_embedding = True
         elif embedding_reduction == "sum":
             self.sum_embedding = True
@@ -89,38 +88,36 @@ class NumericalEmbedder(nn.Module):
             for _ in range(num_features):
                 self.embeddings.append(nn.Linear(input_dim, embedding_dim, bias=embedding_bias))
 
-        post_embeddings = []
+        post_embeddings = nn.Sequential()
+
+        if layernorm:
+            post_embeddings.append(nn.LayerNorm(embedding_dim))
 
         if act is not None:
             act_func = get_activation(act)
             post_embeddings.append(act_func)
 
-        if layernorm:
-            post_embeddings.append(nn.LayerNorm(embedding_dim))
-
         if dropout > 0.0:
             post_embeddings.append(nn.Dropout(dropout))
 
-        self.post_embeddings = nn.Sequential(*post_embeddings) if len(post_embeddings) > 0 else None
-
-        if (self.single_embedding or self.sum_embedding) and self.post_embeddings is not None:
-            raise ValueError("Post-embeddings are not supported with linear or sum embedding reductions!")
+        self.post_embeddings = post_embeddings if len(post_embeddings) > 0 else None
 
     def forward(self, x: torch.Tensor):
         if self.single_embedding:
-            return self.embeddings[0](x)
+            embeddings = self.embeddings[0](x)
+        else:
+            n_embeddings = []
+            for i in range(self.num_features):
+                if self.input_dim > 1:
+                    x_in = x[:, i, :]
+                else:
+                    x_in = x[:, i].unsqueeze(dim=-1)
 
-        n_embeddings = []
-        for i in range(self.num_features):
-            if self.input_dim > 1:
-                x_in = x[:, i, :]
-            else:
-                x_in = x[:, i].unsqueeze(dim=-1)
+                column_embedding = self.embeddings[i](x_in)
+                n_embeddings.append(column_embedding)
 
-            column_embedding = self.embeddings[i](x_in)
-            n_embeddings.append(column_embedding)
+            embeddings = torch.stack(n_embeddings, dim=1)
 
-        embeddings = torch.stack(n_embeddings, dim=1)
         if self.post_embeddings is not None:
             embeddings = self.post_embeddings(embeddings)
 

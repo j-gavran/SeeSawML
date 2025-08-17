@@ -9,7 +9,7 @@ from seesaw.utils.helpers import bin_edges_from_centers, get_log_binning
 @dataclass
 class PhysicsFeature:
     name: str
-    nbins: int
+    nbins: int = 10
     x_range: tuple[float, float] | None = None
     x_range_scaled: tuple[float, float] | None = None
     centers: np.ndarray | list[float | int] | None = None
@@ -161,7 +161,7 @@ class DefaultBinningStrategy:
 
 def get_feature(
     name: str,
-    nbins: int,
+    nbins: int = 10,
     x_range: tuple[float, float] | None = None,
     x_range_scaled: tuple[float, float] | None = None,
     centers: np.ndarray | list[float | int] | None = None,
@@ -572,12 +572,19 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 latex_name=r"Lepton transverse mass $m_T$",
                 unit="GeV",
             )
-        case "njets":
+        case "njets_light":
             return PhysicsFeature(
                 name=name,
                 nbins=nbins,
                 centers=np.arange(0, 10, 1),
                 latex_name="Number of light jets",
+            )
+        case "njets":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                centers=np.arange(0, 10, 1),
+                latex_name="Number jets",
             )
         case "nbjets":
             return PhysicsFeature(
@@ -623,10 +630,18 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
             return PhysicsFeature(
                 name=name,
                 nbins=nbins,
-                x_range=(0.0, 1000.0),
+                x_range=(10.0, 1000.0),
                 x_range_scaled=(-2.0, 10.0),
                 latex_name=r"Electron $p_\mathrm{T}$",
                 unit="GeV",
+            )
+        case "el_abs_caloCluster_eta":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(0.0, 2.47),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"Electron |$\eta$|",
             )
         case "el_eta":
             return PhysicsFeature(
@@ -655,7 +670,7 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
             return PhysicsFeature(
                 name=name,
                 nbins=nbins,
-                x_range=(0.0, 1000.0),
+                x_range=(10.0, 1000.0),
                 x_range_scaled=(-2.0, 10.0),
                 latex_name=r"Muon $p_\mathrm{T}$",
                 unit="GeV",
@@ -667,6 +682,14 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 x_range=(-2.47, 2.47),
                 x_range_scaled=(-5.0, 5.0),
                 latex_name=r"Muon $\eta$",
+            )
+        case "mu_abs_eta":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(0.0, 2.47),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"Muon |$\eta$|",
             )
         case "mu_phi":
             return PhysicsFeature(

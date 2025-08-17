@@ -141,7 +141,7 @@ class NumDenTracker(Tracker):
             plot_column = str(plot_column)
 
             if plot_column not in column_names:
-                raise RuntimeError(f"Column name {plot_column} not found in the reports!")
+                raise RuntimeError(f"Variable {plot_column} not found in the plotting configuration!")
 
             self.hists[plot_column], self.hists_info[plot_column] = {}, {}
             self._data_mc_reweighted(plot_column, column_names)

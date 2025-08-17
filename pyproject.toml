@@ -22,7 +22,7 @@ dependencies = [
     "optuna-dashboard==0.17.0",
     "einops==0.8.0",
     "psutil>=6.1.0",
-    "f9columnar==0.2.7",
+    "f9columnar==0.3.2",
 ]
 requires-python = ">=3.10,<3.13"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]

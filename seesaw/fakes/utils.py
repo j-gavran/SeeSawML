@@ -1,5 +1,4 @@
 import logging
-from typing import Any
 
 import numpy as np
 import torch
@@ -13,10 +12,35 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
 
     events_ds = stacked_datasets["events"]
     X = events_ds.X
-    w, y, y_lt = events_ds.get_extra("weights"), events_ds.get_extra("data_type"), events_ds.get_extra("el_type")
+    w: np.ndarray = events_ds.get_extra("weights")  # type: ignore[assignment]
+    y: np.ndarray = events_ds.get_extra("data_type")  # type: ignore[assignment]
 
-    if w is None or y is None or y_lt is None:
-        raise RuntimeError("Events fakes dataset must contain 'weights', 'data_type', and 'particle_type'.")
+    y_lt: np.ndarray
+
+    particle_types = ml_iterator.selection["events"].extra_columns
+    if "el_type" in particle_types:
+        y_lt = events_ds.get_extra("el_type")  # type: ignore[assignment]
+    elif "mu_type" in particle_types:
+        y_lt = events_ds.get_extra("mu_type")  # type: ignore[assignment]
+    else:
+        raise RuntimeError("Events fakes dataset must contain 'el_type' or 'mu_type' for loose/tight labels.")
+
+    pt_cut = ml_iterator.dataset_kwargs.get("pt_cut", None)
+    if pt_cut is not None:
+        pt_min, pt_max = pt_cut["min"], pt_cut["max"]
+
+        unsorted_columns = set(ml_iterator.selection["events"].used_columns) - set(
+            ml_iterator.selection["events"].extra_columns
+        )
+        columns = [c for c in ml_iterator.selection["events"].used_columns if c in unsorted_columns]
+        for i, c in enumerate(columns):
+            if c == "mu_pt" or c == "el_pt":
+                pt_idx = i
+                break
+
+        pt = X[:, pt_idx]
+        mask = (pt >= pt_min) & (pt <= pt_max)
+        X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
 
     tight_label, loose_label = 0, 2
     new_tight_label, new_loose_label = 1, 0
@@ -42,10 +66,6 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
     else:
         raise RuntimeError("Need one or both of data or mc!")
 
-    if w is None or y is None or y_lt is None:
-        logging.warning("Invalid dataset! Weights, data/mc labels, or loose/tight labels are None!")
-        return None
-
     # handle loose and tight combinations
     if use_loose and use_tight:
         pass
@@ -57,10 +77,6 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
         X, y, w, y_lt = X[mask], y[mask], w[mask], y_lt[mask]
     else:
         raise RuntimeError("Need one or both of loose or tight!")
-
-    if w is None or y is None or y_lt is None:
-        logging.warning("Invalid dataset! Weights, data/mc labels, or loose/tight labels are None!")
-        return None
 
     if ml_iterator.shuffle:
         shuffle_idx = np.random.permutation(len(y))

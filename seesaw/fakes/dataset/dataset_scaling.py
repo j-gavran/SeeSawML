@@ -25,6 +25,7 @@ def main(config: DictConfig) -> None:
     scaler_kwargs.pop("scaler_type", None)
     scaler_kwargs.pop("save_path", None)
     scaler_kwargs.pop("n_max", None)
+    extra_hash = str(dataset_config.files)
 
     ds_scaler = DatasetScaler(
         dataset_config.files,
@@ -32,6 +33,7 @@ def main(config: DictConfig) -> None:
         dataset_config.features,
         scaler_save_path=feature_scaling_config.save_path,
         n_max=feature_scaling_config.get("n_max", None),
+        extra_hash=extra_hash,
         scaler_kwargs=scaler_kwargs,
         dataloader_kwargs=dict(dataset_config.dataloader_kwargs),
     )
