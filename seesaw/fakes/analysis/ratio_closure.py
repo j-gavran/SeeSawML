@@ -511,7 +511,7 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
             axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
 
     for ax in axs:
-        ax.legend(loc="upper right", fontsize=12)
+        ax.legend(loc="upper right", fontsize=10)
         ax.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
@@ -519,7 +519,7 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
         if pt_cut is not None:
             ax.set_xlim(pt_cut["min"], pt_cut["max"])
 
-    atlas_label(axs[0], loc=1)
+    atlas_label(axs[0], loc=0)
 
     save_plot(fig, f"{save_dir}/binned_ff.pdf")
 
@@ -527,7 +527,7 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
 def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_conf: DictConfig, save_dir: str) -> None:
     os.makedirs(save_dir, exist_ok=True)
 
-    fig, ax = plt.subplots(figsize=(7, 6))
+    fig, ax = plt.subplots(figsize=(5.6, 5))
 
     data_weight_h = closure_hists["nn_weight"]["loose_data_weight"]
     mc_weight_h = closure_hists["nn_weight"]["loose_mc_weight"]
@@ -539,11 +539,11 @@ def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_con
         label=["Loose data", "Loose MC"],
         color=[get_color("Red").rgb, get_color("Blue").rgb],
         density=True,
-        lw=2,
+        lw=1.2,
     )
 
-    ax.set_xlabel("NN weight")
-    ax.set_ylabel("Events")
+    ax.set_xlabel("NN weight", fontsize=14)
+    ax.set_ylabel("Events", fontsize=14)
 
     ax.legend()
 
@@ -630,18 +630,18 @@ def plot_closure_hists(
 
         ax_ratio.axhline(1.0, color="black", linestyle="--", lw=1, alpha=0.2)
 
-        ax_ratio.set_ylabel(r"$\mathrm{Data}/\mathrm{MC}$")
+        ax_ratio.set_ylabel("Data/MC", fontsize=14)
 
         if "pt" in variable_name:
-            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$")
+            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=14)
         elif "eta" in variable_name:
-            ax_ratio.set_xlabel(r"$|\eta|$")
+            ax_ratio.set_xlabel(r"$|\eta|$", fontsize=14)
         elif "met" in variable_name:
-            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
+            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$", fontsize=14)
         else:
-            ax_ratio.set_xlabel(variable_name)
+            ax_ratio.set_xlabel(variable_name, fontsize=14)
 
-        ax_main.set_ylabel(r"$\mathrm{Events}$")
+        ax_main.set_ylabel("Events", fontsize=14)
         ax_main.set_xlabel("")
 
         ax_main.legend()
@@ -660,11 +660,11 @@ def plot_closure_hists(
         ax_ratio.set_ylim(0.45, 1.55)
 
         if is_ff_binned:
-            ax_main.set_title("Binned fake factors", fontsize=12)
+            ax_main.set_title("Binned fake factors", fontsize=14, loc="right")
         else:
-            ax_main.set_title("ML fake factors", fontsize=12)
+            ax_main.set_title("ML fake factors", fontsize=14, loc="right")
 
-        atlas_label(ax_main, fontsize=10, loc=0)
+        atlas_label(ax_main, fontsize=12, loc=0)
 
         if is_ff_binned:
             save_plot(fig, f"{save_dir}/binned_ff_closure_{variable_name}.pdf")
