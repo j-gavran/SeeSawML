@@ -89,9 +89,6 @@ class BinnedFakesHistogram(HistogramProcessor):
         self.column_names_idx: dict[str, int] = {}
 
         pt_bins, abs_eta_bins, met_bins = binning_dct.pt_bins, binning_dct.abs_eta_bins, binning_dct.met_bins
-        pt_bins.append(float("inf"))
-        abs_eta_bins.append(float("inf"))
-        met_bins.append(float("inf"))
 
         for hist_name in self.hist_names:
             self.make_histNd(
@@ -207,8 +204,12 @@ def get_binned_fake_factors(hists_dct: dict[str, hist.Hist]) -> tuple[unp.uarray
     mc_tight_unp = unp.uarray(mc_tight_val, mc_tight_std)
     mc_loose_unp = unp.uarray(mc_loose_val, mc_loose_std)
 
-    eps = 1e-8
-    ff = (data_tight_unp - mc_tight_unp + eps) / (data_loose_unp - mc_loose_unp + eps)
+    num = data_tight_unp - mc_tight_unp
+    denom = data_loose_unp - mc_loose_unp
+
+    ff = np.zeros_like(num)
+    mask = unp.nominal_values(denom) != 0.0
+    ff[mask] = num[mask] / denom[mask]
 
     bins = {
         "pt": data_tight_h.axes["pt"].edges,
@@ -227,13 +228,12 @@ class BinnedFakeFactorIndexer:
     def get_bin_indices(
         self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        pt_idx = np.digitize(pt, self.bins["pt"]) - 1
-        abs_eta_idx = np.digitize(abs_eta, self.bins["abs_eta"]) - 1
-        met_idx = np.digitize(met, self.bins["met"]) - 1
-
+        pt_idx = np.clip(np.digitize(pt, self.bins["pt"]) - 1, 0, len(self.bins["pt"]) - 2)
+        abs_eta_idx = np.clip(np.digitize(abs_eta, self.bins["abs_eta"]) - 1, 0, len(self.bins["abs_eta"]) - 2)
+        met_idx = np.clip(np.digitize(met, self.bins["met"]) - 1, 0, len(self.bins["met"]) - 2)
         return pt_idx, abs_eta_idx, met_idx
 
-    def get(self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray) -> unp.uarray:
+    def get(self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pt_idx, abs_eta_idx, met_idx = self.get_bin_indices(pt, abs_eta, met)
 
         ff_value = self.ff[pt_idx, abs_eta_idx, met_idx]
@@ -411,10 +411,13 @@ def get_closure_hists(
 
         logx = plotting_var_conf.get("logx", False)
 
-        if logx:
-            bins = get_log_binning(plotting_var_conf.x_min, plotting_var_conf.x_max, plotting_var_conf.nbins)
+        if "bins" in plotting_var_conf:
+            bins = plotting_var_conf.bins
         else:
-            bins = np.linspace(plotting_var_conf.x_min, plotting_var_conf.x_max, plotting_var_conf.nbins)
+            if logx:
+                bins = get_log_binning(plotting_var_conf.x_min, plotting_var_conf.x_max, plotting_var_conf.nbins)
+            else:
+                bins = np.linspace(plotting_var_conf.x_min, plotting_var_conf.x_max, plotting_var_conf.nbins)
 
         closure_hists[plotting_var] = {}
 
@@ -438,7 +441,10 @@ def get_closure_hists(
 
     # setup weights histogram for nn weights
     nn_weight_conf = plotting_conf.variables["nn_weight"]
-    bins = np.linspace(nn_weight_conf.x_min, nn_weight_conf.x_max, nn_weight_conf.nbins)
+    if "bins" in nn_weight_conf:
+        bins = nn_weight_conf.bins
+    else:
+        bins = np.linspace(nn_weight_conf.x_min, nn_weight_conf.x_max, nn_weight_conf.nbins)
 
     closure_hists["nn_weight"] = {}
     closure_hists["nn_weight"]["loose_data_weight"] = hist.Hist(hist.axis.Variable(bins, name="closure"))
@@ -492,8 +498,8 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
     w = hists["data_tight"].axes[0].widths
     c = hists["data_tight"].axes[0].centers
 
-    eta_indices = [i for i in range(len(eta_bins) - 1)]
-    met_indices = [i for i in range(len(met_bins) - 1)]
+    eta_indices = [i for i in range(len(eta_bins))]
+    met_indices = [i for i in range(len(met_bins))]
 
     fig, axs = plt.subplots(1, len(met_indices) - 1, figsize=(6 * (len(met_indices) - 1), 5.5))
     if type(axs) is not np.ndarray:
@@ -653,10 +659,11 @@ def plot_closure_hists(
         if variable_plotting_conf.get("logy", False):
             ax_main.set_yscale("log")
 
-        x_min, x_max = variable_plotting_conf["x_min"], variable_plotting_conf["x_max"]
+        if "x_min" in variable_plotting_conf and "x_max" in variable_plotting_conf:
+            x_min, x_max = variable_plotting_conf["x_min"], variable_plotting_conf["x_max"]
+            ax_main.set_xlim(x_min, x_max)
+            ax_ratio.set_xlim(x_min, x_max)
 
-        ax_main.set_xlim(x_min, x_max)
-        ax_ratio.set_xlim(x_min, x_max)
         ax_ratio.set_ylim(0.45, 1.55)
 
         if is_ff_binned:
