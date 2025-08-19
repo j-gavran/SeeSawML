@@ -24,6 +24,7 @@ dependencies = [
     "einops==0.8.0",
     "psutil>=6.1.0",
     "f9columnar==0.3.2",
+    "atlasopenmagic==1.3.0",
 ]
 requires-python = ">=3.10,<3.13"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
@@ -113,3 +114,4 @@ calculate_class_weights = "seesaw.signal.dataset.class_weights:main"
 scale_signal = "seesaw.signal.dataset.dataset_scaling:main"
 train_signal = "seesaw.signal.training.sig_bkg_trainer:main"
 onnx_signal = "seesaw.signal.models.model_to_onnx:main"
+download_open_data = "seesaw.dataset_utils.open_data.download_open_data:main"
