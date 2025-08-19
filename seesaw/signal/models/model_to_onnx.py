@@ -12,6 +12,14 @@ from seesaw.utils.loggers import setup_logger
 from seesaw.utils.onnx_utils import get_metadata, test_onnx_export
 
 
+def _to_tensor_list(x: torch.Tensor | list[torch.Tensor] | tuple[torch.Tensor, ...]) -> list[torch.Tensor]:
+    if isinstance(x, torch.Tensor):
+        return [x]
+    if isinstance(x, (list, tuple)):
+        return list(x)
+    raise TypeError(f"Unsupported output type: {type(x)}")
+
+
 def convert_sig_bkg_classifier(
     config: DictConfig,
     onnx_dir: str,
@@ -63,15 +71,32 @@ def convert_sig_bkg_classifier(
 
     logging.info(f"Torch test output: {torch_output}")
 
-    # export model
-    torch.onnx.export(
-        torch_model,
-        args=(example_input,),
-        f=save_path,
-        input_names=["X"],
-        output_names=["output"],
-        dynamic_axes={"X": {0: "batch_size"}, "output": {0: "batch_size"}},  # variable length axes
-    )
+    # Determine output names and dynamic axes based on model output structure
+    if isinstance(torch_output, torch.Tensor):
+        output_names = ["output"]
+        dynamic_axes = {"X": {0: "batch_size"}, "output": {0: "batch_size"}}
+    elif isinstance(torch_output, (tuple, list)):
+        output_names = [f"output_{i}" for i in range(len(torch_output))]
+        dynamic_axes = {"X": {0: "batch_size"}}
+        for name in output_names:
+            dynamic_axes[name] = {0: "batch_size"}
+    else:
+        raise TypeError(f"Unsupported model output type for ONNX export: {type(torch_output)}")
+
+    # export model with fallback to dynamo_export if needed
+    try:
+        torch.onnx.export(
+            torch_model,
+            args=(example_input,),
+            f=save_path,
+            input_names=["X"],
+            output_names=output_names,
+            dynamic_axes=dynamic_axes,
+        )
+    except RuntimeError:
+        logging.warning("Torch onnx export failed. Using torch onnx dynamo export.")
+        export_output = torch.onnx.dynamo_export(torch_model, example_input)
+        export_output.save(save_path)
 
     logging.info(f"Model saved to {save_path}")
 
@@ -79,7 +104,14 @@ def convert_sig_bkg_classifier(
     onnx_output = test_onnx_export(example_input, save_path)
     logging.info(f"ONNX test output: {onnx_output}")
 
-    if torch.allclose(torch_output, onnx_output):
+    torch_out_list = [t.detach().cpu().to(torch.float32) for t in _to_tensor_list(torch_output)]
+    onnx_out_list = [t.detach().cpu().to(torch.float32) for t in _to_tensor_list(onnx_output)]
+
+    success = len(torch_out_list) == len(onnx_out_list) and all(
+        torch.allclose(t, o) for t, o in zip(torch_out_list, onnx_out_list)
+    )
+
+    if success:
         logging.info("[green]Model conversion successful!")
         logging.info("To check the graph upload the onnx file to https://netron.app/.")
     else:

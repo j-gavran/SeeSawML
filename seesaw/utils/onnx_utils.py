@@ -106,7 +106,7 @@ def get_metadata(
     return metadata
 
 
-def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tensor:
+def test_onnx_export(example_input: torch.Tensor, save_path: str) -> list[torch.Tensor] | torch.Tensor:
     onnx_input = [example_input]
 
     ort_session = onnxruntime.InferenceSession(save_path, providers=["CPUExecutionProvider"])
@@ -117,4 +117,9 @@ def test_onnx_export(example_input: torch.Tensor, save_path: str) -> torch.Tenso
 
     onnxruntime_outputs = ort_session.run(None, onnxruntime_input)
 
-    return torch.tensor(onnxruntime_outputs[0], dtype=torch.float32)
+    outputs_as_tensors = [torch.tensor(o, dtype=torch.float32) for o in onnxruntime_outputs]
+
+    if len(outputs_as_tensors) == 1:
+        return outputs_as_tensors[0]
+
+    return outputs_as_tensors
