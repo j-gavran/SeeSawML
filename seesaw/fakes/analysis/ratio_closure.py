@@ -228,9 +228,9 @@ class BinnedFakeFactorIndexer:
     def get_bin_indices(
         self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        pt_idx = np.clip(np.digitize(pt, self.bins["pt"]) - 1, 0, len(self.bins["pt"]) - 2)
-        abs_eta_idx = np.clip(np.digitize(abs_eta, self.bins["abs_eta"]) - 1, 0, len(self.bins["abs_eta"]) - 2)
-        met_idx = np.clip(np.digitize(met, self.bins["met"]) - 1, 0, len(self.bins["met"]) - 2)
+        pt_idx = np.clip(np.digitize(pt, self.bins["pt"]), 0, len(self.bins["pt"]) - 2)
+        abs_eta_idx = np.clip(np.digitize(abs_eta, self.bins["abs_eta"]), 0, len(self.bins["abs_eta"]) - 2)
+        met_idx = np.clip(np.digitize(met, self.bins["met"]), 0, len(self.bins["met"]) - 2)
         return pt_idx, abs_eta_idx, met_idx
 
     def get(self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
