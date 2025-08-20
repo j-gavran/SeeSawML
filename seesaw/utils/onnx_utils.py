@@ -29,6 +29,23 @@ def get_metadata(
     if type(extra_metadata) is dict:
         metadata.update(extra_metadata)
 
+    # Attach class label mapping if available in reports
+    # Expected format: { "ttH_cc": 0, "ttH_bb": 1, ... }
+    class_labels = reports.get("class_labels", None)
+    if class_labels is not None and len(class_labels) > 0:
+        try:
+            # Ensure JSON-serializable content and deterministic ordering helpers
+            cls_map: dict[str, int] = {str(k): int(v) for k, v in class_labels.items()}
+            cls_order: list[str] = [k for k, _ in sorted(cls_map.items(), key=lambda kv: kv[1])]
+            inverse_cls_map: dict[str, str] = {str(v): k for k, v in cls_map.items()}
+
+            metadata["class_labels"] = cls_map
+            metadata["class_labels_order"] = cls_order
+            metadata["inverse_class_labels"] = inverse_cls_map
+            metadata["num_classes"] = len(cls_map)
+        except Exception:
+            logging.warning("Failed to serialize class_labels for ONNX metadata.", exc_info=True)
+
     scaler_dct = reports.get("numer_feature_scaler_dct", None)
     categ_scaler_dct = reports.get("categ_feature_scaler_dct", None)
 
