@@ -90,7 +90,10 @@ def get_hdf5_metadata(hdf5_file_path: str | list[str], resolve_path: bool = Fals
         hdf5_file_path = resolve_hdf5_path(hdf5_file_path)
 
     with h5py.File(hdf5_file_path, "r") as f:
-        metadata = json.loads(f["metadata"][()])
+        try:
+            metadata = json.loads(f["metadata"][()])
+        except KeyError:
+            return {}
 
     return metadata
 

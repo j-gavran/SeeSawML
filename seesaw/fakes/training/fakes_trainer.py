@@ -5,6 +5,7 @@ from typing import Any
 import hydra
 import lightning as L
 import optuna
+import torch
 from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from omegaconf import DictConfig
@@ -141,11 +142,47 @@ def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel,
 
     if model_conf.get("load_checkpoint", None) is not None:
         load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
-        return RatioClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
     elif model_conf.get("pt_sliced_model", None) is not None:
         return load_pt_sliced_model(conf), conf.model_config.pt_sliced_model.get("model_save_path", "none")
     else:
         raise ValueError("No checkpoint provided for ratio model!")
+
+    accelerator = conf.experiment_config.accelerator
+    if accelerator == "gpu":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(accelerator)
+
+    loaded = torch.load(load_checkpoint, map_location=device, weights_only=False)
+    state_dict, hyper_params = loaded["state_dict"], loaded["hyper_parameters"]
+
+    loaded_features = set(hyper_params["dataset_conf"]["features"])
+    config_features = set(conf.dataset_config.features)
+
+    if loaded_features != config_features:
+        raise ValueError(
+            "Dataset features in the loaded model do not match the current dataset configuration! "
+            f"Loaded: {loaded_features}, Current: {config_features}"
+        )
+
+    loaded_scaler_type = hyper_params["dataset_conf"]["feature_scaling"]["scaler_type"]
+    config_scaler_type = conf.dataset_config.feature_scaling.scaler_type
+
+    if loaded_scaler_type != config_scaler_type:
+        raise ValueError(
+            "Feature scaling type in the loaded model does not match the current dataset configuration! "
+            f"Loaded: {loaded_scaler_type}, Current: {config_scaler_type}"
+        )
+
+    hyper_params["dataset_conf"] = conf.dataset_config
+    hyper_params["model_conf"] = model_conf
+    hyper_params["training_conf"] = model_conf.training_config
+
+    model = RatioClassifier(**hyper_params)
+    model.load_state_dict(state_dict)
+    model.eval()
+
+    return model, load_checkpoint
 
 
 def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:

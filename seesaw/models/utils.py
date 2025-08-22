@@ -31,6 +31,10 @@ def get_categories(dataset_conf: DictConfig, categ_columns: list[str], postfix: 
     if scaler_path is None:
         raise ValueError("Scaler path must be provided!")
 
+    if not os.path.exists(scaler_path):
+        scaler_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
+        logging.warning(f"Using fallback scaler path: {scaler_path}")
+
     categ_scaler: CategoricalFeatureScaler | None
 
     categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)

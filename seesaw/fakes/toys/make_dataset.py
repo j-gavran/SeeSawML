@@ -1,208 +1,24 @@
 import logging
 import os
 
-import hist
-import matplotlib.pyplot as plt
-import mplhep as hep
+import hydra
 import numpy as np
-from f9columnar.utils.helpers import hist_to_unumpy, load_yaml
-from f9columnar.utils.loggers import setup_logger
-from plothist import plot_error_hist, plot_hist
-from uncertainties import unumpy
+from f9columnar.utils.loggers import get_progress, setup_logger
+from omegaconf import DictConfig
 
+from seesaw.dataset_utils.hdf5_writer import ArraysHdf5Writer
 from seesaw.fakes.toys.distributions import WeightedToyDistributions
-from seesaw.fakes.toys.plotting import save_plot
 
 
-def get_saved_data_mc(save_paths, split_by_label=True):
-    # columns are 0: pt, 1: weight, 2: loose/tight label
-    data = np.load(save_paths["data"])
-    mc = np.load(save_paths["mc"])
-
-    if split_by_label:
-        loose_data = data[data[:, 2] == 0.0]
-        tight_data = data[data[:, 2] == 1.0]
-
-        loose_mc = mc[mc[:, 2] == 0.0]
-        tight_mc = mc[mc[:, 2] == 1.0]
-
-        return loose_data, tight_data, loose_mc, tight_mc
-    else:
-        return data, mc
-
-
-def get_saved_data_mc_hist(pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc):
-    bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
-
-    loose_data_h = hist.Hist(hist.axis.Variable(bins, name="loose_data"), storage=hist.storage.Weight())
-    loose_data_h.fill(loose_data[:, 0], weight=loose_data[:, 1])
-
-    tight_data_h = hist.Hist(hist.axis.Variable(bins, name="tight_data"), storage=hist.storage.Weight())
-    tight_data_h.fill(tight_data[:, 0], weight=tight_data[:, 1])
-
-    loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="loose_mc"), storage=hist.storage.Weight())
-    loose_mc_h.fill(loose_mc[:, 0], weight=loose_mc[:, 1])
-
-    tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="tight_mc"), storage=hist.storage.Weight())
-    tight_mc_h.fill(tight_mc[:, 0], weight=tight_mc[:, 1])
-
-    return loose_data_h, tight_data_h, loose_mc_h, tight_mc_h
-
-
-def plot_saved_dataset(save_paths, save_plot_dir, pt_min, pt_max, nbins):
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
-
-    loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
-        pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
-    )
-
-    fig, axs = plt.subplots(1, 2, figsize=(14, 6))
-
-    plot_error_hist(loose_data_h, ax=axs[0], color="black", label="data loose")
-    plot_hist(loose_mc_h, ax=axs[0], histtype="step", color="C0", linewidth=2, label="MC loose")
-
-    plot_error_hist(tight_data_h, ax=axs[1], color="black", label="data tight")
-    plot_hist(tight_mc_h, ax=axs[1], histtype="step", color="C0", linewidth=2, label="MC tight")
-
-    for ax in axs:
-        ax.set_ylabel("Events")
-        ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-        ax.set_yscale("log")
-        ax.set_xscale("log")
-        ax.legend()
-
-    save_plot(fig, f"{save_plot_dir}/toy_dataset.pdf")
-
-    data_weights = np.concatenate([loose_data[:, 1], tight_data[:, 1]])
-    mc_weights = np.concatenate([loose_mc[:, 1], tight_mc[:, 1]])
-
-    fig, axs = plt.subplots(1, 2, figsize=(14, 6))
-
-    axs[0].hist(data_weights, bins=100, histtype="step", color="C0", lw=1.8)
-    axs[0].set_xlabel("Toy data weights")
-
-    axs[1].hist(mc_weights, bins=100, histtype="step", color="C0", lw=1.8)
-    axs[1].set_xlabel("Toy MC weights")
-
-    for ax in axs:
-        ax.set_ylabel("Entries")
-        ax.set_yscale("log")
-
-    save_plot(fig, f"{save_plot_dir}/toy_dataset_weights.pdf")
-
-
-def get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h):
-    loose_data_unp = hist_to_unumpy(loose_data_h, zero_to_nan=True, flatten=True)
-    tight_data_unp = hist_to_unumpy(tight_data_h, zero_to_nan=True, flatten=True)
-
-    loose_mc_unp = hist_to_unumpy(loose_mc_h, zero_to_nan=True, flatten=True)
-    tight_mc_unp = hist_to_unumpy(tight_mc_h, zero_to_nan=True, flatten=True)
-
-    ff = (tight_data_unp - tight_mc_unp) / (loose_data_unp - loose_mc_unp)
-
-    ff_nom, ff_std = unumpy.nominal_values(ff), unumpy.std_devs(ff)
-
-    return ff_nom, ff_std
-
-
-def plot_binned_fake_factor(save_paths, save_plot_dir, pt_min, pt_max, nbins, return_ax=False):
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
-
-    loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
-        pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
-    )
-
-    ff_nom, ff_std = get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h)
-
-    fig, ax = plt.subplots(figsize=(8, 7))
-
-    centers = loose_data_h.axes[0].centers
-    widths = loose_data_h.axes[0].widths / 2
-
-    ax.errorbar(
-        x=centers,
-        xerr=widths,
-        y=ff_nom,
-        yerr=ff_std,
-        fmt="o",
-        color="black",
-        markersize=3,
-        lw=1,
-        linestyle="None",
-        label="Binned",
-    )
-
-    ax.set_xlim(np.min(centers) - np.min(widths), np.max(centers) + np.max(widths))
-    ax.set_xscale("log")
-
-    ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-    ax.set_ylabel("Toy fake factor")
-
-    ax.legend()
-
-    if return_ax:
-        return fig, ax
-    else:
-        save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor.pdf")
-
-
-def plot_binned_fake_factor_closure(save_paths, save_plot_dir, pt_min, pt_max, nbins):
-    loose_data, tight_data, loose_mc, tight_mc = get_saved_data_mc(save_paths)
-
-    loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = get_saved_data_mc_hist(
-        pt_min, pt_max, nbins, loose_data, tight_data, loose_mc, tight_mc
-    )
-
-    loose_mc, loose_mc_w = loose_mc[:, 0], loose_mc[:, 1]
-    loose_data, loose_data_w = loose_data[:, 0], loose_data[:, 1]
-
-    ff_nom, _ = get_binned_fake_factor(loose_data_h, tight_data_h, loose_mc_h, tight_mc_h)
-
-    bins = loose_data_h.axes[0].edges
-
-    loose_mc_bin_idx = np.digitize(loose_mc, bins) - 1
-    loose_data_bin_idx = np.digitize(loose_data, bins) - 1
-
-    loose_mc_bin_ff = ff_nom[loose_mc_bin_idx]
-    loose_data_bin_ff = ff_nom[loose_data_bin_idx]
-
-    loose_mc_counts = np.bincount(
-        loose_mc_bin_idx,
-        weights=loose_mc_w * loose_mc_bin_ff,
-        minlength=len(bins) - 1,
-    )
-    loose_data_counts = np.bincount(
-        loose_data_bin_idx,
-        weights=loose_data_w * loose_data_bin_ff,
-        minlength=len(bins) - 1,
-    )
-
-    fake_counts = loose_data_counts - loose_mc_counts
-
-    fig, ax = plt.subplots(figsize=(8, 7))
-
-    hep.histplot(
-        [tight_mc_h, fake_counts],
-        ax=ax,
-        stack=True,
-        histtype="fill",
-        bins=bins,
-        label=["MC", "Fakes"],
-    )
-    plot_error_hist(tight_data_h, ax=ax, color="black", label="data")
-
-    ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
-    ax.set_ylabel("Events")
-
-    ax.legend()
-
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-
-    save_plot(fig, f"{save_plot_dir}/toy_hist_fake_factor_closure.pdf")
-
-
-def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_paths, dist_params):
+def make_dataset(
+    N_loose_data: int,
+    N_tight_data: int,
+    N_loose_mc: int,
+    N_tight_mc: int,
+    pt_min: float,
+    pt_max: float,
+    dist_params: DictConfig,
+) -> tuple[dict[str, dict[str, np.ndarray]], np.dtype]:
     """Make toy dataset with loose and tight labels for data and mc samples."""
 
     N_data = N_loose_data + N_tight_data
@@ -210,16 +26,32 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
 
     logging.info(f"Making toy dataset with {N_data + N_mc} samples.")
 
-    data_params, mc_params = dist_params["data"], dist_params["mc"]
+    data_params, mc_params = dist_params.data, dist_params.mc
 
     # sample data and mc
-    data_dist = WeightedToyDistributions(data_params["dist"].pop("name"), data_params["weight"].pop("name"))
-    data_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_data, **data_params["dist"])
-    data_dist.weight(**data_params["weight"])
+    data_dist = WeightedToyDistributions(data_params.dist_name, data_params.weight_name)
+    data_dist_params, data_weight_params = data_params.dist_params, data_params.weight_params
 
-    mc_dist = WeightedToyDistributions(mc_params["dist"].pop("name"), mc_params["weight"].pop("name"))
-    mc_dist.sample(x_min=pt_min, x_max=pt_max, n_samples=N_mc, **mc_params["dist"])
-    mc_dist.weight(**mc_params["weight"])
+    if data_dist_params is None:
+        data_dist_params = {}
+
+    if data_weight_params is None:
+        data_weight_params = {}
+
+    data_dist.calculate_samples(x_min=pt_min, x_max=pt_max, n_samples=N_data, **data_dist_params)
+    data_dist.calculate_weights(**data_weight_params)
+
+    mc_dist = WeightedToyDistributions(mc_params.dist_name, mc_params.weight_name)
+    mc_dist_params, mc_weight_params = mc_params.dist_params, mc_params.weight_params
+
+    if mc_dist_params is None:
+        mc_dist_params = {}
+
+    if mc_weight_params is None:
+        mc_weight_params = {}
+
+    mc_dist.calculate_samples(x_min=pt_min, x_max=pt_max, n_samples=N_mc, **mc_dist_params)
+    mc_dist.calculate_weights(**mc_weight_params)
 
     # split data and mc into loose and tight
     data_loose, data_loose_w = data_dist.sampled_dist[:N_loose_data], data_dist.weights[:N_loose_data]
@@ -228,70 +60,182 @@ def make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_
     mc_loose, mc_loose_w = mc_dist.sampled_dist[:N_loose_mc], mc_dist.weights[:N_loose_mc]
     mc_tight, mc_tight_w = mc_dist.sampled_dist[N_loose_mc:], mc_dist.weights[N_loose_mc:]
 
-    # assign data loose/tight labels
-    data_loose_tight_label = np.empty(N_data)
-    # 0.0 for loose, 1.0 for tight
-    data_loose_tight_label[:N_loose_data] = 0.0
-    data_loose_tight_label[N_loose_data:] = 1.0
+    dataset_dtypes = np.dtype(
+        {
+            "names": ["toy_pt", "weights", "data_type", "toy_type"],
+            "formats": ["float32", "float32", "int64", "int64"],
+        }
+    )
+    # TNAnalysis convention: 2 for loose, 0 for tight
+    dataset_dct = {
+        "loose_data": {
+            "toy_pt": data_loose,
+            "weights": data_loose_w,
+            "data_type": np.ones(N_loose_data, dtype=np.int64),
+            "toy_type": np.full(N_loose_data, 2, dtype=np.int64),
+        },
+        "tight_data": {
+            "toy_pt": data_tight,
+            "weights": data_tight_w,
+            "data_type": np.ones(N_tight_data, dtype=np.int64),
+            "toy_type": np.full(N_tight_data, 0, dtype=np.int64),
+        },
+        "loose_mc": {
+            "toy_pt": mc_loose,
+            "weights": mc_loose_w,
+            "data_type": np.zeros(N_loose_mc, dtype=np.int64),
+            "toy_type": np.full(N_loose_mc, 2, dtype=np.int64),
+        },
+        "tight_mc": {
+            "toy_pt": mc_tight,
+            "weights": mc_tight_w,
+            "data_type": np.zeros(N_tight_mc, dtype=np.int64),
+            "toy_type": np.full(N_tight_mc, 0, dtype=np.int64),
+        },
+    }
 
-    # make data array
-    X_data_loose = np.column_stack([data_loose, data_loose_w])
-    X_data_tight = np.column_stack([data_tight, data_tight_w])
-    X_data = np.concatenate([X_data_loose, X_data_tight], axis=0)
-    X_data = np.column_stack([X_data, data_loose_tight_label])
+    logging.info(f"Loose data: {len(data_loose)}, Tight data: {len(data_tight)}")
+    logging.info(f"Loose MC: {len(mc_loose)}, Tight MC: {len(mc_tight)}")
 
-    # assign mc loose/tight labels
-    mc_loose_tight = np.empty(N_mc)
-    # 0.0 for loose, 1.0 for tight
-    mc_loose_tight[:N_loose_mc] = 0.0
-    mc_loose_tight[N_loose_mc:] = 1.0
-
-    # make mc array
-    X_mc_loose = np.column_stack([mc_loose, mc_loose_w])
-    X_mc_tight = np.column_stack([mc_tight, mc_tight_w])
-    X_mc = np.concatenate([X_mc_loose, X_mc_tight], axis=0)
-    X_mc = np.column_stack([X_mc, mc_loose_tight])
-
-    # shuffle data and mc
-    suffle_data_idx = np.random.permutation(N_data)
-    suffle_mc_idx = np.random.permutation(N_mc)
-
-    X_data = X_data[suffle_data_idx]
-    X_mc = X_mc[suffle_mc_idx]
-
-    # save data and mc to npy files on disk
-    logging.info(f"Saving toy dataset to {save_paths['data']} and {save_paths['mc']}.")
-
-    np.save(save_paths["data"], X_data)
-    np.save(save_paths["mc"], X_mc)
+    return dataset_dct, dataset_dtypes
 
 
-if __name__ == "__main__":
-    config = load_yaml("seesaw/fakes/toys/toy_config.yaml")
+def write_dataset_to_hdf5(
+    dataset_dct: dict[str, dict[str, np.ndarray]],
+    dataset_dtypes: np.dtype,
+    counts_dct: dict[str, int],
+    save_path: str,
+    n_piles: int = 128,
+    chunk_shape: int = 1024,
+    output_file: str = "toy_dataset.hdf5",
+    merge_piles: bool = False,
+) -> None:
+    """Write the dataset to an HDF5 file."""
+    logging.info(f"Writing toy dataset to {save_path}.")
 
-    setup_logger(config["min_logging_level"])
+    dataset_names = [f"events/p{p}" for p in range(n_piles)]
 
-    toy_dataset_config = config["toy_dataset"]
-    dist_params = toy_dataset_config["distributions"]
-
-    save_data_path = toy_dataset_config["save_data_path"]
-    save_mc_path = toy_dataset_config["save_mc_path"]
-
-    os.makedirs(os.path.dirname(save_data_path), exist_ok=True)
-    os.makedirs(os.path.dirname(save_mc_path), exist_ok=True)
-
-    if os.path.exists(save_data_path) and os.path.exists(save_mc_path):
-        plot_only = True
+    writers = []
+    if merge_piles:
+        writers.append(ArraysHdf5Writer(os.path.join(save_path, output_file)))
     else:
-        plot_only = False
+        for i in range(n_piles):
+            writers.append(ArraysHdf5Writer(os.path.join(save_path, f"p{i}.hdf5")))
+
+    if merge_piles:
+        writers[0].create_datasets(
+            dataset_names=dataset_names,
+            mode="w",
+            shape=(0,),
+            maxshape=(None,),
+            dtype=dataset_dtypes,
+        )
+    else:
+        for writer in writers:
+            writer.create_datasets(
+                dataset_names=["events"],
+                mode="w",
+                shape=(0,),
+                maxshape=(None,),
+                dtype=dataset_dtypes,
+            )
+
+    dataset_keys = list(dataset_dct.keys())
+    iter_done = {name: False for name in dataset_keys}
+    current_counts_dct = {name: 0 for name in dataset_keys}
+
+    iter_pile_counts: dict[int, int] = {p: 0 for p in range(n_piles)}
+
+    progress = get_progress()
+    progress.start()
+    bar = progress.add_task("Saving toy events", total=sum(counts_dct.values()))
+
+    while True:
+        for dataset_key in dataset_keys:
+            if iter_done[dataset_key]:
+                continue
+
+            total_counts = counts_dct[dataset_key]
+            written_counts = current_counts_dct[dataset_key]
+
+            if written_counts == total_counts:
+                iter_done[dataset_key] = True
+                continue
+
+            rng_idx = np.random.randint(0, n_piles)
+
+            current_pile_counts = iter_pile_counts[rng_idx]
+
+            remaining = total_counts - written_counts
+            next_current_pile_counts = current_pile_counts + min(chunk_shape, remaining)
+
+            start_write = written_counts
+            end_write = written_counts + min(chunk_shape, remaining)
+            delta_write_counts = end_write - start_write
+
+            data_dct = dataset_dct[dataset_key]
+            w_data_dct = {key: data_dct[key][start_write:end_write] for key in data_dct.keys()}
+
+            if merge_piles:
+                writers[0].add_data(
+                    data_dct=w_data_dct,
+                    dataset_name=dataset_names[rng_idx],
+                    idx=(current_pile_counts, next_current_pile_counts),
+                    resize=(next_current_pile_counts,),
+                )
+            else:
+                writers[rng_idx].add_data(
+                    data_dct=w_data_dct,
+                    dataset_name="events",
+                    idx=(current_pile_counts, next_current_pile_counts),
+                    resize=(next_current_pile_counts,),
+                )
+
+            iter_pile_counts[rng_idx] = next_current_pile_counts
+            current_counts_dct[dataset_key] += delta_write_counts
+
+            progress.update(bar, advance=delta_write_counts)
+
+        if all(iter_done.values()):
+            progress.stop()
+            break
+
+    logging.info("Finished writing toy dataset to HDF5 format.")
+
+    total_closed = 0
+    for w in writers:
+        is_closed = w.close_write_handle()
+        if is_closed:
+            total_closed += 1
+
+    logging.info(f"Closed {total_closed}/{len(writers)} HDF5 writers.")
+
+
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
+    config_name="convert_config",
+    version_base=None,
+)
+def main(config: DictConfig) -> None:
+    setup_logger(config.min_logging_level)
+
+    toy_dataset_config = config.hdf5_config
+    dist_params = toy_dataset_config.distributions
+
+    save_path = toy_dataset_config.save_path
+
+    if save_path is None:
+        save_path = os.environ["ANALYSIS_ML_DATA_DIR"]
+
+    os.makedirs(save_path, exist_ok=True)
 
     N_loose_data, N_tight_data, N_loose_mc, N_tight_mc = (
-        int(toy_dataset_config["N"]["loose_data"]),
-        int(toy_dataset_config["N"]["tight_data"]),
-        int(toy_dataset_config["N"]["loose_mc"]),
-        int(toy_dataset_config["N"]["tight_mc"]),
+        int(toy_dataset_config.dataset_composition.loose_data),
+        int(toy_dataset_config.dataset_composition.tight_data),
+        int(toy_dataset_config.dataset_composition.loose_mc),
+        int(toy_dataset_config.dataset_composition.tight_mc),
     )
-    pt_min, pt_max = dist_params["pt_min"], dist_params["pt_max"]
+    pt_min, pt_max = dist_params.pt_min, dist_params.pt_max
 
     mc_data_ratio = (N_loose_mc + N_tight_mc) / (N_loose_data + N_tight_data)
     tight_loose_ratio = (N_tight_data + N_tight_mc) / (N_loose_data + N_loose_mc)
@@ -302,22 +246,34 @@ if __name__ == "__main__":
     logging.info(f"MC/Data ratio: {mc_data_ratio:.3f}, tight/loose ratio: {tight_loose_ratio:.3f}.")
     logging.info(f"MC probability: {mc_prob:.3f}, tight probability: {tight_prob:.3f}.")
 
-    save_paths = {"data": save_data_path, "mc": save_mc_path}
+    counts_dct = {
+        "loose_data": N_loose_data,
+        "tight_data": N_tight_data,
+        "loose_mc": N_loose_mc,
+        "tight_mc": N_tight_mc,
+    }
+    convert_config = config.convert_config
 
-    if not plot_only:
-        make_dataset(N_loose_data, N_tight_data, N_loose_mc, N_tight_mc, pt_min, pt_max, save_paths, dist_params)
+    dataset_dct, dataset_dtypes = make_dataset(
+        N_loose_data,
+        N_tight_data,
+        N_loose_mc,
+        N_tight_mc,
+        pt_min,
+        pt_max,
+        dist_params,
+    )
+    write_dataset_to_hdf5(
+        dataset_dct,
+        dataset_dtypes,
+        counts_dct,
+        save_path,
+        n_piles=convert_config.n_piles,
+        chunk_shape=convert_config.chunk_shape,
+        output_file=convert_config.output_file,
+        merge_piles=convert_config.merge_piles,
+    )
 
-    plotting_dir = toy_dataset_config["plots"]["dir"]
-    os.makedirs(plotting_dir, exist_ok=True)
 
-    dataset_bins, ff_bins = toy_dataset_config["plots"]["dataset_bins"], toy_dataset_config["plots"]["ff_bins"]
-
-    logging.info("Plotting toy dataset and fake factors.")
-
-    plt.style.use(hep.style.ATLAS)
-
-    plot_saved_dataset(save_paths, plotting_dir, pt_min, pt_max, dataset_bins)
-
-    plot_binned_fake_factor(save_paths, plotting_dir, pt_min, pt_max, ff_bins)
-
-    plot_binned_fake_factor_closure(save_paths, plotting_dir, pt_min, pt_max, ff_bins)
+if __name__ == "__main__":
+    main()

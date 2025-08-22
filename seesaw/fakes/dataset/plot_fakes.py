@@ -11,6 +11,7 @@ from tqdm import tqdm
 
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
 from seesaw.fakes.utils import handle_fakes_dataset
+from seesaw.utils.features import get_feature
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.hydra_initalize import get_hydra_config
 from seesaw.utils.loggers import setup_logger
@@ -18,7 +19,7 @@ from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
 
 
-def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool) -> None:
+def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool, atlas_marker: str = "Internal") -> None:
     hs_dct = {"loose": {"data": hs[0], "mc": hs[2]}, "tight": {"data": hs[1], "mc": hs[3]}}
 
     figs = []
@@ -35,11 +36,13 @@ def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool) -> None:
                     unstacked_components=[h_mc],
                     unstacked_labels=["MC"],
                     unstacked_colors=["C0"],
-                    xlabel=f"{loose_tight_name} {h_name}",
+                    xlabel=f"{loose_tight_name.title()} {str(get_feature(h_name))}",
                     ylabel="Events",
                     model_sum_kwargs={"show": False},
                     comparison_ylim=[0.5, 1.5],
                     data_uncertainty_type="symmetrical",
+                    comparison="split_ratio",
+                    model_uncertainty=True,
                 )
 
                 if not scale and ("pt" in h_name or "met" in h_name):
@@ -55,7 +58,8 @@ def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool) -> None:
                 for line in ax_main.lines:
                     line.set_linewidth(2)
 
-                atlas_label(ax_main, loc=1, fontsize=10)
+                if atlas_marker != "none":
+                    atlas_label(ax_main, loc=1, fontsize=10)
 
                 figs.append(fig)
                 plt.close(fig)
@@ -79,6 +83,7 @@ def run_plot_fakes(
     dataloader_kwargs: dict | None = None,
     nbins: int = 100,
     scale: bool = False,
+    atlas_marker: str = "Internal",
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
@@ -119,7 +124,7 @@ def run_plot_fakes(
 
     p_bar.close()
 
-    plot_fakes_hists(hs_options, scale)
+    plot_fakes_hists(hs_options, scale, atlas_marker=atlas_marker)
 
 
 def main():
@@ -137,6 +142,13 @@ def main():
         "--scale",
         action="store_true",
         help="Scale the features.",
+    )
+    parser.add_argument(
+        "-a",
+        "--atlas",
+        type=str,
+        default="Internal",
+        help="Add ATLAS label to the plots.",
     )
 
     args = parser.parse_args()
@@ -163,6 +175,7 @@ def main():
         dataloader_kwargs=dataloader_kwargs,
         nbins=args.nbins,
         scale=args.scale,
+        atlas_marker=args.atlas,
     )
 
 

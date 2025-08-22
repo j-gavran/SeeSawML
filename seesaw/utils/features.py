@@ -706,5 +706,14 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 centers=np.array([-1.0, 1.0]),
                 latex_name=r"Muon charge",
             )
+        case "toy_pt":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(10.0, 1000.0),
+                x_range_scaled=(-2.0, 10.0),
+                latex_name=r"Toy $p_\mathrm{T}$",
+                unit="GeV",
+            )
         case _:
             return PhysicsFeature(name=name, nbins=nbins)

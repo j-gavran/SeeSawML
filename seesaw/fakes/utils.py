@@ -1,5 +1,3 @@
-import logging
-
 import numpy as np
 import torch
 
@@ -22,8 +20,10 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
         y_lt = events_ds.get_extra("el_type")  # type: ignore[assignment]
     elif "mu_type" in particle_types:
         y_lt = events_ds.get_extra("mu_type")  # type: ignore[assignment]
+    elif "toy_type" in particle_types:
+        y_lt = events_ds.get_extra("toy_type")  # type: ignore[assignment]
     else:
-        raise RuntimeError("Events fakes dataset must contain 'el_type' or 'mu_type' for loose/tight labels.")
+        raise RuntimeError("Events fakes dataset must contain 'el_type', 'mu_type' or 'toy_type'.")
 
     pt_cut = ml_iterator.dataset_kwargs.get("pt_cut", None)
     if pt_cut is not None:

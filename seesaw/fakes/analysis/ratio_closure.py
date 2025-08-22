@@ -13,7 +13,7 @@ from f9columnar.histograms import HistogramProcessor
 from f9columnar.utils.helpers import dump_pickle, load_pickle
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
-from plothist import plot_error_hist
+from plothist import plot_data_model_comparison
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 from uncertainties import unumpy as unp
@@ -59,9 +59,8 @@ def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> 
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
-    if "batch_size" in dataloader_kwargs:
-        logging.info("Disabling batch size, will load entire piles.")
-        dataloader_kwargs["batch_size"] = None
+    if dataloader_kwargs.get("batch_size", None) is not None:
+        logging.warning("Batch size is set, consider setting it to None for closure tests.")
 
     dm = LightningHdf5DataModule(
         "closureDataModule",
@@ -228,9 +227,9 @@ class BinnedFakeFactorIndexer:
     def get_bin_indices(
         self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        pt_idx = np.clip(np.digitize(pt, self.bins["pt"]), 0, len(self.bins["pt"]) - 2)
-        abs_eta_idx = np.clip(np.digitize(abs_eta, self.bins["abs_eta"]), 0, len(self.bins["abs_eta"]) - 2)
-        met_idx = np.clip(np.digitize(met, self.bins["met"]), 0, len(self.bins["met"]) - 2)
+        pt_idx = np.clip(np.digitize(pt, self.bins["pt"]) - 1, 0, len(self.bins["pt"]) - 2)
+        abs_eta_idx = np.clip(np.digitize(abs_eta, self.bins["abs_eta"]) - 1, 0, len(self.bins["abs_eta"]) - 2)
+        met_idx = np.clip(np.digitize(met, self.bins["met"]) - 1, 0, len(self.bins["met"]) - 2)
         return pt_idx, abs_eta_idx, met_idx
 
     def get(self, pt: np.ndarray, abs_eta: np.ndarray, met: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -280,12 +279,12 @@ def _get_binned_closure_hists(
 
     binned_loose_data_ff, _ = binned_ff_idx.get(
         loose_data[:, pt_idx],
-        loose_data[:, eta_idx],
+        np.abs(loose_data[:, eta_idx]),
         loose_data[:, met_idx],
     )
     binned_loose_mc_ff, _ = binned_ff_idx.get(
         loose_mc[:, pt_idx],
-        loose_mc[:, eta_idx],
+        np.abs(loose_mc[:, eta_idx]),
         loose_mc[:, met_idx],
     )
 
@@ -498,15 +497,15 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
     w = hists["data_tight"].axes[0].widths
     c = hists["data_tight"].axes[0].centers
 
-    eta_indices = [i for i in range(len(eta_bins))]
-    met_indices = [i for i in range(len(met_bins))]
+    eta_indices = [i for i in range(len(eta_bins) - 1)]
+    met_indices = [i for i in range(len(met_bins) - 1)]
 
-    fig, axs = plt.subplots(1, len(met_indices) - 1, figsize=(6 * (len(met_indices) - 1), 5.5))
+    fig, axs = plt.subplots(1, len(met_indices), figsize=(6 * len(met_indices), 5.5))
     if type(axs) is not np.ndarray:
         axs = np.array([axs])
 
-    for j, eta_idx in enumerate(eta_indices[:-1]):
-        for i, met_idx in enumerate(met_indices[:-1]):
+    for j, eta_idx in enumerate(eta_indices):
+        for i, met_idx in enumerate(met_indices):
             ff_pt = binned_ff[:, eta_idx, met_idx]
             ff_pt_nom, ff_pt_std = unp.nominal_values(ff_pt), unp.std_devs(ff_pt)
 
@@ -517,7 +516,7 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
             axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
 
     for ax in axs:
-        ax.legend(loc="upper right", fontsize=10)
+        ax.legend(loc="upper right", fontsize=8)
         ax.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
@@ -592,51 +591,18 @@ def plot_closure_hists(
 
         fake_counts = loose_data_h + loose_mc_h
 
-        fig, axs = plt.subplots(
-            nrows=2,
-            ncols=1,
-            figsize=(5.6, 6.3),
-            sharex=True,
-            gridspec_kw={"height_ratios": [4, 1]},
+        fig, ax_main, ax_ratio = plot_data_model_comparison(
+            data_hist=tight_data_h,
+            stacked_components=[tight_mc_h, fake_counts],
+            stacked_labels=["MC", "Fakes"],
+            stacked_colors=color,
+            xlabel=None,
+            ylabel=None,
+            comparison="split_ratio",
+            model_uncertainty=True,
+            data_uncertainty_type="symmetrical",
         )
-        axs = axs.flatten()
-        ax_main, ax_ratio = axs[0], axs[1]
-
-        hep.histplot(
-            [tight_mc_h, fake_counts],
-            ax=ax_main,
-            stack=True,
-            histtype="fill",
-            label=["MC", "Fakes"],
-            color=color,
-            edgecolor="k",
-            lw=0.5,
-        )
-        plot_error_hist(tight_data_h, ax=ax_main, color="black", label="data")
-
-        mc = tight_mc_h + fake_counts
-        mc_val, mc_std = mc.values(), np.sqrt(mc.variances())  # type: ignore
-
-        data_val, data_std = tight_data_h.values(), np.sqrt(tight_data_h.variances())  # type: ignore
-
-        mc_unp, data_unp = unp.uarray(mc_val, mc_std), unp.uarray(data_val, data_std)
-
-        eps = 1e-8
-        ratio = (data_unp + eps) / (mc_unp + eps)
-        raio_val, ratio_std = unp.nominal_values(ratio), unp.std_devs(ratio)
-
-        ax_ratio.errorbar(
-            mc.axes[0].centers,
-            raio_val,
-            yerr=ratio_std,
-            fmt="o",
-            ms=4,
-            color="black",
-        )
-
-        ax_ratio.axhline(1.0, color="black", linestyle="--", lw=1, alpha=0.2)
-
-        ax_ratio.set_ylabel("Data/MC", fontsize=14)
+        fig.set_size_inches(6, 7.2)
 
         if "pt" in variable_name:
             ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=14)
@@ -684,7 +650,7 @@ def plot_closure_hists(
     config_name="training_config",
     version_base=None,
 )
-def main(config: DictConfig):
+def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
@@ -704,12 +670,25 @@ def main(config: DictConfig):
     if model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")
 
+    n_val_piles, n_test_piles = dataset_config.stage_split_piles["val"], dataset_config.stage_split_piles["test"]
+    if n_test_piles == 0:
+        if n_val_piles == 0:
+            raise ValueError("No validation or test piles found in the dataset configuration!")
+        logging.warning("No test piles found, using validation piles for testing.")
+        stage = "val"
+    else:
+        stage = "test"
+
     logging.info("Calculating binned fake factors.")
 
     seed_everything(config.experiment_config.seed, workers=True)
     dm = get_data_module(dataset_config, disable_scaling=True)
-    dm.setup(stage="fit")
-    dl = dm.train_dataloader()
+    dm.setup(stage=stage)
+
+    if stage == "test":
+        dl = dm.test_dataloader()
+    else:
+        dl = dm.val_dataloader()
 
     hists_dct = get_binned_closure_hists(dl, events_column, plotting_config.ff_standard_binning)
 
@@ -729,20 +708,11 @@ def main(config: DictConfig):
 
     logging.info("Calulating ML fake factors.")
 
-    n_val_piles, n_test_piles = dataset_config.stage_split_piles["val"], dataset_config.stage_split_piles["test"]
-    if n_test_piles == 0:
-        if n_val_piles == 0:
-            raise ValueError("No validation or test piles found in the dataset configuration!")
-        logging.warning("No test piles found, using validation piles for testing.")
-        ml_stage = "val"
-    else:
-        ml_stage = "test"
-
     seed_everything(config.experiment_config.seed, workers=True)
     dm = get_data_module(dataset_config, disable_scaling=False)
-    dm.setup(stage=ml_stage)
+    dm.setup(stage=stage)
 
-    if ml_stage == "test":
+    if stage == "test":
         dl = dm.test_dataloader()
     else:
         dl = dm.val_dataloader()
