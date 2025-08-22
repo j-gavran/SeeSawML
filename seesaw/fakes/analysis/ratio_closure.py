@@ -623,6 +623,7 @@ def plot_closure_hists(
             ax_ratio.set_xscale("log")
 
         if variable_plotting_conf.get("logy", False):
+            ax_main.set_ylim(1, np.max(tight_data_h.values()) * 10)
             ax_main.set_yscale("log")
 
         if "x_min" in variable_plotting_conf and "x_max" in variable_plotting_conf:
