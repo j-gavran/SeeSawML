@@ -1,7 +1,7 @@
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, Type
 
 import numpy as np
 import torch
@@ -227,3 +227,70 @@ def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str,
         reports["selection"] = selection
 
     return reports
+
+
+def load_model_from_config(config: DictConfig, model_class: Type[torch.nn.Module]) -> tuple[torch.nn.Module, str]:
+    """Load a model from the configuration given load_checkpoint and model_save_path.
+
+    Parameters
+    ----------
+    config : DictConfig
+        Hydra configuration object containing model and dataset configurations.
+    model_class : Type[torch.nn.Module]
+        The class of the model to be loaded.
+
+    Note
+    ----
+    Make sure to have valid scaler objects saved in the scaler path specified in the configuration.
+
+    Returns
+    -------
+    tuple[torch.nn.Module, str]
+        The loaded model and the path to the checkpoint.
+
+    """
+    model_conf = config.model_config
+
+    if model_conf.get("load_checkpoint", None) is not None:
+        load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+    else:
+        raise ValueError("No checkpoint provided for model!")
+
+    accelerator = config.experiment_config.accelerator
+    logging.info(f"Loading model from checkpoint: {load_checkpoint} on {accelerator}")
+
+    if accelerator == "gpu":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(accelerator)
+
+    loaded = torch.load(load_checkpoint, map_location=device, weights_only=False)
+    state_dict, hyper_params = loaded["state_dict"], loaded["hyper_parameters"]
+
+    loaded_features = set(hyper_params["dataset_conf"]["features"])
+    config_features = set(config.dataset_config.features)
+
+    if loaded_features != config_features:
+        raise ValueError(
+            "Dataset features in the loaded model do not match the current dataset configuration! "
+            f"Loaded: {loaded_features}, Current: {config_features}"
+        )
+
+    loaded_scaler_type = hyper_params["dataset_conf"]["feature_scaling"]["scaler_type"]
+    config_scaler_type = config.dataset_config.feature_scaling.scaler_type
+
+    if loaded_scaler_type != config_scaler_type:
+        raise ValueError(
+            "Feature scaling type in the loaded model does not match the current dataset configuration! "
+            f"Loaded: {loaded_scaler_type}, Current: {config_scaler_type}"
+        )
+
+    hyper_params["dataset_conf"] = config.dataset_config
+    hyper_params["model_conf"] = model_conf
+    hyper_params["training_conf"] = model_conf.training_config
+
+    model = model_class(**hyper_params)
+    model.load_state_dict(state_dict)
+    model.eval()
+
+    return model, load_checkpoint

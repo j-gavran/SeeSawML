@@ -27,16 +27,8 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
 
     pt_cut = ml_iterator.dataset_kwargs.get("pt_cut", None)
     if pt_cut is not None:
-        pt_min, pt_max = pt_cut["min"], pt_cut["max"]
-
-        unsorted_columns = set(ml_iterator.selection["events"].used_columns) - set(
-            ml_iterator.selection["events"].extra_columns
-        )
-        columns = [c for c in ml_iterator.selection["events"].used_columns if c in unsorted_columns]
-        for i, c in enumerate(columns):
-            if c == "mu_pt" or c == "el_pt":
-                pt_idx = i
-                break
+        pt_min, pt_max = pt_cut[0], pt_cut[1]
+        pt_idx = ml_iterator.dataset_kwargs["pt_idx"]
 
         pt = X[:, pt_idx]
         mask = (pt >= pt_min) & (pt <= pt_max)

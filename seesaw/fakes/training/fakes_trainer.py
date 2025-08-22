@@ -12,19 +12,22 @@ from omegaconf import DictConfig
 from optuna.integration import PyTorchLightningPruningCallback
 
 from seesaw.dataset_utils.data_module import LightningHdf5DataModule
-from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
+from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn, get_column_selection
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
-from seesaw.fakes.models.pt_sliced_model import PtSlicedModel, load_pt_sliced_model
+from seesaw.fakes.models.pt_sliced_model import get_numer_scaler, get_pt_idx, load_pt_sliced_model, scale_pt_slice
 from seesaw.fakes.training.trackers import NumDenTracker, RatioTracker
 from seesaw.fakes.utils import handle_fakes_dataset
 from seesaw.models.tracker import Tracker
+from seesaw.models.utils import load_model_from_config
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 from seesaw.utils.tuning import suggest_to_config
 
 
-def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_name: str) -> LightningHdf5DataModule:
+def get_fakes_data_module(
+    dataset_conf: DictConfig, dataset_name: str, model_name: str, config: DictConfig | None = None
+) -> LightningHdf5DataModule:
     dataset_kwargs: dict[str, Any]
 
     if model_name == "numModel":
@@ -68,8 +71,32 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
     dataset_kwargs["setup_func"] = handle_fakes_dataset
 
     pt_cut = dataset_conf.dataset_kwargs.get("pt_cut", None)
-    if pt_cut is not None:
-        dataset_kwargs["pt_cut"] = dict(pt_cut)
+    if pt_cut is not None and pt_cut["min"] is not None and pt_cut["max"] is not None:
+        if config is None:
+            raise ValueError("Config must be provided for pt sliced model!")
+
+        events_column = get_column_selection(dataset_conf.files, dataset_conf.features)["events"]
+
+        unsorted_column_names = set(events_column.used_columns) - set(events_column.extra_columns)
+        column_names = [str(c) for c in events_column.used_columns if c in unsorted_column_names]
+
+        dataset_kwargs["pt_idx"] = get_pt_idx(column_names)
+
+        numer_column_names = events_column.numer_columns
+        numer_column_idx = events_column.offset_numer_columns_idx
+
+        pt_numer_idx = get_pt_idx(numer_column_names)
+        numer_scaler = get_numer_scaler(config, numer_column_names, extra_hash=config.dataset_config.files)
+
+        pt_slice_float = (float(pt_cut["min"]), float(pt_cut["max"]))
+
+        if numer_scaler is not None:
+            pt_slice_scaled = scale_pt_slice(numer_scaler, pt_slice_float, pt_numer_idx, numer_column_idx)
+        else:
+            pt_slice_scaled = pt_slice_float
+
+        logging.info(f"Using pt slice: {pt_slice_float} GeV, scaled: {pt_slice_scaled}.")
+        dataset_kwargs["pt_cut"] = pt_slice_scaled
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
@@ -137,52 +164,13 @@ def build_ratio_model(
     )
 
 
-def load_ratio_model(conf: DictConfig) -> tuple[RatioClassifier | PtSlicedModel, str]:
-    model_conf = conf.model_config
-
-    if model_conf.get("load_checkpoint", None) is not None:
-        load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
-    elif model_conf.get("pt_sliced_model", None) is not None:
+def load_ratio_model(conf: DictConfig) -> tuple[torch.nn.Module, str]:
+    if conf.model_config.get("load_checkpoint", None) is not None:
+        return load_model_from_config(conf, RatioClassifier)
+    elif conf.model_config.get("pt_sliced_model", None) is not None:
         return load_pt_sliced_model(conf), conf.model_config.pt_sliced_model.get("model_save_path", "none")
     else:
         raise ValueError("No checkpoint provided for ratio model!")
-
-    accelerator = conf.experiment_config.accelerator
-    if accelerator == "gpu":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(accelerator)
-
-    loaded = torch.load(load_checkpoint, map_location=device, weights_only=False)
-    state_dict, hyper_params = loaded["state_dict"], loaded["hyper_parameters"]
-
-    loaded_features = set(hyper_params["dataset_conf"]["features"])
-    config_features = set(conf.dataset_config.features)
-
-    if loaded_features != config_features:
-        raise ValueError(
-            "Dataset features in the loaded model do not match the current dataset configuration! "
-            f"Loaded: {loaded_features}, Current: {config_features}"
-        )
-
-    loaded_scaler_type = hyper_params["dataset_conf"]["feature_scaling"]["scaler_type"]
-    config_scaler_type = conf.dataset_config.feature_scaling.scaler_type
-
-    if loaded_scaler_type != config_scaler_type:
-        raise ValueError(
-            "Feature scaling type in the loaded model does not match the current dataset configuration! "
-            f"Loaded: {loaded_scaler_type}, Current: {config_scaler_type}"
-        )
-
-    hyper_params["dataset_conf"] = conf.dataset_config
-    hyper_params["model_conf"] = model_conf
-    hyper_params["training_conf"] = model_conf.training_config
-
-    model = RatioClassifier(**hyper_params)
-    model.load_state_dict(state_dict)
-    model.eval()
-
-    return model, load_checkpoint
 
 
 def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
@@ -294,7 +282,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
     )
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
-    dm = get_fakes_data_module(dataset_config, dataset_name, model_name)
+    dm = get_fakes_data_module(dataset_config, dataset_name, model_name, config=config)
 
     trainer.fit(model, dm)
 

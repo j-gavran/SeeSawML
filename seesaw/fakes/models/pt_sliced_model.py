@@ -8,27 +8,29 @@ from omegaconf import DictConfig
 
 from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
-from seesaw.models.utils import load_reports
+from seesaw.models.utils import load_model_from_config, load_reports
 from seesaw.utils.helpers import load_dataset_column_from_config
 from seesaw.utils.hydra_initalize import get_hydra_config
 
 
 class PtSlicedModelLoader:
     def __init__(
-        self, checkpoint_path: str, pt_slice: tuple[float, float], pt_idx: int, column_names: list[str]
+        self,
+        checkpoint_path: str,
+        pt_slice: tuple[float, float],
+        pt_idx: int,
+        column_names: list[str],
+        config: DictConfig,
     ) -> None:
         self.checkpoint_path = checkpoint_path
         self.pt_slice = pt_slice
         self.pt_idx = pt_idx
         self.column_names = column_names
+        self.config = config
 
-    def load_model(self, map_location: str = "cpu") -> nn.Module:
-        lightning_module = RatioClassifier.load_from_checkpoint(
-            self.checkpoint_path,
-            map_location=map_location,
-            strict=True,
-        )
-        return lightning_module.model.eval()
+    def load_model(self) -> nn.Module:
+        model, _ = load_model_from_config(self.config, RatioClassifier)
+        return model
 
     def __repr__(self) -> str:
         basename = os.path.basename(self.checkpoint_path)
@@ -55,11 +57,15 @@ def get_pt_idx(column_names: list[str]) -> int:
     return pt_idx
 
 
-def get_numer_scaler(config: DictConfig, numer_column_names: list[str]) -> NumericalFeatureScaler | None:
-    scaler_type = config.dataset_config.feature_scaling.scaler_config.scaler_type
-    scaler_path = config.dataset_config.feature_scaling.scaler_config.save_path
+def get_numer_scaler(
+    config: DictConfig, numer_column_names: list[str], extra_hash: str = ""
+) -> NumericalFeatureScaler | None:
+    scaler_type = config.dataset_config.feature_scaling.scaler_type
+    scaler_path = config.dataset_config.feature_scaling.save_path
 
-    numer_scaler = NumericalFeatureScaler(scaler_type, save_path=scaler_path).load(numer_column_names)
+    numer_scaler = NumericalFeatureScaler(scaler_type, save_path=scaler_path).load(
+        column_names=numer_column_names, postfix="events_0", extra_hash=extra_hash
+    )
 
     if numer_scaler is None:
         return None
@@ -91,14 +97,16 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
 
     events_column = load_dataset_column_from_config(config, "events")
 
-    column_names = sorted(set(events_column.used_columns) - set(events_column.extra_columns))
+    unsorted_column_names = set(events_column.used_columns) - set(events_column.extra_columns)
+    column_names = [str(c) for c in events_column.used_columns if c in unsorted_column_names]
+
     numer_column_names = events_column.numer_columns
     numer_column_idx = events_column.offset_numer_columns_idx
 
     pt_idx = get_pt_idx(column_names)
     pt_numer_idx = get_pt_idx(numer_column_names)
 
-    numer_scaler = get_numer_scaler(config, numer_column_names)
+    numer_scaler = get_numer_scaler(config, numer_column_names, extra_hash=config.dataset_config.files)
 
     checkpoints = pt_sliced_model_config.checkpoints
 
@@ -119,7 +127,7 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
         else:
             pt_slice_scaled = pt_slice_float
 
-        pt_model = PtSlicedModelLoader(checkpoint_path, pt_slice_scaled, pt_idx, column_names)
+        pt_model = PtSlicedModelLoader(checkpoint_path, pt_slice_scaled, pt_idx, column_names, config)
         pt_models.append(pt_model)
 
     return pt_models
