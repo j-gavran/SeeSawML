@@ -643,6 +643,14 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 x_range_scaled=(-5.0, 5.0),
                 latex_name=r"Electron |$\eta$|",
             )
+        case "el_caloCluster_eta":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(-2.47, 2.47),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"Electron $\eta$",
+            )
         case "el_eta":
             return PhysicsFeature(
                 name=name,
