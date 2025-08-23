@@ -197,6 +197,9 @@ class BaseLightningModule(ABC, L.LightningModule):
             if reduce_lr_on_epoch is not None:
                 self.lr_schedulers().base_lrs = [self.lr_schedulers().base_lrs[0] * reduce_lr_on_epoch]  # type: ignore
 
+            if self.training_conf["scheduler"].get("interval", "step") == "epoch":
+                self.lr_schedulers().step()  # type: ignore
+
         reduce_lr_on_epoch = self.training_conf.get("reduce_lr_on_epoch", None)
         if reduce_lr_on_epoch is not None:
             for param_group in self.optimizers().optimizer.param_groups:  # type: ignore
