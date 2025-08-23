@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from f9columnar.utils.helpers import load_json, load_pickle
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, column_selection_from_dict
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_column_selection
@@ -284,6 +284,9 @@ def load_model_from_config(config: DictConfig, model_class: Type[torch.nn.Module
             "Feature scaling type in the loaded model does not match the current dataset configuration! "
             f"Loaded: {loaded_scaler_type}, Current: {config_scaler_type}"
         )
+
+    with open_dict(model_conf):
+        model_conf["architecture_config"] = hyper_params["model_conf"]["architecture_config"]
 
     hyper_params["dataset_conf"] = config.dataset_config
     hyper_params["model_conf"] = model_conf
