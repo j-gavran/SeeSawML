@@ -7,13 +7,16 @@ import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+from f9columnar.utils.helpers import load_pickle
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 from tqdm import tqdm
+from uncertainties import unumpy as unp
 
 from seesaw.dataset_utils.scalers import FeatureScaler
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
+from seesaw.fakes.training.tracker_plotting import atlas_label
 from seesaw.models.utils import load_reports
 from seesaw.utils.features import get_feature
 from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
@@ -117,7 +120,7 @@ def get_binning(
             raise ValueError("Provide bins as list or nbins as int and not both!")
 
         if bins is not None:
-            binning = np.array(bins).astype(np.float32)
+            binning = np.array(bins)
 
         binning_dct[column_name] = binning
 
@@ -217,7 +220,7 @@ def calculate_ff(
     for n_i in range(len(meshes)):
         mesh = meshes[n_i]
         scaled_mesh = scale_mesh(mesh, categ_scaler, categ_column_idx, numer_scaler, numer_column_idx)
-        scaled_tensor_mesh = torch.from_numpy(scaled_mesh).cuda()
+        scaled_tensor_mesh = torch.from_numpy(scaled_mesh).to(torch.float32).cuda()
 
         with torch.no_grad():
             if density_ratio is not None:
@@ -230,16 +233,34 @@ def calculate_ff(
     return np.vstack(ml_ffs)
 
 
-def get_pt_met_idx(column_names: list[str]) -> tuple[int, int]:
+def get_pt_met_eta_idx(column_names: list[str]) -> tuple[int, int, int]:
     for i, column_name in enumerate(column_names):
         if "pt" in column_name:
             pt_idx = i
         elif "met" in column_name:
             met_idx = i
+        elif "eta" in column_name:
+            eta_idx = i
         else:
             continue
 
-    return pt_idx, met_idx
+    return pt_idx, met_idx, eta_idx
+
+
+def make_title(combination: np.ndarray, combinatoric_variables: list[str], extra: str = "") -> str:
+    parts = []
+    for c, c_name in zip(combination, combinatoric_variables):
+        if "njets" in c_name:
+            c = int(c)
+        else:
+            c = f"{c:.2f}"
+
+        parts.append(f"{get_feature(c_name).latex_name}: {c}")
+
+    if extra:
+        parts.append(extra)
+
+    return ", ".join(parts)
 
 
 def plot_model_ff(
@@ -255,11 +276,8 @@ def plot_model_ff(
 ) -> None:
     n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
 
-    save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")
-    os.makedirs(save_path, exist_ok=True)
-
     figs = []
-    for n_i in tqdm(range(len(combinations)), total=len(combinations), desc="Plotting"):
+    for n_i in tqdm(range(len(combinations)), total=len(combinations), desc="Plotting density", leave=False):
         combination = combinations[n_i]
 
         pt = meshes[n_i][:, pt_idx].reshape(n_met_bins, n_pt_bins)
@@ -281,33 +299,156 @@ def plot_model_ff(
         if use_pt_met_log["met"]:
             ax.set_yscale("log")
 
-        title = ""
+        title = make_title(combination, combinatoric_variables)
 
-        for i, (c, c_name) in enumerate(zip(combination, combinatoric_variables)):
-            if "njets" in c_name:
-                c = int(c)
-            else:
-                c = f"{c:.2f}"
-
-            _title = f"{get_feature(c_name).latex_name}: {c}"
-            if i == 0:
-                title += f"{_title}"
-            else:
-                title += f", {_title}"
-
-        ax.set_title(title, fontsize=14)
+        ax.set_title(title, fontsize=14, loc="right")
         ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]")
         ax.set_ylabel("MET [GeV]")
+
+        atlas_label(ax, loc=0)
+
         ax.set_rasterized(True)
 
         figs.append(fig)
         plt.close(fig)
 
+    save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")
+    os.makedirs(save_path, exist_ok=True)
     save_name = "ff_density.pdf" if density_ratio is not None else "ff_logits.pdf"
 
     with PdfPages(os.path.join(save_path, save_name)) as pdf:
-        for fig in tqdm(figs, desc="Saving plots", total=len(figs), leave=False):
+        for fig in tqdm(figs, desc="Saving density plots", total=len(figs), leave=False):
             pdf.savefig(fig, bbox_inches="tight", dpi=200)
+
+
+def plot_model_projection_ff(
+    meshes: np.ndarray,
+    base_binning_dct: dict[str, np.ndarray],
+    combinations: np.ndarray,
+    combinatoric_variables: list[str],
+    pt_idx: int,
+    met_idx: int,
+    use_pt_met_log: dict[str, bool],
+    ml_ffs: np.ndarray,
+    ff_file_path: str | None = None,
+    every_nth_point: int = 10,
+    every_nth_combination: int = 5,
+    overlay_binned_ff: bool = True,
+) -> None:
+    if overlay_binned_ff:
+        if ff_file_path is None:
+            ff_file_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure", "binned_ff.p")
+
+        if not os.path.isfile(ff_file_path):
+            raise FileNotFoundError(f"Binned ff file not found at {ff_file_path}! Run `fakes_closure` first.")
+
+        ff_dct = load_pickle(ff_file_path)
+        ff, ff_bins = ff_dct["ff"], ff_dct["bins"]
+
+    n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
+    n_pt_idx, n_met_idx = np.arange(n_pt_bins)[::every_nth_point], np.arange(n_met_bins)[::every_nth_point]
+
+    for i, v in enumerate(combinatoric_variables):
+        if "eta" in v:
+            eta_comb_idx = i
+            break
+
+    pt_figs, met_figs = [], []
+    for n_i in tqdm(range(len(combinations)), total=len(combinations), desc="Plotting projection", leave=False):
+        if n_i % every_nth_combination != 0:
+            continue
+
+        combination = combinations[n_i]
+
+        pt = meshes[n_i][:, pt_idx].reshape(n_met_bins, n_pt_bins)
+        met = meshes[n_i][:, met_idx].reshape(n_met_bins, n_pt_bins)
+        ml_ff = ml_ffs[n_i].reshape(n_met_bins, n_pt_bins)
+
+        for pt_i in n_pt_idx:
+            # projection along met for a fixed pt bin
+            pt_val = pt[pt_i, 0]  # representative pt value
+            met_arr = met[pt_i, :]  # scan along met
+            ml_ff_vs_met = ml_ff[pt_i, :]
+
+            title = make_title(combination, combinatoric_variables, extra=r"$p_\mathrm{T}$=" + f"{pt_val:.2f} GeV")
+
+            fig, ax = plt.subplots(figsize=(6, 5.2))
+
+            ax.plot(met_arr, ml_ff_vs_met, color="k")
+            ax.scatter(met_arr, ml_ff_vs_met, color="k", s=10, label="ML FF")
+
+            if use_pt_met_log["met"]:
+                ax.set_xscale("log")
+
+            ax.set_xlabel(r"$E_{\mathrm{T}}^{\text{miss}}$ [GeV]")
+            ax.set_ylabel("Fake Factor")
+            ax.set_title(title, fontsize=12)
+
+            ax.legend()
+            atlas_label(ax, loc=1)
+
+            met_figs.append(fig)
+            plt.close(fig)
+
+        for met_i in n_met_idx:
+            # projection along pt for a fixed met bin
+            met_val = met[0, met_i]  # representative met value
+            pt_arr = pt[:, met_i]  # scan along pt
+            ml_ff_vs_pt = ml_ff[:, met_i]
+
+            title = make_title(combination, combinatoric_variables, extra=f"MET = {met_val:.2f} GeV")
+
+            fig, ax = plt.subplots(figsize=(6, 5.2))
+
+            ax.plot(pt_arr, ml_ff_vs_pt, color="k")
+            ax.scatter(pt_arr, ml_ff_vs_pt, color="k", s=10, label="ML FF")
+
+            if overlay_binned_ff:
+                eta_val = combination[eta_comb_idx]
+
+                if eta_val < 0:
+                    raise RuntimeError("Binned ff only supports abs(eta) bins!")
+
+                met_binned_idx = np.clip(np.digitize(met_val, ff_bins["met"]) - 1, 0, len(ff_bins["met"]) - 2)
+                eta_binned_idx = np.clip(np.digitize(eta_val, ff_bins["abs_eta"]) - 1, 0, len(ff_bins["abs_eta"]) - 2)
+
+                ff_binned = ff[:, eta_binned_idx, met_binned_idx]
+                ff_binned_nom, ff_binned_std = unp.nominal_values(ff_binned), unp.std_devs(ff_binned)
+
+                ax.errorbar(
+                    (ff_bins["pt"][:-1] + ff_bins["pt"][1:]) / 2,
+                    ff_binned_nom,
+                    xerr=np.diff(ff_bins["pt"]) / 2,
+                    yerr=ff_binned_std,
+                    fmt="o",
+                    ms=4,
+                    color=f"C{eta_binned_idx}",
+                    label="Binned FF",
+                )
+
+            if use_pt_met_log["pt"]:
+                ax.set_xscale("log")
+
+            ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]")
+            ax.set_ylabel("Fake Factor")
+            ax.set_title(title, fontsize=12)
+
+            ax.legend()
+            atlas_label(ax, loc=1)
+
+            pt_figs.append(fig)
+            plt.close(fig)
+
+    save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")
+    os.makedirs(save_path, exist_ok=True)
+
+    with PdfPages(os.path.join(save_path, "ff_met_projection.pdf")) as pdf:
+        for fig in tqdm(met_figs, desc="Saving met plots", total=len(met_figs), leave=False):
+            pdf.savefig(fig, bbox_inches="tight")
+
+    with PdfPages(os.path.join(save_path, "ff_pt_projection.pdf")) as pdf:
+        for fig in tqdm(pt_figs, desc="Saving pt plots", total=len(pt_figs), leave=False):
+            pdf.savefig(fig, bbox_inches="tight")
 
 
 @hydra.main(
@@ -334,8 +475,8 @@ def main(config: DictConfig) -> None:
 
     try:
         pt_region = get_pt_region(reports)
-    except Exception as e:
-        logging.warning(f"Failed to get pt region due to {e}. Provide x_min and x_max in pt config.")
+    except Exception:
+        logging.info("Failed to get pt region. Provide x_min and x_max in pt config.")
         pt_region = None
 
     report = reports[0]
@@ -361,7 +502,7 @@ def main(config: DictConfig) -> None:
 
     ml_ffs = calculate_ff(meshes, model, categ_scaler, categ_column_idx, numer_scaler, numer_column_idx, density_ratio)
 
-    pt_idx, met_idx = get_pt_met_idx(column_names)
+    pt_idx, met_idx, _ = get_pt_met_eta_idx(column_names)
 
     plot_model_ff(
         meshes,
@@ -373,6 +514,21 @@ def main(config: DictConfig) -> None:
         use_pt_met_log,
         ml_ffs,
         density_ratio,
+    )
+
+    plot_model_projection_ff(
+        meshes,
+        base_binning_dct,
+        combinations,
+        combinatoric_variables,
+        pt_idx,
+        met_idx,
+        use_pt_met_log,
+        ml_ffs,
+        ff_file_path=plot_config.get("binned_ff_file_path", None),
+        every_nth_point=plot_config.get("every_nth_point", 10),
+        every_nth_combination=plot_config.get("every_nth_combination", 5),
+        overlay_binned_ff=plot_config.get("compare_methods", False),
     )
 
 

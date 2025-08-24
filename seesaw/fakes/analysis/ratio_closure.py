@@ -1,4 +1,3 @@
-import copy
 import logging
 import os
 from typing import Any
@@ -269,7 +268,13 @@ def _get_binned_closure_hists(
         X = scaler.inverse_transform(X)
 
     data_mask, mc_mask = y == 1, y == 0
-    loose_mask = y_lt == 0
+    tight_mask, loose_mask = y_lt == 1, y_lt == 0
+
+    tight_data_mask = data_mask & tight_mask
+    tight_data, tight_data_w = X[tight_data_mask], w[tight_data_mask]
+
+    tight_mc_mask = mc_mask & tight_mask
+    tight_mc, tight_mc_w = X[tight_mc_mask], w[tight_mc_mask]
 
     loose_data_mask = data_mask & loose_mask
     loose_data, loose_data_w = X[loose_data_mask], w[loose_data_mask]
@@ -292,9 +297,12 @@ def _get_binned_closure_hists(
         if column_name in closure_hists:
             h_dct = closure_hists[column_name]
 
+            tight_data_i, tight_mc_i = tight_data[:, i], tight_mc[:, i]
             loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
 
-            # tight is added below in the nn function
+            h_dct["binned_tight_data"].fill(tight_data_i, weight=tight_data_w)
+            h_dct["binned_tight_mc"].fill(tight_mc_i, weight=tight_mc_w)
+
             h_dct["binned_loose_data"].fill(loose_data_i, weight=loose_data_w * binned_loose_data_ff)
             h_dct["binned_loose_mc"].fill(loose_mc_i, weight=-loose_mc_w * binned_loose_mc_ff)
 
@@ -382,7 +390,6 @@ def _get_nn_closure_hists(
             loose_data_i, loose_mc_i = loose_data[:, i], loose_mc[:, i]
             tight_data_i, tight_mc_i = tight_data[:, i], tight_mc[:, i]
 
-            # tight is shared between binned and nn
             h_dct["tight_data"].fill(tight_data_i, weight=tight_data_w)
             h_dct["tight_mc"].fill(tight_mc_i, weight=tight_mc_w)
 
@@ -394,11 +401,11 @@ def _get_nn_closure_hists(
 
 def get_closure_hists(
     dl: DataLoader,
-    model: torch.nn.Module,
     events_column: DatasetColumn,
-    binned_ff_idx: BinnedFakeFactorIndexer,
-    density_ratio: DensityRatio,
     plotting_conf: DictConfig,
+    binned_ff_idx: BinnedFakeFactorIndexer | None = None,
+    model: torch.nn.Module | None = None,
+    density_ratio: DensityRatio | None = None,
 ) -> dict[str, dict[str, hist.Hist]]:
     # dict to store histograms, {plotting_var: {...t/l/data/mc/binned hists dicts...}, ...}
     closure_hists: dict[str, dict[str, hist.Hist]] = {}
@@ -420,20 +427,26 @@ def get_closure_hists(
 
         closure_hists[plotting_var] = {}
 
+        binned_tight_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
         binned_loose_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+
+        closure_hists[plotting_var]["binned_tight_data"] = binned_tight_data_h
         closure_hists[plotting_var]["binned_loose_data"] = binned_loose_data_h
 
+        binned_tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
         binned_loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+
+        closure_hists[plotting_var]["binned_tight_mc"] = binned_tight_mc_h
         closure_hists[plotting_var]["binned_loose_mc"] = binned_loose_mc_h
 
         tight_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
         tight_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
 
-        loose_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
-        loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
-
         closure_hists[plotting_var]["tight_data"] = tight_data_h
         closure_hists[plotting_var]["tight_mc"] = tight_mc_h
+
+        loose_data_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
+        loose_mc_h = hist.Hist(hist.axis.Variable(bins, name="closure"), storage=hist.storage.Weight())
 
         closure_hists[plotting_var]["loose_data"] = loose_data_h
         closure_hists[plotting_var]["loose_mc"] = loose_mc_h
@@ -468,20 +481,22 @@ def get_closure_hists(
                 elif "met" in c:
                     numer_column_names_idx["met"] = i
 
-        closure_hists = _get_binned_closure_hists(
-            copy.deepcopy(batch),
-            binned_ff_idx,
-            events_column,
-            numer_column_names_idx,
-            closure_hists,
-        )
-        closure_hists = _get_nn_closure_hists(
-            copy.deepcopy(batch),
-            model,
-            events_column,
-            density_ratio,
-            closure_hists,
-        )
+        if binned_ff_idx is not None:
+            closure_hists = _get_binned_closure_hists(
+                batch,
+                binned_ff_idx,
+                events_column,
+                numer_column_names_idx,
+                closure_hists,
+            )
+        if model is not None and density_ratio is not None:
+            closure_hists = _get_nn_closure_hists(
+                batch,
+                model,
+                events_column,
+                density_ratio,
+                closure_hists,
+            )
 
     return closure_hists
 
@@ -517,7 +532,7 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
 
     for ax in axs:
         ax.legend(loc="upper right", fontsize=8)
-        ax.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=16)
+        ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
 
@@ -582,11 +597,11 @@ def plot_closure_hists(
 
         variable_plotting_conf = plotting_conf.variables[variable_name]
 
-        tight_data_h, tight_mc_h = hists["tight_data"], hists["tight_mc"]
-
         if is_ff_binned:
+            tight_data_h, tight_mc_h = hists["binned_tight_data"], hists["binned_tight_mc"]
             loose_data_h, loose_mc_h = hists["binned_loose_data"], hists["binned_loose_mc"]
         else:
+            tight_data_h, tight_mc_h = hists["tight_data"], hists["tight_mc"]
             loose_data_h, loose_mc_h = hists["loose_data"], hists["loose_mc"]
 
         fake_counts = loose_data_h + loose_mc_h
@@ -665,6 +680,12 @@ def main(config: DictConfig) -> None:
     dataset_config, model_config = config.dataset_config, config.model_config
     plotting_config = config.plotting_config["closure_plot"]
 
+    closure_type = plotting_config.get("closure_type", "all")
+    if closure_type not in ["binned", "ml", "all"]:
+        raise ValueError(f"Invalid closure type: {closure_type}. Must be 'binned', 'ml', or 'all'.")
+
+    logging.info(f"Closure test mode: [green]{closure_type}[/green].")
+
     set_default_font_family()
     os.makedirs(save_dir, exist_ok=True)
 
@@ -680,56 +701,72 @@ def main(config: DictConfig) -> None:
     else:
         stage = "test"
 
-    logging.info("Calculating binned fake factors.")
+    if closure_type == "binned" or closure_type == "all":
+        logging.info("Calculating binned fake factors.")
 
-    seed_everything(config.experiment_config.seed, workers=True)
-    dm = get_data_module(dataset_config, disable_scaling=True)
-    dm.setup(stage=stage)
+        seed_everything(config.experiment_config.seed, workers=True)
+        dm = get_data_module(dataset_config, disable_scaling=True)
+        dm.setup(stage=stage)
 
-    if stage == "test":
-        dl = dm.test_dataloader()
+        if stage == "test":
+            dl = dm.test_dataloader()
+        else:
+            dl = dm.val_dataloader()
+
+        hists_dct = get_binned_closure_hists(dl, events_column, plotting_config.ff_standard_binning)
+
+        logging.info("Saving hists dict.")
+        dump_pickle(f"{save_dir}/closure_hists.p", hists_dct)
+
+        binned_ff, ff_bins = get_binned_fake_factors(hists_dct)
+
+        logging.info("Saving binned fake factors.")
+        dump_pickle(f"{save_dir}/binned_ff.p", {"ff": binned_ff, "bins": ff_bins})
+
+        plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.get("pt_cut", None))
+
+        logging.info("Calculating closure histograms.")
+
+        binned_ff_idx = BinnedFakeFactorIndexer(binned_ff, ff_bins)
     else:
-        dl = dm.val_dataloader()
+        binned_ff_idx = None
 
-    hists_dct = get_binned_closure_hists(dl, events_column, plotting_config.ff_standard_binning)
+    if closure_type == "ml" or closure_type == "all":
+        logging.info("Calulating ML fake factors.")
 
-    logging.info("Saving hists dict.")
-    dump_pickle(f"{save_dir}/closure_hists.p", hists_dct)
+        seed_everything(config.experiment_config.seed, workers=True)
+        dm = get_data_module(dataset_config, disable_scaling=False)
+        dm.setup(stage=stage)
 
-    binned_ff, ff_bins = get_binned_fake_factors(hists_dct)
+        if stage == "test":
+            dl = dm.test_dataloader()
+        else:
+            dl = dm.val_dataloader()
 
-    logging.info("Saving binned fake factors.")
-    dump_pickle(f"{save_dir}/binned_ff.p", {"ff": binned_ff, "bins": ff_bins})
+        model, _ = load_ratio_model(config)
+        model = model.cuda()
 
-    plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.get("pt_cut", None))
-
-    logging.info("Calculating closure histograms.")
-
-    binned_ff_idx = BinnedFakeFactorIndexer(binned_ff, ff_bins)
-
-    logging.info("Calulating ML fake factors.")
-
-    seed_everything(config.experiment_config.seed, workers=True)
-    dm = get_data_module(dataset_config, disable_scaling=False)
-    dm.setup(stage=stage)
-
-    if stage == "test":
-        dl = dm.test_dataloader()
+        density_ratio = DensityRatio(model_config.training_config.loss)
     else:
-        dl = dm.val_dataloader()
+        model, density_ratio = None, None
 
-    model, _ = load_ratio_model(config)
-    model = model.cuda()
+    closure_hists = get_closure_hists(
+        dl,
+        events_column,
+        plotting_config,
+        binned_ff_idx=binned_ff_idx,
+        model=model,
+        density_ratio=density_ratio,
+    )
 
-    density_ratio = DensityRatio(model_config.training_config.loss)
-    closure_hists = get_closure_hists(dl, model, events_column, binned_ff_idx, density_ratio, plotting_config)
+    if closure_type == "binned" or closure_type == "all":
+        logging.info("Plotting binned fake factor closure histograms.")
+        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=True)
 
-    plot_nn_weights(closure_hists, plotting_config, save_dir)
-
-    logging.info("Plotting closure histograms.")
-
-    plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=True)
-    plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=False)
+    if closure_type == "ml" or closure_type == "all":
+        logging.info("Plotting ML fake factor closure histograms.")
+        plot_nn_weights(closure_hists, plotting_config, save_dir)
+        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=False)
 
 
 if __name__ == "__main__":
