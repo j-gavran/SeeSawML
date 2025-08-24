@@ -105,20 +105,33 @@ def get_trainer(
     training_conf: DictConfig,
     logger: Logger,
     callbacks: list[L.Callback],
+    val_check_interval: int | float | None = None,
 ) -> L.Trainer:
+    """Set up the PyTorch Lightning trainer.
+
+    See: https://lightning.ai/docs/pytorch/stable/common/trainer.html#trainer-class-api
+
+    """
     precision = experiment_conf.get("precision", "32-true")
 
     if "32" in str(precision):
         float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")
         torch.set_float32_matmul_precision(float32_matmul_precision)
 
+    if val_check_interval is None:
+        check_val_every_n_epoch = experiment_conf.check_eval_n_epoch
+    else:
+        logging.info(f"Setting val_check_interval to {val_check_interval}.")
+        check_val_every_n_epoch = None
+
     trainer = L.Trainer(
         max_epochs=training_conf.max_epochs,
         accelerator=experiment_conf.accelerator,
         devices=experiment_conf.devices,
-        check_val_every_n_epoch=experiment_conf.check_eval_n_epoch,
+        check_val_every_n_epoch=check_val_every_n_epoch,
         log_every_n_steps=experiment_conf.log_every_n_steps,
         num_sanity_val_steps=experiment_conf.num_sanity_val_steps,
+        val_check_interval=val_check_interval,
         logger=logger,
         callbacks=callbacks,
         precision=precision,
@@ -126,3 +139,37 @@ def get_trainer(
     )
 
     return trainer
+
+
+def get_T_0_from_scheduler_config(model_conf: DictConfig) -> int | None:
+    scheduler_config = model_conf.training_config.get("scheduler", None)
+
+    if scheduler_config is None:
+        return None
+
+    if scheduler_config.get("interval", "epoch") != "step":
+        return None
+
+    max_epochs = model_conf.training_config.max_epochs
+    scheduler_params = scheduler_config.get("scheduler_params", {})
+
+    if scheduler_config.scheduler_name == "CosineAnnealingLR":
+        T_max = scheduler_params.get("T_max", None)
+        if T_max is None:
+            T_max = max_epochs
+            logging.info(f"Setting T_max to {T_max} based on max_epochs.")
+            with open_dict(model_conf):
+                model_conf.training_config.scheduler.scheduler_params.T_max = T_max
+
+        T_0 = T_max
+    elif scheduler_config.scheduler_name == "CosineAnnealingWarmRestarts":
+        T_0 = scheduler_params.get("T_0", None)
+        if T_0 is None:
+            T_0 = max_epochs // 2
+            logging.info(f"Setting T_0 to {T_0} based on max_epochs.")
+            with open_dict(model_conf):
+                model_conf.training_config.scheduler.scheduler_params.T_0 = T_0
+    else:
+        return None
+
+    return T_0

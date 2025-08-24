@@ -21,7 +21,13 @@ from seesaw.models.tracker import Tracker
 from seesaw.models.utils import load_model_from_config
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
-from seesaw.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
+from seesaw.utils.trainer_utils import (
+    get_callbacks,
+    get_logger,
+    get_T_0_from_scheduler_config,
+    get_trainer,
+    set_run_name,
+)
 from seesaw.utils.tuning import suggest_to_config
 
 
@@ -280,7 +286,9 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
         comet_api_key=experiment_config.get("comet_api_key", None),
         comet_project_name=experiment_config.get("comet_project_name", None),
     )
-    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
+
+    T_0 = get_T_0_from_scheduler_config(model_config)
+    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks, val_check_interval=T_0)
 
     dm = get_fakes_data_module(dataset_config, dataset_name, model_name, config=config)
 
