@@ -9,7 +9,7 @@ from omegaconf import DictConfig
 from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
 from seesaw.models.utils import load_model_from_config, load_reports
-from seesaw.utils.helpers import load_dataset_column_from_config
+from seesaw.utils.helpers import load_dataset_column
 from seesaw.utils.hydra_initalize import get_hydra_config
 
 
@@ -29,7 +29,7 @@ class PtSlicedModelLoader:
         self.config = config
 
     def load_model(self) -> nn.Module:
-        model, _ = load_model_from_config(self.config, RatioClassifier)
+        model, _ = load_model_from_config(self.config, RatioClassifier, checkpoint_path=self.checkpoint_path)
         return model
 
     def __repr__(self) -> str:
@@ -95,7 +95,18 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
     if pt_sliced_model_config is None:
         raise ValueError("pt_sliced_model config not found in model_config")
 
-    events_column = load_dataset_column_from_config(config, "events")
+    checkpoints = pt_sliced_model_config.checkpoints
+
+    if pt_sliced_model_config.get("model_save_path", None):
+        model_save_paths = [pt_sliced_model_config.model_save_path] * len(checkpoints)
+    else:
+        model_save_paths = pt_sliced_model_config.model_save_paths
+
+    events_column = load_dataset_column(
+        model_save_paths[0],
+        run_name=pt_sliced_model_config.checkpoints[0].split("_epoch")[0],
+        dataset="events",
+    )
 
     unsorted_column_names = set(events_column.used_columns) - set(events_column.extra_columns)
     column_names = [str(c) for c in events_column.used_columns if c in unsorted_column_names]
@@ -107,13 +118,6 @@ def collect_pt_sliced_models(config: DictConfig | None = None) -> list[PtSlicedM
     pt_numer_idx = get_pt_idx(numer_column_names)
 
     numer_scaler = get_numer_scaler(config, numer_column_names, extra_hash=config.dataset_config.files)
-
-    checkpoints = pt_sliced_model_config.checkpoints
-
-    if pt_sliced_model_config.get("model_save_path", None):
-        model_save_paths = [pt_sliced_model_config.model_save_path] * len(checkpoints)
-    else:
-        model_save_paths = pt_sliced_model_config.model_save_paths
 
     pt_models = []
     for checkpoint, save_path in zip(checkpoints, model_save_paths):

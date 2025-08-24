@@ -229,7 +229,9 @@ def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str,
     return reports
 
 
-def load_model_from_config(config: DictConfig, model_class: Type[torch.nn.Module]) -> tuple[torch.nn.Module, str]:
+def load_model_from_config(
+    config: DictConfig, model_class: Type[torch.nn.Module], checkpoint_path: str | None = None
+) -> tuple[torch.nn.Module, str]:
     """Load a model from the configuration given load_checkpoint and model_save_path.
 
     Parameters
@@ -238,6 +240,8 @@ def load_model_from_config(config: DictConfig, model_class: Type[torch.nn.Module
         Hydra configuration object containing model and dataset configurations.
     model_class : Type[torch.nn.Module]
         The class of the model to be loaded.
+    checkpoint_path : str | None, optional
+        Direct path to the checkpoint file. If provided, this will override the load_checkpoint in the config.
 
     Note
     ----
@@ -251,10 +255,13 @@ def load_model_from_config(config: DictConfig, model_class: Type[torch.nn.Module
     """
     model_conf = config.model_config
 
-    if model_conf.get("load_checkpoint", None) is not None:
-        load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+    if checkpoint_path is None:
+        if model_conf.get("load_checkpoint", None) is not None:
+            load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+        else:
+            raise ValueError("No checkpoint provided for model!")
     else:
-        raise ValueError("No checkpoint provided for model!")
+        load_checkpoint = checkpoint_path
 
     accelerator = config.experiment_config.accelerator
     logging.info(f"Loading model from checkpoint: {load_checkpoint} on {accelerator}")

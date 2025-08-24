@@ -24,7 +24,12 @@ from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
-from seesaw.utils.helpers import get_log_binning, load_dataset_column_from_config, setup_analysis_dirs
+from seesaw.utils.helpers import (
+    get_log_binning,
+    load_dataset_column,
+    load_dataset_column_from_config,
+    setup_analysis_dirs,
+)
 from seesaw.utils.loggers import setup_logger
 from seesaw.utils.plots_utils import get_color
 
@@ -670,7 +675,23 @@ def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
-    events_column = load_dataset_column_from_config(config, "events")
+    pt_sliced_model_config = config.model_config.get("pt_sliced_model", None)
+
+    if pt_sliced_model_config is None:
+        events_column = load_dataset_column_from_config(config, "events")
+    else:
+        checkpoints = pt_sliced_model_config.checkpoints
+
+        if pt_sliced_model_config.get("model_save_path", None):
+            model_save_paths = [pt_sliced_model_config.model_save_path] * len(checkpoints)
+        else:
+            model_save_paths = pt_sliced_model_config.model_save_paths
+
+        events_column = load_dataset_column(
+            model_save_paths[0],
+            run_name=pt_sliced_model_config.checkpoints[0].split("_epoch")[0],
+            dataset="events",
+        )
 
     save_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure")
 
