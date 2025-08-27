@@ -1,6 +1,7 @@
 import glob
 import logging
 import os
+from dataclasses import dataclass
 
 import h5py
 import hist
@@ -8,7 +9,7 @@ import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 from f9columnar.utils.helpers import hist_to_unumpy
-from omegaconf import DictConfig
+from omegaconf import DictConfig, ListConfig
 from plothist import plot_data_model_comparison, plot_error_hist, plot_hist
 from uncertainties import unumpy
 
@@ -16,6 +17,84 @@ from seesaw.fakes.training.tracker_plotting import save_plot
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.plots_utils import atlas_label, get_color
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class MCVariation:
+    name: str
+    nom_h: hist.Hist
+    variation_val: float | None = None
+    up_h: hist.Hist | None = None
+    down_h: hist.Hist | None = None
+
+    @property
+    def nom(self) -> hist.Hist:
+        return self.nom_h
+
+    @property
+    def up(self) -> hist.Hist:
+        if self.up_h is None:
+            raise ValueError("Up variation not set.")
+        return self.up_h
+
+    @property
+    def down(self) -> hist.Hist:
+        if self.down_h is None:
+            raise ValueError("Down variation not set.")
+        return self.down_h
+
+    @property
+    def variation(self) -> float | None:
+        return self.variation_val
+
+    def __str__(self):
+        return f"MCVariation(name={self.name}, variation={self.variation}, nbins={len(self.nom_h.axes[0])})"
+
+    def __repr__(self):
+        return self.__str__()
+
+    def get_variation(self, variation: str) -> hist.Hist:
+        if variation == "nominal" or variation == "nom":
+            return self.nom
+        elif variation == "up":
+            return self.up
+        elif variation == "down":
+            return self.down
+        else:
+            raise ValueError(f"Invalid variation: {variation}. Choose from 'nominal', 'up', 'down'.")
+
+    def has_variation(self, variation: str) -> bool:
+        if variation == "nominal" or variation == "nom":
+            return True
+        elif variation == "up":
+            return self.up_h is not None
+        elif variation == "down":
+            return self.down_h is not None
+        else:
+            raise ValueError(f"Invalid variation: {variation}. Choose from 'nominal', 'up', 'down'.")
+
+
+class MCVariationMaker:
+    def __init__(self, bins: np.ndarray) -> None:
+        self.bins = bins
+
+    def make(self, name: str, nominal: np.ndarray, weights: np.ndarray, variation: float | None = None) -> MCVariation:
+        nom_h = hist.Hist(hist.axis.Variable(self.bins), storage=hist.storage.Weight())
+        nom_h.fill(nominal, weight=weights)
+
+        if variation is None:
+            return MCVariation(name, nom_h=nom_h, variation_val=None)
+
+        up_weights = weights * (1.0 + variation)
+        down_weights = weights * (1.0 - variation)
+
+        up_h = hist.Hist(hist.axis.Variable(self.bins), storage=hist.storage.Weight())
+        up_h.fill(nominal, weight=up_weights)
+
+        down_h = hist.Hist(hist.axis.Variable(self.bins), storage=hist.storage.Weight())
+        down_h.fill(nominal, weight=down_weights)
+
+        return MCVariation(name, nom_h=nom_h, variation_val=variation, up_h=up_h, down_h=down_h)
 
 
 def load_saved_dataset(save_path: str) -> tuple[np.ndarray, list[str]]:
@@ -70,8 +149,12 @@ def split_dataset(dataset: np.ndarray, column_names: list[str]) -> dict[str, np.
 
 
 def get_dataset_hists(
-    data_dct: dict[str, np.ndarray], pt_min: float, pt_max: float, nbins: int
-) -> tuple[np.ndarray, dict[str, hist.Hist]]:
+    data_dct: dict[str, np.ndarray],
+    pt_min: float,
+    pt_max: float,
+    nbins: int | list[float],
+    variation: float | None = 0.1,
+) -> tuple[np.ndarray, dict[str, MCVariation]]:
     loose_data, tight_data, loose_mc, tight_mc = (
         data_dct["loose_data"],
         data_dct["tight_data"],
@@ -79,56 +162,62 @@ def get_dataset_hists(
         data_dct["tight_mc"],
     )
 
-    bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)
+    if isinstance(nbins, list) or isinstance(nbins, ListConfig):  # type: ignore
+        bins = np.array(list(nbins))
+    else:
+        bins = np.logspace(np.log(pt_min), np.log(pt_max), nbins, base=np.e)  # type: ignore
 
-    loose_data_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
-    loose_data_h.fill(loose_data[:, 0], weight=loose_data[:, 1])
+    var_maker = MCVariationMaker(bins)
 
-    tight_data_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
-    tight_data_h.fill(tight_data[:, 0], weight=tight_data[:, 1])
-
-    loose_mc_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
-    loose_mc_h.fill(loose_mc[:, 0], weight=loose_mc[:, 1])
-
-    tight_mc_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
-    tight_mc_h.fill(tight_mc[:, 0], weight=tight_mc[:, 1])
+    loose_data_var = var_maker.make("loose_data", loose_data[:, 0], loose_data[:, 1], None)
+    tight_data_var = var_maker.make("tight_data", tight_data[:, 0], tight_data[:, 1], None)
+    loose_mc_var = var_maker.make("loose_mc", loose_mc[:, 0], loose_mc[:, 1], variation)
+    tight_mc_var = var_maker.make("tight_mc", tight_mc[:, 0], tight_mc[:, 1], variation)
 
     return bins, {
-        "loose_data": loose_data_h,
-        "tight_data": tight_data_h,
-        "loose_mc": loose_mc_h,
-        "tight_mc": tight_mc_h,
+        "loose_data": loose_data_var,
+        "tight_data": tight_data_var,
+        "loose_mc": loose_mc_var,
+        "tight_mc": tight_mc_var,
     }
 
 
-def get_binned_fake_factor(hists_dct: dict[str, hist.Hist]) -> tuple[np.ndarray, np.ndarray]:
-    loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = (
-        hists_dct["loose_data"],
-        hists_dct["tight_data"],
-        hists_dct["loose_mc"],
-        hists_dct["tight_mc"],
-    )
-    loose_data_unp = hist_to_unumpy(loose_data_h, zero_to_nan=False, flatten=True)
-    tight_data_unp = hist_to_unumpy(tight_data_h, zero_to_nan=False, flatten=True)
+def get_binned_fake_factor(
+    variation_dct: dict[str, MCVariation],
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    ff_variations_nom, ff_variations_std = {}, {}
 
-    loose_mc_unp = hist_to_unumpy(loose_mc_h, zero_to_nan=False, flatten=True)
-    tight_mc_unp = hist_to_unumpy(tight_mc_h, zero_to_nan=False, flatten=True)
+    for v in ["nominal", "up", "down"]:
+        loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = (
+            variation_dct["loose_data"].get_variation("nom"),
+            variation_dct["tight_data"].get_variation("nom"),
+            variation_dct["loose_mc"].get_variation(v),
+            variation_dct["tight_mc"].get_variation(v),
+        )
+        loose_data_unp = hist_to_unumpy(loose_data_h, zero_to_nan=False, flatten=True)
+        tight_data_unp = hist_to_unumpy(tight_data_h, zero_to_nan=False, flatten=True)
 
-    num = tight_data_unp - tight_mc_unp
-    denom = loose_data_unp - loose_mc_unp
+        loose_mc_unp = hist_to_unumpy(loose_mc_h, zero_to_nan=False, flatten=True)
+        tight_mc_unp = hist_to_unumpy(tight_mc_h, zero_to_nan=False, flatten=True)
 
-    ff = np.zeros_like(num)
-    mask = unumpy.nominal_values(denom) != 0.0
-    ff[mask] = num[mask] / denom[mask]
+        num = tight_data_unp - tight_mc_unp
+        denom = loose_data_unp - loose_mc_unp
 
-    ff_nom, ff_std = unumpy.nominal_values(ff), unumpy.std_devs(ff)
+        ff = np.zeros_like(num)
+        mask = unumpy.nominal_values(denom) != 0.0
+        ff[mask] = num[mask] / denom[mask]
 
-    return ff_nom, ff_std
+        ff_nom, ff_std = unumpy.nominal_values(ff), unumpy.std_devs(ff)
+
+        ff_variations_nom[v] = ff_nom
+        ff_variations_std[v] = ff_std
+
+    return ff_variations_nom, ff_variations_std
 
 
 def plot_saved_dataset(
     dataset_dct: dict[str, np.ndarray],
-    hists_dct: dict[str, hist.Hist],
+    variation_dct: dict[str, MCVariation],
     weight_bins: int,
     save_path: str,
     atlas_marker: str | None = None,
@@ -140,10 +229,10 @@ def plot_saved_dataset(
         dataset_dct["tight_mc"],
     )
     loose_data_h, tight_data_h, loose_mc_h, tight_mc_h = (
-        hists_dct["loose_data"],
-        hists_dct["tight_data"],
-        hists_dct["loose_mc"],
-        hists_dct["tight_mc"],
+        variation_dct["loose_data"].get_variation("nom"),
+        variation_dct["tight_data"].get_variation("nom"),
+        variation_dct["loose_mc"].get_variation("nom"),
+        variation_dct["tight_mc"].get_variation("nom"),
     )
 
     fig, axs = plt.subplots(1, 2, figsize=(14, 6))
@@ -187,39 +276,66 @@ def plot_saved_dataset(
     save_plot(fig, f"{save_path}/toy_dataset_weights.pdf")
 
 
+def construct_up_down_error_band(
+    nom: np.ndarray, err_nom: np.ndarray, up: np.ndarray, err_up: np.ndarray, down: np.ndarray, err_down: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    delta_up = up - nom
+    delta_down = nom - down
+
+    err_up_tot = np.sqrt(err_nom**2 + delta_up**2 + err_up**2)
+    err_down_tot = np.sqrt(err_nom**2 + delta_down**2 + err_down**2)
+
+    return err_up_tot, err_down_tot
+
+
 def plot_binned_fake_factor(
-    hists_dct: dict[str, hist.Hist],
-    ff_nom: np.ndarray,
-    ff_std: np.ndarray,
+    variation_dct: dict[str, MCVariation],
+    ff_nom: dict[str, np.ndarray],
+    ff_std: dict[str, np.ndarray],
     save_path: str,
     atlas_marker: str | None = None,
+    variation: float | None = None,
 ) -> None:
-    loose_data_h = hists_dct["loose_data"]
+    loose_data_h = variation_dct["loose_data"].get_variation("nom")
 
-    ff_nom, ff_std = get_binned_fake_factor(hists_dct)
+    ff_nom, ff_std = get_binned_fake_factor(variation_dct)
 
     fig, ax = plt.subplots(figsize=(7, 6))
 
     centers = loose_data_h.axes[0].centers
     widths = loose_data_h.axes[0].widths / 2
 
-    ax.errorbar(
-        x=centers,
-        xerr=widths,
-        y=ff_nom,
-        yerr=ff_std,
-        fmt="o",
-        color="C0",
-        markersize=5,
-        lw=2,
-        linestyle="None",
+    nom = ff_nom["nominal"]
+
+    err_down, err_up = construct_up_down_error_band(
+        nom,
+        ff_std["nominal"],
+        ff_nom["up"],
+        ff_std["up"],
+        ff_nom["down"],
+        ff_std["down"],
     )
+
+    if variation is not None:
+        up_label = f"MC up ({variation * 100:.1f}%)"
+        down_label = f"MC down ({variation * 100:.1f}%)"
+    else:
+        up_label = "MC up"
+        down_label = "MC down"
+
+    ax.scatter(centers, nom, label="Nominal", color="black", zorder=2)
+    ax.scatter(centers, nom + err_up, label=up_label, color="black", zorder=2, marker="^")
+    ax.scatter(centers, nom - err_down, label=down_label, color="black", zorder=2, marker="v")
+
+    ax.fill_between(centers, nom - err_down, nom + err_up, color="yellow", alpha=0.7, label="Error band", zorder=1)
 
     ax.set_xlim(np.min(centers) - np.min(widths), np.max(centers) + np.max(widths))
     ax.set_xscale("log")
 
     ax.set_xlabel(r"toy $p_{\mathrm{T}}$")
     ax.set_ylabel("Toy fake factor")
+
+    ax.legend()
 
     if atlas_marker is not None:
         atlas_label(ax, llabel=atlas_marker, loc=0, fontsize=12)
@@ -229,8 +345,9 @@ def plot_binned_fake_factor(
 
 def plot_binned_fake_factor_closure(
     dataset_dct: dict[str, np.ndarray],
-    hists_dct: dict[str, hist.Hist],
-    ff_nom: np.ndarray,
+    variation_dct: dict[str, MCVariation],
+    ff_nom: dict[str, np.ndarray],
+    ff_std: dict[str, np.ndarray],
     ff_bins: np.ndarray,
     save_path: str,
     atlas_marker: str | None = None,
@@ -242,10 +359,21 @@ def plot_binned_fake_factor_closure(
         dataset_dct["tight_mc"],
     )
     loose_data_h, tight_data_h, _, tight_mc_h = (
-        hists_dct["loose_data"],
-        hists_dct["tight_data"],
-        hists_dct["loose_mc"],
-        hists_dct["tight_mc"],
+        variation_dct["loose_data"].nom,
+        variation_dct["tight_data"].nom,
+        variation_dct["loose_mc"].nom,
+        variation_dct["tight_mc"].nom,
+    )
+
+    nom = ff_nom["nominal"]
+
+    err_down, err_up = construct_up_down_error_band(
+        nom,
+        ff_std["nominal"],
+        ff_nom["up"],
+        ff_std["up"],
+        ff_nom["down"],
+        ff_std["down"],
     )
 
     loose_mc, loose_mc_w = loose_mc[:, 0], loose_mc[:, 1]
@@ -256,8 +384,8 @@ def plot_binned_fake_factor_closure(
     loose_mc_bin_idx = np.clip(np.digitize(loose_mc, ff_bins) - 1, 0, len(ff_bins) - 2)
     loose_data_bin_idx = np.clip(np.digitize(loose_data, ff_bins) - 1, 0, len(ff_bins) - 2)
 
-    loose_mc_bin_ff = ff_nom[loose_mc_bin_idx]
-    loose_data_bin_ff = ff_nom[loose_data_bin_idx]
+    loose_mc_bin_ff = ff_nom["nominal"][loose_mc_bin_idx]
+    loose_data_bin_ff = ff_nom["nominal"][loose_data_bin_idx]
 
     loose_mc_ff_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
     loose_data_ff_h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
@@ -279,6 +407,59 @@ def plot_binned_fake_factor_closure(
         data_uncertainty_type="symmetrical",
     )
     fig.set_size_inches(6, 7.2)
+
+    # histogram binning
+    bin_edges = tight_data_h.axes[0].edges
+
+    model_nom = (tight_mc_h.values() + fake_counts.values()).astype(float)
+
+    # fake–factor bin centers
+    ff_centers = 0.5 * (ff_bins[1:] + ff_bins[:-1])
+
+    # interpolate errors on bin edges (not only centers)
+    x_ext = np.concatenate(([bin_edges[0]], ff_centers, [bin_edges[-1]]))
+    err_up_ext = np.concatenate(([err_up[0]], err_up, [err_up[-1]]))
+    err_down_ext = np.concatenate(([err_down[0]], err_down, [err_down[-1]]))
+
+    # interpolate onto all *bin edges* of the histogram
+    err_up_interp = np.interp(bin_edges, x_ext, err_up_ext)
+    err_down_interp = np.interp(bin_edges, x_ext, err_down_ext)
+
+    # average uncertainties per bin
+    err_up_per_bin = 0.5 * (err_up_interp[:-1] + err_up_interp[1:])
+    err_down_per_bin = 0.5 * (err_down_interp[:-1] + err_down_interp[1:])
+
+    # expand nominal model from centers to edges (step plot style)
+    bin_edges_step = np.repeat(bin_edges, 2)[1:-1]
+
+    # build error bands on edges
+    model_up_edges = np.repeat(model_nom * (1 + err_up_per_bin), 2)
+    model_down_edges = np.repeat(model_nom * (1 - err_down_per_bin), 2)
+
+    # shade full area across all bins
+    ax.fill_between(
+        bin_edges_step,
+        model_down_edges,
+        model_up_edges,
+        step="pre",
+        color="gray",
+        alpha=0.3,
+        label="FF uncertainty",
+    )
+
+    # ratio panel band (relative uncertainties around 1)
+    ratio_up_step = np.repeat(1 + err_up_per_bin, 2)
+    ratio_down_step = np.repeat(1 - err_down_per_bin, 2)
+
+    ax_comparison.fill_between(
+        bin_edges_step,
+        ratio_down_step,
+        ratio_up_step,
+        step="pre",
+        color="gray",
+        alpha=0.3,
+        label="_unc_band",  # avoid duplicate legend entry
+    )
 
     ax_comparison.set_ylim(0.5, 1.5)
 
@@ -309,13 +490,16 @@ def main(config: DictConfig):
     toy_dataset_config = config.dataset_config
     plotting_config = config.plotting_config.toy_plot
 
+    mc_variation = plotting_config.get("mc_variation", 0.1)
+    logging.info(f"Using MC variation of {mc_variation * 100:.1f}% for fake factor estimation.")
+
     dataset, column_names = load_saved_dataset(toy_dataset_config.files)
     dataset_dct = split_dataset(dataset, column_names)
 
     pt_min, pt_max = plotting_config.pt_min, plotting_config.pt_max
 
-    _, hists_dct = get_dataset_hists(dataset_dct, pt_min, pt_max, plotting_config.dataset_bins)
-    ff_bins_arr, hists_ff_dct = get_dataset_hists(dataset_dct, pt_min, pt_max, plotting_config.ff_bins)
+    _, variation_dct = get_dataset_hists(dataset_dct, pt_min, pt_max, plotting_config.dataset_bins, mc_variation)
+    ff_bins_arr, hists_ff_dct = get_dataset_hists(dataset_dct, pt_min, pt_max, plotting_config.ff_bins, mc_variation)
 
     ff_nom, ff_std = get_binned_fake_factor(hists_ff_dct)
 
@@ -326,9 +510,9 @@ def main(config: DictConfig):
 
     atlas_marker = plotting_config.get("atlas_label", None)
 
-    plot_saved_dataset(dataset_dct, hists_dct, plotting_config.weight_bins, plots_path, atlas_marker)
-    plot_binned_fake_factor(hists_ff_dct, ff_nom, ff_std, plots_path, atlas_marker)
-    plot_binned_fake_factor_closure(dataset_dct, hists_dct, ff_nom, ff_bins_arr, plots_path, atlas_marker)
+    plot_saved_dataset(dataset_dct, variation_dct, plotting_config.weight_bins, plots_path, atlas_marker)
+    plot_binned_fake_factor(hists_ff_dct, ff_nom, ff_std, plots_path, atlas_marker, mc_variation)
+    plot_binned_fake_factor_closure(dataset_dct, variation_dct, ff_nom, ff_std, ff_bins_arr, plots_path, atlas_marker)
 
 
 if __name__ == "__main__":
