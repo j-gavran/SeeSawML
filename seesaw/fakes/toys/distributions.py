@@ -57,6 +57,13 @@ class ToyDistributions:
         """Gaussian shape for resonance (peaks in particulal kinematic region)."""
         return norm * np.exp(-0.5 * ((x - mu) / sigma) ** 2)
 
+    def qcd(self, x, s: float = 13000.0, A: float = 1.0, b: float = 5.0, c: float = 6.0, d: float = 0.0) -> np.ndarray:
+        """QCD-like 4-parameter background: f(m) = A * (1 - x)^b / x^{c + d*ln(x)}, with x = m/sqrt(s)."""
+        x_hat = x / s
+        x_hat = np.clip(x_hat, 1e-12, 1.0 - 1e-12)
+        exponent = c + d * np.log(x_hat)
+        return A * (1.0 - x_hat) ** b / (x_hat**exponent)
+
     def _evaluate(
         self, x: np.ndarray, tail_boost: str | None = None, tail_boost_factor: float = 2.0, **kwargs: Any
     ) -> np.ndarray:
@@ -68,6 +75,8 @@ class ToyDistributions:
             y = self.background(x, **kwargs)
         elif self.dist_type == "resonance":
             y = self.resonance(x, **kwargs)
+        elif self.dist_type == "qcd":
+            y = self.qcd(x, **kwargs)
         else:
             raise ValueError(f"Error. Not valid distribution type: {self.dist_type}")
 
