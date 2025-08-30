@@ -2,7 +2,7 @@ import hist
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
-from f9columnar.utils.helpers import handle_plot_exception, set_default_font_family
+from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import get_color_palette, plot_hist
 from uncertainties import unumpy as unp
@@ -10,13 +10,11 @@ from uncertainties import unumpy as unp
 from seesaw.utils.features import get_feature
 from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
 
-set_default_font_family()
-
 
 @handle_plot_exception
-def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str):
-    plt.style.use(hep.style.ATLAS)
-
+def plot_num_den_weights(
+    weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
+) -> None:
     fig, axs = plt.subplots(2, 5, figsize=(32, 12))
     axs = axs.flatten()
 
@@ -45,16 +43,17 @@ def plot_num_den_weights(weights_hists: dict[str, hist.Hist], save_dir: str, sav
         ax.set_yscale("log")
         ax.legend(loc="upper right")
 
-    atlas_label(axs[0], loc=0)
+    if atlas_marker is not None:
+        atlas_label(axs[0], loc=0, llabel=atlas_marker)
 
     save_str = f"{save_dir}/{save_prefix}weights"
     save_plot(fig, f"{save_str}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
-def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str) -> None:
-    plt.style.use(hep.style.ATLAS)
-
+def plot_num_den_hists(
+    hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
+) -> None:
     _colors = ["GreenDarker", "Black", "RedDarker", "BlueDarker"]
     colors = [get_color(c).rgb for c in _colors]
 
@@ -72,7 +71,7 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
         markersize = max(4, 32 / np.sqrt(nbins))
 
         for p in range(2):
-            fig, ax = plt.subplots()
+            fig, ax = plt.subplots(figsize=(7, 5.8))
 
             ax.errorbar(
                 x=mc_h.axes[0].centers,
@@ -119,13 +118,15 @@ def plot_num_den_hists(hists: dict[str, dict[str, hist.Hist]], save_dir: str, sa
             ax.set_xlim(mc_h.axes[0].edges[0], mc_h.axes[0].edges[-1])
             ax.legend()
 
-            atlas_label(ax, loc=0)
+            if atlas_marker is not None:
+                atlas_label(ax, loc=0, llabel=atlas_marker)
+
             figs.append(fig)
             plt.close(fig)
 
     with PdfPages(f"{save_dir}/{save_prefix}nn_reweighted.pdf") as pdf:
         for fig in figs:
-            pdf.savefig(fig)
+            pdf.savefig(fig, bbox_inches="tight")
 
 
 @handle_plot_exception
@@ -137,9 +138,6 @@ def plot_1d_density_ratio(
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
-    plt.style.use(hep.style.ATLAS)
-    set_default_font_family()
-
     if len(mesh) != len(density):
         raise RuntimeError("Mesh and density arrays must have the same length!")
 
@@ -186,9 +184,6 @@ def plot_2d_density_ratio(
     save_dir: str,
     save_prefix: str = "",
 ) -> None:
-    plt.style.use("default")
-    set_default_font_family()
-
     pt, met, eta = mesh[:, order_dct["pt"]], mesh[:, order_dct["met"]], mesh[:, order_dct["eta"]]
     pt_bins, met_bins = nbins[order_dct["pt"]], nbins[order_dct["met"]]
 

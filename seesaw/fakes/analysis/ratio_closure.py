@@ -9,7 +9,7 @@ import mplhep as hep
 import numpy as np
 import torch
 from f9columnar.histograms import HistogramProcessor
-from f9columnar.utils.helpers import dump_pickle, load_pickle
+from f9columnar.utils.helpers import dump_pickle, load_pickle, set_default_font_family
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
 from plothist import plot_data_model_comparison
@@ -22,7 +22,7 @@ from seesaw.dataset_utils.dataloader_helpers import DatasetColumn
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType, events_collate_fn
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
-from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot, set_default_font_family
+from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
 from seesaw.utils.helpers import (
     get_log_binning,

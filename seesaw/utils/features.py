@@ -356,6 +356,7 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 x_range=(10.0, 2000.0),
                 x_range_scaled=(-2.0, 10.0),
                 latex_name=r"Missing $E_\mathrm{T}$",
+                unit="GeV",
             )
         case "metphi":
             return PhysicsFeature(

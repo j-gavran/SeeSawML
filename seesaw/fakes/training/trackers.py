@@ -265,11 +265,13 @@ class NumDenTracker(Tracker):
             self.weights_hists,
             save_dir=self.plotting_dirs["hists"],
             save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+            atlas_marker=self.plotting_conf.subtraction_plot.get("atlas_label", "Internal"),
         )
         plot_num_den_hists(
             self.hists,
             save_dir=self.plotting_dirs["hists"],
             save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+            atlas_marker=self.plotting_conf.subtraction_plot.get("atlas_label", "Internal"),
         )
 
         self.log_artifacts()
