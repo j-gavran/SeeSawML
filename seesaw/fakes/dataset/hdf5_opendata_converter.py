@@ -145,29 +145,42 @@ class LeptonProcessor(Processor):
 
 
 class LeptonTypeProcessor(Processor):
-    def __init__(self, particle_type: str) -> None:
+    def __init__(self, particle_type: str, id_wp: str = "tight", iso_wp: str = "loose") -> None:
         super().__init__(name="leptonTypeProcessor")
-        self.p = particle_type
+        if id_wp == "tight":
+            self.id_wp = "lep_isTightID"
+        elif id_wp == "medium":
+            self.id_wp = "lep_isMediumID"
+        elif id_wp == "loose":
+            self.id_wp = "lep_isLooseID"
+        else:
+            raise ValueError(f"Invalid id_wp: {id_wp}")
 
-    @staticmethod
-    def _first_bool(x: ak.Array) -> ak.Array:
-        # Take first jagged element and flatten it out
-        return ak.values_astype(ak.fill_none(ak.firsts(x), False), np.bool_)
+        if iso_wp == "tight":
+            self.iso_wp = "lep_isTightIso"
+        elif iso_wp == "loose":
+            self.iso_wp = "lep_isLooseIso"
+        else:
+            raise ValueError(f"Invalid iso_wp: {iso_wp}")
+
+        self.name_type = f"{particle_type}_type"
+
+        logging.info(f"Using {particle_type} ID: {self.id_wp} and isolation: {self.iso_wp}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        tight_id = self._first_bool(arrays["lep_isTightID"])
-        tight_iso = self._first_bool(arrays["lep_isTightIso"])
-        loose_id = self._first_bool(arrays["lep_isLooseID"])
-        loose_iso = self._first_bool(arrays["lep_isLooseIso"])
+        id_mask = ak.values_astype(arrays[self.id_wp], np.bool_)
+        iso_mask = ak.values_astype(arrays[self.iso_wp], np.bool_)
 
-        tight = tight_id & tight_iso  # Tight definition
-        loose = loose_id & loose_iso  # Loose definition
-        strictly_loose = loose & (~tight)  # Strictly loose definition
+        type_mask = id_mask & iso_mask
 
-        # Use tight as 1, strictly loose as 2, else should be -1
-        arrays[f"{self.p}_type"] = ak.where(tight, np.int64(1), ak.where(strictly_loose, np.int64(2), np.int64(-1)))
+        particle_type = ak.zeros_like(type_mask, dtype=np.int64)  # 0 for tight
+        particle_type = ak.where(~type_mask, 2, particle_type)  # 2 for loose not tight
 
-        arrays = arrays[arrays[f"{self.p}_type"] >= 0]
+        arrays[self.name_type] = particle_type
+
+        ak.without_field(arrays, self.id_wp)
+        ak.without_field(arrays, self.iso_wp)
+
         return {"arrays": arrays}
 
 
@@ -197,7 +210,7 @@ class PreselectionProcessor(Processor):
             bjet_veto_field = ak.ones_like(mask, dtype=np.bool_)
 
             jet_btag_quantile = ak.fill_none(arrays["jet_btag_quantile"], -99)
-            bjet_veto_field = ak.all(jet_btag_quantile < self.btag_quantile_working_point, axis=-1)
+            bjet_veto_field = ak.all(jet_btag_quantile >= self.btag_quantile_working_point, axis=-1)
 
             mask = mask & bjet_veto_field
             arrays = arrays[mask]
