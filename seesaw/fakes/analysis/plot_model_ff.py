@@ -278,6 +278,7 @@ def plot_model_ff(
     use_pt_met_log: dict[str, bool],
     ml_ffs: np.ndarray,
     density_ratio: DensityRatio | None,
+    atlas_marker: str | None = "Internal",
 ) -> None:
     n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
 
@@ -310,7 +311,8 @@ def plot_model_ff(
         ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]")
         ax.set_ylabel("MET [GeV]")
 
-        atlas_label(ax, loc=0)
+        if atlas_marker is not None:
+            atlas_label(ax, loc=1, llabel=atlas_marker)
 
         ax.set_rasterized(True)
 
@@ -339,6 +341,7 @@ def plot_model_projection_ff(
     every_nth_point: int = 10,
     every_nth_combination: int = 5,
     overlay_binned_ff: bool = True,
+    atlas_marker: str | None = "Internal",
 ) -> None:
     if overlay_binned_ff:
         if ff_file_path is None:
@@ -390,7 +393,8 @@ def plot_model_projection_ff(
             ax.set_title(title, fontsize=12)
 
             ax.legend()
-            atlas_label(ax, loc=1)
+            if atlas_marker is not None:
+                atlas_label(ax, loc=1, llabel=atlas_marker)
 
             met_figs.append(fig)
             plt.close(fig)
@@ -439,7 +443,8 @@ def plot_model_projection_ff(
             ax.set_title(title, fontsize=12)
 
             ax.legend()
-            atlas_label(ax, loc=1)
+            if atlas_marker is not None:
+                atlas_label(ax, loc=1, llabel=atlas_marker)
 
             pt_figs.append(fig)
             plt.close(fig)
@@ -484,6 +489,7 @@ def main(config: DictConfig) -> None:
         )
 
     plot_config = config.plotting_config.model_ff_plot
+    atlas_marker = plot_config.get("atlas_label", "Internal")
 
     model, _ = load_ratio_model(config)
 
@@ -535,6 +541,7 @@ def main(config: DictConfig) -> None:
         use_pt_met_log,
         ml_ffs,
         density_ratio,
+        atlas_marker=atlas_marker,
     )
 
     plot_model_projection_ff(
@@ -550,6 +557,7 @@ def main(config: DictConfig) -> None:
         every_nth_point=plot_config.get("every_nth_point", 10),
         every_nth_combination=plot_config.get("every_nth_combination", 5),
         overlay_binned_ff=plot_config.get("compare_methods", False),
+        atlas_marker=atlas_marker,
     )
 
 

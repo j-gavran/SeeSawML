@@ -506,7 +506,9 @@ def get_closure_hists(
     return closure_hists
 
 
-def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> None:
+def plot_binned_ff(
+    save_dir: str, pt_cut: dict[str, float] | None = None, atlas_marker: str | None = "Internal"
+) -> None:
     ff_dct = load_pickle(f"{save_dir}/binned_ff.p")
     binned_ff = ff_dct["ff"]
     hists = load_pickle(f"{save_dir}/closure_hists.p")
@@ -529,14 +531,22 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
             ff_pt = binned_ff[:, eta_idx, met_idx]
             ff_pt_nom, ff_pt_std = unp.nominal_values(ff_pt), unp.std_devs(ff_pt)
 
-            eta_label = rf"{eta_bins[eta_idx]} $<|\eta|<$ {eta_bins[eta_idx + 1]}"
-            met_label = rf", {met_bins[met_idx]} $<E^{{\mathrm{{miss}}}}_{{\mathrm{{T}}}}<$ {met_bins[met_idx + 1]} GeV"
-            label = eta_label + met_label
+            eta_l = rf"{eta_bins[eta_idx]} $<|\eta|<$ {eta_bins[eta_idx + 1]}"
+            if i < len(met_indices) - 1:
+                met_l = rf", {met_bins[met_idx]} $<E^{{\mathrm{{miss}}}}_{{\mathrm{{T}}}}<$ {met_bins[met_idx + 1]} GeV"
+            else:
+                met_l = rf", $E^{{\mathrm{{miss}}}}_{{\mathrm{{T}}}}>$ {met_bins[met_idx]} GeV"
+
+            label = eta_l + met_l
 
             axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
 
+            logging.info(f"Fake Factor details for MET bin {i}, eta bin {j}:")
+            for pt_nom, pt_std in zip(ff_pt_nom, ff_pt_std):
+                logging.info(f"  {pt_nom:.3f} ± {pt_std:.3f}")
+
     for ax in axs:
-        ax.legend(loc="upper right", fontsize=8)
+        ax.legend(loc="upper right", fontsize=10)
         ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
@@ -544,12 +554,18 @@ def plot_binned_ff(save_dir: str, pt_cut: dict[str, float] | None = None) -> Non
         if pt_cut is not None:
             ax.set_xlim(pt_cut["min"], pt_cut["max"])
 
-    atlas_label(axs[0], loc=0)
+    if atlas_marker is not None:
+        atlas_label(axs[0], loc=0, llabel=atlas_marker)
 
     save_plot(fig, f"{save_dir}/binned_ff.pdf")
 
 
-def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_conf: DictConfig, save_dir: str) -> None:
+def plot_nn_weights(
+    closure_hists: dict[str, dict[str, hist.Hist]],
+    plotting_conf: DictConfig,
+    save_dir: str,
+    atlas_marker: str | None = "Internal",
+) -> None:
     os.makedirs(save_dir, exist_ok=True)
 
     fig, ax = plt.subplots(figsize=(5.6, 5))
@@ -577,7 +593,8 @@ def plot_nn_weights(closure_hists: dict[str, dict[str, hist.Hist]], plotting_con
 
     ax.set_ylim(bottom=1e-3)
 
-    atlas_label(ax, loc=0)
+    if atlas_marker is not None:
+        atlas_label(ax, loc=0, llabel=atlas_marker)
 
     save_plot(fig, f"{save_dir}/nn_weights.pdf")
 
@@ -587,6 +604,7 @@ def plot_closure_hists(
     plotting_conf: DictConfig,
     save_dir: str,
     is_ff_binned: bool = False,
+    atlas_marker: str | None = "Internal",
 ) -> None:
     os.makedirs(save_dir, exist_ok=True)
 
@@ -658,7 +676,8 @@ def plot_closure_hists(
         else:
             ax_main.set_title("ML fake factors", fontsize=14, loc="right")
 
-        atlas_label(ax_main, fontsize=12, loc=0)
+        if atlas_marker is not None:
+            atlas_label(ax_main, fontsize=12, loc=0, llabel=atlas_marker)
 
         if is_ff_binned:
             save_plot(fig, f"{save_dir}/binned_ff_closure_{variable_name}.pdf")
@@ -700,6 +719,8 @@ def main(config: DictConfig) -> None:
 
     dataset_config, model_config = config.dataset_config, config.model_config
     plotting_config = config.plotting_config["closure_plot"]
+
+    atlas_marker = plotting_config.get("atlas_label", "Internal")
 
     closure_type = plotting_config.get("closure_type", "all")
     if closure_type not in ["binned", "ml", "all"]:
@@ -744,7 +765,7 @@ def main(config: DictConfig) -> None:
         logging.info("Saving binned fake factors.")
         dump_pickle(f"{save_dir}/binned_ff.p", {"ff": binned_ff, "bins": ff_bins})
 
-        plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.get("pt_cut", None))
+        plot_binned_ff(save_dir, config.dataset_config.dataset_kwargs.get("pt_cut", None), atlas_marker)
 
         logging.info("Calculating closure histograms.")
 
@@ -782,12 +803,12 @@ def main(config: DictConfig) -> None:
 
     if closure_type == "binned" or closure_type == "all":
         logging.info("Plotting binned fake factor closure histograms.")
-        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=True)
+        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=True, atlas_marker=atlas_marker)
 
     if closure_type == "ml" or closure_type == "all":
         logging.info("Plotting ML fake factor closure histograms.")
-        plot_nn_weights(closure_hists, plotting_config, save_dir)
-        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=False)
+        plot_nn_weights(closure_hists, plotting_config, save_dir, atlas_marker=atlas_marker)
+        plot_closure_hists(closure_hists, plotting_config, save_dir, is_ff_binned=False, atlas_marker=atlas_marker)
 
 
 if __name__ == "__main__":
