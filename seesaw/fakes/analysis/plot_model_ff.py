@@ -328,44 +328,26 @@ def plot_model_ff(
             pdf.savefig(fig, bbox_inches="tight", dpi=200)
 
 
-def plot_model_projection_ff(
-    meshes: np.ndarray,
-    base_binning_dct: dict[str, np.ndarray],
+def _plot_from_combination(
     combinations: np.ndarray,
+    meshes: np.ndarray,
+    n_pt_bins: int,
+    n_met_bins: int,
+    n_pt_idx: np.ndarray,
+    n_met_idx: np.ndarray,
     combinatoric_variables: list[str],
     pt_idx: int,
     met_idx: int,
     use_pt_met_log: dict[str, bool],
     ml_ffs: np.ndarray,
-    ff_file_path: str | None = None,
-    every_nth_point: int = 10,
-    every_nth_combination: int = 5,
-    overlay_binned_ff: bool = True,
+    ff: np.ndarray,
+    ff_bins: dict[str, np.ndarray],
+    eta_comb_idx: int,
+    overlay_binned_ff: bool,
     atlas_marker: str | None = "Internal",
 ) -> None:
-    if overlay_binned_ff:
-        if ff_file_path is None:
-            ff_file_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure", "binned_ff.p")
-
-        if not os.path.isfile(ff_file_path):
-            raise FileNotFoundError(f"Binned ff file not found at {ff_file_path}! Run `fakes_closure` first.")
-
-        ff_dct = load_pickle(ff_file_path)
-        ff, ff_bins = ff_dct["ff"], ff_dct["bins"]
-
-    n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
-    n_pt_idx, n_met_idx = np.arange(n_pt_bins)[::every_nth_point], np.arange(n_met_bins)[::every_nth_point]
-
-    for i, v in enumerate(combinatoric_variables):
-        if "eta" in v:
-            eta_comb_idx = i
-            break
-
     pt_figs, met_figs = [], []
     for n_i in tqdm(range(len(combinations)), total=len(combinations), desc="Plotting projection", leave=False):
-        if n_i % every_nth_combination != 0:
-            continue
-
         combination = combinations[n_i]
 
         pt = meshes[n_i][:, pt_idx].reshape(n_met_bins, n_pt_bins)
@@ -461,6 +443,219 @@ def plot_model_projection_ff(
             pdf.savefig(fig, bbox_inches="tight")
 
 
+def _plot_from_average(
+    mean_mesh: dict[int, dict[int, np.ndarray]],
+    mean_ml_ffs: dict[int, dict[int, np.ndarray]],
+    std_ml_ffs: dict[int, dict[int, np.ndarray]],
+    n_pt_bins: int,
+    n_met_bins: int,
+    pt_idx: int,
+    met_idx: int,
+    ff: np.ndarray,
+    ff_bins: dict[str, np.ndarray],
+    overlay_binned_ff: bool,
+    use_pt_met_log: dict[str, bool],
+    every_nth_point: int,
+    atlas_marker: str | None = "Internal",
+) -> None:
+    figs = []
+
+    for other_bin_idx in mean_mesh.keys():
+        for abs_eta_bin_idx in mean_mesh[other_bin_idx].keys():
+            mesh = mean_mesh[other_bin_idx][abs_eta_bin_idx]
+
+            pt = mesh[:, pt_idx].reshape(n_met_bins, n_pt_bins)
+            met = mesh[:, met_idx].reshape(n_met_bins, n_pt_bins)
+
+            ml_ff = mean_ml_ffs[other_bin_idx][abs_eta_bin_idx].reshape(n_met_bins, n_pt_bins)
+            ml_ff_std = std_ml_ffs[other_bin_idx][abs_eta_bin_idx].reshape(n_met_bins, n_pt_bins)
+
+            for met_i in range(n_met_bins):
+                if met_i % every_nth_point != 0:
+                    continue
+
+                # projection along pt for a fixed met bin
+                met_val = met[0, met_i]  # representative met value
+                pt_arr = pt[:, met_i]  # scan along pt
+                ml_ff_vs_pt = ml_ff[:, met_i]
+
+                fig, ax = plt.subplots(figsize=(6, 5.2))
+
+                ax.plot(pt_arr, ml_ff_vs_pt, color="k", label="ML FF")
+                # ax.scatter(pt_arr, ml_ff_vs_pt, color="k", s=10, label="ML FF")
+
+                # add uncertainty band
+                ax.fill_between(
+                    pt_arr,
+                    ml_ff_vs_pt - ml_ff_std[:, met_i],
+                    ml_ff_vs_pt + ml_ff_std[:, met_i],
+                    color="gray",
+                    alpha=0.5,
+                    label="ML FF uncertainty",
+                )
+
+                if overlay_binned_ff:
+                    met_binned_idx = np.clip(np.digitize(met_val, ff_bins["met"]) - 1, 0, len(ff_bins["met"]) - 2)
+                    eta_binned_idx = np.clip(abs_eta_bin_idx, 0, len(ff_bins["abs_eta"]) - 2)
+
+                    ff_binned = ff[:, eta_binned_idx, met_binned_idx]
+                    ff_binned_nom, ff_binned_std = unp.nominal_values(ff_binned), unp.std_devs(ff_binned)
+
+                    ax.errorbar(
+                        (ff_bins["pt"][:-1] + ff_bins["pt"][1:]) / 2,
+                        ff_binned_nom,
+                        xerr=np.diff(ff_bins["pt"]) / 2,
+                        yerr=ff_binned_std,
+                        fmt="o",
+                        ms=4,
+                        color=f"C{eta_binned_idx}",
+                        label="Binned FF",
+                    )
+
+                if use_pt_met_log["pt"]:
+                    ax.set_xscale("log")
+
+                ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]")
+                ax.set_ylabel("Fake Factor")
+
+                title = (
+                    f"MET = {met_val:.2f} GeV, "
+                    rf"{ff_bins['abs_eta'][eta_binned_idx]:.2f} < $|\eta|$ < "
+                    f"{ff_bins['abs_eta'][eta_binned_idx + 1]:.2f}"
+                )
+
+                ax.set_title(title, fontsize=12)
+
+                ax.legend()
+                if atlas_marker is not None:
+                    atlas_label(ax, loc=1, llabel=atlas_marker)
+
+                figs.append(fig)
+                plt.close(fig)
+
+    save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "model_ff")
+    os.makedirs(save_path, exist_ok=True)
+
+    with PdfPages(os.path.join(save_path, "ff_avg_pt_projection.pdf")) as pdf:
+        for fig in tqdm(figs, desc="Saving pt plots", total=len(figs), leave=False):
+            pdf.savefig(fig, bbox_inches="tight")
+
+
+def plot_model_projection_ff(
+    meshes: np.ndarray,
+    base_binning_dct: dict[str, np.ndarray],
+    combinations: np.ndarray,
+    combinatoric_variables: list[str],
+    pt_idx: int,
+    met_idx: int,
+    use_pt_met_log: dict[str, bool],
+    ml_ffs: np.ndarray,
+    ff_file_path: str | None = None,
+    every_nth_point: int = 10,
+    overlay_binned_ff: bool = True,
+    average_model_ff: bool = False,
+    atlas_marker: str | None = "Internal",
+) -> None:
+    if average_model_ff and not overlay_binned_ff:
+        raise ValueError("average_model_ff requires overlay_binned_ff to be True!")
+
+    if overlay_binned_ff:
+        if ff_file_path is None:
+            ff_file_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure", "binned_ff.p")
+
+        if not os.path.isfile(ff_file_path):
+            raise FileNotFoundError(f"Binned ff file not found at {ff_file_path}! Run `fakes_closure` first.")
+
+        ff_dct = load_pickle(ff_file_path)
+        ff, ff_bins = ff_dct["ff"], ff_dct["bins"]
+
+    n_pt_bins, n_met_bins = len(base_binning_dct["pt"]), len(base_binning_dct["met"])
+    n_pt_idx, n_met_idx = np.arange(n_pt_bins)[::every_nth_point], np.arange(n_met_bins)[::every_nth_point]
+
+    if len(combinatoric_variables) != 2:
+        raise ValueError("Can only plot projection when there are two combinatoric variables!")
+
+    for i, v in enumerate(combinatoric_variables):
+        if "eta" in v:
+            eta_comb_idx = i
+        else:
+            other_comb_idx = i
+
+    if average_model_ff:
+        idx = np.argsort(combinations[:, other_comb_idx])
+
+        combinations = combinations[idx]
+        meshes = meshes[idx]
+        ml_ffs = ml_ffs[idx]
+
+        other_borders = [0] + list(np.where(np.diff(combinations[:, other_comb_idx]))[0] + 1) + [len(combinations)]
+        abs_eta_bins = ff_bins["abs_eta"]
+
+        mean_mesh: dict[int, dict[int, np.ndarray]] = {}
+        mean_ml_ffs: dict[int, dict[int, np.ndarray]] = {}
+        std_ml_ffs: dict[int, dict[int, np.ndarray]] = {}
+
+        for b_i in range(len(other_borders) - 1):
+            start, end = other_borders[b_i], other_borders[b_i + 1]
+            start_end = np.zeros(len(ml_ffs), dtype=bool)
+            start_end[start:end] = True
+
+            abs_eta_vals = combinations[:, eta_comb_idx]
+
+            abs_eta_bin_indices = np.digitize(abs_eta_vals, abs_eta_bins) - 1
+            unique_abs_eta_bin_indices = np.unique(abs_eta_bin_indices)
+
+            mean_mesh[b_i] = {}
+            mean_ml_ffs[b_i] = {}
+            std_ml_ffs[b_i] = {}
+
+            for u in unique_abs_eta_bin_indices:
+                m = (abs_eta_bin_indices == u) & start_end
+                sel_ml_ffs = ml_ffs[m]
+
+                mesh_sel = meshes[m][0]
+                mean_mesh[b_i][u] = mesh_sel
+
+                mean_ml_ffs[b_i][u] = np.mean(sel_ml_ffs, axis=0)
+                std_ml_ffs[b_i][u] = np.std(sel_ml_ffs, axis=0)
+
+    if average_model_ff:
+        _plot_from_average(
+            mean_mesh,
+            mean_ml_ffs,
+            std_ml_ffs,
+            n_pt_bins,
+            n_met_bins,
+            pt_idx,
+            met_idx,
+            ff,
+            ff_bins,
+            overlay_binned_ff,
+            use_pt_met_log,
+            every_nth_point,
+            atlas_marker,
+        )
+    else:
+        _plot_from_combination(
+            combinations,
+            meshes,
+            n_pt_bins,
+            n_met_bins,
+            n_pt_idx,
+            n_met_idx,
+            combinatoric_variables,
+            pt_idx,
+            met_idx,
+            use_pt_met_log,
+            ml_ffs,
+            ff,
+            ff_bins,
+            eta_comb_idx,
+            overlay_binned_ff,
+            atlas_marker,
+        )
+
+
 @hydra.main(
     config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
     config_name="training_config",
@@ -531,34 +726,36 @@ def main(config: DictConfig) -> None:
 
     pt_idx, met_idx, _ = get_pt_met_eta_idx(column_names)
 
-    plot_model_ff(
-        meshes,
-        base_binning_dct,
-        combinations,
-        combinatoric_variables,
-        pt_idx,
-        met_idx,
-        use_pt_met_log,
-        ml_ffs,
-        density_ratio,
-        atlas_marker=atlas_marker,
-    )
+    if plot_config.get("model_ff_plot", True):
+        plot_model_ff(
+            meshes,
+            base_binning_dct,
+            combinations,
+            combinatoric_variables,
+            pt_idx,
+            met_idx,
+            use_pt_met_log,
+            ml_ffs,
+            density_ratio,
+            atlas_marker=atlas_marker,
+        )
 
-    plot_model_projection_ff(
-        meshes,
-        base_binning_dct,
-        combinations,
-        combinatoric_variables,
-        pt_idx,
-        met_idx,
-        use_pt_met_log,
-        ml_ffs,
-        ff_file_path=plot_config.get("binned_ff_file_path", None),
-        every_nth_point=plot_config.get("every_nth_point", 10),
-        every_nth_combination=plot_config.get("every_nth_combination", 5),
-        overlay_binned_ff=plot_config.get("compare_methods", False),
-        atlas_marker=atlas_marker,
-    )
+    if plot_config.get("model_projection_plot", True):
+        plot_model_projection_ff(
+            meshes,
+            base_binning_dct,
+            combinations,
+            combinatoric_variables,
+            pt_idx,
+            met_idx,
+            use_pt_met_log,
+            ml_ffs,
+            ff_file_path=plot_config.get("binned_ff_file_path", None),
+            every_nth_point=plot_config.get("every_nth_point", 10),
+            overlay_binned_ff=plot_config.get("compare_methods", False),
+            average_model_ff=plot_config.get("average_model_ff", False),
+            atlas_marker=atlas_marker,
+        )
 
 
 if __name__ == "__main__":

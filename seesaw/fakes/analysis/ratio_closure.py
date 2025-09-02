@@ -643,11 +643,11 @@ def plot_closure_hists(
         fig.set_size_inches(6, 7.2)
 
         if "pt" in variable_name:
-            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$", fontsize=14)
+            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]", fontsize=14)
         elif "eta" in variable_name:
             ax_ratio.set_xlabel(r"$|\eta|$", fontsize=14)
         elif "met" in variable_name:
-            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$", fontsize=14)
+            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$ [GeV]", fontsize=14)
         else:
             ax_ratio.set_xlabel(variable_name, fontsize=14)
 
