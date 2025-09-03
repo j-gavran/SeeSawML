@@ -374,6 +374,20 @@ class ScaleBranchProcessor(Processor):
         return {"arrays": arrays}
 
 
+class CrackVetoProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="crackVetoProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        abs_eta_branch_name = self.previous_processors["absEtaProcessor"].abs_eta_branch_name
+
+        abs_eta = arrays[abs_eta_branch_name]
+        mask = (abs_eta < 1.37) | (abs_eta > 1.52)
+        arrays = arrays[mask]
+
+        return {"arrays": arrays}
+
+
 def build_datasets(
     input_dir: Path, name: str, samples: list[str] | None = None
 ) -> tuple[RootPhysicsDataset, RootPhysicsDataset, DSIDStore | None]:
@@ -467,6 +481,7 @@ def build_hdf_writer_analysis(
         analysis_collection += METProcessor(met_cut)
 
     analysis_collection += RavelProcessor()
+    analysis_collection += CrackVetoProcessor()
     analysis_collection += DataMCProcessor()
 
     if scale_wzjets:

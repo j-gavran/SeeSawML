@@ -106,13 +106,14 @@ class WeightProcessor(Processor):
 class AbsEtaProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="absEtaProcessor")
+        self.abs_eta_branch_name: str | None = None
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         for branch in arrays.fields:
             if "eta" in branch:
                 split_branch_name = branch.split("_")
-                eta_branch_name = split_branch_name[0] + "_abs_" + "_".join(split_branch_name[1:])
-                arrays[eta_branch_name] = abs(arrays[branch])
+                self.abs_eta_branch_name = split_branch_name[0] + "_abs_" + "_".join(split_branch_name[1:])
+                arrays[self.abs_eta_branch_name] = abs(arrays[branch])
 
         return {"arrays": arrays}
 
