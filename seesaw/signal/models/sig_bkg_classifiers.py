@@ -9,27 +9,26 @@ from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy, MulticlassAccuracy
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
-from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
+from seesaw.dataset_utils.hdf5_ml_dataloader import FullWeightedBatchType, WeightedBatchType
 from seesaw.models.disco import distance_corr
-from seesaw.models.loss import select_nn_loss
-from seesaw.models.nn_modules import BaseLightningModule
+from seesaw.models.losses import select_nn_loss
+from seesaw.models.nn_modules import BaseEventsLightningModule, BaseFullLightningModule
 from seesaw.models.tracker import Tracker
-from seesaw.models.utils import build_events_network
+from seesaw.models.utils import build_network
 
 
-class SigBkgNNClassifier(BaseLightningModule):
+class BaseSigBkgNNClassifier:
     def __init__(
         self,
         dataset_conf: DictConfig,
         model_conf: DictConfig,
         run_name: str | None = None,
-        tracker: Tracker | None = None,
         use_mc_weights: bool = False,
         use_class_weights: bool = False,
     ) -> None:
-        super().__init__(dataset_conf, model_conf.training_config, tracker)
+        self.dataset_conf = dataset_conf
         self.model_conf = model_conf
-        self.model, self.model_name, selection = build_events_network(dataset_conf, model_conf, run_name=run_name)
+        self.model, self.model_name, selection = build_network(dataset_conf, model_conf, run_name=run_name)
 
         if type(model_conf.training_config.loss) is str:
             loss_name = model_conf.training_config.loss
@@ -63,8 +62,6 @@ class SigBkgNNClassifier(BaseLightningModule):
 
         self.setup_weights(use_mc_weights, use_class_weights)
         self.setup_disco(selection)
-
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
     def setup_weights(self, use_mc_weights: bool = False, use_class_weights: bool = False) -> None:
         self.use_mc_weights = use_mc_weights
@@ -120,19 +117,8 @@ class SigBkgNNClassifier(BaseLightningModule):
                 self.disco_weighted = False
                 logging.warning("Setting disco_weighted to False for multiclass disco!")
 
+        self.dcorr = 0.0
         self.use_disco = True
-
-    def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
-        if self.training:
-            return self.model(X)
-
-        if use_sigmoid:
-            return torch.sigmoid(self.model(X))
-
-        if use_softmax:
-            return torch.softmax(self.model(X), dim=1)
-
-        return self.model(X)
 
     def get_dcorr(
         self,
@@ -194,11 +180,15 @@ class SigBkgNNClassifier(BaseLightningModule):
         else:
             raise ValueError(f"Invalid disco multiclass reduction method: {self.disco_multiclass_reduction}. ")
 
-    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        X, y, w, y_classes, reports = batch
-
-        y_hat = self(X)
-
+    def get_classifier_loss(
+        self,
+        X: torch.Tensor,
+        y: torch.Tensor,
+        w: torch.Tensor,
+        y_hat: torch.Tensor,
+        y_classes: torch.Tensor,
+        reports: dict[str, Any],
+    ) -> torch.Tensor:
         if not self.is_multiclass:
             y_hat = y_hat.squeeze(1)
 
@@ -225,20 +215,152 @@ class SigBkgNNClassifier(BaseLightningModule):
 
             dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y_classes, reports, weights=disco_weights)
             loss = torch.mean(loss) + dcorr
-            self.log(f"{stage}_dcorr", dcorr.item(), batch_size=batch[0].size()[0])
+            self.dcorr = dcorr.item()
         else:
             loss = torch.mean(loss)
+
+        return loss
+
+    def on_validation_epoch_end(self):
+        if self.tracker:
+            self.tracker.plot(stage="val")
+
+
+class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule):
+    def __init__(
+        self,
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        tracker: Tracker | None = None,
+        run_name: str | None = None,
+        use_mc_weights: bool = False,
+        use_class_weights: bool = False,
+    ) -> None:
+        BaseEventsLightningModule.__init__(
+            self,
+            dataset_conf,
+            model_conf,
+            tracker=tracker,
+        )
+        BaseSigBkgNNClassifier.__init__(
+            self,
+            dataset_conf,
+            model_conf,
+            run_name=run_name,
+            use_mc_weights=use_mc_weights,
+            use_class_weights=use_class_weights,
+        )
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
+
+    def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
+        if self.training:
+            return self.model(X)
+
+        if use_sigmoid:
+            return torch.sigmoid(self.model(X))
+
+        if use_softmax:
+            return torch.softmax(self.model(X), dim=1)
+
+        return self.model(X)
+
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
+        X, y, w, y_classes, reports = batch
+
+        y_hat = self(X)
+
+        loss = self.get_classifier_loss(X, y, w, y_hat, y_classes, reports)
+
+        if self.use_disco:
+            self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
 
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat, batch[1])
+            return self.binary_acc(y_hat.squeeze(1), batch[1])
         elif self.multi_acc is not None:
             return self.multi_acc(y_hat, torch.argmax(batch[1], dim=1))
         else:
             raise RuntimeError("No accuracy metric defined for this model!")
 
-    def on_validation_epoch_end(self):
-        if self.tracker:
-            self.tracker.plot(stage="val")
+
+class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
+    def __init__(
+        self,
+        dataset_conf: DictConfig,
+        model_conf: DictConfig,
+        tracker: Tracker | None = None,
+        run_name: str | None = None,
+        use_mc_weights: bool = False,
+        use_class_weights: bool = False,
+    ) -> None:
+        BaseFullLightningModule.__init__(
+            self,
+            dataset_conf,
+            model_conf,
+            tracker=tracker,
+        )
+        BaseSigBkgNNClassifier.__init__(
+            self,
+            dataset_conf,
+            model_conf,
+            run_name=run_name,
+            use_mc_weights=use_mc_weights,
+            use_class_weights=use_class_weights,
+        )
+
+    def forward(
+        self,
+        X_events: torch.Tensor,
+        Xs: list[torch.Tensor],
+        use_sigmoid: bool = False,
+        use_softmax: bool = False,
+    ) -> torch.Tensor:
+        if self.training:
+            return self.model(X_events, *Xs)
+
+        if use_sigmoid:
+            return torch.sigmoid(self.model(X_events, *Xs))
+
+        if use_softmax:
+            return torch.softmax(self.model(X_events, *Xs), dim=1)
+
+        return self.model(X_events, *Xs)
+
+    def get_loss(
+        self, batch: FullWeightedBatchType, stage: str | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        Xs: list[torch.Tensor] = []
+
+        for k in batch[0].keys():
+            if k != "events":
+                Xs.append(batch[0][k][0])
+
+        X_events = batch[0]["events"][0]
+        y, w, y_classes = batch[0]["events"][1], batch[0]["events"][2], batch[0]["events"][3]
+
+        if y is None or w is None or y_classes is None:
+            raise ValueError("y, w, or y_classes is None, cannot compute loss!")
+
+        y_hat = self(X_events, Xs)
+
+        loss = self.get_classifier_loss(X_events, y, w, y_hat, y_classes, batch[1])
+
+        if self.use_disco:
+            self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
+
+        return loss, y_hat
+
+    def get_accuracy(self, y_hat: torch.Tensor, batch: FullWeightedBatchType) -> torch.Tensor:
+        y_true = batch[0]["events"][1]
+
+        if y_true is None:
+            raise ValueError("y_true is None, cannot compute accuracy!")
+
+        if self.binary_acc is not None:
+            return self.binary_acc(y_hat.squeeze(1), y_true)
+        elif self.multi_acc is not None:
+            return self.multi_acc(y_hat, torch.argmax(y_true, dim=1))
+        else:
+            raise RuntimeError("No accuracy metric defined for this model!")

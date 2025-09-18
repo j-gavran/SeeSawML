@@ -153,7 +153,7 @@ def get_T_0_from_scheduler_config(model_conf: DictConfig) -> int | None:
     max_epochs = model_conf.training_config.max_epochs
     scheduler_params = scheduler_config.get("scheduler_params", {})
 
-    if scheduler_config.scheduler_name == "CosineAnnealingLR":
+    if scheduler_config.scheduler_name == "CosineAnnealingLR" or scheduler_config.scheduler_name == "CosineWarmup":
         T_max = scheduler_params.get("T_max", None)
         if T_max is None:
             T_max = max_epochs

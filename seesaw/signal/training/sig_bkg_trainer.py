@@ -8,12 +8,18 @@ from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
 
 from seesaw.dataset_utils.data_module import LightningHdf5DataModule
-from seesaw.dataset_utils.dataloader_helpers import get_hdf5_metadata
-from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn
+from seesaw.dataset_utils.dataloader_helpers import get_hdf5_columns, get_hdf5_metadata
+from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn, full_collate_fn
+from seesaw.models.nn_modules import BaseLightningModule
 from seesaw.models.tracker import Tracker
-from seesaw.signal.models.sig_bkg_classifiers import SigBkgNNClassifier
-from seesaw.signal.training.trackers import SigBkgClassifierTracker, SigBkgMulticlassClassifierTracker
-from seesaw.signal.utils import get_classifier_labels, handle_events_signal_dataset
+from seesaw.signal.models.sig_bkg_classifiers import SigBkgEventsNNClassifier, SigBkgFullNNClassifier
+from seesaw.signal.training.trackers import (
+    JaggedSigBkgClassifierTracker,
+    JaggedSigBkgMulticlassClassifierTracker,
+    SigBkgClassifierTracker,
+    SigBkgMulticlassClassifierTracker,
+)
+from seesaw.signal.utils import get_classifier_labels, handle_events_signal_dataset, handle_full_signal_dataset
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
 from seesaw.utils.trainer_utils import (
@@ -26,10 +32,7 @@ from seesaw.utils.trainer_utils import (
 
 
 def get_signal_data_module(
-    dataset_conf: DictConfig,
-    dataset_name: str,
-    model_name: str,
-    events_only: bool = True,
+    dataset_conf: DictConfig, dataset_name: str, model_name: str, events_only: bool = True
 ) -> L.LightningDataModule:
     feature_scaling_config = dataset_conf.get("feature_scaling", None)
 
@@ -57,11 +60,15 @@ def get_signal_data_module(
             dataset_kwargs["class_labels"] = class_labels
 
     if events_only:
+        logging.info("[green]Using events-only (flat) dataset configuration.")
         dataset_kwargs["setup_func"] = handle_events_signal_dataset
         collate_func = events_collate_fn
     else:
-        collate_func = None
-        raise NotImplementedError("Jagged datasets are not implemented yet!")
+        logging.info("[green]Using full (flat + jagged) dataset configuration.")
+        dataset_kwargs["setup_func"] = handle_full_signal_dataset
+        collate_func = full_collate_fn
+
+    dataset_kwargs["events_only"] = events_only
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
@@ -86,23 +93,39 @@ def build_sig_bkg_model(
     dataset_conf: DictConfig,
     run_name: str,
     tracker: Tracker | None = None,
-) -> SigBkgNNClassifier:
+    events_only: bool = True,
+) -> BaseLightningModule:
     logging.info(f"Building {model_conf.name}.")
 
-    return SigBkgNNClassifier(
-        dataset_conf,
-        model_conf,
-        run_name=run_name,
-        tracker=tracker,
-        use_mc_weights=dataset_conf.get("use_mc_weights", False),
-        use_class_weights=dataset_conf.get("use_class_weights", False),
-    )
+    if events_only:
+        return SigBkgEventsNNClassifier(
+            dataset_conf=dataset_conf,
+            model_conf=model_conf,
+            tracker=tracker,
+            run_name=run_name,
+            use_mc_weights=dataset_conf.get("use_mc_weights", False),
+            use_class_weights=dataset_conf.get("use_class_weights", False),
+        )
+    else:
+        return SigBkgFullNNClassifier(
+            dataset_conf=dataset_conf,
+            model_conf=model_conf,
+            tracker=tracker,
+            run_name=run_name,
+            use_mc_weights=dataset_conf.get("use_mc_weights", False),
+            use_class_weights=dataset_conf.get("use_class_weights", False),
+        )
 
 
-def load_sig_bkg_model(model_conf: DictConfig, **kwargs: Any) -> tuple[SigBkgNNClassifier, str]:
+def load_sig_bkg_model(
+    model_conf: DictConfig, events_only: bool = True, **kwargs: Any
+) -> tuple[BaseLightningModule, str]:
     load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
 
-    return SigBkgNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint
+    if events_only:
+        return SigBkgEventsNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint
+    else:
+        return SigBkgFullNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint
 
 
 def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
@@ -118,7 +141,7 @@ def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
             raise ValueError(f"Loss function {loss_name} is not supported for multiclass classification!")
     else:
         if loss_name not in ["bce", "BCEWithLogitsLoss", "focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
-            raise ValueError(f"Loss function {loss_name} is not supported for binary classification!")
+            logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
 
 
 def sig_bkg_trainer(config: DictConfig) -> None:
@@ -135,6 +158,13 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     model_name = model_config.name
     if model_name != "sigBkgClassifier":
         raise NotImplementedError(f"Model {model_name} not implemented!")
+
+    columns_dct = get_hdf5_columns(dataset_config.files, resolve_path=True)
+    events_only = not any(
+        c in dataset_config.features and dataset_name != "events"
+        for dataset_name, columns in columns_dct.items()
+        for c in columns
+    )
 
     train_stage = True
 
@@ -153,7 +183,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
     if load_checkpoint is not None:
         try:
-            model, _ = load_sig_bkg_model(model_config)
+            model, _ = load_sig_bkg_model(model_config, events_only=events_only)
             logging.info("Sig/bkg model is ready to be used.")
         except Exception as e:
             logging.error(f"Error loading model: {e}")
@@ -178,21 +208,39 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     tracker: Tracker | None
 
     if is_multiclass:
-        tracker = SigBkgMulticlassClassifierTracker(
-            experiment_config,
-            dataset_config,
-            model_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-        )
+        if events_only:
+            tracker = SigBkgMulticlassClassifierTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            )
+        else:
+            tracker = JaggedSigBkgMulticlassClassifierTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            )
     else:
-        tracker = SigBkgClassifierTracker(
-            experiment_config,
-            dataset_config,
-            model_config,
-            config.plotting_config,
-            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-        )
+        if events_only:
+            tracker = SigBkgClassifierTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            )
+        else:
+            tracker = JaggedSigBkgClassifierTracker(
+                experiment_config,
+                dataset_config,
+                model_config,
+                config.plotting_config,
+                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+            )
 
     verify_loss(is_multiclass, model_config)
 
@@ -202,6 +250,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
             dataset_config,
             run_name=experiment_config.run_name,
             tracker=tracker,
+            events_only=events_only,
         )
 
     experiment_name = experiment_config.experiment_name
@@ -228,7 +277,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
     T_0 = get_T_0_from_scheduler_config(model_config)
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks, val_check_interval=T_0)
 
-    dm = get_signal_data_module(dataset_config, dataset_name, model_name)
+    dm = get_signal_data_module(dataset_config, dataset_name, model_name, events_only=events_only)
 
     if continue_train:
         logging.info("[yellow]Continuing training from the loaded model...")
@@ -244,7 +293,7 @@ def sig_bkg_trainer(config: DictConfig) -> None:
             model_config.load_checkpoint = os.path.basename(best_model_path)
 
         logging.info("[green]Loading best model for testing.")
-        model, _ = load_sig_bkg_model(model_config)
+        model, _ = load_sig_bkg_model(model_config, events_only=events_only)
 
     if dataset_config.stage_split_piles.get("test", 0) > 0:
         logging.info("[bold green]Testing trained model.")

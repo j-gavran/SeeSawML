@@ -79,6 +79,79 @@ def handle_events_signal_dataset(
     return weighted_datase_batch
 
 
+def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:
+    if ml_iterator.imbalanced_sampler is not None:
+        raise NotImplementedError("Imbalanced sampling is not implemented for full signal dataset!")
+
+    weighted_dataset_batch_dct = {}
+
+    X: np.ndarray = stacked_datasets["events"].X
+    y: np.ndarray = stacked_datasets["events"].get_extra("label_type")  # type: ignore[assignment]
+    w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
+
+    remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+    mask_unmapped: np.ndarray | None = None
+    y_classes: np.ndarray | None = None
+
+    if remap_labels is not None:
+        max_label = ml_iterator.dataset_kwargs["max_label"]
+        y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
+        X, w = X[mask_unmapped], w[mask_unmapped]
+        y_classes = y.copy()
+
+        label_values = np.unique(list(remap_labels.values()))
+
+        if len(label_values) > 2:
+            enc = OneHotEncoder(handle_unknown="ignore")
+            enc.fit(label_values[:, None])
+            y = enc.transform(y[:, None]).toarray()
+
+    if ml_iterator.shuffle:
+        shuffle_idx = np.random.permutation(len(y))
+
+        X = X[shuffle_idx]
+        y = y[shuffle_idx]
+        w = w[shuffle_idx]
+
+        if y_classes is not None:
+            y_classes = y_classes[shuffle_idx]
+    else:
+        shuffle_idx = None
+
+    y = y.astype(np.float32)
+
+    weighted_dataset_batch_dct["events"] = WeightedBatch(X, y, w, y_classes)
+
+    for ds_name, ds in stacked_datasets.items():
+        if ds_name == "events":
+            continue
+
+        X_other = ds.X.astype(np.float32)
+
+        if mask_unmapped is not None:
+            if mask_unmapped.shape[0] != X_other.shape[0]:
+                raise RuntimeError(
+                    f"Length mismatch: {ds_name} has {X_other.shape[0]}, events mask has {mask_unmapped.shape[0]}"
+                )
+            X_other = X_other[mask_unmapped]
+
+        if shuffle_idx is not None:
+            if shuffle_idx.shape[0] != X_other.shape[0]:
+                raise RuntimeError(
+                    f"Shuffle mismatch: {ds_name} length {X_other.shape[0]} vs events {shuffle_idx.shape[0]}"
+                )
+            X_other = X_other[shuffle_idx]
+
+        weighted_dataset_batch_dct[ds_name] = WeightedBatch(X_other, None, None, None)
+
+    weighted_dataset_batch = WeightedDatasetBatch()
+
+    for k in stacked_datasets.keys():
+        weighted_dataset_batch[k] = weighted_dataset_batch_dct[k]
+
+    return weighted_dataset_batch
+
+
 def get_classifier_labels(
     config_classes: ListConfig, labels: dict[str, int]
 ) -> tuple[dict[str, int], dict[int, int], dict[str, int]]:

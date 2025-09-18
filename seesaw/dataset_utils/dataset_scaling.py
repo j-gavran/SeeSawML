@@ -26,6 +26,7 @@ class DatasetScaler:
         scaler_save_path: str | None = None,
         n_max: int | float | None = None,
         extra_hash: str | None = None,
+        reuse_scalers: bool = True,
         scaler_kwargs: dict[str, Any] | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
@@ -45,10 +46,10 @@ class DatasetScaler:
             by default None.
         n_max : int | float | None, optional
             Maximum number of events to use for feature scaling. If None, all events will be used, by default None.
-        perform_closure : bool, optional
-            Whether to perform feature scaling closure. If True, the `closure_config` must be provided, by default False.
-        closure_config : dict[str, dict[str, Any]] | None, optional
-            Configuration for the feature scaling closure. Needed if `perform_closure` is True.
+        extra_hash : str | None, optional
+            Extra hash to append to the scaler filename, by default None.
+        reuse_scalers : bool, optional
+            Whether to reuse the same scaler for all objects in a dataset, by default True.
         scaler_kwargs : dict[str, Any] | None, optional
             Additional keyword arguments to pass to the sklearn feature scaler, by default None.
         dataset_kwargs : dict[str, Any] | None, optional
@@ -80,7 +81,7 @@ class DatasetScaler:
             dataloader_kwargs,
         )
 
-        self.dataset_scalers = self._get_scalers(scaler_type, scaler_save_path, n_max, scaler_kwargs)
+        self.dataset_scalers = self._get_scalers(scaler_type, scaler_save_path, n_max, scaler_kwargs, reuse_scalers)
         logging.info(f"Scaling datasets: {list(self.dataset_scalers.keys())}")
 
     def _get_dataloader(
@@ -108,6 +109,7 @@ class DatasetScaler:
         scaler_save_path: str,
         n_max: int | float | None = None,
         scaler_kwargs: dict[str, Any] | None = None,
+        reuse_scalers: bool = False,
     ) -> dict[str, dict[str, list[FeatureScaler | None]]]:
         if scaler_kwargs is None:
             scaler_kwargs = {}
@@ -120,21 +122,22 @@ class DatasetScaler:
             numer_scalers: list[FeatureScaler | None] = []
             categ_scalers: list[FeatureScaler | None] = []
 
-            for _ in range(n_objects):
-                if len(column_selection.numer_columns) != 0:
-                    numer_feature_scaler = NumericalFeatureScaler(
-                        scaler_type,
-                        n_max=n_max,
-                        save_path=scaler_save_path,
-                        **scaler_kwargs,
-                    )
-                else:
-                    numer_feature_scaler = None
+            for n_obj in range(n_objects):
+                if (reuse_scalers and n_obj == 0) or (not reuse_scalers):
+                    if len(column_selection.numer_columns) != 0:
+                        numer_feature_scaler = NumericalFeatureScaler(
+                            scaler_type,
+                            n_max=n_max,
+                            save_path=scaler_save_path,
+                            **scaler_kwargs,
+                        )
+                    else:
+                        numer_feature_scaler = None
 
-                if len(column_selection.categ_columns) != 0:
-                    categ_feature_scaler = CategoricalFeatureScaler("categorical", scaler_save_path)
-                else:
-                    categ_feature_scaler = None
+                    if len(column_selection.categ_columns) != 0:
+                        categ_feature_scaler = CategoricalFeatureScaler("categorical", scaler_save_path)
+                    else:
+                        categ_feature_scaler = None
 
                 numer_scalers.append(numer_feature_scaler)
                 categ_scalers.append(categ_feature_scaler)
@@ -149,19 +152,21 @@ class DatasetScaler:
     def _get_padding_mask(self, X: np.ndarray, dataset_name: str) -> np.ndarray | None:
         return padding_mask(X, self.selection[dataset_name].pad_value)
 
-    def _scale_dataset_idx(self, ds_batch: WeightedDatasetBatch, dataset_name: str, idx: int) -> bool:
+    def _scale_dataset_idx(
+        self, ds_batch: WeightedDatasetBatch, dataset_name: str, idx: int, scale_categ_padding: bool = True
+    ) -> bool:
         X = ds_batch[dataset_name].X.numpy()
 
         if dataset_name != "events":
             X = X[:, idx, :]
             padding_mask = self._get_padding_mask(X, dataset_name)
-
-            if padding_mask is not None:
-                X = X[padding_mask]
         else:
             padding_mask = None
 
         if self.selection[dataset_name].has_categ_columns:
+            if padding_mask is not None and not scale_categ_padding:
+                X = X[padding_mask]
+
             categ_feature_scaler = self.dataset_scalers[dataset_name]["categ"][idx]
 
             if categ_feature_scaler is None:
@@ -173,6 +178,9 @@ class DatasetScaler:
             categ_feature_scaler.fit(X_categ)
 
         if self.selection[dataset_name].has_numer_columns:
+            if padding_mask is not None:
+                X = X[padding_mask]
+
             numer_feature_scaler = self.dataset_scalers[dataset_name]["numer"][idx]
 
             if numer_feature_scaler is None:

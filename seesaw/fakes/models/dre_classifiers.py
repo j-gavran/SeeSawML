@@ -8,26 +8,28 @@ from torchmetrics.classification import BinaryAccuracy
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
-from seesaw.models.nn_modules import BatchCompletedLightningModule
+from seesaw.models.nn_modules import BaseEventsLightningModule
 from seesaw.models.tracker import Tracker
-from seesaw.models.utils import build_events_network
+from seesaw.models.utils import build_network
 
 
-class FakesNNClassifier(BatchCompletedLightningModule):
+class FakesNNClassifier(BaseEventsLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
         model_conf: DictConfig,
-        training_conf: DictConfig,
         run_name: str | None = None,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, training_conf, tracker)
+        super().__init__(dataset_conf, model_conf, tracker)
 
         self.model_conf = model_conf
-        self.model, self.model_name, _ = build_events_network(dataset_conf, model_conf, run_name)
+        self.model, self.model_name, _ = build_network(dataset_conf, model_conf, run_name)
 
         self.binary_acc = BinaryAccuracy()
+
+    def get_batch_size(self, batch):
+        return batch[0].size()[0]
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
@@ -42,11 +44,10 @@ class NumDenClassifier(FakesNNClassifier):
         self,
         dataset_conf: DictConfig,
         model_conf: DictConfig,
-        training_conf: DictConfig,
         run_name: str | None = None,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, run_name, tracker)
+        super().__init__(dataset_conf, model_conf, run_name, tracker)
 
         self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
 
@@ -82,13 +83,12 @@ class RatioClassifier(FakesNNClassifier):
         self,
         dataset_conf: DictConfig,
         model_conf: DictConfig,
-        training_conf: DictConfig,
         run_name: str | None = None,
         num_model: torch.nn.Module | None = None,
         den_model: torch.nn.Module | None = None,
         tracker: Tracker | None = None,
     ) -> None:
-        super().__init__(dataset_conf, model_conf, training_conf, run_name, tracker)
+        super().__init__(dataset_conf, model_conf, run_name, tracker)
 
         if num_model is not None:
             self.num_model = num_model.eval()

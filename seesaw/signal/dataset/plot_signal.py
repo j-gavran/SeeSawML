@@ -40,6 +40,7 @@ def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf
     w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
 
     remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+    mask_unmapped: np.ndarray | None = None
 
     if remap_labels is not None:
         max_label = ml_iterator.dataset_kwargs["max_label"]
@@ -53,6 +54,8 @@ def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf
             continue
 
         X = ds.X.astype(np.float32)
+        if mask_unmapped is not None:
+            X = X[mask_unmapped]
 
         weighted_datase_batch[ds_name] = WeightedBatch(X, None, None, None)
 

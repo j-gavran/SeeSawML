@@ -134,7 +134,6 @@ def build_num_den_model(
     return NumDenClassifier(
         dataset_conf,
         model_conf,
-        model_conf.training_config,
         run_name=run_name,
         tracker=tracker,
     )
@@ -162,7 +161,6 @@ def build_ratio_model(
     return RatioClassifier(
         dataset_conf,
         model_conf,
-        model_conf.training_config,
         run_name=run_name,
         num_model=num_model,
         den_model=den_model,

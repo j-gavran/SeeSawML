@@ -383,6 +383,11 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
     selection = ColumnSelection()
 
     for dataset_name in used_columns_dct.keys():
+        if pad_values is not None and dataset_name in pad_values:
+            pad_value = float(pad_values[dataset_name])
+        else:
+            pad_value = None
+
         selection[dataset_name] = DatasetColumn(
             dataset_name,
             all_columns_dct[dataset_name],
@@ -393,7 +398,7 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
             numer_columns_idx_dct[dataset_name],
             categ_columns_idx_dct[dataset_name],
             shapes_dct[dataset_name],
-            pad_values,
+            pad_value,
             labels,
         )
 

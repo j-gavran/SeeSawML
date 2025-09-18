@@ -1,21 +1,10 @@
+import logging
+
 import torch
 import torch.nn.functional as F
+from pytorch_optimizer import get_supported_loss_functions
+from pytorch_optimizer.loss import LOSS_FUNCTIONS
 from torch import nn
-
-
-def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
-    if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
-        return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
-    elif loss_name == "mse" or loss_name == "MSELoss":
-        return torch.nn.MSELoss(reduction=reduction, **kwargs)
-    elif loss_name == "ce" or loss_name == "CrossEntropyLoss":
-        return torch.nn.CrossEntropyLoss(reduction=reduction, **kwargs)
-    elif loss_name == "focal" or loss_name == "SigmoidFocalLoss":
-        return FocalLoss(reduction=reduction, **kwargs)
-    elif loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
-        return MulticlassFocalLoss(reduction=reduction, **kwargs)
-    else:
-        raise ValueError(f"Loss function {loss_name} not supported!")
 
 
 @torch.compile
@@ -173,3 +162,28 @@ class MulticlassFocalLoss(nn.Module):
             smoothing=self.smoothing,
             reduction=self.reduction,
         )
+
+
+def load_loss_function(loss_name: str) -> type[nn.Module]:
+    if loss_name.lower() in LOSS_FUNCTIONS:
+        return LOSS_FUNCTIONS[loss_name.lower()]
+    else:
+        raise ValueError(f"Loss function {loss_name} not supported!")
+
+
+def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
+    if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
+        return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
+    elif loss_name == "mse" or loss_name == "MSELoss":
+        return torch.nn.MSELoss(reduction=reduction, **kwargs)
+    elif loss_name == "ce" or loss_name == "CrossEntropyLoss":
+        return torch.nn.CrossEntropyLoss(reduction=reduction, **kwargs)
+    elif loss_name == "sigmoid_focal" or loss_name == "SigmoidFocalLoss":
+        return FocalLoss(reduction=reduction, **kwargs)
+    elif loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
+        return MulticlassFocalLoss(reduction=reduction, **kwargs)
+    elif loss_name.lower() in get_supported_loss_functions():
+        return load_loss_function(loss_name)(reduction=reduction, **kwargs)
+    else:
+        logging.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
+        raise ValueError(f"Loss function {loss_name} not supported!")
