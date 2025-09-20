@@ -6,6 +6,7 @@ from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
+from seesaw.fakes.models.crack_veto_model import get_crack_veto_model
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
 from seesaw.models.nn_modules import BaseEventsLightningModule
@@ -24,7 +25,18 @@ class FakesNNClassifier(BaseEventsLightningModule):
         super().__init__(dataset_conf, model_conf, tracker)
 
         self.model_conf = model_conf
-        self.model, self.model_name, _ = build_network(dataset_conf, model_conf, run_name)
+        model, self.model_name, selection = build_network(dataset_conf, model_conf, run_name)
+
+        if dataset_conf.get("crack_veto", False):
+            crack_veto_model = get_crack_veto_model(dataset_conf, selection)
+
+            if model_conf.architecture_config.get("compile", False):
+                compile_kwargs = model_conf.architecture_config.get("compile_kwargs", {})
+                crack_veto_model = torch.compile(crack_veto_model, **compile_kwargs)  # type: ignore[assignment]
+
+            self.model = torch.nn.Sequential(crack_veto_model, model)
+        else:
+            self.model = model
 
         self.binary_acc = BinaryAccuracy()
 

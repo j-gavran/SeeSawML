@@ -118,6 +118,20 @@ class AbsEtaProcessor(Processor):
         return {"arrays": arrays}
 
 
+class CrackVetoProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="crackVetoProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        abs_eta_branch_name = self.previous_processors["absEtaProcessor"].abs_eta_branch_name
+
+        abs_eta = arrays[abs_eta_branch_name]
+        mask = (abs_eta < 1.37) | (abs_eta > 1.52)
+        arrays = arrays[mask]
+
+        return {"arrays": arrays}
+
+
 class NJetsProcessor(Processor):
     def __init__(self, njets_cut: tuple[int, int | str] | None = None) -> None:
         super().__init__(name="nJetsProcessor")
@@ -193,12 +207,12 @@ class DataMCProcessor(Processor):
         return {"arrays": arrays}
 
 
-class ScaleWjetsProcessor(Processor):
+class ScaleWZjetsProcessor(Processor):
     def __init__(self) -> None:
-        super().__init__(name="scaleWjetsProcessor")
+        super().__init__(name="scaleWZjetsProcessor")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        if "Wjets" in self.reports["file_path"]:
+        if "Wjets" in self.reports["file_path"] or "Zjets" in self.reports["file_path"]:
             arrays["weights"] = arrays["weights"] * 0.95
 
         return {"arrays": arrays}
@@ -292,11 +306,12 @@ def build_hdf_writer_analysis(
         analysis_collection += METProcessor(met_cut)
 
     analysis_collection += RavelProcessor()
+    analysis_collection += CrackVetoProcessor()
     analysis_collection += DataMCProcessor()
 
     if scale_wzjets:
         logging.info("Scaling Wjets and Zjets events by k-factor.")
-        analysis_collection += ScaleWjetsProcessor()
+        analysis_collection += ScaleWZjetsProcessor()
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)

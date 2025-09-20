@@ -22,7 +22,7 @@ from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 
 from seesaw.dataset_utils.hdf5_writer import Hdf5WriterPostprocessor
-from seesaw.fakes.dataset.hdf5_converter import AbsEtaProcessor, BranchesProcessor, dump_branches
+from seesaw.fakes.dataset.hdf5_converter import AbsEtaProcessor, BranchesProcessor, CrackVetoProcessor, dump_branches
 from seesaw.utils.dsid_store import DSIDStore
 from seesaw.utils.loggers import setup_logger
 
@@ -370,20 +370,6 @@ class ScaleBranchProcessor(Processor):
                 arrays[branch] = arrays[branch] * getattr(np, elements_type)(scale)
             else:
                 raise RuntimeError(f"Branch {branch} not found in arrays, cannot scale!")
-
-        return {"arrays": arrays}
-
-
-class CrackVetoProcessor(Processor):
-    def __init__(self) -> None:
-        super().__init__(name="crackVetoProcessor")
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        abs_eta_branch_name = self.previous_processors["absEtaProcessor"].abs_eta_branch_name
-
-        abs_eta = arrays[abs_eta_branch_name]
-        mask = (abs_eta < 1.37) | (abs_eta > 1.52)
-        arrays = arrays[mask]
 
         return {"arrays": arrays}
 
