@@ -7,7 +7,6 @@ from pytorch_optimizer.loss import LOSS_FUNCTIONS
 from torch import nn
 
 
-@torch.compile
 def sigmoid_focal_loss(
     output: torch.Tensor,
     target: torch.Tensor,

@@ -32,7 +32,7 @@ class FakesNNClassifier(BaseEventsLightningModule):
 
             if model_conf.architecture_config.get("compile", False):
                 compile_kwargs = model_conf.architecture_config.get("compile_kwargs", {})
-                crack_veto_model = torch.compile(crack_veto_model, **compile_kwargs)  # type: ignore[assignment]
+                crack_veto_model.compile(**compile_kwargs)
 
             self.model = torch.nn.Sequential(crack_veto_model, model)
         else:

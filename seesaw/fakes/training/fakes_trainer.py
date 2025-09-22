@@ -139,10 +139,11 @@ def build_num_den_model(
     )
 
 
-def load_num_den_model(model_conf: DictConfig) -> tuple[NumDenClassifier, str]:
-    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
-
-    return NumDenClassifier.load_from_checkpoint(load_checkpoint), load_checkpoint
+def load_num_den_model(conf: DictConfig) -> tuple[torch.nn.Module, str]:
+    if conf.model_config.get("load_checkpoint", None) is not None:
+        return load_model_from_config(conf, NumDenClassifier)
+    else:
+        raise ValueError("No checkpoint provided for num/den model!")
 
 
 def build_ratio_model(
@@ -209,7 +210,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
     if model_name == "numModel" or model_name == "denModel":
         if load_checkpoint:
             try:
-                load_num_den_model(model_config)
+                load_num_den_model(config)
                 logging.info("Num/den model is ready to be used.")
             except Exception as e:
                 logging.error(f"Error loading model: {e}")

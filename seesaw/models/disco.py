@@ -1,7 +1,6 @@
 import torch
 
 
-@torch.compile
 def distance_corr(
     var_1: torch.Tensor,
     var_2: torch.Tensor,

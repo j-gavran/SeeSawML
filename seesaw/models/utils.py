@@ -336,7 +336,7 @@ def build_network(
     if architecture_config.get("compile", False):
         compile_kwargs = architecture_config.get("compile_kwargs", {})
         logging.info(f"Compiling the model with torch.compile and args: {compile_kwargs}")
-        model = torch.compile(model, **compile_kwargs)  # type: ignore
+        model.compile(**compile_kwargs)
 
     return model, model_name, selection
 
@@ -428,15 +428,23 @@ def load_model_from_config(
             f"Loaded: {loaded_scaler_type}, Current: {config_scaler_type}"
         )
 
+    compile_model = hyper_params["model_conf"]["architecture_config"].get("compile", False)
+    hyper_params["model_conf"]["architecture_config"]["compile"] = False
+
     with open_dict(model_conf):
         model_conf["architecture_config"] = hyper_params["model_conf"]["architecture_config"]
 
     hyper_params["dataset_conf"] = config.dataset_config
     hyper_params["model_conf"] = model_conf
-    hyper_params["training_conf"] = model_conf.training_config
 
     model = model_class(**hyper_params)
     model.load_state_dict(state_dict)
+
+    if compile_model:
+        compile_kwargs = model_conf.architecture_config.get("compile_kwargs", {})
+        logging.info(f"Compiling the model with torch.compile and args: {compile_kwargs}")
+        model.compile(**compile_kwargs)
+
     model.eval()
 
     return model, load_checkpoint
