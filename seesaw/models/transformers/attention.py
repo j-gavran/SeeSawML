@@ -1,5 +1,5 @@
-import logging
 from functools import partial
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -10,104 +10,22 @@ from torch.nn.attention import SDPBackend
 from seesaw.models.transformers.ff_blocks import GeGLUNet
 
 
-class Attention(nn.Module):
+class Attend(nn.Module):
     def __init__(
-        self, dim: int, heads: int = 8, dim_head: int = 64, dropout: float = 0.1, norm_context: bool = False
+        self, heads: int = 8, dropout_p: float = 0.1, use_flash: bool = False, sdp_kwargs: dict[str, bool] | None = None
     ) -> None:
         super().__init__()
         self.heads = heads
-        self.scale = dim_head**-0.5
+        self.dropout_p = dropout_p
+        self.use_flash = use_flash
 
-        self.norm = nn.LayerNorm(dim)
+        if self.use_flash:
+            self._setup_flash_attention(sdp_kwargs)
 
-        self.norm_context: nn.Module
-        if norm_context:
-            self.norm_context = nn.LayerNorm(dim)
-        else:
-            self.norm_context = nn.Identity()
+        self.softmax = nn.Softmax(dim=-1)
 
-        inner_dim = dim_head * heads
-
-        self.to_q = nn.Linear(dim, inner_dim, bias=False)
-        self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
-
-        self.attend = nn.Softmax(dim=-1)
-        self.attn_dropout = nn.Dropout(dropout)
-
-        self.to_out = nn.Sequential(
-            nn.Linear(inner_dim, dim),
-            nn.Dropout(dropout),
-        )
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        context: torch.Tensor | None = None,
-        mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        x = self.norm(x)
-
-        if context is not None:
-            context = torch.cat((x, self.norm_context(context)), dim=1)
-        else:
-            context = x
-
-        q = self.to_q(x)
-        k, v = self.to_kv(context).chunk(2, dim=-1)
-
-        q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
-
-        dots = torch.einsum("b h i d, b h j d -> b h i j", q, k) * self.scale
-
-        if mask is not None:
-            dots = dots.masked_fill(mask, float("-inf"))
-
-        attn = torch.nan_to_num(self.attend(dots))
-        attn = self.attn_dropout(attn)
-
-        out = torch.einsum("b h i j, b h j d -> b h i d", attn, v)
-
-        out = rearrange(out, "b h n d -> b n (h d)")
-
-        out = self.to_out(out)
-
-        return out
-
-
-class FlashAttention(nn.Module):
-    def __init__(
-        self,
-        dim: int,
-        heads: int = 8,
-        dim_head: int = 64,
-        dropout: float = 0.1,
-        norm_context: bool = False,
-        sdp_kwargs: dict[str, bool] | None = None,
-    ) -> None:
-        super().__init__()
-        self.heads = heads
-        self.dropout = dropout
-        self.scale = dim_head**-0.5
-
-        self.norm = nn.LayerNorm(dim)
-
-        self.norm_context: nn.Module
-        if norm_context:
-            self.norm_context = nn.LayerNorm(dim)
-        else:
-            self.norm_context = nn.Identity()
-
-        inner_dim = dim_head * heads
-
-        self.to_q = nn.Linear(dim, inner_dim, bias=False)
-        self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
-
-        self.to_out = nn.Sequential(
-            nn.Linear(inner_dim, dim),
-            nn.Dropout(dropout),
-        )
-
-        self._setup_flash_attention(sdp_kwargs)
+        if self.dropout_p > 0.0:
+            self.dropout = nn.Dropout(dropout_p)
 
     def _setup_flash_attention(self, sdp_kwargs: dict[str, bool] | None = None) -> None:
         if sdp_kwargs is None:
@@ -136,18 +54,112 @@ class FlashAttention(nn.Module):
         q: torch.Tensor,
         k: torch.Tensor,
         v: torch.Tensor,
+        scale: float,
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        dropout_p = self.dropout if self.training else 0.0
+        dropout_p = self.dropout_p if self.training else 0.0
 
         if mask is not None:
-            # True indicates that the element should take part in attention
             mask = ~mask
 
         with self.sdp_context_manager():
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=dropout_p, scale=self.scale)
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, dropout_p=dropout_p, scale=scale)
 
         return out
+
+    def attention(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        dots = torch.einsum("b h i d, b h j d -> b h i j", q, k) * scale
+
+        if mask is not None:
+            dots = dots.masked_fill(mask, float("-inf"))
+
+        attn = torch.nan_to_num(self.softmax(dots))
+
+        if self.dropout_p > 0.0:
+            attn = self.dropout(attn)
+
+        out = torch.einsum("b h i j, b h j d -> b h i d", attn, v)
+
+        return out
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
+
+        if self.use_flash:
+            out = self.flash_attention(q, k, v, scale, mask)
+        else:
+            out = self.attention(q, k, v, scale, mask)
+
+        return out
+
+
+class Attention(nn.Module):
+    def __init__(
+        self,
+        dim: int,
+        heads: int = 8,
+        dim_head: int = 64,
+        dropout: float = 0.1,
+        pre_norm: bool = True,
+        use_flash: bool = False,
+    ) -> None:
+        super().__init__()
+        self.heads = heads
+        self.pre_norm = pre_norm
+
+        self.scale = dim_head**-0.5
+
+        if self.pre_norm:
+            self.norm = nn.LayerNorm(dim)
+
+        inner_dim = dim_head * heads
+
+        self.to_q = nn.Linear(dim, inner_dim, bias=False)
+        self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
+
+        self.attend = Attend(heads, dropout, use_flash)
+
+        self.to_out = nn.Linear(inner_dim, dim, bias=False)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.pre_norm:
+            x = self.norm(x)
+
+        if context is None:
+            context = x
+
+        q = self.to_q(x)
+        k, v = self.to_kv(context).chunk(2, dim=-1)
+
+        attn = self.attend(q, k, v, self.scale, mask)
+
+        out = rearrange(attn, "b h n d -> b n (h d)")
+
+        return self.to_out(out)
+
+
+class ClassAttention(Attention):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
 
     def forward(
         self,
@@ -158,22 +170,18 @@ class FlashAttention(nn.Module):
         x = self.norm(x)
 
         if context is not None:
-            context = torch.cat((x, self.norm_context(context)), dim=1)
+            context = torch.cat((x, context), dim=1)
         else:
             context = x
 
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
-        q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
+        attn = self.attend(q, k, v, self.scale, mask)
 
-        flash_out = self.flash_attention(q, k, v, mask)
+        out = rearrange(attn, "b h n d -> b n (h d)")
 
-        out = rearrange(flash_out, "b h n d -> b n (h d)")
-
-        out = self.to_out(out)
-
-        return out
+        return self.to_out(out)
 
 
 class AttentionBlock(nn.Module):
@@ -185,18 +193,19 @@ class AttentionBlock(nn.Module):
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
-        use_flash: bool = False,
+        class_attention: bool = False,
         attention_residual: bool = True,
+        use_flash: bool = False,
     ) -> None:
         super().__init__()
         self.attention_residual = attention_residual
 
         self.attn: nn.Module
 
-        if use_flash:
-            self.attn = FlashAttention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout)
+        if class_attention:
+            self.attn = ClassAttention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, use_flash=use_flash)
         else:
-            self.attn = Attention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout)
+            self.attn = Attention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, use_flash=use_flash)
 
         self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout)
 
@@ -222,25 +231,39 @@ class AttentionEncoder(nn.Module):
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
+        class_attention: bool = False,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
-        if use_flash:
-            logging.info("Using Flash Attention!")
-
         attn_blocks = []
 
         for i in range(depth):
             if i == 0:
                 attn_blocks.append(
                     AttentionBlock(
-                        dim, heads, dim_head, mlp_dim, attn_dropout, ff_dropout, use_flash, attention_residual=False
+                        dim,
+                        heads,
+                        dim_head,
+                        mlp_dim,
+                        attn_dropout,
+                        ff_dropout,
+                        class_attention=class_attention,
+                        attention_residual=False,
+                        use_flash=use_flash,
                     )
                 )
             else:
                 attn_blocks.append(
                     AttentionBlock(
-                        dim, heads, dim_head, mlp_dim, attn_dropout, ff_dropout, use_flash, attention_residual=True
+                        dim,
+                        heads,
+                        dim_head,
+                        mlp_dim,
+                        attn_dropout,
+                        ff_dropout,
+                        class_attention=class_attention,
+                        attention_residual=True,
+                        use_flash=use_flash,
                     )
                 )
 

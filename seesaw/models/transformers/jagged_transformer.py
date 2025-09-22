@@ -7,42 +7,31 @@ import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
 import torch
-from einops import rearrange, repeat
+from einops import rearrange
 from torch import nn
 
-from seesaw.models.activations import get_activation
+from seesaw.models.flat_preprocessor import FlatPreprocessor
 from seesaw.models.jagged_preprocessor import JaggedPreprocessor
-from seesaw.models.transformers.attention import AttentionEncoder
-from seesaw.models.transformers.ff_blocks import ReLUNet
+from seesaw.models.transformers.set_attention import EventsSetDecoder, SetPredictorNet, SetTransformer
 
 
-def build_object_padding_mask(valid: torch.Tensor, has_cls: bool = False) -> torch.Tensor:
+def build_object_padding_mask(valid_i: torch.Tensor, valid_j: torch.Tensor) -> torch.Tensor:
     # 1 = valid, 0 = invalid
-    outer = torch.einsum("b i, b j -> b i j", valid, valid)
+    outer = torch.einsum("b i, b j -> b i j", valid_i, valid_j)
     # 0 = valid, 1 = invalid
     outer = ~outer
-
-    if has_cls:
-        outer[:, 0, 0] = False
 
     return rearrange(outer, "b i j -> b 1 i j")
 
 
-def build_cls_padding_mask(valid: torch.Tensor) -> torch.Tensor:
-    # 1 = valid, 0 = invalid
-    outer = torch.einsum("b i, b j -> b i j", valid[:, 1:], valid[:, 1:])
-    # 0 = valid, 1 = invalid
-    outer = ~outer
+def plot_attention_mask(
+    mask: torch.Tensor, title: str | None = None, postfix: str | None = None, max_batch: int = 10
+) -> None:
+    if title is None:
+        title = "Padding Mask"
 
-    outer_all = outer.all(dim=-1)
+    title += " (0=Valid, 1=Masked)"
 
-    outer_cat = torch.cat((valid[:, 0].unsqueeze(-1), outer_all), dim=1)
-    outer_cat[:, 0] = False
-
-    return rearrange(outer_cat, "b j -> b 1 1 j")
-
-
-def plot_attention_mask(mask: torch.Tensor, postfix: str | None = None, max_batch: int = 10) -> None:
     for b_i in range(mask.shape[0]):
         if b_i == max_batch:
             break
@@ -55,7 +44,7 @@ def plot_attention_mask(mask: torch.Tensor, postfix: str | None = None, max_batc
         plt.figure(figsize=(8, 7))
         sns.heatmap(mask_np, cmap="viridis", linewidths=0.1, linecolor="k", cbar=True)
 
-        plt.title("Attention Mask (0=Valid, 1=Masked)")
+        plt.title(title)
         plt.xlabel("Key Positions")
         plt.ylabel("Query Positions")
 
@@ -81,137 +70,182 @@ class JaggedTransformer(nn.Module):
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
         heads: int = 8,
-        transformer_depth: int = 4,
-        ff_hidden_mult: int = 4,
-        ff_dropout: float = 0.1,
+        encoder_depth: int = 2,
+        decoder_depth: int | None = None,
+        cross_decoder_depth: int = 2,
         dim_head: int = 8,
-        attn_dropout: float = 0.1,
+        ff_hidden_mult: int = 4,
         dim_out: int = 1,
         act_out: str | None = None,
-        use_cls_token: bool = True,
+        dropout: float = 0.1,
+        seed_strategy: str = "pooling",
+        cross_decoder_act: str = "ReLU",
+        cross_decoder_pool: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
+        disable_events: bool = False,
         use_flash: bool = False,
         debug_masks: bool = False,
     ) -> None:
         super().__init__()
-        self.embedding_dim = embedding_dim
-        self.heads = heads
-        self.transformer_depth = transformer_depth
-        self.ff_hidden_mult = ff_hidden_mult
-        self.ff_dropout = ff_dropout
-        self.dim_head = dim_head
-        self.attn_dropout = attn_dropout
-        self.use_cls_token = use_cls_token
-        self.use_flash = use_flash
         self.debug_masks = debug_masks
 
-        if self.use_cls_token:
-            self.cls_token = nn.Parameter(torch.randn(1, 1, embedding_dim))
+        events_numer_idx, events_categ_idx = numer_idx["events"], categ_idx["events"]
+        self.has_events = len(events_numer_idx) > 0 and len(events_categ_idx) > 0
 
-        self.preprocessor = JaggedPreprocessor(
+        self.disable_decoder_masking = True
+
+        if seed_strategy == "pooling":
+            num_seeds = 1
+        elif seed_strategy == "objects":
+            num_seeds, self.disable_decoder_masking = sum(object_dimensions.values()), False
+        elif seed_strategy == "particles":
+            num_seeds = len(object_dimensions)
+        else:
+            raise ValueError(f"Invalid seed_strategy: {seed_strategy}, must be 'pooling', 'objects' or 'particles'.")
+
+        self.num_seeds = num_seeds
+
+        if disable_events:
+            self.has_events = False
+
+        self.jagged_preprocessor = JaggedPreprocessor(
             embedding_dim=embedding_dim,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dimensions,
             post_embeddings_dct=post_embeddings_dct,
         )
 
-        self.encoder = AttentionEncoder(
-            embedding_dim,
-            transformer_depth,
-            heads,
-            dim_head,
-            ff_hidden_mult * embedding_dim,
-            attn_dropout=attn_dropout,
-            ff_dropout=ff_dropout,
-            use_flash=self.use_flash,
-        )
+        if self.has_events:
+            self.flat_preprocessor = FlatPreprocessor(
+                embedding_dim=2 * embedding_dim,
+                numer_idx=events_numer_idx,
+                categ_idx=events_categ_idx,
+                categories=categories["events"],
+                embedding_reduction=None,
+                project_to_embedding_dim=False,
+                post_embeddings_dct=post_embeddings_dct,
+                disable_embeddings=False,
+            )
 
-        self.to_logits = nn.Sequential(
-            ReLUNet(
-                dim=embedding_dim,
-                mult=ff_hidden_mult,
-                dropout=ff_dropout,
+            self.set_events_transformer = SetTransformer(
+                dim=2 * embedding_dim,
+                encoder_depth=encoder_depth,
+                decoder_depth=decoder_depth,
+                heads=heads,
+                dim_head=dim_head,
+                mlp_dim=2 * ff_hidden_mult * embedding_dim,
+                num_inducing_points=None,
+                num_seeds=num_seeds,
                 dim_out=dim_out,
-            ),
-            get_activation(act_out),
+                act_out=act_out,
+                dropout=dropout,
+                disable_decoder_masking=True,
+                use_predict=False,
+                use_flash=use_flash,
+            )
+
+        self.set_jagged_transformer = SetTransformer(
+            dim=2 * embedding_dim,
+            encoder_depth=encoder_depth,
+            decoder_depth=decoder_depth,
+            heads=heads,
+            dim_head=dim_head,
+            mlp_dim=2 * ff_hidden_mult * embedding_dim,
+            num_inducing_points=None,
+            num_seeds=num_seeds,
+            dim_out=dim_out,
+            act_out=act_out,
+            dropout=dropout,
+            act_predict=cross_decoder_act,
+            depth_predict=cross_decoder_depth,
+            disable_decoder_masking=self.disable_decoder_masking,
+            use_predict=True if not self.has_events else False,
+            use_flash=use_flash,
         )
 
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
-        # X_events is a placeholder for now
-        x, x_valid = self.preprocessor(*Xs)
+        self.set_decoder: nn.Module
 
-        if self.use_cls_token:
-            b = x.shape[0]
-            cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)
-            x = torch.cat((cls_tokens, x), dim=1)
-            x_valid = torch.cat((torch.ones((b, 1), dtype=torch.bool, device=x.device), x_valid), dim=1)
+        if self.has_events and self.num_seeds > 1:
+            self.set_decoder = EventsSetDecoder(
+                dim=2 * embedding_dim,
+                depth=cross_decoder_depth,
+                heads=heads,
+                dim_head=dim_head,
+                mlp_dim=2 * ff_hidden_mult * embedding_dim,
+                num_seeds=num_seeds,
+                dim_out=dim_out,
+                act_out=act_out,
+                dropout=dropout,
+                act_predict=cross_decoder_act,
+                depth_predict=cross_decoder_depth,
+                pool_predict=cross_decoder_pool,
+                disable_decoder_masking=self.disable_decoder_masking,
+                use_flash=use_flash,
+            )
 
-        x_mask = build_object_padding_mask(x_valid, has_cls=self.use_cls_token)
+        if self.has_events and self.num_seeds == 1:
+            self.set_decoder = SetPredictorNet(
+                dim=2 * embedding_dim,
+                num_seeds=num_seeds,
+                dim_out=dim_out,
+                act_out=act_out,
+                depth=cross_decoder_depth,
+                act=cross_decoder_act,
+                dropout=dropout,
+            )
+
+    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor):
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(*Xs)
+
+        x_jagged_object_mask = build_object_padding_mask(x_jagged_valid, x_jagged_valid)
+
+        x_pooling_valid = torch.ones(x_jagged.shape[0], self.num_seeds, dtype=torch.bool, device=x_jagged.device)
+        x_jagged_pooling_mask = build_object_padding_mask(x_pooling_valid, x_jagged_valid)
 
         if self.debug_masks:
             timestamp = int(time.time())
-            plot_attention_mask(x_mask, postfix=f"{timestamp}_obj")
+            plot_attention_mask(x_jagged_object_mask, title="Object Jagged Mask", postfix=f"{timestamp}_obj_jagged")
+            plot_attention_mask(x_jagged_pooling_mask, title="Pooling Mask", postfix=f"{timestamp}_pool")
 
-        x = self.encoder(x, mask=x_mask, context=None)
+        x_jagged_set_out = self.set_jagged_transformer(
+            x_jagged,
+            attn_mask=x_jagged_object_mask,
+            set_q_mask=x_jagged_valid,
+            set_kv_mask=x_jagged_valid,
+            pooling_attn_mask=x_jagged_pooling_mask,
+            pooling_set_q_mask=x_pooling_valid,
+            pooling_set_kv_mask=x_jagged_valid,
+        )
 
-        if self.use_cls_token:
-            x = x[:, 0]
+        if not self.has_events:
+            return x_jagged_set_out
+
+        x_events = self.flat_preprocessor(X_events)
+
+        if not self.disable_decoder_masking:
+            x_events_valid = torch.ones(x_events.shape[0], self.num_seeds, dtype=torch.bool, device=x_events.device)
+            x_events_mask = build_object_padding_mask(x_jagged_valid, x_events_valid)
         else:
-            pool_mask = x_valid.unsqueeze(-1)
-            x = (x * pool_mask).sum(dim=1) / pool_mask.sum(dim=1).clamp(min=1)
+            x_events_valid, x_events_mask = None, None
 
-        logits = self.to_logits(x)
+        if self.debug_masks and not self.disable_decoder_masking:
+            plot_attention_mask(x_events_mask, title="Object Events Mask", postfix=f"{timestamp}_obj_events")  # type: ignore[arg-type]
 
-        return logits
+        x_events_set_out = self.set_events_transformer(x_events)
 
+        if self.num_seeds > 1:
+            x_enc_out = self.set_decoder(
+                x_jagged_set_out,
+                x_events_set_out,
+                attn_mask=x_events_mask,
+                set_q_mask=x_jagged_valid,
+                set_kv_mask=x_events_valid,
+            )
+        else:
+            x_add = x_jagged_set_out + x_events_set_out
+            x_enc_out = self.set_decoder(x_add)
 
-class JaggedClassAttentionTransformer(JaggedTransformer):
-    def __init__(
-        self,
-        *args: Any,
-        cls_depth: int = 2,
-        **kwargs: Any,
-    ) -> None:
-        if "use_cls_token" not in kwargs or not kwargs["use_cls_token"]:
-            raise ValueError("Class attention transformer requires cls token!")
-
-        super().__init__(*args, **kwargs)
-        self.cls_encoder = AttentionEncoder(
-            self.embedding_dim,
-            cls_depth,
-            self.heads,
-            self.dim_head,
-            self.ff_hidden_mult * self.embedding_dim,
-            attn_dropout=self.attn_dropout,
-            ff_dropout=self.ff_dropout,
-            use_flash=self.use_flash,
-        )
-
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
-        # X_events is a placeholder for now
-        x, x_valid = self.preprocessor(*Xs)
-        b = x_valid.shape[0]
-
-        x_mask = build_object_padding_mask(x_valid, has_cls=False)
-
-        x = self.encoder(x, mask=x_mask, context=None)
-
-        cls_tokens = repeat(self.cls_token, "1 1 d -> b 1 d", b=b)
-        x_cls_valid = torch.cat((torch.ones((b, 1), dtype=torch.bool, device=x.device), x_valid), dim=1)
-
-        x_cls_mask = build_cls_padding_mask(x_cls_valid)
-
-        if self.debug_masks:
-            timestamp = int(time.time())
-            plot_attention_mask(x_mask, postfix=f"{timestamp}_obj")
-            plot_attention_mask(x_cls_mask, postfix=f"{timestamp}_cls")
-
-        x = self.cls_encoder(cls_tokens, mask=x_cls_mask, context=x)
-
-        logits = self.to_logits(x[:, 0])
-
-        return logits
+        return x_enc_out

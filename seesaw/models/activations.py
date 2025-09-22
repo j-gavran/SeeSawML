@@ -13,6 +13,17 @@ class GeGLU(nn.Module):
         return x * self.gelu(gates)
 
 
+class SwiGLU(nn.Module):
+    def __init__(self):
+        """Gated Linear Unit with SiLU activation."""
+        super().__init__()
+        self.silu = nn.SiLU()
+
+    def forward(self, x):
+        x, gates = x.chunk(2, dim=-1)
+        return x * self.silu(gates)
+
+
 class ELUPlus(nn.Module):
     def __init__(self):
         super().__init__()

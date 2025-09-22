@@ -1,8 +1,7 @@
 import torch
-import torch.nn.functional as F
 from torch import nn
 
-from seesaw.models.activations import GeGLU
+from seesaw.models.activations import GeGLU, SwiGLU
 
 
 class ReLUNet(nn.Module):
@@ -11,7 +10,9 @@ class ReLUNet(nn.Module):
         dim: int,
         mult: int = 2,
         dropout: float = 0.1,
+        use_layernorm: bool = True,
         dim_out: int | None = None,
+        output_dropout: bool = True,
     ) -> None:
         super().__init__()
         if mult <= 0:
@@ -20,14 +21,32 @@ class ReLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        self.linear_1 = nn.Linear(dim, dim * mult)
-        self.relu = nn.ReLU()
-        self.dropout = nn.Dropout(dropout)
-        self.linear_2 = nn.Linear(dim * mult, dim_out)
+        layers: list[nn.Module] = []
+
+        if use_layernorm:
+            layers += [nn.LayerNorm(dim)]
+
+        if dropout > 0.0:
+            layers += [
+                nn.Linear(dim, dim * mult),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(dim * mult, dim_out),
+                nn.Dropout(dropout),
+            ]
+            if not output_dropout:
+                layers = layers[:-1]
+        else:
+            layers += [
+                nn.Linear(dim, dim * mult),
+                nn.ReLU(),
+                nn.Linear(dim * mult, dim_out),
+            ]
+
+        self.layers = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # (batch, seq_len, dim) -> (batch, seq_len, d_ff) -> (batch, seq_len, dim)
-        return self.linear_2(self.dropout(self.relu(self.linear_1(x))))
+        return self.layers(x)
 
 
 class GELUNet(nn.Module):
@@ -38,28 +57,37 @@ class GELUNet(nn.Module):
         dropout: float = 0.1,
         use_layernorm: bool = True,
         dim_out: int | None = None,
+        output_dropout: bool = True,
     ) -> None:
         super().__init__()
         if dim_out is None:
             dim_out = dim
 
-        self.use_layernorm = use_layernorm
+        layers: list[nn.Module] = []
 
-        if self.use_layernorm:
-            self.norm = nn.LayerNorm(dim)
+        if use_layernorm:
+            layers += [nn.LayerNorm(dim)]
 
-        self.layers = nn.Sequential(
-            nn.Linear(dim, hidden_dim),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, dim_out),
-            nn.Dropout(dropout),
-        )
+        if dropout > 0.0:
+            layers += [
+                nn.Linear(dim, hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, dim_out),
+                nn.Dropout(dropout),
+            ]
+            if not output_dropout:
+                layers = layers[:-1]
+        else:
+            layers += [
+                nn.Linear(dim, hidden_dim),
+                nn.GELU(),
+                nn.Linear(hidden_dim, dim_out),
+            ]
+
+        self.layers = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.use_layernorm:
-            x = self.norm(x)
-
         return self.layers(x)
 
 
@@ -71,6 +99,7 @@ class GeGLUNet(nn.Module):
         dropout: float = 0.1,
         use_layernorm: bool = True,
         dim_out: int | None = None,
+        output_dropout: bool = True,
     ) -> None:
         super().__init__()
         if mult <= 0:
@@ -79,23 +108,31 @@ class GeGLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        self.use_layernorm = use_layernorm
+        layers: list[nn.Module] = []
 
-        if self.use_layernorm:
-            self.norm = nn.LayerNorm(dim)
+        if use_layernorm:
+            layers += [nn.LayerNorm(dim)]
 
-        self.layers = nn.Sequential(
-            nn.Linear(dim, dim * mult * 2),
-            GeGLU(),
-            nn.Dropout(dropout),
-            nn.Linear(dim * mult, dim_out),
-            nn.Dropout(dropout),
-        )
+        if dropout > 0.0:
+            layers += [
+                nn.Linear(dim, dim * mult * 2),
+                GeGLU(),
+                nn.Dropout(dropout),
+                nn.Linear(dim * mult, dim_out),
+                nn.Dropout(dropout),
+            ]
+            if not output_dropout:
+                layers = layers[:-1]
+        else:
+            layers += [
+                nn.Linear(dim, dim * mult * 2),
+                GeGLU(),
+                nn.Linear(dim * mult, dim_out),
+            ]
+
+        self.layers = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.use_layernorm:
-            x = self.norm(x)
-
         return self.layers(x)
 
 
@@ -107,6 +144,7 @@ class SwiGLUNet(nn.Module):
         dropout: float = 0.1,
         use_layernorm: bool = True,
         dim_out: int | None = None,
+        output_dropout: bool = True,
     ) -> None:
         super().__init__()
         if mult <= 0:
@@ -115,19 +153,29 @@ class SwiGLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        self.use_layernorm = use_layernorm
+        layers: list[nn.Module] = []
 
-        if self.use_layernorm:
-            self.norm = nn.LayerNorm(dim)
+        if use_layernorm:
+            layers += [nn.LayerNorm(dim)]
 
-        self.linear_1 = nn.Linear(dim, 2 * mult * dim)
-        self.dropout = nn.Dropout(dropout)
-        self.linear_2 = nn.Linear(mult * dim, dim_out)
+        if dropout > 0.0:
+            layers += [
+                nn.Linear(dim, dim * mult * 2),
+                SwiGLU(),
+                nn.Dropout(dropout),
+                nn.Linear(dim * mult, dim_out),
+                nn.Dropout(dropout),
+            ]
+            if not output_dropout:
+                layers = layers[:-1]
+        else:
+            layers += [
+                nn.Linear(dim, dim * mult * 2),
+                SwiGLU(),
+                nn.Linear(dim * mult, dim_out),
+            ]
+
+        self.layers = nn.Sequential(*layers)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.use_layernorm:
-            x = self.norm(x)
-
-        x1, x2 = self.linear_1(x).chunk(2, dim=-1)
-
-        return self.linear_2(self.dropout(F.silu(x1) * x2))  # Swish activation function
+        return self.layers(x)

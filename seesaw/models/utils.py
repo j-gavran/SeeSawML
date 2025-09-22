@@ -15,7 +15,7 @@ from seesaw.dataset_utils.scalers import CategoricalFeatureScaler
 from seesaw.models.mlp import MLP
 from seesaw.models.res_net import ResNet
 from seesaw.models.transformers.event_transformer import EventTransformer
-from seesaw.models.transformers.jagged_transformer import JaggedClassAttentionTransformer, JaggedTransformer
+from seesaw.models.transformers.jagged_transformer import JaggedTransformer
 
 
 def get_categories(
@@ -210,10 +210,10 @@ def _build_jagged_network(
 
     for dataset_name in selection.keys():
         if dataset_name == "events":
-            continue
-
-        dataset_shape = selection[dataset_name].shape
-        object_names = [f"{dataset_name}_{i}" for i in range(dataset_shape[1])]
+            object_names = ["events_0"]
+        else:
+            dataset_shape = selection[dataset_name].shape
+            object_names = [f"{dataset_name}_{i}" for i in range(dataset_shape[1])]
 
         obj_categories = []
         for obj_name in object_names:
@@ -224,9 +224,12 @@ def _build_jagged_network(
 
             obj_categories.append(categories_arr)
 
-        categories_dct[dataset_name] = np.stack(obj_categories, axis=0)  # (objects, features)
+        if dataset_name == "events":
+            categories_dct[dataset_name] = obj_categories[0]
+        else:
+            categories_dct[dataset_name] = np.stack(obj_categories, axis=0)  # (objects, features)
 
-    object_dims = {}
+    object_dims = {}  # not used for now
     for dataset_name in selection.keys():
         if dataset_name == "events":
             continue
@@ -248,39 +251,37 @@ def _build_jagged_network(
     if post_embeddings_dct is not None:
         post_embeddings_dct = dict(post_embeddings_dct)
 
-    model_kwargs = {
-        "embedding_dim": architecture_config.get("embedding_dim", 64),
-        "numer_idx": numer_columns_idx_dct,
-        "categ_idx": categ_columns_idx_dct,
-        "categories": categories_dct,
-        "numer_padding_tokens": numer_padding_tokens,
-        "categ_padding_tokens": categ_padding_tokens,
-        "object_dimensions": object_dims,
-        "heads": architecture_config.get("heads", 8),
-        "transformer_depth": architecture_config.get("transformer_depth", 6),
-        "ff_hidden_mult": architecture_config.get("ff_hidden_mult", 4),
-        "ff_dropout": architecture_config.get("ff_dropout", 0.1),
-        "dim_head": architecture_config.get("dim_head", 16),
-        "attn_dropout": architecture_config.get("attn_dropout", 0.1),
-        "dim_out": output_dim,
-        "act_out": architecture_config.get("act_out", None),
-        "use_cls_token": architecture_config.get("use_cls_token", True),
-        "post_embeddings_dct": post_embeddings_dct,
-        "debug_masks": architecture_config.get("debug_masks", False),
-        "use_flash": architecture_config.get("flash_attention", False),
-    }
-
-    class_attention = architecture_config.get("class_attention", False)
-
-    if class_attention:
-        model_kwargs["cls_depth"] = architecture_config.get("cls_depth", 2)
+    use_flash = architecture_config.get("flash_attention", False)
+    if use_flash:
+        logging.info("[yellow]Using flash attention!")
 
     model: nn.Module
     if model_name == "JaggedTransformer":
-        if class_attention:
-            model = JaggedClassAttentionTransformer(**model_kwargs)
-        else:
-            model = JaggedTransformer(**model_kwargs)
+        model = JaggedTransformer(
+            embedding_dim=architecture_config.get("embedding_dim", 64),
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            object_dimensions=object_dims,
+            encoder_depth=architecture_config.get("encoder_depth", 2),
+            decoder_depth=architecture_config.get("decoder_depth", 2),
+            cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
+            dim_head=architecture_config.get("dim_head", 16),
+            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            heads=architecture_config.get("heads", 8),
+            dim_out=output_dim,
+            act_out=architecture_config.get("act_out", None),
+            dropout=architecture_config.get("dropout", 0.0),
+            seed_strategy=architecture_config.get("seed_strategy", "pooling"),
+            cross_decoder_act=architecture_config.get("cross_decoder_act", "ReLU"),
+            cross_decoder_pool=architecture_config.get("cross_decoder_pool", False),
+            post_embeddings_dct=post_embeddings_dct,
+            disable_events=architecture_config.get("disable_events", False),
+            use_flash=use_flash,
+            debug_masks=architecture_config.get("debug_masks", False),
+        )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")
 
@@ -334,6 +335,7 @@ def build_network(
 
     if architecture_config.get("compile", False):
         compile_kwargs = architecture_config.get("compile_kwargs", {})
+        logging.info(f"Compiling the model with torch.compile and args: {compile_kwargs}")
         model = torch.compile(model, **compile_kwargs)  # type: ignore
 
     return model, model_name, selection
