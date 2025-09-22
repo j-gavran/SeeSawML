@@ -43,9 +43,10 @@ class CrackVetoModel(nn.Module):
         shift = (abs_eta > self.eta_crack_end).to(X.dtype) * self.eta_crack_width
         eta_glued = eta - shift
 
-        X[:, self.eta_idx] = eta_glued
+        X_out = X.clone()
+        X_out[:, self.eta_idx] = eta_glued
 
-        return X
+        return X_out
 
 
 def get_numer_scaler(
