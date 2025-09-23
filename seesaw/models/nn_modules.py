@@ -45,7 +45,6 @@ class BaseLightningModule(ABC, L.LightningModule):
         self.model: torch.nn.Module
 
         self.set_tracker(tracker)
-        self.save_hyperparameters(ignore=["tracker", "training_conf"])
 
     def set_tracker(self, tracker: Tracker | None) -> None:
         if tracker is None:

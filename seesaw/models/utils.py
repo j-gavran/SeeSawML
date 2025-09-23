@@ -366,7 +366,10 @@ def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str,
 
 
 def load_model_from_config(
-    config: DictConfig, model_class: Type[torch.nn.Module], checkpoint_path: str | None = None
+    config: DictConfig,
+    model_class: Type[torch.nn.Module],
+    model_config: DictConfig | None = None,
+    checkpoint_path: str | None = None,
 ) -> tuple[torch.nn.Module, str]:
     """Load a model from the configuration given load_checkpoint and model_save_path.
 
@@ -374,6 +377,8 @@ def load_model_from_config(
     ----------
     config : DictConfig
         Hydra configuration object containing model and dataset configurations.
+    model_config : DictConfig | None, optional
+        Model configuration. If None, it will be taken from config.model_config.
     model_class : Type[torch.nn.Module]
         The class of the model to be loaded.
     checkpoint_path : str | None, optional
@@ -389,7 +394,10 @@ def load_model_from_config(
         The loaded model and the path to the checkpoint.
 
     """
-    model_conf = config.model_config
+    if model_config is None:
+        model_conf = config.model_config
+    else:
+        model_conf = model_config
 
     if checkpoint_path is None:
         if model_conf.get("load_checkpoint", None) is not None:

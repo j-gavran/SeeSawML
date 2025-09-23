@@ -147,17 +147,16 @@ def load_num_den_model(conf: DictConfig) -> tuple[torch.nn.Module, str]:
 
 
 def build_ratio_model(
-    model_conf: DictConfig,
-    dataset_conf: DictConfig,
-    tracker: Tracker | None = None,
-    run_name: str | None = None,
+    config: DictConfig, tracker: Tracker | None = None, run_name: str | None = None
 ) -> RatioClassifier:
-    logging.info(f"Building {model_conf.name}.")
+    model_conf, dataset_conf = config.model_config, config.dataset_config
 
     num_conf, den_conf = model_conf.num_config, model_conf.den_config
 
-    num_model, _ = load_num_den_model(num_conf)
-    den_model, _ = load_num_den_model(den_conf)
+    logging.info(f"Building {model_conf.name}.")
+
+    num_model, _ = load_model_from_config(config, NumDenClassifier, model_config=num_conf)
+    den_model, _ = load_model_from_config(config, NumDenClassifier, model_config=den_conf)
 
     return RatioClassifier(
         dataset_conf,
@@ -257,7 +256,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
                 tracker_path=os.path.join(experiment_config.tracker_path, model_name),
             )
 
-        model = build_ratio_model(model_config, dataset_config, tracker, run_name=experiment_config.run_name)
+        model = build_ratio_model(config, tracker, run_name=experiment_config.run_name)
 
     else:
         raise NotImplementedError(f"Model {model_config.name} not implemented!")

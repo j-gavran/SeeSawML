@@ -41,6 +41,8 @@ class CrackVetoModel(nn.Module):
         abs_eta = torch.abs(eta)
 
         shift = (abs_eta > self.eta_crack_end).to(X.dtype) * self.eta_crack_width
+        shift = torch.where(eta > 0, shift, -shift)
+
         eta_glued = eta - shift
 
         X_out = X.clone()
