@@ -9,12 +9,12 @@ from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.crack_veto_model import get_crack_veto_model
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights
-from seesaw.models.nn_modules import BaseEventsLightningModule
+from seesaw.models.nn_modules import BaseBatchCompletedLightningModule
 from seesaw.models.tracker import Tracker
 from seesaw.models.utils import build_network
 
 
-class FakesNNClassifier(BaseEventsLightningModule):
+class FakesNNClassifier(BaseBatchCompletedLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
