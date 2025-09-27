@@ -10,40 +10,6 @@ from seesaw.models.flat_preprocessor import FlatPreprocessor
 from seesaw.models.transformers.attention import AttentionEncoder
 
 
-class EventEncoder(nn.Module):
-    def __init__(
-        self,
-        dim: int,
-        depth: int,
-        heads: int,
-        dim_head: int,
-        attn_dropout: float,
-        ff_dropout: float,
-        mult: int = 4,
-        flash: bool = False,
-    ) -> None:
-        super().__init__()
-        self.layers = nn.ModuleList([])
-
-        for _ in range(depth):
-            enc = AttentionEncoder(
-                dim=dim,
-                depth=depth,
-                heads=heads,
-                dim_head=dim_head,
-                mlp_dim=mult * dim,
-                attn_dropout=attn_dropout,
-                ff_dropout=ff_dropout,
-                use_flash=flash,
-            )
-            self.layers.append(enc)
-
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        for layer in self.layers:
-            x = layer(x, mask)
-        return x
-
-
 class EventTransformer(nn.Module):
     def __init__(
         self,
@@ -122,15 +88,15 @@ class EventTransformer(nn.Module):
             disable_embeddings=False,
         )
 
-        self.encoder = EventEncoder(
+        self.encoder = AttentionEncoder(
             dim=embedding_dim,
             depth=transformer_depth,
             heads=heads,
             dim_head=dim_head,
+            mlp_dim=ff_hidden_mult * embedding_dim,
             attn_dropout=attn_dropout,
             ff_dropout=ff_dropout,
-            mult=ff_hidden_mult,
-            flash=flash,
+            use_flash=flash,
         )
 
         self.use_cls_token = use_cls_token

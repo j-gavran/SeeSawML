@@ -167,7 +167,8 @@ class ClassAttention(Attention):
         context: torch.Tensor | None = None,
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        x = self.norm(x)
+        if self.pre_norm:
+            x = self.norm(x)
 
         if context is not None:
             context = torch.cat((x, context), dim=1)

@@ -49,14 +49,23 @@ class SetNorm(nn.Module):
         return out
 
 
+class MaskedLayerNorm(nn.LayerNorm):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        return super().forward(x)
+
+
 class SetNormAttention(nn.Module):
     def __init__(
         self,
         dim: int,
         heads: int = 8,
         dim_head: int = 64,
-        dropout: float = 0.1,
+        attn_dropout: float = 0.1,
         normalize_q: bool = True,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -69,14 +78,14 @@ class SetNormAttention(nn.Module):
         self.normalize_q = normalize_q
 
         if self.normalize_q:
-            self.q_norm = SetNorm(dim)
+            self.q_norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 
-        self.kv_norm = SetNorm(dim)
+        self.kv_norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 
         self.to_q = nn.Linear(dim, inner_dim, bias=False)
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
 
-        self.attend = Attend(heads, dropout, use_flash)
+        self.attend = Attend(heads, attn_dropout, use_flash)
 
         self.to_out = nn.Linear(inner_dim, dim, bias=False)
 
@@ -113,7 +122,10 @@ class SetMultiheadAttentionBlock(nn.Module):
         heads: int,
         dim_head: int,
         mlp_dim: int,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
         normalize_q: bool = True,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -121,13 +133,14 @@ class SetMultiheadAttentionBlock(nn.Module):
             dim,
             heads=heads,
             dim_head=dim_head,
-            dropout=0.0,
+            attn_dropout=attn_dropout,
             normalize_q=normalize_q,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
-        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=0.0, use_layernorm=False)
+        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, use_layernorm=False)
 
-        self.norm = SetNorm(dim)
+        self.norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 
     def forward(
         self,
@@ -150,6 +163,9 @@ class SetAttentionBlock(nn.Module):
         heads: int,
         dim_head: int,
         mlp_dim: int,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -158,7 +174,10 @@ class SetAttentionBlock(nn.Module):
             heads=heads,
             dim_head=dim_head,
             mlp_dim=mlp_dim,
+            attn_dropout=attn_dropout,
+            ff_dropout=ff_dropout,
             normalize_q=True,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
 
@@ -180,7 +199,10 @@ class InducedSetAttentionBlock(nn.Module):
         heads: int,
         dim_head: int,
         mlp_dim: int,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
         num_inducing_points: int = 1,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -192,7 +214,10 @@ class InducedSetAttentionBlock(nn.Module):
             heads=heads,
             dim_head=dim_head,
             mlp_dim=mlp_dim,
+            attn_dropout=attn_dropout,
+            ff_dropout=ff_dropout,
             normalize_q=False,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
         self.attn_2 = SetMultiheadAttentionBlock(
@@ -200,7 +225,10 @@ class InducedSetAttentionBlock(nn.Module):
             heads=heads,
             dim_head=dim_head,
             mlp_dim=mlp_dim,
+            attn_dropout=attn_dropout,
+            ff_dropout=ff_dropout,
             normalize_q=True,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
 
@@ -226,7 +254,10 @@ class PooledMultiheadAttention(nn.Module):
         heads: int,
         dim_head: int,
         mlp_dim: int,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
         num_seeds: int = 1,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -238,7 +269,10 @@ class PooledMultiheadAttention(nn.Module):
             heads=heads,
             dim_head=dim_head,
             mlp_dim=mlp_dim,
+            attn_dropout=attn_dropout,
+            ff_dropout=ff_dropout,
             normalize_q=True,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
 
@@ -267,7 +301,7 @@ class SetPredictorNet(nn.Module):
         depth: int = 3,
         act: str = "ReLU",
         pool_predict: bool = False,
-        dropout: float = 0.1,
+        ff_dropout: float = 0.1,
     ) -> None:
         super().__init__()
         if inner_dim is None:
@@ -275,10 +309,10 @@ class SetPredictorNet(nn.Module):
 
         self.pool_predict = pool_predict
 
-        self.set_predictor = nn.Sequential()
+        set_predictor: list[nn.Module] = []
 
         if not self.pool_predict:
-            self.set_predictor.append(Rearrange("b k d -> b (k d)"))
+            set_predictor.append(Rearrange("b k d -> b (k d)"))
 
         if num_seeds > 1:
             n_in = dim * num_seeds
@@ -290,9 +324,9 @@ class SetPredictorNet(nn.Module):
             n_out=inner_dim,
             act=act,
             use_batchnorm=False,
-            dropout=dropout,
+            dropout=ff_dropout,
         )
-        self.set_predictor.append(decoder_in)
+        set_predictor.append(decoder_in)
 
         if depth in [0, 1, 2]:
             used_depth = 0
@@ -300,13 +334,13 @@ class SetPredictorNet(nn.Module):
             used_depth = depth - 2
 
         for _ in range(used_depth):
-            self.set_predictor.append(
+            set_predictor.append(
                 FeedForwardLayer(
                     n_in=inner_dim,
                     n_out=inner_dim,
                     act=act,
                     use_batchnorm=False,
-                    dropout=dropout,
+                    dropout=ff_dropout,
                 )
             )
 
@@ -317,7 +351,9 @@ class SetPredictorNet(nn.Module):
             use_batchnorm=False,
             dropout=False,
         )
-        self.set_predictor.append(decoder_out)
+        set_predictor.append(decoder_out)
+
+        self.set_predictor = nn.Sequential(*set_predictor)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.pool_predict:
@@ -339,11 +375,13 @@ class SetTransformer(nn.Module):
         num_seeds: int = 1,
         dim_out: int = 1,
         act_out: str | None = None,
-        dropout: float = 0.1,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
         act_predict: str = "ReLU",
         depth_predict: int = 2,
         disable_decoder_masking: bool = False,
         use_predict: bool = True,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         """Set Transformer: Attention-based permutation invariant neural network for sets.
@@ -372,6 +410,9 @@ class SetTransformer(nn.Module):
                         heads=heads,
                         dim_head=dim_head,
                         mlp_dim=mlp_dim,
+                        attn_dropout=attn_dropout,
+                        ff_dropout=ff_dropout,
+                        use_setnorm=use_setnorm,
                         use_flash=use_flash,
                     )
                 )
@@ -382,19 +423,25 @@ class SetTransformer(nn.Module):
                         heads=heads,
                         dim_head=dim_head,
                         mlp_dim=mlp_dim,
+                        attn_dropout=attn_dropout,
+                        ff_dropout=ff_dropout,
                         num_inducing_points=num_inducing_points,  # type: ignore[arg-type]
+                        use_setnorm=use_setnorm,
                         use_flash=use_flash,
                     )
                 )
 
-        self.norm = SetNorm(dim)
+        self.norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 
         self.pooling = PooledMultiheadAttention(
             dim=dim,
             heads=heads,
             dim_head=dim_head,
             mlp_dim=mlp_dim,
+            attn_dropout=attn_dropout,
+            ff_dropout=ff_dropout,
             num_seeds=num_seeds,
+            use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
 
@@ -413,7 +460,10 @@ class SetTransformer(nn.Module):
                         dim=dim,
                         heads=heads,
                         dim_head=dim_head,
+                        attn_dropout=attn_dropout,
+                        ff_dropout=ff_dropout,
                         mlp_dim=mlp_dim,
+                        use_setnorm=use_setnorm,
                         use_flash=use_flash,
                     )
                 )
@@ -430,7 +480,7 @@ class SetTransformer(nn.Module):
                 depth=depth_predict,
                 act=act_predict,
                 pool_predict=False,
-                dropout=dropout,
+                ff_dropout=ff_dropout,
             )
 
     def forward(
@@ -476,11 +526,13 @@ class EventsSetDecoder(nn.Module):
         num_seeds: int = 1,
         dim_out: int = 1,
         act_out: str | None = None,
-        dropout: float = 0.1,
+        attn_dropout: float = 0.1,
+        ff_dropout: float = 0.1,
         act_predict: str = "ReLU",
         depth_predict: int = 2,
         pool_predict: bool = False,
         disable_decoder_masking: bool = False,
+        use_setnorm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -495,6 +547,9 @@ class EventsSetDecoder(nn.Module):
                     heads=heads,
                     dim_head=dim_head,
                     mlp_dim=mlp_dim,
+                    attn_dropout=attn_dropout,
+                    ff_dropout=ff_dropout,
+                    use_setnorm=use_setnorm,
                     use_flash=use_flash,
                 )
             )
@@ -508,7 +563,7 @@ class EventsSetDecoder(nn.Module):
             depth=depth_predict,
             act=act_predict,
             pool_predict=pool_predict,
-            dropout=dropout,
+            ff_dropout=ff_dropout,
         )
 
     def forward(

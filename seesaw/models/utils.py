@@ -256,6 +256,7 @@ def _build_jagged_network(
         logging.info("[yellow]Using flash attention!")
 
     model: nn.Module
+
     if model_name == "JaggedTransformer":
         model = JaggedTransformer(
             embedding_dim=architecture_config.get("embedding_dim", 64),
@@ -265,20 +266,22 @@ def _build_jagged_network(
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             object_dimensions=object_dims,
+            heads=architecture_config.get("heads", 8),
             encoder_depth=architecture_config.get("encoder_depth", 2),
             decoder_depth=architecture_config.get("decoder_depth", 2),
-            cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
             dim_head=architecture_config.get("dim_head", 16),
             ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            heads=architecture_config.get("heads", 8),
             dim_out=output_dim,
             act_out=architecture_config.get("act_out", None),
-            dropout=architecture_config.get("dropout", 0.0),
+            attn_dropout=architecture_config.get("attn_dropout", 0.0),
+            ff_dropout=architecture_config.get("ff_dropout", 0.0),
             seed_strategy=architecture_config.get("seed_strategy", "pooling"),
+            cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
             cross_decoder_act=architecture_config.get("cross_decoder_act", "ReLU"),
             cross_decoder_pool=architecture_config.get("cross_decoder_pool", False),
             post_embeddings_dct=post_embeddings_dct,
             disable_events=architecture_config.get("disable_events", False),
+            use_setnorm=architecture_config.get("use_setnorm", True),
             use_flash=use_flash,
             debug_masks=architecture_config.get("debug_masks", False),
         )
