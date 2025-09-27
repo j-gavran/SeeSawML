@@ -69,7 +69,7 @@ class PhysicsFeature:
         else:
             raise ValueError(f"Cannot determine binning for feature '{self.name}'. ")
 
-    def __str__(self):
+    def __str__(self) -> str:
         if self.latex_name is not None:
             if self.unit is not None:
                 return f"{self.latex_name} [{self.unit}]"
@@ -78,10 +78,10 @@ class PhysicsFeature:
         else:
             return self.name
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (
-            f"PhysicsFeature(name={self.name}, nbins={self.nbins}, x_range={self.x_range}, scaled={self.scaled}, "
-            + f"logx={self.logx}, is_categorical={self.is_categorical}, latex_name={self.latex_name})"
+            f"PhysicsFeature(name={self.name}, nbins={self.nbins}, x_range={self.x_range}, "
+            + f"logx={self.logx}, latex_name={self.latex_name})"
         )
 
 
@@ -189,6 +189,15 @@ def get_feature(
 
 def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
     match name:
+        case "pt":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(10.0, 1000.0),
+                x_range_scaled=(-2.0, 10.0),
+                latex_name=r"$p_\mathrm{T}$",
+                unit="GeV",
+            )
         case "ptl1":
             return PhysicsFeature(
                 name=name,
@@ -206,6 +215,14 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 x_range_scaled=(-2.0, 10.0),
                 latex_name=r"Subleading lepton $p_\mathrm{T}$",
                 unit="GeV",
+            )
+        case "eta":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(-2.47, 2.47),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"$\eta$",
             )
         case "etal1":
             return PhysicsFeature(
@@ -585,7 +602,7 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 name=name,
                 nbins=nbins,
                 centers=np.arange(0, 10, 1),
-                latex_name="Number jets",
+                latex_name="Number of jets",
             )
         case "nbjets":
             return PhysicsFeature(

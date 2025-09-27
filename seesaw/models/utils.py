@@ -448,7 +448,7 @@ def load_model_from_config(
     hyper_params["dataset_conf"] = config.dataset_config
     hyper_params["model_conf"] = model_conf
 
-    model = model_class(**hyper_params)
+    model = model_class(**hyper_params).to(device)
     model.load_state_dict(state_dict)
 
     if compile_model:

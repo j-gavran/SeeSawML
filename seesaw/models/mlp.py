@@ -17,6 +17,7 @@ class FeedForwardLayer(nn.Module):
         act: str | None,
         use_batchnorm: bool = False,
         dropout: float = 0.0,
+        pre_act: bool = False,
         act_kwargs: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
@@ -26,16 +27,25 @@ class FeedForwardLayer(nn.Module):
 
         self.layers = nn.ModuleList()
 
-        if use_batchnorm:
-            self.layers.append(nn.BatchNorm1d(n_in))
+        if pre_act:
+            if use_batchnorm:
+                self.layers.append(nn.BatchNorm1d(n_in))
 
-        self.layers.append(nn.Linear(n_in, n_out))
+            self.layers.append(get_activation(act, **act_kwargs))
+            self.layers.append(nn.Linear(n_in, n_out))
 
-        act_func = get_activation(act, **act_kwargs)
-        self.layers.append(act_func)
+            if dropout > 0.0:
+                self.layers.append(nn.Dropout(dropout))
+        else:
+            self.layers.append(nn.Linear(n_in, n_out))
 
-        if dropout > 0.0:
-            self.layers.append(nn.Dropout(dropout))
+            if dropout > 0.0:
+                self.layers.append(nn.Dropout(dropout))
+
+            if use_batchnorm:
+                self.layers.append(nn.BatchNorm1d(n_in))
+
+            self.layers.append(get_activation(act, **act_kwargs))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         for layer in self.layers:
@@ -135,6 +145,7 @@ class MLP(nn.Module):
             n_in=layers_dim[0],
             n_out=layers_dim[1],
             act=act,
+            use_batchnorm=use_batchnorm,
             dropout=dropout,
             act_kwargs=act_kwargs,
         )
@@ -156,8 +167,8 @@ class MLP(nn.Module):
             n_in=layers_dim[-2],
             n_out=layers_dim[-1],
             act=act_out,
-            use_batchnorm=use_batchnorm,
-            dropout=False,
+            use_batchnorm=False,
+            dropout=0.0,
         )
         self.layers.add_module("output_layer", output_layer)
 

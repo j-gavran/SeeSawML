@@ -23,7 +23,7 @@ class ResidualFeedForwardLayer(nn.Module):
 
         self.layers = nn.ModuleList()
 
-        for i in range(len(layers_dim) - 2):
+        for i in range(len(layers_dim) - 1):
             _n_in, _n_out = layers_dim[i], layers_dim[i + 1]
 
             layer = FeedForwardLayer(
@@ -32,20 +32,10 @@ class ResidualFeedForwardLayer(nn.Module):
                 act=act,
                 use_batchnorm=use_batchnorm,
                 dropout=dropout,
+                pre_act=True,
                 **act_kwargs,
             )
             self.layers.add_module(f"layer{i}", layer)
-
-        output_layer = FeedForwardLayer(
-            n_in=layers_dim[-2],
-            n_out=layers_dim[-1],
-            act=None,
-            use_batchnorm=False,
-            dropout=dropout,
-            **act_kwargs,
-        )
-
-        self.layers.add_module("output_layer", output_layer)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         z = x
@@ -152,11 +142,9 @@ class ResNet(nn.Module):
         self.layers = nn.ModuleList()
 
         if embedding_output_dim != embedding_dim:
-            input_layer = FeedForwardLayer(
-                n_in=embedding_output_dim,
-                n_out=embedding_dim,
-                act=None,
-                use_batchnorm=False,
+            input_layer = nn.Sequential(
+                nn.BatchNorm1d(embedding_output_dim),
+                nn.Linear(embedding_output_dim, embedding_dim),
             )
             self.layers.add_module("input_layer", input_layer)
 
