@@ -62,12 +62,10 @@ class FlatPreprocessor(nn.Module):
         categ_idx: np.ndarray,
         categories: np.ndarray | None,
         embedding_reduction: str | None = "mean",
-        project_to_embedding_dim: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
     ) -> None:
         super().__init__()
-        self.project_to_embedding_dim = project_to_embedding_dim
         self.disable_embeddings = disable_embeddings
 
         self.mean_reduction = embedding_reduction == "mean"
@@ -90,7 +88,7 @@ class FlatPreprocessor(nn.Module):
         else:
             logging.warning("Embeddings are disabled in FlatPreprocessor!")
 
-        self._get_output_dim(numer_idx, categ_idx, embedding_dim, post_embeddings_dct)
+        self._get_output_dim(numer_idx, categ_idx, embedding_dim)
 
     def _setup_embeddings(self, embedding_dim: int, numer_idx: np.ndarray, categories: np.ndarray | None) -> None:
         if self.has_numer:
@@ -129,13 +127,7 @@ class FlatPreprocessor(nn.Module):
 
         self.post_embeddings = nn.Sequential(*post_embeddings)
 
-    def _get_output_dim(
-        self,
-        numer_idx: np.ndarray,
-        categ_idx: np.ndarray,
-        embedding_dim: int,
-        post_embeddings_dct: dict[str, Any] | None,
-    ) -> None:
+    def _get_output_dim(self, numer_idx: np.ndarray, categ_idx: np.ndarray, embedding_dim: int) -> None:
         n_features = len(numer_idx) + len(categ_idx)
 
         if self.disable_embeddings:
@@ -148,34 +140,13 @@ class FlatPreprocessor(nn.Module):
             if self.reshape_reduction:
                 output_dim += embedding_dim * len(numer_idx)
             else:
-                output_dim = n_features
+                output_dim = embedding_dim
 
         if self.has_categ:
             if self.reshape_reduction:
                 output_dim += embedding_dim * len(categ_idx)
             else:
-                output_dim = n_features
-
-        if self.project_to_embedding_dim:
-            self.embedding_projection = nn.Sequential()
-
-            self.embedding_projection.append(nn.Linear(output_dim, embedding_dim))
-
-            if post_embeddings_dct is not None:
-                post_act = post_embeddings_dct.get("act", None)
-                post_batchnorm = post_embeddings_dct.get("batchnorm", False)
-                post_dropout = post_embeddings_dct.get("dropout", 0.0)
-
-                if post_act is not None:
-                    self.embedding_projection.append(get_activation(post_act))
-
-                if post_batchnorm:
-                    self.embedding_projection.append(nn.BatchNorm1d(embedding_dim))
-
-                if post_dropout > 0.0:
-                    self.embedding_projection.append(nn.Dropout(post_dropout))
-
-            output_dim = embedding_dim
+                output_dim = embedding_dim
 
         self._output_dim = output_dim
 
@@ -215,15 +186,12 @@ class FlatPreprocessor(nn.Module):
             x_embedded = self.post_embeddings(x_embedded)
 
         if self.mean_reduction:
-            x_embedded = torch.mean(x_embedded, dim=2)
+            x_embedded = torch.mean(x_embedded, dim=1)
         elif self.reshape_reduction:
             x_embedded = rearrange(x_embedded, "b f emb -> b (f emb)")
         elif self.none_reduction:
             pass
         else:
             raise RuntimeError(f"Invalid embedding_reduction: {self.embedding_reduction}!")
-
-        if self.project_to_embedding_dim:
-            x_embedded = self.embedding_projection(x_embedded)
 
         return x_embedded

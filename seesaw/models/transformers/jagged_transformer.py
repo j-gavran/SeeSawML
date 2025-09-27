@@ -127,7 +127,6 @@ class JaggedTransformer(nn.Module):
                 categ_idx=events_categ_idx,
                 categories=categories["events"],
                 embedding_reduction=None,
-                project_to_embedding_dim=False,
                 post_embeddings_dct=post_embeddings_dct,
                 disable_embeddings=False,
             )
