@@ -294,6 +294,7 @@ def build_hdf_writer_analysis(
     scale_wzjets: bool = False,
     njets_cut: tuple[int, int | str] | None = None,
     met_cut: tuple[float, float | str] | None = None,
+    apply_crack_veto: bool = True,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -306,7 +307,11 @@ def build_hdf_writer_analysis(
         analysis_collection += METProcessor(met_cut)
 
     analysis_collection += RavelProcessor()
-    analysis_collection += CrackVetoProcessor()
+
+    if apply_crack_veto:
+        logging.info("Applying crack veto.")
+        analysis_collection += CrackVetoProcessor()
+
     analysis_collection += DataMCProcessor()
 
     if scale_wzjets:
@@ -379,6 +384,7 @@ def convert_to_hdf5(
     scale_wzjets: bool,
     njets_cut: tuple[int, int | str] | None,
     met_cut: tuple[float, float | str] | None,
+    apply_crack_veto: bool,
     output_file: str,
 ) -> None:
     particle_type = contents_config.particle_type
@@ -414,6 +420,7 @@ def convert_to_hdf5(
         scale_wzjets=scale_wzjets,
         njets_cut=njets_cut,
         met_cut=met_cut,
+        apply_crack_veto=apply_crack_veto,
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -496,6 +503,7 @@ def main(config: DictConfig) -> None:
         scale_wzjets=convert_config.get("scale_wzjets", False),
         njets_cut=convert_config.get("njets_cut", None),
         met_cut=convert_config.get("met_cut", None),
+        apply_crack_veto=convert_config.get("crack_veto", True),
         output_file=output_file,
     )
 

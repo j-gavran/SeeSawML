@@ -133,7 +133,9 @@ def get_binning(
     return binning_dct, use_pt_met_log
 
 
-def get_combinations(binning_dct: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, str]]:
+def get_combinations(
+    binning_dct: dict[str, np.ndarray], crack_veto: bool = False
+) -> tuple[dict[str, np.ndarray], dict[str, str]]:
     base_binning_dct, base_variables_dct = {}, {}
 
     for k, v in binning_dct.items():
@@ -141,8 +143,9 @@ def get_combinations(binning_dct: dict[str, np.ndarray]) -> tuple[dict[str, np.n
             if "eta" in base_binning_dct:
                 raise ValueError("Found second eta variable!")
 
-            abs_v = np.abs(v)
-            v = v[(abs_v < 1.37) | (abs_v > 1.52)]
+            if crack_veto:
+                abs_v = np.abs(v)
+                v = v[(abs_v < 1.37) | (abs_v > 1.52)]
 
             base_binning_dct["eta"] = v
             base_variables_dct["eta"] = k
@@ -327,7 +330,9 @@ def get_density_ratio(config: DictConfig) -> DensityRatioResult:
 
     binning_dct, use_pt_met_log = get_binning(column_names, plot_config, pt_region)
 
-    base_binning_dct, base_variables_dct = get_combinations(binning_dct)
+    base_binning_dct, base_variables_dct = get_combinations(
+        binning_dct, crack_veto=plot_config.get("crack_veto", False)
+    )
 
     mesh = construct_meshes(column_names, base_binning_dct, base_variables_dct)
 
@@ -365,6 +370,7 @@ def plot_density(
     variables: list[str],
     condition_vars: list[str],
     axis_labels: dict[str, str],
+    crack_veto: bool = False,
     atlas_marker: str | None = "Internal",
     other_name: str = "njets",
 ) -> None:
@@ -412,7 +418,7 @@ def plot_density(
 
         cbar.ax.set_title("FF" if dre_result.is_density else "Logits")
 
-        if "eta" in variables:
+        if crack_veto and "eta" in variables:
             eta_min, eta_max = 1.37, 1.52
             if variables[0] == "eta":
                 ax.axvspan(eta_min, eta_max, color="white")
@@ -471,6 +477,7 @@ def main(config: DictConfig) -> None:
             variables=["pt", "eta"],
             condition_vars=["met", "other"],
             axis_labels={"pt": r"$p_{\mathrm{T}}$ [GeV]", "eta": r"$\eta$", "met": "MET [GeV]"},
+            crack_veto=plot_config.get("crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )
@@ -481,6 +488,7 @@ def main(config: DictConfig) -> None:
             variables=["pt", "met"],
             condition_vars=["eta", "other"],
             axis_labels={"pt": r"$p_{\mathrm{T}}$ [GeV]", "met": "MET [GeV]", "eta": r"$\eta$"},
+            crack_veto=plot_config.get("crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )
@@ -491,6 +499,7 @@ def main(config: DictConfig) -> None:
             variables=["met", "eta"],
             condition_vars=["pt", "other"],
             axis_labels={"met": "MET [GeV]", "eta": r"$\eta$", "pt": r"$p_{\mathrm{T}}$ [GeV]"},
+            crack_veto=plot_config.get("crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )
