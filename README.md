@@ -4,7 +4,7 @@ This repository contains machine learning code for the SeeSaw analysis.
 
 ## Setup
 
-Use as a submodule of your analysis repository. Example yaml configuratio can be found [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/tree/main/ml_config?ref_type=heads).
+Use as a submodule of your analysis repository. Example yaml configuration can be found [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/tree/main/ml_config?ref_type=heads).
 
 ## Installation
 
