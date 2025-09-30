@@ -4,83 +4,15 @@ import time
 
 import hydra
 import torch
-from f9columnar.utils.helpers import dump_json
 from omegaconf import DictConfig, open_dict
 
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.run_pt_sliced_training import TRIGGER_PT
-from seesaw.models.utils import load_reports
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
-from seesaw.utils.onnx_utils import test_onnx_export
+from seesaw.utils.onnx_utils import get_metadata, test_onnx_export
 
 TRIGGER_PT_REVERSE = {v: k for k, v in TRIGGER_PT.items()}
-
-
-def get_metadata(checkpoint_path: str, model_save_name: str, onnx_dir: str, extra_metadata: dict | None = None):
-    reports = load_reports(checkpoint_path)
-
-    metadata = {
-        "column_names": reports["column_names"],
-        "numer_column_idx": [int(i) for i in reports["numer_column_idx"]],
-        "categ_column_idx": [int(i) for i in reports["categ_column_idx"]],
-    }
-
-    if reports["pt_cut"] is not None:
-        pt_cut = [float(reports["pt_cut"][0]), float(reports["pt_cut"][1])]
-        logging.info(f"Converting model trained on pt cut: {pt_cut} GeV.")
-    else:
-        pt_cut = None
-
-    metadata["pt_slice"] = pt_cut
-
-    if type(extra_metadata) is dict:
-        metadata.update(extra_metadata)
-
-    scaler, categ_scaler = reports["scaler"], reports["categ_scaler"]
-
-    if scaler is not None:
-        scaler_type = scaler.scaler_type
-        scaler_metadata = {"scaler_type": scaler_type}
-
-        if scaler_type == "standard":
-            scaler_metadata["mu"] = [float(i) for i in scaler.scaler.mean_]
-            scaler_metadata["std"] = [float(i) for i in scaler.scaler.scale_]
-        elif scaler_type == "minmax":
-            scaler_metadata["min"] = [float(i) for i in scaler.scaler.data_min_]
-            scaler_metadata["max"] = [float(i) for i in scaler.scaler.data_max_]
-        else:
-            raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
-
-        metadata["numer_scaler"] = scaler_metadata
-    else:
-        metadata["numer_scaler"] = None
-
-    if categ_scaler is not None:
-        scaler_type = categ_scaler.scaler_type
-        categ_scaler_metadata = {"scaler_type": scaler_type}
-
-        if scaler_type == "categorical":
-            categ_scaler_metadata["categories"] = categ_scaler.categories
-            categ_scaler_metadata["max_offset"] = categ_scaler.max_offset
-            categ_scaler_metadata["inverse_categories"] = categ_scaler.inverse_categories
-            categ_scaler_metadata["inverse_max_offset"] = categ_scaler.inverse_max_offset
-        else:
-            raise ValueError(f"Scaler type {scaler_type} not supported for ONNX inference!")
-
-        metadata["categ_scaler"] = categ_scaler_metadata
-    else:
-        metadata["categ_scaler"] = None
-
-    if metadata["pt_slice"] is not None:
-        pt_low, pt_high = TRIGGER_PT_REVERSE[metadata["pt_slice"][0]], TRIGGER_PT_REVERSE[metadata["pt_slice"][1]]
-        model_save_name += f"_pt_{pt_low}_{pt_high}"
-
-    metadata_save_path = os.path.join(onnx_dir, f"{model_save_name}_metadata.json")
-    logging.info(f"Saved metadata to {metadata_save_path}")
-    dump_json(metadata, metadata_save_path)
-
-    return metadata
 
 
 def convert_ratio_model(
@@ -112,15 +44,15 @@ def convert_ratio_model(
 
     if model_name == "ratioModel":
         lightning_module, checkpoint_path = load_ratio_model(config)
-        torch_model = lightning_module.model.eval().cpu()
+        torch_model = lightning_module.model.eval().cpu()  # type: ignore[union-attr]
     else:
         raise ValueError(f"Model {model_name} not supported for ONNX conversion.")
 
     # get metadata
-    metadata = get_metadata(checkpoint_path, model_save_name, onnx_dir, extra_metadata=extra_metadata)
+    metadata = get_metadata(checkpoint_path, model_save_name, "events", onnx_dir, extra_metadata=extra_metadata)
 
     # check if pt slice is present
-    if metadata["pt_slice"] is not None:
+    if metadata.get("pt_slice", None) is not None:
         pt_low, pt_high = TRIGGER_PT_REVERSE[metadata["pt_slice"][0]], TRIGGER_PT_REVERSE[metadata["pt_slice"][1]]
         model_save_name += f"_pt_{pt_low}_{pt_high}"
 
@@ -154,7 +86,7 @@ def convert_ratio_model(
     onnx_output = test_onnx_export(example_input, save_path)
     logging.info(f"ONNX test output: {onnx_output}")
 
-    if torch.allclose(torch_output, onnx_output):
+    if torch.allclose(torch_output, onnx_output):  # type: ignore[arg-type]
         logging.info("[green]Model conversion successful!")
         logging.info("To check the graph upload the onnx file to https://netron.app/.")
     else:
