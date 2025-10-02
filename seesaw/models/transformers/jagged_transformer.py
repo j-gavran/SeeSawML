@@ -82,6 +82,7 @@ class JaggedTransformer(nn.Module):
         cross_decoder_depth: int = 2,
         cross_decoder_act: str = "ReLU",
         cross_decoder_pool: bool = False,
+        embedding_numer_feature_wise: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         disable_events: bool = False,
         use_setnorm: bool = True,
@@ -117,6 +118,7 @@ class JaggedTransformer(nn.Module):
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
+            numer_feature_wise_linear=embedding_numer_feature_wise,
             post_embeddings_dct=post_embeddings_dct,
         )
 

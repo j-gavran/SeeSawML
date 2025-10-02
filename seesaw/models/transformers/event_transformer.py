@@ -83,6 +83,7 @@ class EventTransformer(nn.Module):
             categ_idx=categ_idx,
             categories=categories,
             embedding_reduction=None,
+            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             disable_embeddings=False,
         )

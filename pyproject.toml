@@ -99,8 +99,8 @@ quote_representation = "'"
 
 [project.scripts]
 seesaw_ml_setup = "seesaw.utils.setup.run_setup:main"
-config_help = "seesaw.utils.config_help:main"
 condor_ml_sub = "seesaw.utils.submit.condor_submit:main"
+pile_stats = "seesaw.utils.pile_statistics:main"
 plot_piles = "seesaw.utils.plot_piles:main"
 plot_fakes = "seesaw.fakes.dataset.plot_fakes:main"
 plot_signal = "seesaw.signal.dataset.plot_signal:main"

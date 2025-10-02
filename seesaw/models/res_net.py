@@ -7,41 +7,7 @@ import torch.nn as nn
 
 from seesaw.models.activations import get_activation
 from seesaw.models.flat_preprocessor import FlatPreprocessor
-from seesaw.models.mlp import FeedForwardLayer
-
-
-class ResidualFeedForwardLayer(nn.Module):
-    def __init__(
-        self,
-        layers_dim: list[int],
-        act: str | None,
-        use_batchnorm: bool = True,
-        dropout: float = 0.0,
-        **act_kwargs: Any,
-    ) -> None:
-        super().__init__()
-
-        self.layers = nn.ModuleList()
-
-        for i in range(len(layers_dim) - 1):
-            _n_in, _n_out = layers_dim[i], layers_dim[i + 1]
-
-            layer = FeedForwardLayer(
-                n_in=_n_in,
-                n_out=_n_out,
-                act=act,
-                use_batchnorm=use_batchnorm,
-                dropout=dropout,
-                pre_act=True,
-                **act_kwargs,
-            )
-            self.layers.add_module(f"layer{i}", layer)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        z = x
-        for layer in self.layers:
-            x = layer(x)
-        return x + z
+from seesaw.models.layers import ResidualFeedForwardLayer
 
 
 class ResNet(nn.Module):
@@ -132,6 +98,7 @@ class ResNet(nn.Module):
             categ_idx=categ_idx,
             categories=categories,
             embedding_reduction=embedding_config_dct.get("reduction", "mean"),
+            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             disable_embeddings=disable_embeddings,
         )
@@ -141,11 +108,7 @@ class ResNet(nn.Module):
         self.layers = nn.ModuleList()
 
         if embedding_output_dim != embedding_dim:
-            input_layer = nn.Sequential(
-                nn.BatchNorm1d(embedding_output_dim),
-                nn.Linear(embedding_output_dim, embedding_dim),
-            )
-            self.layers.add_module("input_layer", input_layer)
+            self.layers.add_module("input_layer", nn.Linear(embedding_output_dim, embedding_dim))
 
         for i, layers_dim in enumerate(res_layers):
             res_layer = ResidualFeedForwardLayer(
@@ -159,8 +122,6 @@ class ResNet(nn.Module):
 
         last_dim = res_layers[-1][-1]
         output_layer = nn.Sequential(
-            nn.BatchNorm1d(last_dim) if use_batchnorm else nn.Identity(),
-            get_activation(act, **act_kwargs),
             nn.Linear(last_dim, output_dim),
             get_activation(act_out),
         )

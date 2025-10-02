@@ -152,6 +152,46 @@ class CosineWarmupScheduler(LRScheduler):
             param_group["lr"] = lr
 
 
+class LinearWarmupScheduler(LRScheduler):
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        n_warmup_steps: int,
+        min_lr: float = 1e-6,
+        max_lr: float = 1e-3,
+        last_epoch: int = -1,
+    ) -> None:
+        self.n_warmup_steps = n_warmup_steps
+        self.min_lr = min_lr
+        self.max_lr = max_lr
+
+        self.n_steps = 0
+
+        super().__init__(optimizer, last_epoch)
+        self.init_lr()
+
+    def init_lr(self) -> None:
+        self.base_lrs = []
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = self.min_lr
+            self.base_lrs.append(self.min_lr)
+
+    def get_lr(self) -> list[float]:
+        if self.n_steps < self.n_warmup_steps:
+            lr = self.min_lr + (self.max_lr - self.min_lr) * (self.n_steps / self.n_warmup_steps)
+        else:
+            lr = self.max_lr
+
+        return [lr for _ in self.base_lrs]
+
+    def step(self, epoch: int | None = None) -> None:
+        self.n_steps += 1
+        lrs = self.get_lr()
+
+        for param_group, lr in zip(self.optimizer.param_groups, lrs):
+            param_group["lr"] = lr
+
+
 def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRScheduler]:
     if scheduler_name == "AttentionWarmup":
         return AttentionWarmupScheduler
@@ -161,6 +201,9 @@ def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRS
 
     if scheduler_name == "CosineWarmup":
         return CosineWarmupScheduler
+
+    if scheduler_name == "LinearWarmup":
+        return LinearWarmupScheduler
 
     try:
         torch_scheduler = getattr(torch.optim.lr_scheduler, scheduler_name)

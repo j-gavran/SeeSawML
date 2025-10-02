@@ -8,18 +8,32 @@ from einops import rearrange
 from torch import nn
 
 from seesaw.models.activations import get_activation
+from seesaw.models.layers import FeatureWiseLinear
 
 
 class FlatNumEmbeddingModel(nn.Module):
-    def __init__(self, embedding_dim: int, num_numerical_types: int, bias: bool = True) -> None:
+    def __init__(
+        self,
+        embedding_dim: int,
+        num_numerical_types: int,
+        feature_wise_linear: bool = False,
+        bias: bool = True,
+    ) -> None:
         super().__init__()
         self.bias = bias
 
-        self.weights = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
-        if self.bias:
-            self.biases = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
+        if feature_wise_linear:
+            self.per_feature = True
 
-        self.reset_parameters()
+            self.features_linear = FeatureWiseLinear(num_numerical_types, embedding_dim, bias=bias)
+        else:
+            self.per_feature = False
+
+            self.weights = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
+            if self.bias:
+                self.biases = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
+
+            self.reset_parameters()
 
     def reset_parameters(self) -> None:
         torch.nn.init.kaiming_uniform_(self.weights, a=math.sqrt(5))
@@ -30,6 +44,9 @@ class FlatNumEmbeddingModel(nn.Module):
             torch.nn.init.uniform_(self.biases, -bound, bound)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.per_feature:
+            return self.features_linear(x)
+
         x = rearrange(x, "b n -> b n 1")
 
         if self.bias:
@@ -62,6 +79,7 @@ class FlatPreprocessor(nn.Module):
         categ_idx: np.ndarray,
         categories: np.ndarray | None,
         embedding_reduction: str | None = "mean",
+        numer_feature_wise_linear: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
     ) -> None:
@@ -83,16 +101,22 @@ class FlatPreprocessor(nn.Module):
             self.categ_flat_idx = nn.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
 
         if not self.disable_embeddings:
-            self._setup_embeddings(embedding_dim, numer_idx, categories)
+            self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear)
             self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
         else:
             logging.warning("Embeddings are disabled in FlatPreprocessor!")
 
         self._get_output_dim(numer_idx, categ_idx, embedding_dim)
 
-    def _setup_embeddings(self, embedding_dim: int, numer_idx: np.ndarray, categories: np.ndarray | None) -> None:
+    def _setup_embeddings(
+        self,
+        embedding_dim: int,
+        numer_idx: np.ndarray,
+        categories: np.ndarray | None,
+        numer_feature_wise_linear: bool = False,
+    ) -> None:
         if self.has_numer:
-            self.numer_embeddings = FlatNumEmbeddingModel(embedding_dim, len(numer_idx))
+            self.numer_embeddings = FlatNumEmbeddingModel(embedding_dim, len(numer_idx), numer_feature_wise_linear)
 
         if self.has_categ:
             if categories is None:

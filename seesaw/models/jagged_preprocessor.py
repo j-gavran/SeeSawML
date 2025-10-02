@@ -7,19 +7,32 @@ from einops import rearrange
 from torch import nn
 
 from seesaw.models.activations import get_activation
+from seesaw.models.layers import FeatureWiseLinear
 
 
 class JaggedNumEmbeddingModel(nn.Module):
     def __init__(
-        self, embedding_dim: int, num_numerical_types: int, bias: bool = True, use_layernorm: bool = False
+        self,
+        embedding_dim: int,
+        num_numerical_types: int,
+        feature_wise_linear: bool = False,
+        bias: bool = True,
+        use_layernorm: bool = False,
     ) -> None:
         super().__init__()
         self.bias = bias
         self.use_layernorm = use_layernorm
 
-        self.weights = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
-        if self.bias:
-            self.biases = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
+        if feature_wise_linear:
+            self.per_feature = True
+
+            self.features_linear = FeatureWiseLinear(num_numerical_types, embedding_dim, bias=bias)
+        else:
+            self.per_feature = False
+
+            self.weights = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
+            if self.bias:
+                self.biases = nn.Parameter(torch.empty(num_numerical_types, embedding_dim))
 
         if self.use_layernorm:
             self.norm = nn.LayerNorm(embedding_dim)
@@ -35,12 +48,15 @@ class JaggedNumEmbeddingModel(nn.Module):
             torch.nn.init.uniform_(self.biases, -bound, bound)
 
     def forward(self, x_num: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        x = rearrange(x_num, "b o f -> b o f 1")
-
-        if self.bias:
-            x = x * self.weights + self.biases
+        if self.per_feature:
+            x = self.features_linear(x_num)
         else:
-            x = x * self.weights
+            x = rearrange(x_num, "b o f -> b o f 1")
+
+            if self.bias:
+                x = x * self.weights + self.biases
+            else:
+                x = x * self.weights
 
         if mask is not None:
             mask = rearrange(mask, "b o f -> b o f 1")
@@ -107,13 +123,14 @@ class JaggedPreprocessor(nn.Module):
         categories: dict[str, np.ndarray],
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
+        numer_feature_wise_linear: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
         self._setup_numer_categ_indices(numer_idx, categ_idx)
         self._setup_padding_tokens(numer_padding_tokens, categ_padding_tokens)
 
-        self._setup_embeddings(embedding_dim, numer_idx, categories)
+        self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear)
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
@@ -190,6 +207,7 @@ class JaggedPreprocessor(nn.Module):
         embedding_dim: int,
         numer_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray],
+        numer_feature_wise_linear: bool = False,
     ) -> None:
         numer_embedding_lst: list[nn.Module] = []
         i_mult = 0
@@ -209,7 +227,9 @@ class JaggedPreprocessor(nn.Module):
             if len(idx) == 0:
                 numer_embedder = IdentityEmbedder(embedding_dim * mult)
             else:
-                numer_embedder = JaggedNumEmbeddingModel(embedding_dim * mult, num_numerical_types=len(idx))
+                numer_embedder = JaggedNumEmbeddingModel(
+                    embedding_dim * mult, num_numerical_types=len(idx), feature_wise_linear=numer_feature_wise_linear
+                )
 
             numer_embedding_lst.append(numer_embedder)
 
@@ -252,8 +272,12 @@ class JaggedPreprocessor(nn.Module):
 
         post_embeddings: list[nn.Module] = []
 
+        post_layernorm = post_embeddings_dct.get("layernorm", False)
         post_act = post_embeddings_dct.get("act", None)
         post_dropout = post_embeddings_dct.get("dropout", 0.0)
+
+        if post_layernorm:
+            post_embeddings.append(nn.LayerNorm(embedding_dim))
 
         if post_act is not None:
             post_embeddings.append(get_activation(post_act))
@@ -314,13 +338,14 @@ class JaggedPreprocessor(nn.Module):
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
             jagged_mask = numer_mask & categ_mask
 
-            if self.post_embeddings is not None:
-                jagged_cat = self.post_embeddings(jagged_cat)
-
             jagged_inputs.append(jagged_cat)
             jagged_masks.append(jagged_mask)
 
         x_jagged = torch.cat(jagged_inputs, dim=1)
+
+        if self.post_embeddings is not None:
+            x_jagged = self.post_embeddings(x_jagged)
+
         x_jagged_masks = ~torch.cat(jagged_masks, dim=1)
 
         return x_jagged, x_jagged_masks

@@ -279,6 +279,7 @@ def _build_jagged_network(
             cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
             cross_decoder_act=architecture_config.get("cross_decoder_act", "ReLU"),
             cross_decoder_pool=architecture_config.get("cross_decoder_pool", False),
+            embedding_numer_feature_wise=architecture_config.get("embedding_numer_feature_wise", False),
             post_embeddings_dct=post_embeddings_dct,
             disable_events=architecture_config.get("disable_events", False),
             use_setnorm=architecture_config.get("use_setnorm", True),
@@ -440,7 +441,9 @@ def load_model_from_config(
         )
 
     compile_model = hyper_params["model_conf"]["architecture_config"].get("compile", False)
-    hyper_params["model_conf"]["architecture_config"]["compile"] = False
+
+    with open_dict(hyper_params["model_conf"]):
+        hyper_params["model_conf"]["architecture_config"]["compile"] = False
 
     with open_dict(model_conf):
         model_conf["architecture_config"] = hyper_params["model_conf"]["architecture_config"]
