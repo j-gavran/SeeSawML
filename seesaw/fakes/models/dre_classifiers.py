@@ -27,6 +27,13 @@ class FakesNNClassifier(BaseBatchCompletedLightningModule):
         self.model_conf = model_conf
         model, self.model_name, selection = build_network(dataset_conf, model_conf, run_name)
 
+        self.loss_func = DensityRatioLoss(
+            self.training_conf["loss"],
+            class_weight=None,
+            w_lambda=self.training_conf.get("w_lambda", None),
+            ess_lambda=self.training_conf.get("ess_lambda", None),
+        )
+
         if dataset_conf.get("crack_veto", False):
             crack_veto_model = get_crack_veto_model(dataset_conf, selection)
 
@@ -61,8 +68,6 @@ class NumDenClassifier(FakesNNClassifier):
     ) -> None:
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
-        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
-
         self.save_hyperparameters(ignore=["tracker", "loss_func", "model"])
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
@@ -78,13 +83,29 @@ class NumDenClassifier(FakesNNClassifier):
 
         loss = self.loss_func(y_hat, y, w)
 
+        if self.training:
+            stage = "train"
+        else:
+            stage = "val"
+
+        ess = (torch.sum(y_hat) ** 2) / (torch.sum(y_hat**2) + 1e-9)
+
+        self.log(f"{stage}_ess", ess, batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_inv_ess", 1.0 / (ess + 1e-9), batch_size=self.get_batch_size(batch))
+
+        self.log(f"{stage}_mean_r", torch.mean(y_hat), batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_std_r", torch.std(y_hat), batch_size=self.get_batch_size(batch))
+
+        self.log(f"{stage}_max_r", torch.max(y_hat), batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_min_r", torch.min(y_hat), batch_size=self.get_batch_size(batch))
+
         return loss, y_hat
 
     def on_validation_epoch_end(self) -> None:
         if self.tracker:
             self.tracker.plot(stage="val")
 
-            chi2_data, chi2_mc = self.tracker.get_pt_binned_chi2()  # type: ignore
+            chi2_data, chi2_mc = self.tracker.get_binned_chi2()  # type: ignore[attr-defined]
             self.log("val_chi2_data", chi2_data)
             self.log("val_chi2_mc", chi2_mc)
             self.log("val_chi2", chi2_data + chi2_mc)
@@ -102,14 +123,13 @@ class RatioClassifier(FakesNNClassifier):
     ) -> None:
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
+        self.density_ratio = DensityRatio(self.training_conf["loss"])
+
         if num_model is not None:
             self.num_model = num_model.eval()
 
         if den_model is not None:
             self.den_model = den_model.eval()
-
-        self.loss_func = DensityRatioLoss(self.training_conf["loss"], class_weight=None)
-        self.density_ratio = DensityRatio(self.training_conf["loss"])
 
         self.save_hyperparameters(ignore=["tracker", "loss_func", "density_ratio", "model", "num_model", "den_model"])
 
@@ -168,5 +188,21 @@ class RatioClassifier(FakesNNClassifier):
         y_hat = self(X).flatten()
 
         loss = self.loss_func(y_hat, y_lt, w)
+
+        if self.training:
+            stage = "train"
+        else:
+            stage = "val"
+
+        ess = (torch.sum(y_hat) ** 2) / (torch.sum(y_hat**2) + 1e-9)
+
+        self.log(f"{stage}_ess", ess, batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_inv_ess", 1.0 / (ess + 1e-9), batch_size=self.get_batch_size(batch))
+
+        self.log(f"{stage}_mean_r", torch.mean(y_hat), batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_std_r", torch.std(y_hat), batch_size=self.get_batch_size(batch))
+
+        self.log(f"{stage}_max_r", torch.max(y_hat), batch_size=self.get_batch_size(batch))
+        self.log(f"{stage}_min_r", torch.min(y_hat), batch_size=self.get_batch_size(batch))
 
         return loss, y_hat

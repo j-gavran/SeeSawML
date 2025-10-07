@@ -312,16 +312,7 @@ class RavelProcessor(Processor):
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         for branch in arrays.fields:
-            if branch.startswith("jet_"):
-                continue
-
-            arr = arrays[branch]
-            try:
-                counts = ak.num(arr, axis=-1)
-                if bool(ak.all(counts == 1)):
-                    arrays[branch] = ak.ravel(arr)
-            except Exception:
-                arrays[branch] = ak.ravel(arr)
+            arrays[branch] = ak.ravel(arrays[branch])
 
         return {"arrays": arrays}
 
@@ -370,6 +361,24 @@ class ScaleBranchProcessor(Processor):
                 arrays[branch] = arrays[branch] * getattr(np, elements_type)(scale)
             else:
                 raise RuntimeError(f"Branch {branch} not found in arrays, cannot scale!")
+
+        return {"arrays": arrays}
+
+
+class TransverseMassProcessor(Processor):
+    def __init__(self, mt_cut: tuple[float, float] | None = None) -> None:
+        super().__init__(name="transverseMassProcessor")
+
+        self.mt_cut = mt_cut
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        arrays["m_t"] = np.sqrt(
+            2.0 * arrays["el_pt"] * arrays["met"] * (1.0 - np.cos(arrays["el_phi"] - arrays["met_phi"]))
+        )
+
+        if self.mt_cut is not None:
+            mask = (arrays["m_t"] >= self.mt_cut[0]) & (arrays["m_t"] <= self.mt_cut[1])
+            arrays = arrays[mask]
 
         return {"arrays": arrays}
 
@@ -442,6 +451,7 @@ def build_hdf_writer_analysis(
     scale_wzjets: bool = False,
     njets_cut: tuple[int, int | str] | None = None,
     met_cut: tuple[float, float | str] | None = None,
+    mt_cut: tuple[float, float] | None = None,
     dsid_store: DSIDStore | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     metadata = OpendataMetadata(ntuples_dir)
@@ -478,6 +488,11 @@ def build_hdf_writer_analysis(
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
+
+    if mt_cut is not None:
+        logging.info(f"Applying transverse mass cut: {mt_cut}.")
+
+    analysis_collection += TransverseMassProcessor(mt_cut)
 
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
@@ -528,6 +543,7 @@ def convert_to_hdf5(
     scale_wzjets: bool,
     njets_cut: tuple[int, int | str] | None,
     met_cut: tuple[float, float | str] | None,
+    mt_cut: tuple[float, float] | None,
     samples: list[str] | None,
     output_file: str,
 ) -> None:
@@ -565,6 +581,7 @@ def convert_to_hdf5(
         scale_wzjets=scale_wzjets,
         njets_cut=njets_cut,
         met_cut=met_cut,
+        mt_cut=mt_cut,
         dsid_store=dsid_store,
     )
 
@@ -642,6 +659,7 @@ def main(config: DictConfig) -> None:
         scale_wzjets=convert_config.get("scale_wzjets", False),
         njets_cut=convert_config.get("njets_cut", None),
         met_cut=convert_config.get("met_cut", None),
+        mt_cut=convert_config.get("mT_cut", None),
         samples=config.hdf5_config.get("samples", None),
         output_file=output_dir / convert_config.output_file,
     )

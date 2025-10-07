@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import os
-from typing import Any
 
 import hist
+import mplhep as hep
 import numpy as np
-import torch
 from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 
@@ -13,12 +12,11 @@ from seesaw.dataset_utils.dataloader_helpers import DatasetColumn, column_select
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.tracker_plotting import (
-    plot_1d_density_ratio,
-    plot_2d_density_ratio,
     plot_num_den_hists,
     plot_num_den_weights,
+    plot_ratio_distributions,
 )
-from seesaw.fakes.utils import get_num_den_weights, nn_reweight
+from seesaw.fakes.utils import get_num_den_weights
 from seesaw.models.tracker import Tracker
 from seesaw.utils.helpers import get_log_binning, to_cpu_numpy
 
@@ -225,23 +223,23 @@ class NumDenTracker(Tracker):
                     else:
                         h.fill(X_mc[:, idx], weight=w_mc)
 
-    def get_pt_binned_chi2(self):
+    def get_binned_chi2(self) -> tuple[float, float]:
+        chi2_data_lst, chi2_mc_list = [], []
+
         for k in self.hists.keys():
-            if "pt" in k:
-                pt_col = k
-                break
+            h_data, h_mc = self.hists[k]["data"], self.hists[k]["mc"]
+            h_data_reweighted, h_mc_reweighted = self.hists[k]["data_reweighted"], self.hists[k]["mc_reweighted"]
 
-        h_data, h_mc = self.hists[pt_col]["data"], self.hists[pt_col]["mc"]
-        h_data_reweighted, h_mc_reweighted = self.hists[pt_col]["data_reweighted"], self.hists[pt_col]["mc_reweighted"]
+            reference_sub = np.abs(h_data.values() - h_mc.values()) + 1.0e-8
+            nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
 
-        eps = 1.0e-12
-        reference_sub = np.abs(h_data.values() - h_mc.values())
-        nn_data_sub, nn_mc_sub = h_data_reweighted.values(), h_mc_reweighted.values()
+            chi2_data = np.sum((nn_data_sub - reference_sub) ** 2 / reference_sub)
+            chi2_mc = np.sum((nn_mc_sub - reference_sub) ** 2 / reference_sub)
 
-        chi2_data = np.sum((nn_data_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
-        chi2_mc = np.sum((nn_mc_sub - (reference_sub + eps)) ** 2 / (reference_sub + eps))
+            chi2_data_lst.append(chi2_data)
+            chi2_mc_list.append(chi2_mc)
 
-        return chi2_data, chi2_mc
+        return np.mean(chi2_data_lst), np.mean(chi2_mc_list)
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
@@ -260,6 +258,8 @@ class NumDenTracker(Tracker):
     def plot(self, stage: str) -> bool:
         if not self.validate_plot():
             return False
+
+        hep.style.use(hep.style.ATLAS)
 
         plot_num_den_weights(
             self.weights_hists,
@@ -300,177 +300,36 @@ class RatioTracker(Tracker):
 
         self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
 
-        self.events_column: DatasetColumn | None = None
+        self.dists: dict[str, hist.Hist] = {}
 
-        self.plot_1d_density: bool
-        self.plot_2d_density: bool
-        self.order_dct: dict[str, int]
-        self.const_mesh: list[np.ndarray]
-        self.const_density: list[np.ndarray]
-        self.nbins: list[int]
-        self.mesh: np.ndarray
-        self.density: np.ndarray
+    def on_new_epoch(self) -> None:
+        self.dists["logits"] = hist.Hist(hist.axis.Variable(np.linspace(-10.0, 10.0, 100), name="logits"))
+        self.dists["density"] = hist.Hist(hist.axis.Variable(np.linspace(-1.0, 20.0, 100), name="density"))
+
+    def get_predictions(self, batch: WeightedBatchType) -> None:
+        X = batch[0]
+
+        y_hat = self.module(X).flatten()
+        y_ratio = self.density_ratio(y_hat)
+
+        self.dists["density"].fill(y_ratio.cpu().numpy())
+        self.dists["logits"].fill(y_hat.cpu().numpy())
 
     @property
     def plotting_dirs(self) -> dict[str, str]:
-        return {"density1d": f"{self.base_dir}/density1d/", "density2d": f"{self.base_dir}/density2d/"}
-
-    def _load_events_column(self) -> DatasetColumn:
-        selection_path = os.path.join(
-            self.model_conf.training_config.model_save_path, f"{self.experiment_conf.run_name}_selection.json"
-        )
-        selection_dct = load_json(selection_path)
-
-        selection = column_selection_from_dict(selection_dct)
-
-        return selection["events"]
-
-    def on_first_epoch(self) -> None:
-        self.events_column = self._load_events_column()
-
-    def _check_density_valid(self, column_names: list[str]) -> bool:
-        if len(column_names) != 3:
-            return False
-
-        plotting_vars = [str(k) for k in self.plotting_conf["density_plot"]["variables"].keys()]
-
-        for name in column_names:
-            if name not in plotting_vars:
-                return False
-
-            if not any(k in name for k in ["pt", "met", "eta"]):
-                return False
-
-        return True
-
-    def _get_column_names_order(self, column_names: list[str]) -> tuple[dict[str, int], dict[str, str]]:
-        order_dct, full_name_dct = {}, {}
-        for i, c in enumerate(column_names):
-            if "pt" in c:
-                order_dct["pt"], full_name_dct["pt"] = i, c
-            elif "met" in c:
-                order_dct["met"], full_name_dct["met"] = i, c
-            elif "eta" in c:
-                order_dct["eta"], full_name_dct["eta"] = i, c
-            else:
-                raise RuntimeError(f"Unknown column name {c}!")
-
-        return order_dct, full_name_dct
-
-    def get_1d_density_predictions(self, reports: dict[str, Any]) -> None:
-        self.plot_1d_density = True
-
-        if self.events_column is None:
-            raise RuntimeError("Events column is not loaded!")
-
-        column_names = list(set(self.events_column.used_columns) - set(self.events_column.extra_columns))
-
-        scaler = reports["scaler"]
-
-        if not self._check_density_valid(column_names):
-            self.plot_1d_density = False
-            return None
-
-        met_const_bins = self.plotting_conf["density_plot"]["const_variables"]["met_const"]
-        eta_const_bins = self.plotting_conf["density_plot"]["const_variables"]["eta_const"]
-
-        plotting_pt_conf = self.plotting_conf["density_plot"]["variables"]["el_pt"]
-        x_min, x_max = plotting_pt_conf["x_min"], plotting_pt_conf["x_max"]
-        nbins, logx = plotting_pt_conf["nbins"], plotting_pt_conf.get("logx", False)
-
-        if logx:
-            pt_bins = get_log_binning(x_min, x_max, nbins).astype(np.float32)
-        else:
-            pt_bins = np.linspace(x_min, x_max, nbins).astype(np.float32)
-
-        self.order_dct, _ = self._get_column_names_order(column_names)
-
-        self.const_mesh, self.const_density = [], []
-        for met_bin in met_const_bins:
-            for eta_bin in eta_const_bins:
-                met_const_arr = np.full(nbins, met_bin, dtype=np.float32)
-                eta_const_arr = np.full(nbins, eta_bin, dtype=np.float32)
-
-                columns = np.empty((nbins, 3), dtype=np.float32)
-                columns[:, self.order_dct["pt"]] = pt_bins
-                columns[:, self.order_dct["met"]] = met_const_arr
-                columns[:, self.order_dct["eta"]] = eta_const_arr
-
-                self.const_mesh.append(columns)
-
-                if scaler is not None:
-                    X = torch.from_numpy(scaler.transform(columns)).to(self.module.device)
-                else:
-                    X = torch.from_numpy(columns).to(self.module.device)
-
-                density = nn_reweight(self.module, X, density_ratio=self.density_ratio).flatten()  # type: ignore
-                self.const_density.append(density.cpu().numpy())
-
-    def get_2d_density_predictions(self, reports: dict[str, Any]) -> None:
-        self.plot_2d_density = True
-
-        if self.events_column is None:
-            raise RuntimeError("Events column is not loaded!")
-
-        column_names = list(set(self.events_column.used_columns) - set(self.events_column.extra_columns))
-
-        scaler = reports["scaler"]
-
-        if not self._check_density_valid(column_names):
-            self.plot_2d_density = False
-            return None
-
-        bins_lst, self.nbins = [], []
-
-        self.order_dct, full_name_dct = self._get_column_names_order(column_names)
-        idx, names = self.order_dct.values(), list(full_name_dct.values())
-
-        plotting_column_names = [names[i] for i in idx]
-
-        for plotting_var in plotting_column_names:
-            plotting_var_conf = self.plotting_conf["density_plot"]["variables"][plotting_var]
-
-            x_min, x_max = plotting_var_conf["x_min"], plotting_var_conf["x_max"]
-            nbins, logx = plotting_var_conf["nbins"], plotting_var_conf.get("logx", False)
-
-            self.nbins.append(nbins)
-
-            if logx:
-                bins = get_log_binning(x_min, x_max, nbins).astype(np.float32)
-            else:
-                bins = np.linspace(x_min, x_max, nbins).astype(np.float32)
-
-            bins_lst.append(bins)
-
-        meshes = list(np.meshgrid(*bins_lst, indexing="xy"))
-        meshes = [m.flatten() for m in meshes]
-
-        self.mesh = np.column_stack(meshes)
-
-        X = torch.from_numpy(self.mesh).to(self.module.device)
-
-        if scaler is not None:
-            X = torch.from_numpy(scaler.transform(self.mesh)).to(self.module.device)
-        else:
-            X = torch.from_numpy(self.mesh).to(self.module.device)
-
-        density = nn_reweight(self.module, X, density_ratio=self.density_ratio).flatten()  # type: ignore
-        self.density = density.cpu().numpy()
+        return {"dist": f"{self.base_dir}/dist/"}
 
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
-
-        if self.tracker_epoch == -1:
-            self.on_first_epoch()
 
         if not self.validate_compute():
             return False
 
         if self.current_epoch != self.tracker_epoch:
-            reports = batch[-1]
-            self.get_1d_density_predictions(reports)
-            self.get_2d_density_predictions(reports)
+            self.on_new_epoch()
             self.tracker_epoch = self.current_epoch
+
+        self.get_predictions(batch)
 
         return True
 
@@ -478,29 +337,18 @@ class RatioTracker(Tracker):
         if not self.validate_plot():
             return False
 
-        if self.plot_1d_density:
-            plot_1d_density_ratio(
-                mesh=self.const_mesh,
-                density=self.const_density,
-                met_const_bins=self.plotting_conf["density_plot"]["const_variables"]["met_const"],
-                order_dct=self.order_dct,
-                save_dir=self.plotting_dirs["density1d"],
-                save_prefix=f"{stage}_{self.current_epoch}_",
-            )
+        hep.style.use(hep.style.ATLAS)
 
-        if self.plot_2d_density:
-            plot_2d_density_ratio(
-                mesh=self.mesh,
-                density=self.density,
-                nbins=self.nbins,
-                order_dct=self.order_dct,
-                save_dir=self.plotting_dirs["density2d"],
-                save_prefix=f"{stage}_{self.current_epoch}_",
-            )
+        plot_ratio_distributions(
+            self.dists,
+            save_dir=self.plotting_dirs["dist"],
+            save_prefix=f"{stage}_{self.current_epoch}_",
+            atlas_marker=self.plotting_conf.get("atlas_label", "Internal"),
+        )
 
         self.log_artifacts()
 
         return True
 
-    def reset(self):
-        return super().reset()
+    def reset(self) -> None:
+        self.dists = {}

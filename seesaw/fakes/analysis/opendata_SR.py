@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ from f9columnar.processors import (
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_pickle
+from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
 from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
@@ -34,8 +36,8 @@ from seesaw.fakes.dataset.hdf5_opendata_converter import (
     OpendataMetadata,
     PreselectionProcessor,
     RavelProcessor,
-    ScaleBranchProcessor,
     ScaleWZjetsProcessor,
+    TransverseMassProcessor,
     TriggerProcessor,
     WeightProcessor,
 )
@@ -124,24 +126,6 @@ class LeptonTypeProcessor(Processor):
         return {"arrays": arrays[type_mask] if self.return_selection == "tight" else arrays[~type_mask]}
 
 
-class TransverseMassProcessor(Processor):
-    def __init__(self, mT_cut: tuple[float, float] | None = None) -> None:
-        super().__init__(name="transverseMassProcessor")
-
-        self.mT_cut = mT_cut
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["m_t"] = np.sqrt(
-            2.0 * arrays["el_pt"] * arrays["met"] * (1.0 - np.cos(arrays["el_phi"] - arrays["met_phi"]))
-        )
-
-        if self.mT_cut is not None:
-            mask = (arrays["m_t"] >= self.mT_cut[0]) & (arrays["m_t"] <= self.mT_cut[1])
-            arrays = arrays[mask]
-
-        return {"arrays": arrays}
-
-
 class FakeFactorProcessor(Processor):
     def __init__(self, ml_ff: bool, binned_ff_path: Path | None, config: DictConfig) -> None:
         super().__init__(name="fakeFactorProcessor")
@@ -149,6 +133,7 @@ class FakeFactorProcessor(Processor):
         self.ml_ff = ml_ff
 
         if self.ml_ff:
+            logging.info("[yellow]Using ML-based fake factor.")
             self.model = None
             events_column = load_dataset_column_from_config(config, "events")
             self.offset_used_columns = events_column.offset_used_columns
@@ -164,6 +149,7 @@ class FakeFactorProcessor(Processor):
             if binned_ff_path is None:
                 raise ValueError("binned_ff_path needs to be provided")
 
+            logging.info("[yellow]Using binned fake factor.")
             self.binned_ff = BinnedFakeFactorIndexer(**load_pickle(str(binned_ff_path)))
 
     def _get_numer_scaler(
@@ -184,7 +170,6 @@ class FakeFactorProcessor(Processor):
     def _get_categ_scaler(
         self, dataset_config: DictConfig, numer_column_names: list[str], extra_hash: str = ""
     ) -> CategoricalFeatureScaler | None:
-        scaler_type = dataset_config.feature_scaling.scaler_type
         scaler_path = dataset_config.feature_scaling.save_path
 
         categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path).load(
@@ -310,7 +295,6 @@ def build_opendata_SR_analysis(
     contents_config: DictConfig,
     analysis_config: DictConfig,
     config: DictConfig,
-    scale_dct: dict[str, float] | None = None,
     dsid_store: DSIDStore | None = None,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     metadata = OpendataMetadata(ntuples_dir)
@@ -318,6 +302,7 @@ def build_opendata_SR_analysis(
     model = None
     if analysis_config.fakes_method == "ml":
         model, _ = load_model_from_config(config, RatioClassifier)
+        model = model.cpu().eval()
 
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -346,10 +331,7 @@ def build_opendata_SR_analysis(
             raise ValueError("dsid_store must be provided to scale W/Z+jets samples!")
         analysis_collection += ScaleWZjetsProcessor(dsid_store)
 
-    if scale_dct is not None:
-        analysis_collection += ScaleBranchProcessor(scale_dct)
-
-    analysis_collection += TransverseMassProcessor(mT_cut=analysis_config.mT_cut)
+    analysis_collection += TransverseMassProcessor(mt_cut=analysis_config.mT_cut)
 
     analysis_collection += LeptonTypeProcessor("leptonTypeProcessor_tight", contents_config.particle_type, "tight")
     analysis_collection += LeptonTypeProcessor("leptonTypeProcessor_sloose", contents_config.particle_type, "sloose")
@@ -430,7 +412,6 @@ def fill_SR_hists(
     dataloader_config: dict[str, Any],
     analysis_config: DictConfig,
     config: DictConfig,
-    scale_dct: dict[str, float] | None,
     samples: list[str],
 ) -> None:
     particle_type = contents_config.particle_type
@@ -446,7 +427,6 @@ def fill_SR_hists(
         contents_config=contents_config,
         analysis_config=analysis_config,
         config=config,
-        scale_dct=scale_dct,
         dsid_store=dsid_store,
     )
 
@@ -474,10 +454,10 @@ def fill_SR_hists(
 
 def prepare_hists(
     plotting_config: DictConfig, hists: dict[str, dict[str, hist.Hist]], fakes: dict[str, dict[str, hist.Hist]]
-):
+) -> tuple[dict[str, hist.Hist], dict[str, dict[str, hist.Hist]], list[str], list[tuple[float, float, float]]]:
     mc = {}
 
-    for sample, sample_config in plotting_config["mc_samples"].items():
+    for sample in plotting_config["mc_samples"].keys():
         # Fakes are read from a separate file
         if sample == "fakes":
             mc[sample] = fakes[sample]
@@ -498,16 +478,18 @@ def prepare_hists(
     return hists["data"], mc, mc_labels, mc_colors
 
 
-def plot_SR_hists(dir: Path, plotting_config: DictConfig) -> None:
+def plot_SR_hists(save_dir: Path, plotting_config: DictConfig, mt_cut: list[float] | None = None) -> None:
     data, mc, mc_labels, mc_colors = prepare_hists(
-        plotting_config, load_pickle(str(dir / "hists.p")), load_pickle(str(dir / "hists_fakes.p"))
+        plotting_config, load_pickle(str(save_dir / "hists.p")), load_pickle(str(save_dir / "hists_fakes.p"))
     )
+
+    figs = []
 
     for var, config in plotting_config.variables.items():
         # Adjust plotting range
         if "range" in config and config.range is not None:
             for h in [data] + [mc[sample] for sample in mc.keys()]:
-                h[var] = h[var][hist.loc(config.range[0]) : hist.loc(config.range[1])]  # type: ignore[misc]
+                h[var] = h[var][hist.loc(config.range[0]) : hist.loc(config.range[1])]  # type: ignore
 
         # Rebin
         if "N_bins" in config and config.N_bins is not None:
@@ -516,7 +498,7 @@ def plot_SR_hists(dir: Path, plotting_config: DictConfig) -> None:
                 hist_range = axis_edges[-1] - axis_edges[0]
                 new_bin_width = hist_range / config.N_bins
                 rebin = int(new_bin_width / h[var].axes[0].widths[0])
-                h[var] = h[var][hist.rebin(rebin)]
+                h[var] = h[var][hist.rebin(rebin)]  # type: ignore
 
         # Plot
         fig, ax, ax_ratio = plothist.plot_data_model_comparison(
@@ -541,7 +523,7 @@ def plot_SR_hists(dir: Path, plotting_config: DictConfig) -> None:
         if ax.get_ylim()[0] < 0.0:
             ax.set_ylim(ymin=0.0)
 
-        fig.savefig(dir / f"{var}_lin.pdf", bbox_inches="tight")
+        figs.append(copy.deepcopy(fig))
 
         ax.set_ylim(auto=True)
         ax.set_yscale("log")
@@ -551,7 +533,16 @@ def plot_SR_hists(dir: Path, plotting_config: DictConfig) -> None:
         if ax.get_ylim()[0] < 0.1:
             ax.set_ylim(ymin=0.1)
 
-        fig.savefig(dir / f"{var}_log.pdf", bbox_inches="tight")
+        figs.append(fig)
+
+    save_name = "opendata_SR_region"
+    if mt_cut is not None:
+        save_name += f"_mT_{mt_cut[0]:.0f}"
+        save_name += f"-{mt_cut[1]:.0f}"
+
+    with PdfPages(save_dir / f"{save_name}.pdf") as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")
 
 
 @hydra.main(
@@ -599,11 +590,10 @@ def main(config: DictConfig) -> None:
             dataloader_config=dataloader_config,
             analysis_config=config.analysis_config,
             config=config,
-            scale_dct=config.hdf5_config.get("scale", None),
             samples=config.hdf5_config.get("samples", None),
         )
 
-    plot_SR_hists(output_dir, config.plotting_config)
+    plot_SR_hists(output_dir, config.plotting_config, mt_cut=config.analysis_config.mT_cut)
 
 
 if __name__ == "__main__":

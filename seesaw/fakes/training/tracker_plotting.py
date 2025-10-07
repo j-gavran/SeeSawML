@@ -4,7 +4,7 @@ import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
-from plothist import get_color_palette, plot_hist
+from plothist import plot_hist
 from uncertainties import unumpy as unp
 
 from seesaw.utils.features import get_feature
@@ -15,9 +15,6 @@ from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
 def plot_num_den_weights(
     weights_hists: dict[str, hist.Hist], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
 ) -> None:
-    fig, axs = plt.subplots(2, 5, figsize=(32, 12))
-    axs = axs.flatten()
-
     labels = {
         "data_prescales": "Data",
         "data_out": "NN data output",
@@ -31,23 +28,32 @@ def plot_num_den_weights(
         "mc_reweighted": "MC reweighted",
     }
 
-    colors = get_color_palette("cubehelix", len(labels))
+    c = get_color("Blue").rgb
 
-    for i, (k, label) in enumerate(labels.items()):
+    figs = []
+    for k, label in labels.items():
+        fig, ax = plt.subplots(figsize=(7, 5.8))
+
         h = weights_hists[k]
-        ax, label = axs[i], labels[k]
-        plot_hist(h, ax=ax, label=label, histtype="step", lw=2, color=colors[i])
+        plot_hist(h, ax=ax, histtype="step", lw=2, color=c)
 
-        ax.set_xlabel("Weights")
+        label = labels[k]
+
+        ax.set_xlabel(f"{label} weights")
         ax.set_ylabel("Events")
         ax.set_yscale("log")
-        ax.legend(loc="upper right")
 
-    if atlas_marker is not None:
-        atlas_label(axs[0], loc=0, llabel=atlas_marker)
+        ax.set_ylim(1, None)
 
-    save_str = f"{save_dir}/{save_prefix}weights"
-    save_plot(fig, f"{save_str}.pdf", use_format="pdf")
+        if atlas_marker is not None:
+            atlas_label(ax, loc=0, llabel=atlas_marker)
+
+        figs.append(fig)
+        plt.close(fig)
+
+    with PdfPages(f"{save_dir}/{save_prefix}weights.pdf") as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")
 
 
 @handle_plot_exception
@@ -129,92 +135,28 @@ def plot_num_den_hists(
             pdf.savefig(fig, bbox_inches="tight")
 
 
-@handle_plot_exception
-def plot_1d_density_ratio(
-    mesh: list[np.ndarray],
-    density: list[np.ndarray],
-    met_const_bins: list[float],
-    order_dct: dict[str, int],
-    save_dir: str,
-    save_prefix: str = "",
+def plot_ratio_distributions(
+    hists: dict[str, hist.Hist], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
 ) -> None:
-    if len(mesh) != len(density):
-        raise RuntimeError("Mesh and density arrays must have the same length!")
+    figs = []
 
-    axs_dct = {}
-    for met_const_bin in met_const_bins:
-        axs_dct[met_const_bin] = plt.subplots(figsize=(8, 7))
+    for k, h in hists.items():
+        fig, ax = plt.subplots(figsize=(7, 5.8))
 
-    for i, (m, d) in enumerate(zip(mesh, density)):
-        pt, met, eta = m[:, order_dct["pt"]], m[:, order_dct["met"]], m[:, order_dct["eta"]]
-        met_const, eta_const = np.unique(met), np.unique(eta)
+        plot_hist(h, ax=ax, histtype="step", lw=2)
 
-        if len(met_const) != 1 or len(eta_const) != 1:
-            raise RuntimeError("Need constant met and eta slices!")
-        else:
-            met_const, eta_const = met_const[0], eta_const[0]
-
-        _, ax = axs_dct[met_const]
-        ax.plot(pt, d, label=rf"$\eta=$ {eta_const:.2f}", lw=2)
-        ax.set_xlim(np.min(pt), np.max(pt))
-
-    for k, fig_ax in axs_dct.items():
-        fig, ax = fig_ax
-
-        ax.set_title(r"$E_{\mathrm{T}}^{\mathrm{miss}}$ = " + f"{int(k)} GeV", fontsize=14)
-        ax.set_xlabel(r"$p_{\mathrm{T}}$")
-        ax.set_ylabel("Density")
-        ax.set_xscale("log")
-        ax.legend(fontsize=12, loc="upper right")
-
-        ax.xaxis.set_tick_params(labelsize=16)
-        ax.yaxis.set_tick_params(labelsize=16)
-
-        atlas_label(ax, loc=0)
-
-        save_plot(fig, f"{save_dir}/{save_prefix}density_met_{int(k)}.pdf", use_format="pdf")
-
-
-@handle_plot_exception
-def plot_2d_density_ratio(
-    mesh: np.ndarray,
-    density: np.ndarray,
-    nbins: list[int],
-    order_dct: dict[str, int],
-    save_dir: str,
-    save_prefix: str = "",
-) -> None:
-    pt, met, eta = mesh[:, order_dct["pt"]], mesh[:, order_dct["met"]], mesh[:, order_dct["eta"]]
-    pt_bins, met_bins = nbins[order_dct["pt"]], nbins[order_dct["met"]]
-
-    eta_unique, eta_sliced_densities = np.unique(eta), []
-
-    for eta_slice in eta_unique:
-        mask = eta == eta_slice
-        pt_slice, met_slice, density_slice = pt[mask], met[mask], density[mask]
-        eta_sliced_densities.append(np.column_stack([pt_slice, met_slice, density_slice]))
-
-    for eta_slice, density_slice in zip(eta_unique, eta_sliced_densities):
-        fig, ax = plt.subplots(figsize=(6, 5))
-
-        pt_slice, met_slice, density_slice = density_slice[:, 0], density_slice[:, 1], density_slice[:, 2]
-
-        pt_slice, met_slice = pt_slice.reshape((pt_bins, met_bins)), met_slice.reshape((pt_bins, met_bins))
-        density_slice = density_slice.reshape((pt_bins, met_bins))
-
-        heatmap = ax.pcolor(pt_slice, met_slice, density_slice)
-
-        ax.set_xlabel(r"$p_{\mathrm{T}}$")
-        ax.set_ylabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$")
-
-        ax.set_xscale("log")
+        ax.set_xlabel(k.capitalize())
+        ax.set_ylabel("Events")
         ax.set_yscale("log")
 
-        eta_slice_str = f"{eta_slice:.2f}"
+        ax.set_ylim(1, None)
 
-        cbar = plt.colorbar(heatmap, ax=ax)
-        cbar.set_label(r"Density at $\eta = " + eta_slice_str + r"$")
+        if atlas_marker is not None:
+            atlas_label(ax, loc=0, llabel=atlas_marker)
 
-        atlas_label(ax, loc=0)
+        figs.append(fig)
+        plt.close(fig)
 
-        save_plot(fig, f"{save_dir}/{save_prefix}density_eta_{eta_slice_str}.pdf", use_format="pdf")
+    with PdfPages(f"{save_dir}/{save_prefix}density_ratio.pdf") as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")

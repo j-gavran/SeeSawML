@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 from typing import Any
@@ -9,8 +10,9 @@ import mplhep as hep
 import numpy as np
 import torch
 from f9columnar.histograms import HistogramProcessor
-from f9columnar.utils.helpers import dump_pickle, load_pickle, set_default_font_family
+from f9columnar.utils.helpers import dump_pickle, load_pickle
 from lightning.pytorch import seed_everything
+from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig, open_dict
 from plothist import plot_data_model_comparison
 from torch.utils.data import DataLoader
@@ -24,12 +26,8 @@ from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
-from seesaw.utils.helpers import (
-    get_log_binning,
-    load_dataset_column,
-    load_dataset_column_from_config,
-    setup_analysis_dirs,
-)
+from seesaw.utils.features import get_feature
+from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 from seesaw.utils.plots_utils import get_color
 
@@ -539,7 +537,10 @@ def plot_binned_ff(
 
             label = eta_l + met_l
 
-            axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, color=f"C{j}", label=label)
+            if np.all(ff_pt_nom == 0.0):
+                continue
+
+            axs[i].errorbar(c, ff_pt_nom, xerr=w / 2, yerr=ff_pt_std, fmt="o", ms=4, lw=1.5, color=f"C{j}", label=label)
 
             logging.info(f"Fake Factor details for MET bin {i}, eta bin {j}:")
             for pt_nom, pt_std in zip(ff_pt_nom, ff_pt_std):
@@ -550,6 +551,8 @@ def plot_binned_ff(
         ax.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]", fontsize=16)
         ax.set_ylabel("Fake Factor", fontsize=15)
         ax.set_xscale("log")
+
+        ax.set_xlim(c[0] - w[0] / 2, c[-1] + w[-1] / 2)
 
         if pt_cut is not None:
             ax.set_xlim(pt_cut["min"], pt_cut["max"])
@@ -610,6 +613,7 @@ def plot_closure_hists(
 
     color = [get_color("Blue").rgb, get_color("Pink").rgb]
 
+    figs = []
     for variable_name, hists in closure_hists.items():
         if variable_name not in plotting_conf.variables:
             logging.warning(f"Variable {variable_name} not found in the plotting config. Skipping.")
@@ -634,25 +638,18 @@ def plot_closure_hists(
             stacked_components=[tight_mc_h, fake_counts],
             stacked_labels=["MC", "Fakes"],
             stacked_colors=color,
-            xlabel=None,
-            ylabel=None,
+            xlabel=str(get_feature(variable_name)),
+            ylabel="Events / Bin",
             comparison="split_ratio",
             model_uncertainty=True,
             data_uncertainty_type="symmetrical",
         )
-        fig.set_size_inches(6, 7.2)
+        fig.set_size_inches(7, 7)
 
-        if "pt" in variable_name:
-            ax_ratio.set_xlabel(r"$p_{\mathrm{T}}$ [GeV]", fontsize=14)
-        elif "eta" in variable_name:
-            ax_ratio.set_xlabel(r"$|\eta|$", fontsize=14)
-        elif "met" in variable_name:
-            ax_ratio.set_xlabel(r"$E_{\mathrm{T}}^{\mathrm{miss}}$ [GeV]", fontsize=14)
-        else:
-            ax_ratio.set_xlabel(variable_name, fontsize=14)
-
-        ax_main.set_ylabel("Events", fontsize=14)
         ax_main.set_xlabel("")
+        ax_main.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
+
+        ax_main.set_ylim(0, np.max(tight_data_h.values()) * 1.2)
 
         ax_main.legend()
 
@@ -660,16 +657,12 @@ def plot_closure_hists(
             ax_main.set_xscale("log")
             ax_ratio.set_xscale("log")
 
-        if variable_plotting_conf.get("logy", False):
-            ax_main.set_ylim(1, np.max(tight_data_h.values()) * 10)
-            ax_main.set_yscale("log")
-
         if "x_min" in variable_plotting_conf and "x_max" in variable_plotting_conf:
             x_min, x_max = variable_plotting_conf["x_min"], variable_plotting_conf["x_max"]
             ax_main.set_xlim(x_min, x_max)
             ax_ratio.set_xlim(x_min, x_max)
 
-        ax_ratio.set_ylim(0.45, 1.55)
+        ax_ratio.set_ylim(0.8, 1.2)
 
         if is_ff_binned:
             ax_main.set_title("Binned fake factors", fontsize=14, loc="right")
@@ -677,12 +670,23 @@ def plot_closure_hists(
             ax_main.set_title("ML fake factors", fontsize=14, loc="right")
 
         if atlas_marker is not None:
-            atlas_label(ax_main, fontsize=12, loc=0, llabel=atlas_marker)
+            atlas_label(ax_main, fontsize=12, loc=1, llabel=atlas_marker)
 
-        if is_ff_binned:
-            save_plot(fig, f"{save_dir}/binned_ff_closure_{variable_name}.pdf")
-        else:
-            save_plot(fig, f"{save_dir}/ml_ff_closure_{variable_name}.pdf")
+        figs.append(copy.deepcopy(fig))
+
+        ax_main.set_ylim(1, np.max(tight_data_h.values()) * 10)
+        ax_main.set_yscale("log")
+
+        figs.append(fig)
+
+    if is_ff_binned:
+        save_name = f"{save_dir}/binned_ff_closure.pdf"
+    else:
+        save_name = f"{save_dir}/ml_ff_closure.pdf"
+
+    with PdfPages(save_name) as pdf:
+        for fig in figs:
+            pdf.savefig(fig, bbox_inches="tight")
 
 
 @hydra.main(
@@ -691,26 +695,9 @@ def plot_closure_hists(
     version_base=None,
 )
 def main(config: DictConfig) -> None:
+    hep.style.use(hep.style.ATLAS)
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
-
-    pt_sliced_model_config = config.model_config.get("pt_sliced_model", None)
-
-    if pt_sliced_model_config is None:
-        events_column = load_dataset_column_from_config(config, "events")
-    else:
-        checkpoints = pt_sliced_model_config.checkpoints
-
-        if pt_sliced_model_config.get("model_save_path", None):
-            model_save_paths = [pt_sliced_model_config.model_save_path] * len(checkpoints)
-        else:
-            model_save_paths = pt_sliced_model_config.model_save_paths
-
-        events_column = load_dataset_column(
-            model_save_paths[0],
-            run_name=pt_sliced_model_config.checkpoints[0].split("_epoch")[0],
-            dataset="events",
-        )
 
     save_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "closure")
 
@@ -728,10 +715,9 @@ def main(config: DictConfig) -> None:
 
     logging.info(f"Closure test mode: [green]{closure_type}[/green].")
 
-    set_default_font_family()
     os.makedirs(save_dir, exist_ok=True)
 
-    if model_config.name != "ratioModel":
+    if (closure_type == "all" or closure_type == "ml") and model_config.name != "ratioModel":
         raise ValueError("Model should be a ratioModel!")
 
     n_val_piles, n_test_piles = dataset_config.stage_split_piles["val"], dataset_config.stage_split_piles["test"]
@@ -754,6 +740,8 @@ def main(config: DictConfig) -> None:
             dl = dm.test_dataloader()
         else:
             dl = dm.val_dataloader()
+
+        events_column: DatasetColumn = dm.selection["events"]
 
         hists_dct = get_binned_closure_hists(dl, events_column, plotting_config.ff_standard_binning)
 
@@ -784,6 +772,8 @@ def main(config: DictConfig) -> None:
             dl = dm.test_dataloader()
         else:
             dl = dm.val_dataloader()
+
+        events_column: DatasetColumn = dm.selection["events"]  # type: ignore[no-redef]
 
         model, _ = load_ratio_model(config)
         model = model.cuda()

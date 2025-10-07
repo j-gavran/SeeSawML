@@ -96,6 +96,8 @@ class EventTransformer(nn.Module):
             mlp_dim=ff_hidden_mult * embedding_dim,
             attn_dropout=attn_dropout,
             ff_dropout=ff_dropout,
+            first_attn_no_residual=embedding_config_dct.get("remove_first_attn_residual", False),
+            first_attn_no_layernorm=embedding_config_dct.get("remove_first_attn_layernorm", True),
             use_flash=flash,
         )
 

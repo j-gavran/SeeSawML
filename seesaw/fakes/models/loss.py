@@ -15,7 +15,13 @@ VALID_LOSSES = [
 
 
 class DensityRatioLoss:
-    def __init__(self, name: str, class_weight: float | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        class_weight: float | None = None,
+        w_lambda: float | None = None,
+        ess_lambda: float | None = None,
+    ) -> None:
         """Collection of losses for density ratio estimation.
 
         Parameters
@@ -24,6 +30,10 @@ class DensityRatioLoss:
             Name of the loss function and its corresponding density ratio estimator.
         class_weight : float, optional
             Weight of the positive class, by default None.
+        w_lambda : float, optional
+            Weight for the weight decay penalty, by default None.
+        ess_lambda : float, optional
+            Weight for the effective sample size penalty, by default None.
 
         Note
         ----
@@ -39,21 +49,50 @@ class DensityRatioLoss:
         if name not in VALID_LOSSES:
             raise ValueError(f"Loss function {name} not supported!")
 
+        if (w_lambda is not None or ess_lambda is not None) and name != "bce":
+            raise ValueError("w_lambda and ess_lambda are only supported for 'bce' loss.")
+
         self.name = name
         self.class_weight = class_weight
 
-    def loss(self, y_model: torch.Tensor, y_target: torch.Tensor, w: torch.Tensor | None = None) -> torch.Tensor:
-        if self.name == "lsif" or self.name == "kliep":
-            y_model = torch.sigmoid(y_model)
-            y_model = torch.clamp(y_model, 1e-7, 1 - 1e-7)
+        self.w_lambda: float | None = None
 
+        if w_lambda is not None:
+            self.w_lambda = w_lambda
+
+        self.ess_lambda: float | None = None
+
+        if ess_lambda is not None:
+            self.ess_lambda = ess_lambda
+
+    def loss(self, y_model: torch.Tensor, y_target: torch.Tensor, w: torch.Tensor | None = None) -> torch.Tensor:
         if self.name == "bce":
             loss = torch.nn.BCEWithLogitsLoss(reduction="none")(y_model, y_target)
 
             if w is not None:
-                return torch.mean(w * loss)
+                if self.w_lambda is not None:
+                    w_penalty = torch.mean(y_model**2)
+
+                if self.ess_lambda is not None:
+                    ess = (torch.sum(y_model) ** 2) / (torch.sum(y_model**2) + 1e-8)
+                    ess_penalty = 1 / (ess + 1e-8)
+
+                base_loss = torch.mean(w * loss)
+
+                if self.w_lambda is not None and self.ess_lambda is not None:
+                    return base_loss + self.w_lambda * w_penalty + self.ess_lambda * ess_penalty
+                elif self.w_lambda is not None:
+                    return base_loss + self.w_lambda * w_penalty
+                elif self.ess_lambda is not None:
+                    return base_loss + self.ess_lambda * ess_penalty
+                else:
+                    return base_loss
             else:
                 return torch.mean(loss)
+
+        if self.name == "lsif" or self.name == "kliep":
+            y_model = torch.sigmoid(y_model)
+            y_model = torch.clamp(y_model, 1e-7, 1 - 1e-7)
 
         if self.name == "mse":
             loss = torch.nn.MSELoss(reduction="none")(y_model, y_target)

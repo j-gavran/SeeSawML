@@ -280,7 +280,9 @@ class BaseBatchCompletedLightningModule(BaseEventsLightningModule):
 
         return X_cat, y_cat, w_cat, y_lt_cat
 
-    def training_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore[override]
+    def prepare_cat_batch(
+        self, dataloader_iter: Iterator
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]] | None:
         batch: WeightedBatchType
 
         current_batch_size = 0
@@ -315,6 +317,13 @@ class BaseBatchCompletedLightningModule(BaseEventsLightningModule):
 
         cat_batch = (X_cat, y_cat, w_cat, y_lt_cat, reports)
 
+        return cat_batch
+
+    def training_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore[override]
+        cat_batch = self.prepare_cat_batch(dataloader_iter)
+        if cat_batch is None:
+            return None
+
         loss, extra = self.get_loss(cat_batch, "train")
         self.log("train_loss", loss, batch_size=cat_batch[0].size()[0])
 
@@ -328,8 +337,21 @@ class BaseBatchCompletedLightningModule(BaseEventsLightningModule):
                     self.training_conf["model_save_path"],
                     f"{self.logger._run_name}_reports.p",  # type: ignore[union-attr]
                 )
-                dump_pickle(save_path, reports)
+                dump_pickle(save_path, cat_batch[-1])
             except Exception as e:
                 logging.warning(f"Could not save reports: {e}")
+
+        return loss
+
+    def validation_step(self, dataloader_iter: Iterator) -> torch.Tensor | None:  # type: ignore[override]
+        cat_batch = self.prepare_cat_batch(dataloader_iter)
+        if cat_batch is None:
+            return None
+
+        loss, _ = self.get_loss(cat_batch, "val")
+        self.log("val_loss", loss, batch_size=cat_batch[0].size()[0])
+
+        if self.tracker:
+            self.tracker.compute(cat_batch, stage="val")
 
         return loss

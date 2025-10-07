@@ -4,6 +4,7 @@ from typing import Any, Callable
 import lightning as L
 from torch.utils.data import DataLoader
 
+from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatch, WeightedBatchType, get_ml_hdf5_dataloader
 
 
@@ -29,10 +30,18 @@ class LightningHdf5DataModule(L.LightningDataModule):
         self.dataset_kwargs = dataset_kwargs
         self.dl_kwargs = dataloader_kwargs
 
+        self._selection: ColumnSelection | None = None
+
+    @property
+    def selection(self) -> ColumnSelection:
+        if self._selection is None:
+            raise ValueError("DataModule not yet setup, selection is not available.")
+        return self._selection
+
     def _get_dataloader(self, stage: str) -> DataLoader:
         logging.info(f"[green]Creating dataloader for stage: {stage}.[/green]")
 
-        dl, _, _ = get_ml_hdf5_dataloader(
+        dl, self._selection, _ = get_ml_hdf5_dataloader(
             f"{stage} - {self.dl_name}",
             self.files,
             self.column_names,

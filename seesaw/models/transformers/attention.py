@@ -196,6 +196,7 @@ class AttentionBlock(nn.Module):
         ff_dropout: float = 0.1,
         class_attention: bool = False,
         attention_residual: bool = True,
+        pre_norm: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -204,9 +205,13 @@ class AttentionBlock(nn.Module):
         self.attn: nn.Module
 
         if class_attention:
-            self.attn = ClassAttention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, use_flash=use_flash)
+            self.attn = ClassAttention(
+                dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, pre_norm=pre_norm, use_flash=use_flash
+            )
         else:
-            self.attn = Attention(dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, use_flash=use_flash)
+            self.attn = Attention(
+                dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, pre_norm=pre_norm, use_flash=use_flash
+            )
 
         self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout)
 
@@ -233,47 +238,44 @@ class AttentionEncoder(nn.Module):
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
         class_attention: bool = False,
+        first_attn_no_residual: bool = False,
+        first_attn_no_layernorm: bool = False,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
         attn_blocks = []
 
         for i in range(depth):
-            if i == 0:
-                attn_blocks.append(
-                    AttentionBlock(
-                        dim,
-                        heads,
-                        dim_head,
-                        mlp_dim,
-                        attn_dropout,
-                        ff_dropout,
-                        class_attention=class_attention,
-                        attention_residual=False,
-                        use_flash=use_flash,
-                    )
-                )
+            if first_attn_no_residual is True and i == 0:
+                attention_residual = False
             else:
-                attn_blocks.append(
-                    AttentionBlock(
-                        dim,
-                        heads,
-                        dim_head,
-                        mlp_dim,
-                        attn_dropout,
-                        ff_dropout,
-                        class_attention=class_attention,
-                        attention_residual=True,
-                        use_flash=use_flash,
-                    )
+                attention_residual = True
+
+            if first_attn_no_layernorm is True and i == 0:
+                pre_norm = False
+            else:
+                pre_norm = True
+
+            attn_blocks.append(
+                AttentionBlock(
+                    dim,
+                    heads,
+                    dim_head,
+                    mlp_dim,
+                    attn_dropout,
+                    ff_dropout,
+                    class_attention=class_attention,
+                    attention_residual=attention_residual,
+                    pre_norm=pre_norm,
+                    use_flash=use_flash,
                 )
+            )
 
         self.layers = nn.ModuleList(attn_blocks)
-        self.norm = nn.LayerNorm(dim)
 
     def forward(
         self, x: torch.Tensor, context: torch.Tensor | None = None, mask: torch.Tensor | None = None
     ) -> torch.Tensor:
         for layer in self.layers:
             x = layer(x, context, mask)
-        return self.norm(x)
+        return x

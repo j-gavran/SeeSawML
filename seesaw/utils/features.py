@@ -581,6 +581,15 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 latex_name=r"Transverse mass $m_T$",
                 unit="GeV",
             )
+        case "m_t":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(0.0, 3000.0),
+                x_range_scaled=(-2.0, 10.0),
+                latex_name=r"Transverse mass $m_T$",
+                unit="GeV",
+            )
         case "mtlep":
             return PhysicsFeature(
                 name=name,
