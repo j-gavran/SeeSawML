@@ -213,7 +213,7 @@ class AttentionBlock(nn.Module):
                 dim, heads=heads, dim_head=dim_head, dropout=attn_dropout, pre_norm=pre_norm, use_flash=use_flash
             )
 
-        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout)
+        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, output_dropout=False)
 
     def forward(
         self, x: torch.Tensor, context: torch.Tensor | None = None, mask: torch.Tensor | None = None

@@ -138,7 +138,7 @@ class SetMultiheadAttentionBlock(nn.Module):
             use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
-        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, use_layernorm=False)
+        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, use_layernorm=False, output_dropout=False)
 
         self.norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 

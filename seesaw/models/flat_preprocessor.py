@@ -216,6 +216,6 @@ class FlatPreprocessor(nn.Module):
         elif self.none_reduction:
             pass
         else:
-            raise RuntimeError(f"Invalid embedding_reduction: {self.embedding_reduction}!")
+            raise RuntimeError("Invalid embedding_reduction!")
 
         return x_embedded

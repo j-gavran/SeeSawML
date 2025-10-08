@@ -49,8 +49,6 @@ class EventTransformer(nn.Module):
             Dimension of the head, by default 16.
         dim_out : int, optional
             Binary prediction, but could be anything, by default 1.
-        num_special_tokens : int, optional
-            _description_, by default 2
         attn_dropout : float, optional
             Post-attention dropout, by default 0.0.
         ff_dropout : float, optional
