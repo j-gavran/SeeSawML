@@ -6,6 +6,7 @@ from typing import Any
 
 import hydra
 import matplotlib.pyplot as plt
+import mplhep as hep
 import numpy as np
 import torch
 from matplotlib.backends.backend_pdf import PdfPages
@@ -370,7 +371,7 @@ def plot_density(
     variables: list[str],
     condition_vars: list[str],
     axis_labels: dict[str, str],
-    crack_veto: bool = False,
+    plot_crack_veto: bool = False,
     atlas_marker: str | None = "Internal",
     other_name: str = "njets",
 ) -> None:
@@ -416,9 +417,9 @@ def plot_density(
         heatmap = ax.pcolormesh(X, Y, Z, shading="auto", cmap="viridis")
         cbar = plt.colorbar(heatmap, ax=ax)
 
-        cbar.ax.set_title("FF" if dre_result.is_density else "Logits")
+        cbar.ax.set_title("FF" if dre_result.is_density else "Logits", fontsize=14)
 
-        if crack_veto and "eta" in variables:
+        if plot_crack_veto and "eta" in variables:
             eta_min, eta_max = 1.37, 1.52
             if variables[0] == "eta":
                 ax.axvspan(eta_min, eta_max, color="white")
@@ -438,6 +439,9 @@ def plot_density(
         ax.set_xlabel(axis_labels[variables[0]])
         ax.set_ylabel(axis_labels[variables[1]])
 
+        ax.set_xlim(min(x_bins), max(x_bins))
+        ax.set_ylim(min(y_bins), max(y_bins))
+
         ax.set_title(title, fontsize=13, loc="right")
 
         if atlas_marker is not None:
@@ -454,7 +458,7 @@ def plot_density(
 
     with PdfPages(os.path.join(save_path, save_name)) as pdf:
         for fig in tqdm(figs, desc="Saving density plots", total=len(figs), leave=False):
-            pdf.savefig(fig, bbox_inches="tight", dpi=200)
+            pdf.savefig(fig, bbox_inches="tight", dpi=300)
 
 
 @hydra.main(
@@ -466,10 +470,12 @@ def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
 
+    hep.style.use(hep.style.ATLAS)
+
     dre_result = get_density_ratio(config)
 
     plot_config = config.plotting_config.model_ff_plot
-    atlas_marker = config.plotting_config.get("atlas_marker", "Internal")
+    atlas_marker = plot_config.get("atlas_label", "Internal")
 
     if plot_config.get("pt_eta_density_plot", True):
         plot_density(
@@ -477,7 +483,7 @@ def main(config: DictConfig) -> None:
             variables=["pt", "eta"],
             condition_vars=["met", "other"],
             axis_labels={"pt": r"$p_{\mathrm{T}}$ [GeV]", "eta": r"$\eta$", "met": "MET [GeV]"},
-            crack_veto=plot_config.get("crack_veto", False),
+            plot_crack_veto=plot_config.get("plot_crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )
@@ -488,7 +494,7 @@ def main(config: DictConfig) -> None:
             variables=["pt", "met"],
             condition_vars=["eta", "other"],
             axis_labels={"pt": r"$p_{\mathrm{T}}$ [GeV]", "met": "MET [GeV]", "eta": r"$\eta$"},
-            crack_veto=plot_config.get("crack_veto", False),
+            plot_crack_veto=plot_config.get("plot_crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )
@@ -499,7 +505,7 @@ def main(config: DictConfig) -> None:
             variables=["met", "eta"],
             condition_vars=["pt", "other"],
             axis_labels={"met": "MET [GeV]", "eta": r"$\eta$", "pt": r"$p_{\mathrm{T}}$ [GeV]"},
-            crack_veto=plot_config.get("crack_veto", False),
+            plot_crack_veto=plot_config.get("plot_crack_veto", False),
             atlas_marker=atlas_marker,
             other_name="njets",
         )

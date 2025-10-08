@@ -3,6 +3,7 @@ import os
 
 import hydra
 import matplotlib.pyplot as plt
+import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import load_pickle
 from matplotlib.backends.backend_pdf import PdfPages
@@ -84,28 +85,69 @@ def plot_integrated_ff(
 ) -> tuple[plt.Figure, plt.Axes]:
     fig, ax = plt.subplots(figsize=(8, 6))
 
-    ax.plot(x_range, ff_vals, color="k", label="ML FF")
-    ax.fill_between(
-        x_range,
-        ff_vals - ff_errs,
-        ff_vals + ff_errs,
-        color="gray",
-        alpha=0.5,
-        label="ML FF uncertainty",
-    )
+    if "eta" in variable:
+        before_crack = x_range <= 1.37
+        after_crack = x_range >= 1.52
+
+        ax.plot(
+            x_range[before_crack],
+            ff_vals[before_crack],
+            color="k",
+            label="ML FF",
+        )
+        ax.fill_between(
+            x_range[before_crack],
+            ff_vals[before_crack] - ff_errs[before_crack],
+            ff_vals[before_crack] + ff_errs[before_crack],
+            color="gray",
+            alpha=0.5,
+            label="ML FF uncertainty",
+        )
+
+        ax.plot(
+            x_range[after_crack],
+            ff_vals[after_crack],
+            color="k",
+        )
+        ax.fill_between(
+            x_range[after_crack],
+            ff_vals[after_crack] - ff_errs[after_crack],
+            ff_vals[after_crack] + ff_errs[after_crack],
+            color="gray",
+            alpha=0.5,
+        )
+    else:
+        ax.plot(x_range, ff_vals, color="k", label="ML FF")
+        ax.fill_between(
+            x_range,
+            ff_vals - ff_errs,
+            ff_vals + ff_errs,
+            color="gray",
+            alpha=0.5,
+            label="ML FF uncertainty",
+        )
 
     if ff is not None:
         binned_x, ff_binned_nom, ff_binned_std = get_binned_ff(variable, ff_averaged_bins, ff_combo, ff)
 
+        x = (binned_x[:-1] + binned_x[1:]) / 2
+        xerr = np.diff(binned_x) / 2
+
+        if "eta" in variable:
+            crack_idx = ff_binned_nom == 0.0
+            x, xerr = x[~crack_idx], xerr[~crack_idx]
+            ff_binned_nom, ff_binned_std = ff_binned_nom[~crack_idx], ff_binned_std[~crack_idx]
+
         ax.errorbar(
-            (binned_x[:-1] + binned_x[1:]) / 2,
+            x,
             ff_binned_nom,
-            xerr=np.diff(binned_x) / 2,
+            xerr=xerr,
             yerr=ff_binned_std,
             fmt="o",
             ms=4,
             label="Binned FF",
         )
+        ax.set_xlim(min(binned_x), max(binned_x))
 
     xlabel = get_latex_variable_name(variable)
 
@@ -119,7 +161,10 @@ def plot_integrated_ff(
     for k, v in ff_combo.items():
         if k in ["pt", "eta", "met"]:
             if not (k == "eta" and v[0] == 0.0 and v[1] == 2.5):
-                title_parts.append(f"{get_latex_variable_name(k)} in [{v[0]:.2f}, {v[1]:.2f}]")
+                title = f"{get_latex_variable_name(k)} in [{v[0]:.2f}, {v[1]:.2f}]"
+                if k in ["pt", "met"]:
+                    title += " GeV"
+                title_parts.append(title)
 
     ax.set_title(", ".join(title_parts), fontsize=14)
 
@@ -263,6 +308,8 @@ def plot_variable_vs_ff(
 def main(config: DictConfig) -> None:
     setup_logger(config.min_logging_level)
     setup_analysis_dirs(config, verbose=False)
+
+    hep.style.use(hep.style.ATLAS)
 
     plot_config = config.plotting_config.model_ff_plot
 
