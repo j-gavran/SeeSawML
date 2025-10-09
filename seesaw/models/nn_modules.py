@@ -149,6 +149,7 @@ class BaseEventsLightningModule(BaseLightningModule):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, tracker)
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
     @abstractmethod
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -204,6 +205,7 @@ class BaseFullLightningModule(BaseLightningModule):
         tracker: Tracker | None = None,
     ) -> None:
         super().__init__(dataset_conf, model_conf, tracker)
+        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
     @abstractmethod
     def get_loss(

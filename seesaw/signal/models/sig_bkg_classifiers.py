@@ -250,7 +250,6 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
             use_mc_weights=use_mc_weights,
             use_class_weights=use_class_weights,
         )
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
     def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
         if self.training:
@@ -309,7 +308,6 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
             use_mc_weights=use_mc_weights,
             use_class_weights=use_class_weights,
         )
-        self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
 
     def forward(
         self,

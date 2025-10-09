@@ -259,8 +259,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
         self._max_events = 10**7
 
         self.num_classes = len(self.dataset_conf.classes)
-
-        self.class_labels: dict[str, int]
+        self.class_labels: dict[str, int] | None = None
 
         self.accumulated_true: list[torch.Tensor] = []
         self.accumulated_pred: list[torch.Tensor] = []
@@ -274,7 +273,6 @@ class SigBkgMulticlassClassifierTracker(Tracker):
 
     def _set_class_labels(self, reports: dict[str, Any]) -> None:
         self.class_labels = reports.get("class_labels", None)
-
         if self.class_labels is None:
             raise RuntimeError("Class labels are not provided in the reports.")
 
@@ -304,7 +302,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.current_epoch == 0 and self.current_events == 0 or self.stage == "test":
+        if self.class_labels is None:
             self._set_class_labels(batch[-1])
 
         if not self.validate_compute():
