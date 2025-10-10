@@ -161,7 +161,7 @@ def main():
     dataloader_kwargs = dict(config.dataset_config.dataloader_kwargs)
 
     if dataloader_kwargs.get("batch_size", None) is not None:
-        logging.warning("Batch size is set, consider setting it to None for plotting.")
+        logging.warning("Batch size is set, consider setting it to null for plotting.")
 
     if args.scale:
         logging.info("Using feature scaling.")

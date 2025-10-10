@@ -62,7 +62,7 @@ def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
     if dataloader_kwargs.get("batch_size", None) is not None:
-        logging.warning("Batch size is set, consider setting it to None for closure tests.")
+        logging.warning("Batch size is set, consider setting it to null for closure tests.")
 
     dm = LightningHdf5DataModule(
         "closureDataModule",

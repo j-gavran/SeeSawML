@@ -580,8 +580,8 @@ def main(config: DictConfig):
 
     dataloader_kwargs = dict(config.dataset_config.dataloader_kwargs)
 
-    if "batch_size" in dataloader_kwargs and dataloader_kwargs["batch_size"] is not None:
-        logging.warning("Batch size is set, consider setting it to None for plotting.")
+    if dataloader_kwargs.get("batch_size", None) is not None:
+        logging.warning("Batch size is set, consider setting it to null for plotting.")
 
     closure_cut = (signal_plot_conf.cut_low, signal_plot_conf.cut_high)
 

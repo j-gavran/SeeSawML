@@ -33,8 +33,8 @@ def main(config: DictConfig) -> None:
 
     dataloader_kwargs = dict(dataset_config.dataloader_kwargs)
 
-    if "batch_size" in dataloader_kwargs:
-        logging.warning("Batch size is set, consider setting it to None.")
+    if dataloader_kwargs.get("batch_size", None) is not None:
+        logging.warning("Batch size is set, consider setting it to null.")
 
     dataset_kwargs = {}
 
