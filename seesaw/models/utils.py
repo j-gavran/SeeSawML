@@ -84,10 +84,29 @@ def _build_events_network(
 
     if embedding_config is not None:
         embedding_config = dict(embedding_config)
+    else:
+        embedding_config = {}
+
+    if embedding_config.get("use_ple", False):
+        n_bins = dataset_conf.get("ple_bins", None)
+
+        if n_bins is None:
+            raise ValueError("ple_bins must be specified in dataset_config for using PLE!")
+
+        ple_config = {}
+
+        ple_config["n_bins"] = n_bins
+        ple_config["learn_bins"] = embedding_config.get("learn_ple_bins", False)
+        ple_config["uniform_bins"] = embedding_config.get("uniform_ple_bins", False)
+        ple_config["ple_file_hash_str"] = str(dataset_conf.files) + str(sorted(dataset_conf.features)) + str(n_bins)
+
+        embedding_config.pop("use_ple")
+    else:
+        ple_config = None
+
+    embedding_config["ple_config"] = ple_config
 
     if post_embeddings_config is not None:
-        if embedding_config is None:
-            embedding_config = {}
         embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
 
     model: nn.Module
@@ -163,6 +182,8 @@ def _build_events_network(
             categories=categories,
             flash=architecture_config.get("flash_attention", False),
             embedding_config_dct=embedding_config,
+            remove_first_attn_residual=architecture_config.get("remove_first_attn_residual", False),
+            remove_first_attn_layernorm=architecture_config.get("remove_first_attn_layernorm", True),
             use_cls_token=architecture_config.get("use_cls_token", True),
         )
     else:
@@ -247,9 +268,35 @@ def _build_jagged_network(
 
     logging.info(f"Model output dimension {output_dim}.")
 
-    post_embeddings_dct = architecture_config.get("post_embeddings", None)
-    if post_embeddings_dct is not None:
-        post_embeddings_dct = dict(post_embeddings_dct)
+    embedding_config = architecture_config.get("embeddings", None)
+    post_embeddings_config = architecture_config.get("post_embeddings", None)
+
+    if embedding_config is not None:
+        embedding_config = dict(embedding_config)
+    else:
+        embedding_config = {}
+
+    if embedding_config.get("use_ple", False):
+        n_bins = dataset_conf.get("ple_bins", None)
+
+        if n_bins is None:
+            raise ValueError("ple_bins must be specified in dataset_config for using PLE!")
+
+        ple_config = {}
+
+        ple_config["n_bins"] = n_bins
+        ple_config["learn_bins"] = embedding_config.get("learn_ple_bins", False)
+        ple_config["uniform_bins"] = embedding_config.get("uniform_ple_bins", False)
+        ple_config["ple_file_hash_str"] = str(dataset_conf.files) + str(sorted(dataset_conf.features)) + str(n_bins)
+
+        embedding_config.pop("use_ple")
+    else:
+        ple_config = None
+
+    embedding_config["ple_config"] = ple_config
+
+    if post_embeddings_config is not None:
+        embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
 
     use_flash = architecture_config.get("flash_attention", False)
     if use_flash:
@@ -279,8 +326,7 @@ def _build_jagged_network(
             cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
             cross_decoder_act=architecture_config.get("cross_decoder_act", "ReLU"),
             cross_decoder_pool=architecture_config.get("cross_decoder_pool", False),
-            embedding_numer_feature_wise=architecture_config.get("embedding_numer_feature_wise", False),
-            post_embeddings_dct=post_embeddings_dct,
+            embedding_config_dct=embedding_config,
             disable_events=architecture_config.get("disable_events", False),
             use_setnorm=architecture_config.get("use_setnorm", True),
             use_flash=use_flash,

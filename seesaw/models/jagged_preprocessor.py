@@ -8,6 +8,7 @@ from torch import nn
 
 from seesaw.models.activations import get_activation
 from seesaw.models.layers import FeatureWiseLinear
+from seesaw.models.ple import LearnablePiecewiseEncodingLayer, QuantilePiecewiseEncodingLayer
 
 
 class JaggedNumEmbeddingModel(nn.Module):
@@ -72,6 +73,70 @@ class JaggedNumEmbeddingModel(nn.Module):
         return x
 
 
+class JaggedPLENumEmbeddingModel(nn.Module):
+    def __init__(
+        self,
+        embedding_dim: int,
+        num_numerical_types: int,
+        ple_dct: dict[str, Any],
+        dataset_key: str | None = None,
+        bias: bool = True,
+        use_layernorm: bool = False,
+    ) -> None:
+        super().__init__()
+        self.bias = bias
+        self.use_layernorm = use_layernorm
+
+        learn_bins = ple_dct.get("learn_bins", False)
+        uniform_bins = ple_dct.get("uniform_bins", False)
+
+        if learn_bins and uniform_bins:
+            raise ValueError("Only one of learn_bins or uniform_bins can be True!")
+
+        ples: list[nn.Module] = []
+
+        if learn_bins or uniform_bins:
+            for i in range(num_numerical_types):
+                learnable_ple = LearnablePiecewiseEncodingLayer(
+                    bins=ple_dct["n_bins"],
+                    embedding_dim=embedding_dim,
+                    learn_bins=True if learn_bins else False,
+                    bias=bias,
+                )
+                ples.append(learnable_ple)
+        else:
+            for i in range(num_numerical_types):
+                quantile_ple = QuantilePiecewiseEncodingLayer(
+                    ple_file_hash_str=ple_dct["ple_file_hash_str"],
+                    feature_idx=i,
+                    embedding_dim=embedding_dim,
+                    dataset_key=dataset_key,
+                )
+                ples.append(quantile_ple)
+
+        self.ple = nn.ModuleList(ples)
+
+        if self.use_layernorm:
+            self.norm = nn.LayerNorm(embedding_dim)
+
+    def forward(self, x: torch.Tensor, pad_value: torch.Tensor | None = None) -> torch.Tensor:
+        embeddings = []
+        for i in range(x.shape[2]):
+            x_f = rearrange(x[:, :, i], "b o -> (b o)")
+            emb = self.ple[i](x_f, pad_value)
+            emb = rearrange(emb, "(b o) d -> b o d", b=x.shape[0], o=x.shape[1])
+            embeddings.append(emb)
+
+        x = torch.stack(embeddings, dim=2)
+
+        x = x.mean(dim=2)
+
+        if self.use_layernorm:
+            x = self.norm(x)
+
+        return x
+
+
 class JaggedCatEmbeddingModel(nn.Module):
     def __init__(self, embedding_sizes: list[tuple[int, int]], use_layernorm: bool = False) -> None:
         super().__init__()
@@ -87,17 +152,11 @@ class JaggedCatEmbeddingModel(nn.Module):
         if self.use_layernorm:
             self.norm = nn.LayerNorm(embedding_sizes[0][1])
 
-    def forward(self, x_cat: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x_cat: torch.Tensor) -> torch.Tensor:
         embedded = [emb(x_cat[:, :, i]) for i, emb in enumerate(self.embeddings)]
         x = torch.stack(embedded, dim=2)
 
-        if mask is not None:
-            mask = rearrange(mask, "b o f -> b o f 1")
-            x = x.masked_fill(mask, 0.0)
-            valid = (~mask).sum(dim=2).clamp(min=1)
-            x = x.sum(dim=2) / valid
-        else:
-            x = x.mean(dim=2)
+        x = x.mean(dim=2)
 
         if self.use_layernorm:
             x = self.norm(x)
@@ -125,12 +184,15 @@ class JaggedPreprocessor(nn.Module):
         categ_padding_tokens: dict[str, int | None],
         numer_feature_wise_linear: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
+        ple_dct: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
+        self.use_ple = True if ple_dct is not None else False
+
         self._setup_numer_categ_indices(numer_idx, categ_idx)
         self._setup_padding_tokens(numer_padding_tokens, categ_padding_tokens)
 
-        self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear)
+        self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear, ple_dct=ple_dct)
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
@@ -208,6 +270,7 @@ class JaggedPreprocessor(nn.Module):
         numer_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray],
         numer_feature_wise_linear: bool = False,
+        ple_dct: dict[str, Any] | None = None,
     ) -> None:
         numer_embedding_lst: list[nn.Module] = []
         i_mult = 0
@@ -227,9 +290,19 @@ class JaggedPreprocessor(nn.Module):
             if len(idx) == 0:
                 numer_embedder = IdentityEmbedder(embedding_dim * mult)
             else:
-                numer_embedder = JaggedNumEmbeddingModel(
-                    embedding_dim * mult, num_numerical_types=len(idx), feature_wise_linear=numer_feature_wise_linear
-                )
+                if ple_dct is None:
+                    numer_embedder = JaggedNumEmbeddingModel(
+                        embedding_dim * mult,
+                        num_numerical_types=len(idx),
+                        feature_wise_linear=numer_feature_wise_linear,
+                    )
+                else:
+                    numer_embedder = JaggedPLENumEmbeddingModel(
+                        embedding_dim * mult,
+                        num_numerical_types=len(idx),
+                        ple_dct=ple_dct,
+                        dataset_key=obj_name,
+                    )
 
             numer_embedding_lst.append(numer_embedder)
 
@@ -305,7 +378,7 @@ class JaggedPreprocessor(nn.Module):
             mask = torch.isclose(x, padding_token)
             mask_all = mask.all(dim=-1)
 
-            embedded = self.numer_jagged_embeddings[i](x, mask)
+            embedded = self.numer_jagged_embeddings[i](x, padding_token if self.use_ple else mask)
 
             numer_jagged_masks.append(mask_all)
             numer_jagged_embeddings.append(embedded)
@@ -323,7 +396,7 @@ class JaggedPreprocessor(nn.Module):
             mask = x == padding_token
             mask_all = mask.all(dim=-1)
 
-            embedded = self.categ_jagged_embeddings[i](x, mask)
+            embedded = self.categ_jagged_embeddings[i](x)
 
             categ_jagged_masks.append(mask_all)
             categ_jagged_embeddings.append(embedded)

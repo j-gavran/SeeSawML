@@ -23,11 +23,12 @@ dependencies = [
     "optuna-dashboard==0.17.0",
     "einops==0.8.0",
     "psutil>=6.1.0",
-    "f9columnar==0.3.4",
+    "f9columnar==0.3.5",
     "atlasopenmagic==1.3.0",
     "pytorch-optimizer==3.7.0",
     "lion-pytorch==0.2.3",
     "attn-gym==0.0.4",
+    "pytdigest==0.1.4",
 ]
 requires-python = ">=3.10,<3.13"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
@@ -119,6 +120,7 @@ plot_fakes_density_ratio = "seesaw.fakes.analysis.plot_density_ratio:main"
 onnx_fakes = "seesaw.fakes.models.model_to_onnx:main"
 convert_signal = "seesaw.signal.dataset.hdf5_converter:main"
 calculate_class_weights = "seesaw.signal.dataset.class_weights:main"
+calculate_quantiles = "seesaw.signal.dataset.qauntiles:main"
 scale_signal = "seesaw.signal.dataset.dataset_scaling:main"
 train_signal = "seesaw.signal.training.sig_bkg_trainer:main"
 onnx_signal = "seesaw.signal.models.model_to_onnx:main"

@@ -299,9 +299,6 @@ def get_column_selection(hdf5_files: str | list[str], column_names: list[str]) -
         If no file is found, an error will be raised.
     column_names : list[str]
         List of column names to select from the HDF5 file(s).
-    scale_columns_dct : dict[str, float] | None, optional
-        Dictionary of column names and their scaling factors. If None, all columns will be scaled by 1.0.
-        Defaults to None. Example: {'column1': 0.5, 'column2': 2.0}.
 
     Returns
     -------

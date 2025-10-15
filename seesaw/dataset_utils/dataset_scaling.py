@@ -71,6 +71,8 @@ class DatasetScaler:
         if dataset_kwargs is None:
             dataset_kwargs = {}
 
+        dataset_kwargs["drop_last"] = False
+
         if dataloader_kwargs is None:
             dataloader_kwargs = {}
 
@@ -213,10 +215,14 @@ class DatasetScaler:
 
         break_fit = False
 
+        total_events = 0
+
         for batch in self.hdf5_dataloader:
             ds_batch, _ = batch
 
             break_fit = self._scale(ds_batch)
+
+            total_events += ds_batch["events"].X.shape[0]
 
             if break_fit:
                 logging.info("Breaking feature scaling loop!")
@@ -225,6 +231,7 @@ class DatasetScaler:
             progress.update(bar, advance=1)
 
         progress.stop()
+        logging.info(f"Processed a total of {total_events} events.")
 
         for dataset_name, scalers in self.dataset_scalers.items():
             numer_feature_scalers, categ_feature_scalers = scalers["numer"], scalers["categ"]

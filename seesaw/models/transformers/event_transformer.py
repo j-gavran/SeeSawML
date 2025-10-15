@@ -27,6 +27,8 @@ class EventTransformer(nn.Module):
         categories: np.ndarray | None = None,
         flash: bool = False,
         embedding_config_dct: dict[str, Any] | None = None,
+        remove_first_attn_residual: bool = False,
+        remove_first_attn_layernorm: bool = True,
         use_cls_token: bool = True,
     ) -> None:
         """Transformer classifier model for event data.
@@ -61,6 +63,10 @@ class EventTransformer(nn.Module):
             If True, uses flash attention for the multi-head attention block, by default False.
         embedding_config_dct : dict[str, Any] | None, optional
             Configuration dictionary for embeddings, by default None.
+        remove_first_attn_residual : bool, optional
+            Whether to remove the residual connection in the first attention block, by default False.
+        remove_first_attn_layernorm : bool, optional
+            Whether to remove the layernorm in the first attention block, by default True.
         use_cls_token : bool, optional
             Whether to use a classification token, by default True.
 
@@ -83,6 +89,7 @@ class EventTransformer(nn.Module):
             embedding_reduction=None,
             numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
+            ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=False,
         )
 
@@ -94,8 +101,8 @@ class EventTransformer(nn.Module):
             mlp_dim=ff_hidden_mult * embedding_dim,
             attn_dropout=attn_dropout,
             ff_dropout=ff_dropout,
-            first_attn_no_residual=embedding_config_dct.get("remove_first_attn_residual", False),
-            first_attn_no_layernorm=embedding_config_dct.get("remove_first_attn_layernorm", True),
+            first_attn_no_residual=remove_first_attn_residual,
+            first_attn_no_layernorm=remove_first_attn_layernorm,
             use_flash=flash,
         )
 

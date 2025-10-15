@@ -9,6 +9,7 @@ from torch import nn
 
 from seesaw.models.activations import get_activation
 from seesaw.models.layers import FeatureWiseLinear
+from seesaw.models.ple import LearnablePiecewiseEncodingLayer, QuantilePiecewiseEncodingLayer
 
 
 class FlatNumEmbeddingModel(nn.Module):
@@ -55,6 +56,52 @@ class FlatNumEmbeddingModel(nn.Module):
             return x * self.weights
 
 
+class FlatPLENumEmbeddingModel(nn.Module):
+    def __init__(
+        self,
+        embedding_dim: int,
+        num_numerical_types: int,
+        ple_dct: dict[str, Any],
+        dataset_key: str | None = None,
+        bias: bool = True,
+    ) -> None:
+        super().__init__()
+        self.bias = bias
+
+        learn_bins = ple_dct.get("learn_bins", False)
+        uniform_bins = ple_dct.get("uniform_bins", False)
+
+        if learn_bins and uniform_bins:
+            raise ValueError("Only one of learn_bins or uniform_bins can be True!")
+
+        ples: list[nn.Module] = []
+
+        if learn_bins or uniform_bins:
+            for i in range(num_numerical_types):
+                learnable_ple = LearnablePiecewiseEncodingLayer(
+                    bins=ple_dct["n_bins"],
+                    embedding_dim=embedding_dim,
+                    learn_bins=True if learn_bins else False,
+                    bias=bias,
+                )
+                ples.append(learnable_ple)
+        else:
+            for i in range(num_numerical_types):
+                quantile_ple = QuantilePiecewiseEncodingLayer(
+                    ple_file_hash_str=ple_dct["ple_file_hash_str"],
+                    feature_idx=i,
+                    embedding_dim=embedding_dim,
+                    dataset_key=dataset_key,
+                )
+                ples.append(quantile_ple)
+
+        self.ple = nn.ModuleList(ples)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        embeddings = [self.ple[i](x[:, i]) for i in range(x.shape[1])]
+        return torch.stack(embeddings, dim=1)
+
+
 class FlatCatEmbeddingModel(nn.Module):
     def __init__(self, embedding_sizes: list[tuple[int, int]]) -> None:
         super().__init__()
@@ -81,6 +128,7 @@ class FlatPreprocessor(nn.Module):
         embedding_reduction: str | None = "mean",
         numer_feature_wise_linear: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
+        ple_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
     ) -> None:
         super().__init__()
@@ -101,7 +149,7 @@ class FlatPreprocessor(nn.Module):
             self.categ_flat_idx = nn.Parameter(torch.tensor(categ_idx, dtype=torch.int64), requires_grad=False)
 
         if not self.disable_embeddings:
-            self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear)
+            self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear, ple_dct)
             self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
         else:
             logging.warning("Embeddings are disabled in FlatPreprocessor!")
@@ -114,9 +162,23 @@ class FlatPreprocessor(nn.Module):
         numer_idx: np.ndarray,
         categories: np.ndarray | None,
         numer_feature_wise_linear: bool = False,
+        ple_dct: dict[str, Any] | None = None,
     ) -> None:
         if self.has_numer:
-            self.numer_embeddings = FlatNumEmbeddingModel(embedding_dim, len(numer_idx), numer_feature_wise_linear)
+            self.numer_embeddings: nn.Module
+            if ple_dct is not None:
+                self.numer_embeddings = FlatPLENumEmbeddingModel(
+                    embedding_dim,
+                    len(numer_idx),
+                    ple_dct,
+                    dataset_key="events",
+                )
+            else:
+                self.numer_embeddings = FlatNumEmbeddingModel(
+                    embedding_dim,
+                    len(numer_idx),
+                    feature_wise_linear=numer_feature_wise_linear,
+                )
 
         if self.has_categ:
             if categories is None:

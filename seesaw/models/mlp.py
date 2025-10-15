@@ -90,6 +90,7 @@ class MLP(nn.Module):
             embedding_reduction=embedding_config_dct.get("reduction", "mean"),
             numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
+            ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=disable_embeddings,
         )
 

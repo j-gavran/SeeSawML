@@ -82,8 +82,7 @@ class JaggedTransformer(nn.Module):
         cross_decoder_depth: int = 2,
         cross_decoder_act: str = "ReLU",
         cross_decoder_pool: bool = False,
-        embedding_numer_feature_wise: bool = False,
-        post_embeddings_dct: dict[str, Any] | None = None,
+        embedding_config_dct: dict[str, Any] | None = None,
         disable_events: bool = False,
         use_setnorm: bool = True,
         use_flash: bool = False,
@@ -111,6 +110,9 @@ class JaggedTransformer(nn.Module):
         if disable_events:
             self.has_events = False
 
+        if embedding_config_dct is None:
+            embedding_config_dct = {}
+
         self.jagged_preprocessor = JaggedPreprocessor(
             embedding_dim=embedding_dim,
             numer_idx=numer_idx,
@@ -118,8 +120,9 @@ class JaggedTransformer(nn.Module):
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
-            numer_feature_wise_linear=embedding_numer_feature_wise,
-            post_embeddings_dct=post_embeddings_dct,
+            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
+            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
+            ple_dct=embedding_config_dct.get("ple_config", None),
         )
 
         if self.has_events:
@@ -129,7 +132,7 @@ class JaggedTransformer(nn.Module):
                 categ_idx=events_categ_idx,
                 categories=categories["events"],
                 embedding_reduction=None,
-                post_embeddings_dct=post_embeddings_dct,
+                post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
                 disable_embeddings=False,
             )
 
