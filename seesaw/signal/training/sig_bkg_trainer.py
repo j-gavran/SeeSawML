@@ -140,7 +140,7 @@ def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
         if loss_name not in ["ce", "CrossEntropyLoss", "multiclass_focal", "MulticlassFocalLoss", "mse", "MSELoss"]:
             raise ValueError(f"Loss function {loss_name} is not supported for multiclass classification!")
     else:
-        if loss_name not in ["bce", "BCEWithLogitsLoss", "focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
+        if loss_name not in ["bce", "BCEWithLogitsLoss", "sigmoid_focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
             logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
 
 
