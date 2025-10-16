@@ -231,3 +231,26 @@ def torch_multiclass_discriminant(X: torch.Tensor, epsilon: float = 1e-12, clip:
         ds.append(d)
 
     return ds
+
+
+def multiclass_group_discriminant(
+    X: np.ndarray, index_groups: list[list[int]], epsilon: float = 1e-12, clip: bool = False
+) -> list[np.ndarray]:
+    ds: list[np.ndarray] = []
+
+    total_sum = np.sum(X, axis=1)
+
+    for group_indices in index_groups:
+        numerator = np.sum(X[:, group_indices], axis=1)
+        denominator = total_sum - numerator + epsilon
+        ratio = numerator / denominator
+
+        if clip:
+            ratio = np.clip(ratio, epsilon, None)
+        else:
+            ratio = ratio + epsilon
+
+        d = np.log(ratio)
+        ds.append(d)
+
+    return ds

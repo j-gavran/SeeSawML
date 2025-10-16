@@ -29,6 +29,13 @@ from seesaw.signal.training.tracker_plotting import (
     plot_multiclass_one_vs_rest_score,
     plot_multiclass_tsne_pca,
 )
+from seesaw.signal.training.group_plotting import (
+    plot_group_one_vs_rest_discriminant,
+    plot_group_one_vs_rest_roc,
+    plot_group_one_vs_rest_score,
+    plot_multiclass_group_discriminant,
+    plot_multiclass_group_score,
+)
 
 
 class SigBkgClassifierTracker(Tracker):
@@ -84,6 +91,7 @@ class SigBkgClassifierTracker(Tracker):
             "roc": f"{self.base_dir}/roc/",
             "confmat": f"{self.base_dir}/confmat/",
             "scores": f"{self.base_dir}/score/",
+            "custom_scores": f"{self.base_dir}/custom_score/",
         }
 
     def calculate_roc(self, y_pred: torch.Tensor, y_true: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
@@ -259,6 +267,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
         self._max_events = 10**7
 
         self.num_classes = len(self.dataset_conf.classes)
+
         self.class_labels: dict[str, int] | None = None
 
         self.accumulated_true: list[torch.Tensor] = []
@@ -273,6 +282,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
 
     def _set_class_labels(self, reports: dict[str, Any]) -> None:
         self.class_labels = reports.get("class_labels", None)
+
         if self.class_labels is None:
             raise RuntimeError("Class labels are not provided in the reports.")
 
@@ -293,6 +303,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
             "roc": f"{self.base_dir}/roc/",
             "confmat": f"{self.base_dir}/confmat/",
             "scores": f"{self.base_dir}/score/",
+            "custom_scores": f"{self.base_dir}/custom_score/",
         }
 
     def calculate_cm(self, y_true: torch.Tensor, y_pred: torch.Tensor) -> np.ndarray:
@@ -302,7 +313,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        if self.class_labels is None:
+        if (self.current_epoch == 0 and self.current_events == 0) or self.stage == "test" or self.class_labels is None:
             self._set_class_labels(batch[-1])
 
         if not self.validate_compute():
@@ -382,6 +393,7 @@ class SigBkgMulticlassClassifierTracker(Tracker):
                 save_postfix=save_postfix,
                 use_pca=pca_tsne,
             )
+        # Always produce per-class ROC curves
         plot_multiclass_one_vs_rest_roc(
             np_accumulated_pred,
             np_accumulated_true,
@@ -409,6 +421,73 @@ class SigBkgMulticlassClassifierTracker(Tracker):
             save_path=self.plotting_dirs["scores"],
             save_postfix=save_postfix,
         )
+
+        # Optional grouped outputs when dataset defines groups
+        custom_groups = None
+        if "custom_groups" in self.dataset_conf:
+            custom_groups = self.dataset_conf.custom_groups
+        elif "scores" in self.dataset_conf:
+            custom_groups = self.dataset_conf.scores
+
+        if custom_groups:
+            if self.class_labels is None:
+                raise RuntimeError("Class labels are not set; cannot compute custom group plots.")
+            name_to_idx: dict[str, int] = self.class_labels
+            group_indices: dict[str, list[int]] = {}
+            for gname, members in dict(custom_groups).items():
+                idxs = [name_to_idx[m] for m in list(members) if m in name_to_idx]
+                if len(idxs) > 0:
+                    group_indices[str(gname)] = idxs
+
+            if len(group_indices) > 0:
+                plot_multiclass_group_score(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    group_indices,
+                    save_path=self.plotting_dirs["custom_scores"],
+                    save_postfix=save_postfix,
+                )
+                plot_multiclass_group_discriminant(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    group_indices,
+                    save_path=self.plotting_dirs["custom_scores"],
+                    save_postfix=save_postfix,
+                )
+
+        # Optional per-group OVR from plotting config
+        if "custom_groups" in self.plotting_conf:
+            for gname, members in self.plotting_conf.custom_groups.items():
+                members_list = list(members)
+                plot_group_one_vs_rest_score(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    gname,
+                    members_list,
+                    save_path=self.plotting_dirs["scores"],
+                    save_postfix=save_postfix,
+                )
+                plot_group_one_vs_rest_roc(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    gname,
+                    members_list,
+                    save_path=self.plotting_dirs["roc"],
+                    save_postfix=save_postfix,
+                )
+                plot_group_one_vs_rest_discriminant(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    gname,
+                    members_list,
+                    save_path=self.plotting_dirs["scores"],
+                    save_postfix=save_postfix,
+                )
 
         self.log_artifacts()
         self.reset()
@@ -792,6 +871,7 @@ class JaggedSigBkgMulticlassClassifierTracker(Tracker):
                 save_postfix=save_postfix,
                 use_pca=pca_tsne,
             )
+        # Always produce per-class ROC curves
         plot_multiclass_one_vs_rest_roc(
             np_accumulated_pred,
             np_accumulated_true,
@@ -819,6 +899,42 @@ class JaggedSigBkgMulticlassClassifierTracker(Tracker):
             save_path=self.plotting_dirs["scores"],
             save_postfix=save_postfix,
         )
+
+        # Optional grouped outputs when dataset defines groups
+        groups_cfg = None
+        if "custom_groups" in self.dataset_conf:
+            groups_cfg = self.dataset_conf.custom_groups
+        elif "scores" in self.dataset_conf:
+            groups_cfg = self.dataset_conf.scores
+
+        if not groups_cfg and "custom_groups" in self.plotting_conf:
+            groups_cfg = self.plotting_conf.custom_groups
+
+        if groups_cfg:
+            name_to_idx = self.class_labels
+            group_indices = {}
+            for gname, members in dict(groups_cfg).items():
+                idxs = [name_to_idx[m] for m in list(members) if m in name_to_idx]
+                if len(idxs) > 0:
+                    group_indices[str(gname)] = idxs
+
+            if len(group_indices) > 0:
+                plot_multiclass_group_score(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    group_indices,
+                    save_path=self.plotting_dirs["custom_scores"],
+                    save_postfix=save_postfix,
+                )
+                plot_multiclass_group_discriminant(
+                    np_accumulated_pred,
+                    np_accumulated_true,
+                    self.class_labels,
+                    group_indices,
+                    save_path=self.plotting_dirs["custom_scores"],
+                    save_postfix=save_postfix,
+                )
 
         self.log_artifacts()
         self.reset()

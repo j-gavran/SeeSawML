@@ -118,9 +118,9 @@ def build_sig_bkg_model(
 
 
 def load_sig_bkg_model(
-    model_conf: DictConfig, events_only: bool = True, **kwargs: Any
+    model_config: DictConfig, events_only: bool = True, **kwargs: Any
 ) -> tuple[BaseLightningModule, str]:
-    load_checkpoint = os.path.join(model_conf.training_config.model_save_path, model_conf.load_checkpoint)
+    load_checkpoint = os.path.join(model_config.training_config.model_save_path, model_config.load_checkpoint)
 
     if events_only:
         return SigBkgEventsNNClassifier.load_from_checkpoint(load_checkpoint, **kwargs), load_checkpoint

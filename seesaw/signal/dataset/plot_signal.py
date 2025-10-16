@@ -2,11 +2,11 @@ import copy
 import logging
 import os
 from typing import Any
-
 import hist
 import hydra
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import torch
 from f9columnar.utils.loggers import get_progress
 from matplotlib.backends.backend_pdf import PdfPages
@@ -30,6 +30,13 @@ from seesaw.utils.labels import get_label
 from seesaw.utils.loggers import get_batch_progress, setup_logger
 from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
+from seesaw.signal.training.group_plotting import (
+    plot_multiclass_group_discriminant,
+    plot_multiclass_group_score,
+    plot_group_one_vs_rest_discriminant,
+    plot_group_one_vs_rest_roc,
+    plot_group_one_vs_rest_score,
+)
 
 
 def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:
@@ -233,6 +240,79 @@ def plot_signal_hists(
     progress.stop()
 
 
+def dump_hists_to_csv(
+    hs: dict[str, dict[str, list[hist.Hist]]],
+    labels: dict[str, int],
+    save_dir: str,
+    save_name: str,
+) -> None:
+    os.makedirs(save_dir, exist_ok=True)
+
+    # variable -> label -> list[Hist]
+    variable_label_hs: dict[str, dict[str, list[hist.Hist]]] = {}
+    for label_name, variable_dct in hs.items():
+        for h_name, h_lst in variable_dct.items():
+            if h_name not in variable_label_hs:
+                variable_label_hs[h_name] = {}
+            variable_label_hs[h_name][label_name] = h_lst
+
+    for h_name, labels_dct in variable_label_hs.items():
+        rows: list[dict[str, float | int | str]] = []
+
+        # Assume consistent binning across labels for this variable
+        any_label = next(iter(labels_dct))
+        n_objects = len(labels_dct[any_label])
+
+        for obj_idx in range(n_objects):
+            # Derive bin edges from any label's histogram for this object index
+            any_hist = labels_dct[any_label][obj_idx]
+            edges = any_hist.axes[0].edges
+
+            for label_name, h_list in labels_dct.items():
+                h = h_list[obj_idx]
+                values = h.values()
+                variances = h.variances() if hasattr(h, "variances") else None
+
+                for b in range(len(edges) - 1):
+                    val = float(values[b])
+                    var = float(variances[b]) if variances is not None else 0.0
+                    rows.append(
+                        {
+                            "variable": h_name,
+                            "object_index": obj_idx,
+                            "bin_left": float(edges[b]),
+                            "bin_right": float(edges[b + 1]),
+                            "label": label_name,
+                            "value": val,
+                            "variance": var,
+                        }
+                    )
+
+        # Write CSV using pandas
+        out_path = os.path.join(save_dir, f"{save_name}_{h_name}.csv")
+        pd.DataFrame.from_records(rows).to_csv(out_path, index=False)
+
+
+def dump_score_values_to_csv(values_dct: dict[str, dict[str, list[float]]], save_dir: str, save_name: str) -> None:
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Collect variable names present across labels (e.g., mva_score, mva_disc)
+    variable_names: set[str] = set()
+    for label_values in values_dct.values():
+        variable_names.update(label_values.keys())
+
+    for var_name in sorted(variable_names):
+        rows: list[dict[str, float | str]] = []
+        for label_name, label_values in values_dct.items():
+            if var_name not in label_values:
+                continue
+            for v in label_values[var_name]:
+                rows.append({"label": label_name, "value": float(v)})
+
+        out_path = os.path.join(save_dir, f"{save_name}_{var_name}_values.csv")
+        pd.DataFrame.from_records(rows).to_csv(out_path, index=False)
+
+
 def rescale_dataset_batch(
     ds_masked_batch: WeightedDatasetBatch,
     used_selection: ColumnSelection,
@@ -314,6 +394,11 @@ def run_plot_signal(
     use_discriminant: bool = False,
     classes: ListConfig | None = None,
     force_is_multiclass: bool = False,
+    plot_only_ml: bool = False,
+    plot_both_ml_and_disc: bool = False,
+    dump_csv: bool = False,
+    csv_dir: str | None = None,
+    custom_groups: dict[str, list[str]] | None = None,
 ) -> None:
     if dataset_kwargs is None:
         dataset_kwargs = {}
@@ -394,16 +479,40 @@ def run_plot_signal(
         if "events" not in selection:
             raise NotImplementedError("The selection must contain only the 'events' dataset with features and labels.")
 
-        dct_selection = copy.deepcopy(selection["events"]).to_dict()
-        dct_selection["all_columns"].append("mva_score")
-        dct_selection["used_columns"].append("mva_score")
-        dct_selection["numer_columns"].append("mva_score")
-        dct_selection["shape"] = (dct_selection["shape"][0], dct_selection["shape"][1] + 1)
+        base_selection_dict = copy.deepcopy(selection["events"]).to_dict()
 
-        numer_columns_lst = list(dct_selection["numer_columns_idx"])
-        dct_selection["numer_columns_idx"] = numer_columns_lst + [len(dct_selection["used_columns"])]
+        # Build selection dict(s) for ML-only or appended mode
+        ml_columns: list[str] = ["mva_score"]
+        if plot_both_ml_and_disc:
+            ml_columns.append("mva_disc")
 
-        model_selection = column_selection_from_dict({"events": dct_selection})
+        if plot_only_ml:
+            # Only plot ML columns
+            dct_selection = {
+                "all_columns": ml_columns.copy(),
+                "used_columns": ml_columns.copy(),
+                "extra_columns": [],
+                "numer_columns": ml_columns.copy(),
+                "categ_columns": [],
+                "numer_columns_idx": list(range(len(ml_columns))),
+                "categ_columns_idx": [],
+                "shape": (base_selection_dict["shape"][0], len(ml_columns)),
+                # Optional keys consumed with defaults inside column_selection_from_dict
+                "pad_value": base_selection_dict.get("pad_value", None),
+                "labels": base_selection_dict.get("labels", None),
+            }
+            model_selection = column_selection_from_dict({"events": dct_selection})
+        else:
+            # Append ML score (and optionally disc) to the existing selection
+            dct_selection = copy.deepcopy(base_selection_dict)
+            for new_col in ml_columns:
+                dct_selection["all_columns"].append(new_col)
+                dct_selection["used_columns"].append(new_col)
+                dct_selection["numer_columns"].append(new_col)
+                dct_selection["shape"] = (dct_selection["shape"][0], dct_selection["shape"][1] + 1)
+                numer_columns_lst = list(dct_selection["numer_columns_idx"])
+                dct_selection["numer_columns_idx"] = numer_columns_lst + [len(dct_selection["used_columns"]) - 1]
+            model_selection = column_selection_from_dict({"events": dct_selection})
 
     used_selection = model_selection if model else selection
 
@@ -431,6 +540,15 @@ def run_plot_signal(
             logx=False,
         )
     }
+    if plot_both_ml_and_disc:
+        feature_dct["mva_disc"] = PhysicsFeature(
+            "mva_disc",
+            nbins,
+            x_range=model_cut,
+            x_range_scaled=model_cut,
+            latex_name=f"Multiclass discriminant in range {model_cut}",
+            logx=False,
+        )
 
     # label name: variable name: list of histograms
     hs_labels: dict[str, dict[str, list[hist.Hist]]] = {}
@@ -440,6 +558,9 @@ def run_plot_signal(
 
     counts = {label_name: 0 for label_name in labels.keys()}
 
+    # Collect per-event values used for histograms (e.g., mva_score, optionally mva_disc)
+    score_values: dict[str, dict[str, list[float]]] = {label_name: {} for label_name in labels.keys()}
+
     if model is not None:
         device = str(model.device)
 
@@ -447,8 +568,27 @@ def run_plot_signal(
     progress.start()
     bar = progress.add_task("Processing batches", total=None)
 
+    # Accumulate predictions and true labels (one-hot) for group plotting
+    all_y_pred: list[np.ndarray] = []
+    all_y_true_onehot: list[np.ndarray] = []
+
     for batch in hdf5_dataloader:
         ds_batch, reports = batch
+
+        # If model is available and this is a multiclass problem, accumulate predictions/labels for group plots
+        if model is not None and len(labels) > 2:
+            X_all = ds_batch["events"].X.to(device)
+            with torch.no_grad():
+                logits_all = model(X_all)
+                probs_all = torch.softmax(logits_all, dim=1).cpu().numpy()
+
+            y_idx = ds_batch["events"].y
+            if y_idx is not None:
+                y_idx_np = y_idx.cpu().numpy().astype(int)
+                num_classes = len(labels)
+                y_onehot = np.eye(num_classes, dtype=np.float32)[y_idx_np]
+                all_y_pred.append(probs_all)
+                all_y_true_onehot.append(y_onehot)
 
         for label_name, label_value in labels.items():
             mask = ds_batch["events"].y == label_value
@@ -477,26 +617,50 @@ def run_plot_signal(
                 X = ds_masked_batch["events"].X.to(device)
 
                 with torch.no_grad():
-                    if is_multiclass and not use_discriminant:
-                        y_model = torch.softmax(model(X), dim=1)[:, signal_idx].unsqueeze(1)
-                    elif is_multiclass and use_discriminant:
-                        y_model = torch.softmax(model(X), dim=1)
-                        y_model = torch_multiclass_discriminant(y_model)[signal_idx].unsqueeze(1)
-                    elif not is_multiclass and not use_discriminant:
-                        y_model = torch.sigmoid(model(X))
+                    if is_multiclass:
+                        logits = model(X)
+                        probs = torch.softmax(logits, dim=1)
+                        y_score = probs[:, signal_idx].unsqueeze(1)
+                        y_disc_vec = torch_multiclass_discriminant(probs)
+                        y_disc = y_disc_vec[signal_idx].unsqueeze(1)
                     else:
-                        y_model = model(X)
+                        logits = model(X)
+                        y_score = torch.sigmoid(logits)
+                        y_disc = y_score
 
-                X = torch.concatenate(
-                    [
+                if plot_only_ml:
+                    cols = [y_score]
+                    if plot_both_ml_and_disc:
+                        cols.append(y_disc)
+                    X = torch.concatenate(cols, dim=1)
+                else:
+                    cols = [
                         X[:, selection["events"].offset_numer_columns_idx],
-                        y_model,
+                        y_score,
                         X[:, selection["events"].offset_categ_columns_idx],
-                    ],
-                    dim=1,
-                )
+                    ]
+                    if plot_both_ml_and_disc:
+                        # Append discriminant after score
+                        cols.insert(2, y_disc)
+                    X = torch.concatenate(cols, dim=1)
 
-                y_model_cut = (model_cut[0] <= y_model) & (y_model <= model_cut[1])
+                # For plotting-only-ML, apply cut on score. Otherwise keep previous behavior (score-based cut)
+                y_model_for_cut = y_score
+                y_model_cut = (model_cut[0] <= y_model_for_cut) & (y_model_for_cut <= model_cut[1])
+
+                # Accumulate per-event values that are histogrammed
+                mask_flat = y_model_cut.flatten()
+                # mva_score values
+                score_vals = y_score[mask_flat].flatten().cpu().numpy().tolist()
+                if "mva_score" not in score_values[label_name]:
+                    score_values[label_name]["mva_score"] = []
+                score_values[label_name]["mva_score"].extend([float(v) for v in score_vals])
+                # optionally mva_disc
+                if plot_both_ml_and_disc:
+                    disc_vals = y_disc[mask_flat].flatten().cpu().numpy().tolist()
+                    if "mva_disc" not in score_values[label_name]:
+                        score_values[label_name]["mva_disc"] = []
+                    score_values[label_name]["mva_disc"].extend([float(v) for v in disc_vals])
 
                 ds_masked_batch["events"] = WeightedBatch(
                     X.cpu().numpy(),
@@ -509,7 +673,8 @@ def run_plot_signal(
 
             counts[label_name] += ds_masked_batch["events"].y.shape[0]
 
-            if rescale:
+            # If plotting only ML outputs (no original features present), skip rescaling
+            if rescale and not plot_only_ml:
                 ds_masked_batch = rescale_dataset_batch(ds_masked_batch, used_selection, reports, has_model=True)
 
             fill_hists(ds_masked_batch, used_selection, hs_labels[label_name], weighted)
@@ -537,6 +702,21 @@ def run_plot_signal(
         is_closure=True if model is not None else False,
         blinded=blinded,
     )
+
+    if dump_csv:
+        save_dir = f"{os.environ['ANALYSIS_ML_RESULTS_DIR']}/signal_plots"
+        save_name = "scaled_signal" if scale else "signal"
+        save_name += "_weighted" if weighted else "_unweighted"
+        if not blinded:
+            save_name += "_unblinded"
+        if model is not None:
+            save_name += "_closure"
+
+        out_dir = csv_dir if csv_dir is not None else save_dir
+        # Dump per-event values used to build histograms
+        dump_score_values_to_csv(score_values, out_dir, save_name)
+        # Also dump histogram bin contents (existing behavior)
+        dump_hists_to_csv(hs_labels, labels, out_dir, save_name)
 
 
 @hydra.main(
@@ -603,6 +783,11 @@ def main(config: DictConfig):
         use_discriminant=signal_plot_conf.disc,
         classes=config.dataset_config.get("classes", None),
         force_is_multiclass=signal_plot_conf.get("is_multiclass", False),
+        plot_only_ml=signal_plot_conf.get("plot_only_ml", False),
+        plot_both_ml_and_disc=signal_plot_conf.get("plot_both_ml_and_disc", False),
+        dump_csv=signal_plot_conf.get("dump_csv", False),
+        csv_dir=signal_plot_conf.get("csv_dir", None),
+        custom_groups=config.dataset_config.get("custom_groups", None),
     )
 
 

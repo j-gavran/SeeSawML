@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+import os
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np

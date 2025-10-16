@@ -4,7 +4,7 @@ import time
 
 import hydra
 import torch
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesaw.utils.helpers import setup_analysis_dirs
@@ -45,16 +45,50 @@ def convert_sig_bkg_classifier(
         model_save_name += f"_{name_suffix}"
 
     # get model
-    lightning_module, checkpoint_path = load_sig_bkg_model(model_config)
+    # Force-disable torch.compile in the loaded module by overriding saved hyperparameters
+    with open_dict(model_config):
+        if "architecture_config" not in model_config:
+            model_config["architecture_config"] = {}
+        model_config["architecture_config"]["compile"] = False
+
+    lightning_module, checkpoint_path = load_sig_bkg_model(
+        model_config,
+        model_conf=model_config,
+        dataset_conf=config.dataset_config,
+        strict=False,
+    )
     torch_model = lightning_module.model.eval().cpu()
+    # If the model is wrapped by torch.compile/dynamo, unwrap to the original nn.Module for export
+    # Prefer attribute `_orig_mod` that is set by dynamo wrappers; otherwise, keep as-is.
+    if hasattr(torch_model, "_orig_mod") and torch_model._orig_mod is not None:
+        orig = torch_model._orig_mod
+        logging.info("Detected torch.compile/dynamo wrapper; unwrapping _orig_mod for ONNX export.")
+        torch_model = orig.eval().cpu()
+    else:
+        logging.info("No _orig_mod found; exporting the model as-is.")
 
     # get metadata
+    # prepare extra metadata and attach custom_groups from dataset_config if present
+    prepared_extra_metadata = {} if extra_metadata is None else dict(extra_metadata)
+    try:
+        ds_conf = config.dataset_config
+        groups_cfg = None
+        if "custom_groups" in ds_conf:
+            groups_cfg = OmegaConf.to_container(ds_conf.custom_groups, resolve=True)
+        elif "scores" in ds_conf:
+            groups_cfg = OmegaConf.to_container(ds_conf.scores, resolve=True)
+
+        if groups_cfg:
+            prepared_extra_metadata["custom_groups"] = {str(k): list(v) for k, v in dict(groups_cfg).items()}
+    except Exception:
+        logging.warning("Failed to attach custom_groups from dataset_config.", exc_info=True)
+
     metadata = get_metadata(
         checkpoint_path=checkpoint_path,
         model_save_name=model_save_name,
         dataset_name="events",
         onnx_dir=onnx_dir,
-        extra_metadata=extra_metadata,
+        extra_metadata=prepared_extra_metadata,
     )
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
@@ -83,20 +117,18 @@ def convert_sig_bkg_classifier(
     else:
         raise TypeError(f"Unsupported model output type for ONNX export: {type(torch_output)}")
 
-    # export model with fallback to dynamo_export if needed
-    try:
-        torch.onnx.export(
-            torch_model,
-            args=(example_input,),
-            f=save_path,
-            input_names=["X"],
-            output_names=output_names,
-            dynamic_axes=dynamic_axes,
-        )
-    except RuntimeError:
-        logging.warning("Torch onnx export failed. Using torch onnx dynamo export.")
-        export_output = torch.onnx.dynamo_export(torch_model, example_input)
-        export_output.save(save_path)
+    # Use legacy exporter path (dynamo=False) to avoid interactions with compiled models/tracing.
+    # dynamic_axes is supported in the legacy path for variable batch size.
+    torch.onnx.export(
+        torch_model,
+        args=(example_input,),
+        f=save_path,
+        input_names=["X"],
+        output_names=output_names,
+        dynamic_axes=dynamic_axes,
+        dynamo=False,
+        fallback=True,
+    )
 
     logging.info(f"Model saved to {save_path}")
 
