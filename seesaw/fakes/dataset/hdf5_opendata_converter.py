@@ -508,7 +508,7 @@ def build_hdf_writer_analysis(
         output_file,
         flat_column_names=list(contents_config.output),
         jagged_column_names=None,
-        chunk_shape=chunk_shape,
+        default_chunk_shape=chunk_shape,
         n_piles=n_piles,
         pile_assignment=pile_assignment,
         merge_piles=merge_piles,

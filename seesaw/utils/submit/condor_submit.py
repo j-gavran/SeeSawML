@@ -16,6 +16,8 @@ logging.basicConfig(
 VALID_COMMANDS = {
     "convert_signal": "seesaw.signal.dataset.hdf5_converter",
     "scale_signal": "seesaw.signal.dataset.dataset_scaling",
+    "calculate_class_weights": "seesaw.signal.dataset.class_weights.py",
+    "calculate_quantiles": "seesaw.signal.dataset.qauntiles",
     "train_signal": "seesaw.signal.training.sig_bkg_trainer",
     "onnx_signal": "seesaw.signal.models.model_to_onnx",
 }
@@ -192,13 +194,15 @@ def main() -> None:
     # job path and python setup
     command += "cd ${BASE_DIR} \n"
     analysis_code_dir = os.environ["ANALYSIS_ML_CODE_DIR"]
-    command += "export PYTHONPATH=${PYTHONPATH}:${BASE_DIR}/" + f"{analysis_code_dir}/modules/SeeSawML\n"
+    command += "export PYTHONPATH=${PYTHONPATH}:" + f"{analysis_code_dir}/modules/SeeSawML\n"
 
     # construct the job command with the specified job name and arguments
     job_command = get_job_command(args.command, command_args=args.command_args)
 
     # run the command as a job
     command += 'echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"\n'
+    command += 'echo "Checking CUDA version..."\n'
+    command += "(nvcc --version || nvidia-smi)\n"
     command += 'echo "Running job"\n'
     command += f"{job_command}\n"
     command += 'echo "Job done"\n'

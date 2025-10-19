@@ -142,7 +142,8 @@ class Hdf5WriterPostprocessor(Postprocessor):
         postprocessor_name: str = "hdf5WriterPostprocessor",
         flat_column_names: list[str] | None = None,
         jagged_column_names: dict[str, list[str]] | None = None,
-        chunk_shape: int = 1000,
+        default_chunk_shape: int = 1000,
+        custom_chunk_shape_dct: dict[str, int] | None = None,
         max_lengths: dict[str, int] | int = 10,
         pad_values: dict[str, float] | float | None = 0.0,
         n_piles: int | None = None,
@@ -167,8 +168,12 @@ class Hdf5WriterPostprocessor(Postprocessor):
             Dictionary of jagged column names to be saved in the HDF5 file. The keys are the names of the physics
             objects (e.g. electrons, jets, etc.), and the values are lists of column names for each physics object.
             If None, flat_column_names must be provided.
-        chunk_shape : int, optional
+        default_chunk_shape : int, optional
             Number of events to be saved in each chunk. This is used to split the data into chunks for writing.
+        custom_chunk_shape_dct : dict[str, int] | None, optional
+            Dictionary of custom chunk shapes for each physics process. The keys are the names of the physics
+            processes, and the values are the chunk shapes. If None, default_chunk_shape will be used for all processes.
+            Requires an input processor that provides the file name in its reports.
         max_lengths : dict[str, int] | int, optional
             Maximum length of the jagged arrays. If an int is provided, it will be used for all jagged arrays.
             If a dictionary is provided, the keys must match the keys in jagged_column_names and the values are the
@@ -218,7 +223,8 @@ class Hdf5WriterPostprocessor(Postprocessor):
             logging.info("Reduced metadata enabled.")
 
         self.file_path = file_path
-        self.chunk_shape = chunk_shape
+        self.chunk_shape = default_chunk_shape
+        self.custom_chunk_shape_dct = custom_chunk_shape_dct
 
         self.n_piles = n_piles
         self.pile_assignment = pile_assignment
@@ -591,6 +597,7 @@ class Hdf5WriterPostprocessor(Postprocessor):
         dataset_name: str,
         column_names: list[str],
         pile_idx_lst: list[int],
+        custom_chunk_shape: int | None = None,
         is_flat: bool = True,
     ) -> None:
         self._current_dataset_name = dataset_name
@@ -622,10 +629,15 @@ class Hdf5WriterPostprocessor(Postprocessor):
 
         save_arrays_idx = np.arange(len(arrays))
 
-        array_chunks = (len(arrays) + self.chunk_shape - 1) // self.chunk_shape
+        _chunk_shape = custom_chunk_shape if custom_chunk_shape is not None else self.chunk_shape
+        array_chunks = (len(arrays) + _chunk_shape - 1) // _chunk_shape
+
         chunk_save_arrays_idx = np.array_split(save_arrays_idx, array_chunks)
 
         for i, chunk_array_idx in enumerate(chunk_save_arrays_idx):
+            if len(chunk_array_idx) == 0:
+                continue
+
             self.set_current_pile_idx(pile_idx_lst[i])
 
             n_chunk = len(chunk_array_idx)
@@ -675,9 +687,22 @@ class Hdf5WriterPostprocessor(Postprocessor):
         if len(arrays) == 0:
             return {"processors": processors}
 
+        custom_chunk_shape: int | None = None
+
+        if self.custom_chunk_shape_dct is not None:
+            for k in self.custom_chunk_shape_dct.keys():
+                if k in processors["input"].reports["file"]:
+                    custom_chunk_shape = self.custom_chunk_shape_dct[k]
+                    break
+
         if self.n_piles is not None:
-            n_add_iters = (len(arrays) + self.chunk_shape - 1) // self.chunk_shape
-            pile_idx_lst = [self._get_pile_idx() for _ in range(n_add_iters)]
+            _chunk_shape = custom_chunk_shape if custom_chunk_shape is not None else self.chunk_shape
+            n_add_iters = (len(arrays) + _chunk_shape - 1) // _chunk_shape
+
+            if self.pile_assignment == "random":
+                pile_idx_lst = np.random.randint(0, self.n_piles, size=n_add_iters).tolist()
+            else:
+                pile_idx_lst = [self._get_pile_idx() for _ in range(n_add_iters)]
         else:
             pile_idx_lst = []
 
@@ -687,6 +712,7 @@ class Hdf5WriterPostprocessor(Postprocessor):
                 dataset_name=physics_object_name,
                 column_names=physics_object_column_names,
                 pile_idx_lst=pile_idx_lst,
+                custom_chunk_shape=custom_chunk_shape,
                 is_flat=(physics_object_name == "events"),
             )
 

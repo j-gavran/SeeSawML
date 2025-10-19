@@ -328,8 +328,9 @@ class Hdf5LoaderIterator:
         if self.processors is None:
             return arrays_obj, reports
         elif type(self.processors) is list:
+            arrays = arrays_obj
             for proc in self.processors:
-                arrays, reports = proc(arrays_obj, reports)
+                arrays, reports = proc(arrays, reports)
             return arrays, reports
         elif type(self.processors) is ProcessorsGraph:
             processors = self.processors.fit(arrays_obj, reports)
@@ -438,11 +439,9 @@ class Hdf5IterableDataset(IterableDataset):
             Whether to combine the datasets into a single dataset. If True, iterator will return a single dataset as
             a dictionary with the dataset names as keys. If False, iterator will return each dataset separately.
         allow_carrying_over : bool, optional
-            Whether to allow carrying over the last chunk of data to the next worker, if it is smaller than the chunk size.
-            If True, the last chunk will be carried over to the next worker. If False, the last chunk will be merged.
-            This is useful when using `chunk_size` to ensure that all data is processed in chunks of similar size, but
-            may lead to unexpected behavior if all data is loaded at once. By default True.
-
+            If True will assign workers to piles in a round-robin fashion. If False, each worker will only be assigned
+            to specific piles and will not carry over to other piles in such a way that each worker gets approximately
+            equal number of entries. By default True. If False, assumes piles are roughly equal in size.
         """
         super().__init__()
         if (stage is None) != (stage_split_piles is None):
@@ -680,17 +679,15 @@ class Hdf5IterableDataset(IterableDataset):
         df = Hdf5IteratorDfMaker(
             self.name,
             self.metadata,
-            self.num_workers,
+            self.num_workers if self.allow_carrying_over else 1,
             self.shape,
             self.chunk_size,
             self.shuffle,
         ).make()
 
         if not self.allow_carrying_over:
-            to_merge_df = df[df["start"] != 0]
-            df.loc[to_merge_df.index - 1, "stop"] = to_merge_df["stop"].values
-            df.drop(to_merge_df.index, inplace=True)
-            df.reset_index(drop=True, inplace=True)
+            for i in range(len(df)):
+                df.at[i, "worker_id"] = i % self.num_workers
 
         return df
 

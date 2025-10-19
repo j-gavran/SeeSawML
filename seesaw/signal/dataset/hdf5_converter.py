@@ -11,10 +11,9 @@ import h5py
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
-    CheckpointPostprocessor,
     CheckpointProcessor,
-    PostprocessorsGraph,
     Processor,
     ProcessorsGraph,
 )
@@ -23,7 +22,7 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_json, open_root_file
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.hdf5_writer import Hdf5WriterPostprocessor, get_hdf5_writer_branches
+from seesaw.dataset_utils.hdf5_writer import get_hdf5_writer_branches
 from seesaw.utils.loggers import setup_logger
 
 
@@ -307,6 +306,7 @@ def build_hdf_writer_analysis(
     merge_piles: bool,
     chunk_shape: int,
     labels: list[str],
+    custom_chunk_shapes_dct: dict[str, int] | None = None,
     signal_label: str | None = None,
     other_label: bool = False,
     ml_mass_branches: list[str] | None = None,
@@ -314,7 +314,8 @@ def build_hdf_writer_analysis(
     scale_dct: dict[str, float] | None = None,
     same_sign_leptons: bool = False,
     scale_wzjets: bool = False,
-) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
+    num_workers: int = 1,
+) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     flat_branches, jagged_branches, max_lengths, pad_values = get_hdf5_writer_branches(dict(contents_config))
@@ -368,11 +369,12 @@ def build_hdf_writer_analysis(
     for key, object_dct in jagged_branches.items():
         jagged_object_output_columns[key] = object_dct["output"] + object_dct["extra_output"]
 
-    hdf5_writer = Hdf5WriterPostprocessor(
+    hdf5_writer = Hdf5WriterProcessor(
         file_path=output_file,
         flat_column_names=flat_output_columns,
         jagged_column_names=jagged_object_output_columns,
-        chunk_shape=chunk_shape,
+        default_chunk_shape=chunk_shape,
+        custom_chunk_shape_dct=custom_chunk_shapes_dct,
         max_lengths=max_lengths,
         pad_values=pad_values,
         n_piles=n_piles,
@@ -380,16 +382,19 @@ def build_hdf_writer_analysis(
         merge_piles=merge_piles,
         enforce_dtypes=enforced_types_dct,
         save_node="output",
+        max_workers=num_workers,
     )
+    analysis_collection += hdf5_writer
 
-    postprocessors_graph = PostprocessorsGraph()
-    postprocessors_graph.add(
-        CheckpointPostprocessor("input"),
-        hdf5_writer,
+    analysis_graph = ProcessorsGraph()
+    analysis_graph.add(
+        CheckpointProcessor("input"),
+        *analysis_collection.as_list(),
+        CheckpointProcessor("output", save_arrays=True),
     )
-    postprocessors_graph.chain()
+    analysis_graph.chain()
 
-    return analysis_collection, analysis_graph, postprocessors_graph
+    return analysis_collection, analysis_graph
 
 
 def dump_branches(root_file: str, analysis_dir: str, key: str, labels: list[str]) -> list[str]:
@@ -417,6 +422,7 @@ def convert_to_hdf5(
     pile_assignment: str,
     merge_piles: bool,
     chunk_shape: int,
+    custom_chunk_shapes_dct: dict[str, int] | None,
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
     same_sign_leptons: bool = False,
@@ -454,7 +460,7 @@ def convert_to_hdf5(
         if "mlmass" in branch.lower():
             ml_mass_branches.append(branch)
 
-    analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
+    analysis_collection, analysis_graph = build_hdf_writer_analysis(
         analysis_dir,
         contents_config,
         output_file,
@@ -463,6 +469,7 @@ def convert_to_hdf5(
         merge_piles,
         chunk_shape,
         labels,
+        custom_chunk_shapes_dct=custom_chunk_shapes_dct,
         signal_label=signal_label,
         other_label=other_label,
         ml_mass_branches=ml_mass_branches if len(ml_mass_branches) != 0 else None,
@@ -470,6 +477,7 @@ def convert_to_hdf5(
         scale_dct=scale_dct,
         same_sign_leptons=same_sign_leptons,
         scale_wzjets=scale_wzjets,
+        num_workers=dataloader_config["num_workers"],
     )
 
     branch_filter = analysis_collection.branch_name_filter
@@ -492,13 +500,11 @@ def convert_to_hdf5(
     event_loop = ColumnarEventLoop(
         mc_datasets=None,
         data_datasets=datasets,
-        postprocessors_graph=postprocessors_graph,
-        fit_postprocessors=True,
+        postprocessors_graph=None,
+        fit_postprocessors=False,
         cut_flow=False,
     )
     event_loop.run(data_only=True)
-
-    postprocessors_graph["hdf5WriterPostprocessor"].close()
 
     return other_label
 
@@ -585,6 +591,7 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
+        "split_uniform_factor": config.convert_config.n_piles,
         "dataloader_kwargs": {"multiprocessing_context": convert_config.multiprocessing_context},
     }
 
@@ -610,6 +617,7 @@ def main(config: DictConfig) -> None:
 
     output_file = os.path.join(output_dir, convert_config.output_file)
     merge_piles = convert_config.get("merge_piles", False)
+    custom_chunk_shapes_dct = config.hdf5_config.get("custom_chunk_shapes", None)
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
 
@@ -625,6 +633,7 @@ def main(config: DictConfig) -> None:
         pile_assignment=convert_config.get("pile_assignment", "random"),
         merge_piles=merge_piles,
         chunk_shape=convert_config.chunk_shape,
+        custom_chunk_shapes_dct=custom_chunk_shapes_dct,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         same_sign_leptons=convert_config.get("same_sign_leptons", False),
