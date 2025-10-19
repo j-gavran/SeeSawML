@@ -127,17 +127,18 @@ class JaggedTransformer(nn.Module):
 
         if self.has_events:
             self.flat_preprocessor = FlatPreprocessor(
-                embedding_dim=2 * embedding_dim,
+                embedding_dim=embedding_dim,
                 numer_idx=events_numer_idx,
                 categ_idx=events_categ_idx,
                 categories=categories["events"],
                 embedding_reduction=None,
                 post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
+                ple_dct=embedding_config_dct.get("ple_config", None),
                 disable_embeddings=False,
             )
 
             self.set_events_transformer = SetTransformer(
-                dim=2 * embedding_dim,
+                dim=embedding_dim,
                 encoder_depth=encoder_depth,
                 decoder_depth=decoder_depth,
                 heads=heads,
@@ -156,7 +157,7 @@ class JaggedTransformer(nn.Module):
             )
 
         self.set_jagged_transformer = SetTransformer(
-            dim=2 * embedding_dim,
+            dim=embedding_dim,
             encoder_depth=encoder_depth,
             decoder_depth=decoder_depth,
             heads=heads,
@@ -180,7 +181,7 @@ class JaggedTransformer(nn.Module):
 
         if self.has_events and self.num_seeds > 1:
             self.set_decoder = EventsSetDecoder(
-                dim=2 * embedding_dim,
+                dim=embedding_dim,
                 depth=cross_decoder_depth,
                 heads=heads,
                 dim_head=dim_head,
@@ -199,7 +200,7 @@ class JaggedTransformer(nn.Module):
 
         if self.has_events and self.num_seeds == 1:
             self.set_decoder = SetPredictorNet(
-                dim=2 * embedding_dim,
+                dim=embedding_dim,
                 num_seeds=num_seeds,
                 dim_out=dim_out,
                 act_out=act_out,

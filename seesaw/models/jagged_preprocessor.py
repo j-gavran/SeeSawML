@@ -48,7 +48,7 @@ class JaggedNumEmbeddingModel(nn.Module):
             bound = 1 / math.sqrt(fan_in) if fan_in > 0 else 0
             torch.nn.init.uniform_(self.biases, -bound, bound)
 
-    def forward(self, x_num: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x_num: torch.Tensor) -> torch.Tensor:
         if self.per_feature:
             x = self.features_linear(x_num)
         else:
@@ -58,14 +58,6 @@ class JaggedNumEmbeddingModel(nn.Module):
                 x = x * self.weights + self.biases
             else:
                 x = x * self.weights
-
-        if mask is not None:
-            mask = rearrange(mask, "b o f -> b o f 1")
-            x = x.masked_fill(mask, 0.0)
-            valid = (~mask).sum(dim=2).clamp(min=1)
-            x = x.sum(dim=2) / valid
-        else:
-            x = x.mean(dim=2)
 
         if self.use_layernorm:
             x = self.norm(x)
@@ -129,8 +121,6 @@ class JaggedPLENumEmbeddingModel(nn.Module):
 
         x = torch.stack(embeddings, dim=2)
 
-        x = x.mean(dim=2)
-
         if self.use_layernorm:
             x = self.norm(x)
 
@@ -156,8 +146,6 @@ class JaggedCatEmbeddingModel(nn.Module):
         embedded = [emb(x_cat[:, :, i]) for i, emb in enumerate(self.embeddings)]
         x = torch.stack(embedded, dim=2)
 
-        x = x.mean(dim=2)
-
         if self.use_layernorm:
             x = self.norm(x)
 
@@ -169,8 +157,8 @@ class IdentityEmbedder(nn.Module):
         super().__init__()
         self.embedding_dim = embedding_dim
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        return x
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return rearrange(x, "b o f -> b o f 1").expand(-1, -1, -1, self.embedding_dim)
 
 
 class JaggedPreprocessor(nn.Module):
@@ -194,6 +182,19 @@ class JaggedPreprocessor(nn.Module):
 
         self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear, ple_dct=ple_dct)
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
+
+        projections = []
+        for k in numer_idx.keys():
+            if k == "events":
+                continue
+
+            numer_idx_k, categ_idx_k = numer_idx[k], categ_idx[k]
+            total_features = len(numer_idx_k) + len(categ_idx_k)
+            input_dim = total_features * embedding_dim
+
+            projections.append(nn.Linear(input_dim, embedding_dim))
+
+        self.projections = nn.ModuleList(projections)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
         numer_jagged_idx: list[np.ndarray | None] = []
@@ -273,32 +274,25 @@ class JaggedPreprocessor(nn.Module):
         ple_dct: dict[str, Any] | None = None,
     ) -> None:
         numer_embedding_lst: list[nn.Module] = []
-        i_mult = 0
+
         for obj_name, idx in numer_idx.items():
             if obj_name == "events":
                 continue
 
-            if len(self.categ_jagged_idx[i_mult]) == 0:
-                mult = 2
-            else:
-                mult = 1
-
-            i_mult += 1
-
             numer_embedder: nn.Module
 
             if len(idx) == 0:
-                numer_embedder = IdentityEmbedder(embedding_dim * mult)
+                numer_embedder = IdentityEmbedder(embedding_dim)
             else:
                 if ple_dct is None:
                     numer_embedder = JaggedNumEmbeddingModel(
-                        embedding_dim * mult,
+                        embedding_dim,
                         num_numerical_types=len(idx),
                         feature_wise_linear=numer_feature_wise_linear,
                     )
                 else:
                     numer_embedder = JaggedPLENumEmbeddingModel(
-                        embedding_dim * mult,
+                        embedding_dim,
                         num_numerical_types=len(idx),
                         ple_dct=ple_dct,
                         dataset_key=obj_name,
@@ -309,29 +303,22 @@ class JaggedPreprocessor(nn.Module):
         self.numer_jagged_embeddings = nn.ModuleList(numer_embedding_lst)
 
         categ_embeddings_lst: list[nn.Module] = []
-        i_mult = 0
+
         for obj_name, number_categ_arr in categories.items():
             if obj_name == "events":
                 continue
 
-            if len(self.numer_jagged_idx[i_mult]) == 0:
-                mult = 2
-            else:
-                mult = 1
-
-            i_mult += 1
-
             categ_embedder: nn.Module
 
             if number_categ_arr.shape[1] == 0:
-                categ_embedder = IdentityEmbedder(embedding_dim * mult)
+                categ_embedder = IdentityEmbedder(embedding_dim)
                 categ_embeddings_lst.append(categ_embedder)
                 continue
 
             embedding_sizes = []
 
             for num_f in range(number_categ_arr.shape[1]):
-                embedding_sizes.append((int(np.max(number_categ_arr[:, num_f])), embedding_dim * mult))
+                embedding_sizes.append((int(np.max(number_categ_arr[:, num_f])), embedding_dim))
 
             categ_embedder = JaggedCatEmbeddingModel(embedding_sizes)
             categ_embeddings_lst.append(categ_embedder)
@@ -378,7 +365,10 @@ class JaggedPreprocessor(nn.Module):
             mask = torch.isclose(x, padding_token)
             mask_all = mask.all(dim=-1)
 
-            embedded = self.numer_jagged_embeddings[i](x, padding_token if self.use_ple else mask)
+            if self.use_ple:
+                embedded = self.numer_jagged_embeddings[i](x, padding_token)
+            else:
+                embedded = self.numer_jagged_embeddings[i](x)
 
             numer_jagged_masks.append(mask_all)
             numer_jagged_embeddings.append(embedded)
@@ -411,7 +401,10 @@ class JaggedPreprocessor(nn.Module):
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
             jagged_mask = numer_mask & categ_mask
 
-            jagged_inputs.append(jagged_cat)
+            jagged_cat = rearrange(jagged_cat, "b o f d -> b o (f d)")
+            jagged_cat_proj = self.projections[i](jagged_cat)
+
+            jagged_inputs.append(jagged_cat_proj)
             jagged_masks.append(jagged_mask)
 
         x_jagged = torch.cat(jagged_inputs, dim=1)
