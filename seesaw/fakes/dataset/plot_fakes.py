@@ -6,7 +6,7 @@ import hist
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
-from plothist import plot_data_model_comparison
+from plothist import create_comparison_figure, plot_data_model_comparison
 from tqdm import tqdm
 
 from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
@@ -19,7 +19,12 @@ from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
 
 
-def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool, atlas_marker: str = "Internal") -> None:
+def plot_fakes_hists(
+    hs: list[dict[str, list[hist.Hist]]],
+    scale: bool,
+    remove_comparison: bool = False,
+    atlas_marker: str = "Internal",
+) -> None:
     hs_dct = {"loose": {"data": hs[0], "mc": hs[2]}, "tight": {"data": hs[1], "mc": hs[3]}}
 
     figs = []
@@ -30,30 +35,45 @@ def plot_fakes_hists(hs: list[dict[str, list[hist.Hist]]], scale: bool, atlas_ma
 
         for h_name in tqdm(h_names, desc=f"Plotting {loose_tight_name} histograms", total=len(h_names), leave=False):
             h_data, h_mc = data_hs_dct[h_name][0], mc_hs_dct[h_name][0]
+            xlabel = f"{loose_tight_name.title()} {str(get_feature(h_name))}"
+
             for logy in [True, False]:
-                fig, ax_main, ax_comparison = plot_data_model_comparison(
+                fig, (ax_main, ax_comparison) = create_comparison_figure(
+                    figsize=(6, 6.5) if remove_comparison else (6, 5)
+                )
+
+                plot_data_model_comparison(
                     data_hist=h_data,
                     unstacked_components=[h_mc],
                     unstacked_labels=["MC"],
                     unstacked_colors=["C0"],
-                    xlabel=f"{loose_tight_name.title()} {str(get_feature(h_name))}",
+                    xlabel=xlabel,
                     ylabel="Events",
                     model_sum_kwargs={"show": False},
                     comparison_ylim=[0.5, 1.5],
                     data_uncertainty_type="symmetrical",
                     comparison="split_ratio",
                     model_uncertainty=True,
+                    fig=fig,
+                    ax_main=ax_main,
+                    ax_comparison=ax_comparison,
                 )
+
+                if remove_comparison:
+                    fig.delaxes(ax_comparison)
+                    ax_comparison = None
+                    ax_main.set_xlabel(xlabel)
 
                 if not scale and ("pt" in h_name or "met" in h_name):
                     ax_main.set_xscale("log")
-                    ax_comparison.set_xscale("log")
+                    if ax_comparison is not None:
+                        ax_comparison.set_xscale("log")
 
                 if logy:
                     ax_main.set_yscale("log")
-                    ax_main.set_ylim(1, None)
+                    ax_main.set_ylim(0.1, None)
                 else:
-                    ax_main.set_ylim(0, None)
+                    ax_main.set_ylim(0.0, None)
 
                 for line in ax_main.lines:
                     line.set_linewidth(2)
@@ -83,6 +103,7 @@ def run_plot_fakes(
     dataloader_kwargs: dict | None = None,
     nbins: int = 100,
     scale: bool = False,
+    remove_comparison: bool = False,
     atlas_marker: str = "Internal",
 ) -> None:
     if dataset_kwargs is None:
@@ -124,7 +145,7 @@ def run_plot_fakes(
 
     p_bar.close()
 
-    plot_fakes_hists(hs_options, scale, atlas_marker=atlas_marker)
+    plot_fakes_hists(hs_options, scale, remove_comparison=remove_comparison, atlas_marker=atlas_marker)
 
 
 def main():
@@ -142,6 +163,11 @@ def main():
         "--scale",
         action="store_true",
         help="Scale the features.",
+    )
+    parser.add_argument(
+        "--remove-comparison",
+        action="store_true",
+        help="Remove the comparison subplot from the plots.",
     )
     parser.add_argument(
         "-a",
@@ -175,6 +201,7 @@ def main():
         dataloader_kwargs=dataloader_kwargs,
         nbins=args.nbins,
         scale=args.scale,
+        remove_comparison=args.remove_comparison,
         atlas_marker=args.atlas,
     )
 

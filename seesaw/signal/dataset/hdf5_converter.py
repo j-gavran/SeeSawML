@@ -352,14 +352,6 @@ def build_hdf_writer_analysis(
         logging.info("Scaling Wjets and Zjets events by k-factor.")
         analysis_collection += ScaleWZjetsProcessor()
 
-    analysis_graph = ProcessorsGraph()
-    analysis_graph.add(
-        CheckpointProcessor("input"),
-        *analysis_collection.as_list(),
-        CheckpointProcessor("output", save_arrays=True),
-    )
-    analysis_graph.chain()
-
     if len(flat_branches) != 0:
         flat_output_columns = flat_branches["output"] + flat_branches["extra_output"]
     else:

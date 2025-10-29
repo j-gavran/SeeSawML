@@ -13,10 +13,9 @@ from omegaconf import DictConfig, ListConfig
 from plothist import plot_data_model_comparison, plot_error_hist, plot_hist
 from uncertainties import unumpy
 
-from seesaw.fakes.training.tracker_plotting import save_plot
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import log_hydra_config, setup_logger
-from seesaw.utils.plots_utils import atlas_label, get_color
+from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
 
 
 @dataclass(frozen=True, slots=True, eq=False)

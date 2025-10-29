@@ -5,7 +5,7 @@ import lightning as L
 from torch.utils.data import DataLoader
 
 from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
-from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatch, WeightedBatchType, get_ml_hdf5_dataloader
+from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
 
 
 class LightningHdf5DataModule(L.LightningDataModule):
@@ -16,7 +16,7 @@ class LightningHdf5DataModule(L.LightningDataModule):
         column_names: list[str],
         stage_split_piles: dict[str, list[int] | int],
         shuffle: bool = False,
-        collate_fn: Callable[[list[WeightedBatch]], WeightedBatchType] | None = None,
+        collate_fn: Callable | None = None,
         dataset_kwargs: dict[str, Any] | None = None,
         dataloader_kwargs: dict[str, Any] | None = None,
     ) -> None:

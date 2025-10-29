@@ -111,7 +111,7 @@ class NumDenTracker(Tracker):
                 self.hists_info[plot_column][k]["is_reweighted"] = True if is_reweighted else False
                 self.hists_info[plot_column][k]["idx"] = column_names.index(plot_column)
 
-                h = hist.Hist(hist.axis.Variable(bins, name=k), storage=hist.storage.Weight())
+                h = hist.Hist(hist.axis.Variable(bins), storage=hist.storage.Weight())
                 self.hists[plot_column][k] = h
 
                 if plot_conf["logx"] is True:

@@ -24,12 +24,11 @@ from seesaw.dataset_utils.dataloader_helpers import DatasetColumn
 from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType, events_collate_fn
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
-from seesaw.fakes.training.tracker_plotting import atlas_label, save_plot
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight
 from seesaw.utils.features import get_feature
 from seesaw.utils.helpers import get_log_binning, setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
-from seesaw.utils.plots_utils import get_color
+from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
 
 
 def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> LightningHdf5DataModule:

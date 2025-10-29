@@ -1,14 +1,13 @@
 import hist
 import matplotlib.pyplot as plt
-import mplhep as hep
 import numpy as np
 from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
-from plothist import plot_hist
+from plothist import plot_comparison, plot_error_hist, plot_hist
 from uncertainties import unumpy as unp
 
 from seesaw.utils.features import get_feature
-from seesaw.utils.plots_utils import atlas_label, get_color, save_plot
+from seesaw.utils.plots_utils import atlas_label, get_color
 
 
 @handle_plot_exception
@@ -60,9 +59,6 @@ def plot_num_den_weights(
 def plot_num_den_hists(
     hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
 ) -> None:
-    _colors = ["GreenDarker", "Black", "RedDarker", "BlueDarker"]
-    colors = [get_color(c).rgb for c in _colors]
-
     figs = []
 
     for k, h_dct in hists.items():
@@ -73,62 +69,88 @@ def plot_num_den_hists(
         data_h_unp = unp.uarray(data_h.values(), np.sqrt(data_h.variances()))  # type: ignore
         sub_h_unp = data_h_unp - mc_h_unp
 
-        nbins = len(mc_h.axes[0].edges) - 1
-        markersize = max(4, 32 / np.sqrt(nbins))
+        sub_h = hist.Hist.new.Variable(mc_h.axes[0].edges).Weight()
+        sub_h.view().value = unp.nominal_values(sub_h_unp)  # type: ignore
+        sub_h.view().variance = unp.std_devs(sub_h_unp) ** 2  # type: ignore
 
-        for p in range(2):
-            fig, ax = plt.subplots(figsize=(7, 5.8))
-
-            ax.errorbar(
-                x=mc_h.axes[0].centers,
-                y=unp.nominal_values(sub_h_unp),
-                yerr=unp.std_devs(sub_h_unp),
-                fmt="o",
-                color=colors[0],
-                linestyle="None",
-                markersize=markersize,
-                linewidth=1,
-                label="Data - MC",
-            )
-
-            if p == 0:
-                hep.histplot(
-                    [mc_h, data_reweighted_h, data_h],
-                    ax=ax,
-                    stack=False,
-                    histtype="errorbar",
-                    color=[colors[2], colors[3], colors[1]],
-                    label=["MC", "NN data reweighted", "Data"],
-                    marker="o",
-                    markersize=markersize,
-                )
-            else:
-                hep.histplot(
-                    [mc_h, mc_reweighted_h, data_h],
-                    ax=ax,
-                    stack=False,
-                    histtype="errorbar",
-                    color=[colors[2], colors[3], colors[1]],
-                    label=["MC", "NN MC reweighted", "Data"],
-                    marker="o",
-                    markersize=markersize,
+        for log_y in [True, False]:
+            for p in range(2):
+                fig, (ax_main, ax_comparison) = plt.subplots(
+                    2, 1, figsize=(7, 7), gridspec_kw={"height_ratios": [3, 1], "hspace": 0.05}
                 )
 
-            ax.set_xlabel(str(get_feature(k)))
-            ax.set_ylabel("Events")
+                # data
+                plot_error_hist(
+                    data_h,
+                    label="Data",
+                    ax=ax_main,
+                    color="k",
+                )
+                # mc
+                plot_error_hist(
+                    mc_h,
+                    label="MC",
+                    ax=ax_main,
+                    color="C2",
+                )
+                # binned data - mc
+                plot_hist(
+                    sub_h,
+                    label="Binned Data - MC",
+                    ax=ax_main,
+                    histtype="step",
+                    linewidth=2,
+                    color="C0",
+                )
+                # nn reweighted
+                plot_hist(
+                    data_reweighted_h if p == 0 else mc_reweighted_h,
+                    label="NN data reweighted" if p == 0 else "NN MC reweighted",
+                    ax=ax_main,
+                    histtype="step",
+                    linewidth=2,
+                    color="C1",
+                )
+                # comparison
+                plot_comparison(
+                    sub_h,
+                    data_reweighted_h if p == 0 else mc_reweighted_h,
+                    ax=ax_comparison,
+                    comparison_ylim=[0, 2.0],
+                    color="k",
+                )
 
-            if getattr(data_h, "logx", False):
-                ax.set_xscale("log")
+                handles, labels = ax_main.get_legend_handles_labels()
 
-            ax.set_yscale("log")
-            ax.set_xlim(mc_h.axes[0].edges[0], mc_h.axes[0].edges[-1])
-            ax.legend()
+                order = ["Data", "MC", "Binned Data - MC", "NN data reweighted" if p == 0 else "NN MC reweighted"]
 
-            if atlas_marker is not None:
-                atlas_label(ax, loc=0, llabel=atlas_marker)
+                ordered_handles = [handles[labels.index(l)] for l in order if l in labels]
+                ordered_labels = [l for l in order if l in labels]
 
-            figs.append(fig)
-            plt.close(fig)
+                ax_main.legend(ordered_handles, ordered_labels)
+                ax_main.tick_params(labelbottom=False)
+                ax_main.set_ylabel("Events")
+
+                ax_comparison.set_xlabel(str(get_feature(k)))
+
+                if getattr(data_h, "logx", False):
+                    ax_main.set_xscale("log")
+                    ax_comparison.set_xscale("log")
+
+                ax_main.set_xlim(mc_h.axes[0].edges[0], mc_h.axes[0].edges[-1])
+                ax_main.set_ylim(0, None)
+
+                ax_comparison.set_ylabel("Binned / NN")
+
+                if atlas_marker is not None:
+                    atlas_label(ax_main, loc=0, llabel=atlas_marker)
+
+                if log_y:
+                    ax_main.set_yscale("log")
+                    ax_main.set_ylim(0.01, data_h.values().max() * 10)
+
+                figs.append(fig)
+                plt.close(fig)
 
     with PdfPages(f"{save_dir}/{save_prefix}nn_reweighted.pdf") as pdf:
         for fig in figs:
