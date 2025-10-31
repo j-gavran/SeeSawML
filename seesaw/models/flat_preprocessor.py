@@ -136,6 +136,7 @@ class FlatPreprocessor(nn.Module):
 
         self.mean_reduction = embedding_reduction == "mean"
         self.reshape_reduction = embedding_reduction == "reshape"
+        self.conv1d_reduction = embedding_reduction == "conv1d"
         self.none_reduction = embedding_reduction == "none" or embedding_reduction is None
 
         self.has_numer, self.has_categ = False, False
@@ -153,6 +154,11 @@ class FlatPreprocessor(nn.Module):
             self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
         else:
             logging.warning("Embeddings are disabled in FlatPreprocessor!")
+
+        if self.conv1d_reduction:
+            self.conv1d_reduction_layer = nn.Conv1d(
+                in_channels=len(numer_idx) + len(categ_idx), out_channels=1, kernel_size=1
+            )
 
         self._get_output_dim(numer_idx, categ_idx, embedding_dim)
 
@@ -275,6 +281,8 @@ class FlatPreprocessor(nn.Module):
             x_embedded = torch.mean(x_embedded, dim=1)
         elif self.reshape_reduction:
             x_embedded = rearrange(x_embedded, "b f emb -> b (f emb)")
+        elif self.conv1d_reduction:
+            x_embedded = self.conv1d_reduction_layer(x_embedded).squeeze(dim=1)
         elif self.none_reduction:
             pass
         else:

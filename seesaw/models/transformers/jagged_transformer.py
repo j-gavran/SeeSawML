@@ -121,6 +121,7 @@ class JaggedTransformer(nn.Module):
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
+            conv2d_projection=embedding_config_dct.get("conv2d_projection", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
         )

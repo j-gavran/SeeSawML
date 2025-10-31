@@ -171,11 +171,13 @@ class JaggedPreprocessor(nn.Module):
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         numer_feature_wise_linear: bool = False,
+        conv2d_projection: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         ple_dct: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
         self.use_ple = True if ple_dct is not None else False
+        self.use_conv2d = conv2d_projection
 
         self._setup_numer_categ_indices(numer_idx, categ_idx)
         self._setup_padding_tokens(numer_padding_tokens, categ_padding_tokens)
@@ -183,16 +185,19 @@ class JaggedPreprocessor(nn.Module):
         self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear, ple_dct=ple_dct)
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
-        projections = []
+        projections: list[nn.Module] = []
         for k in numer_idx.keys():
             if k == "events":
                 continue
 
             numer_idx_k, categ_idx_k = numer_idx[k], categ_idx[k]
             total_features = len(numer_idx_k) + len(categ_idx_k)
-            input_dim = total_features * embedding_dim
 
-            projections.append(nn.Linear(input_dim, embedding_dim))
+            if conv2d_projection:
+                projections.append(nn.Conv2d(in_channels=total_features, out_channels=1, kernel_size=1))
+            else:
+                input_dim = total_features * embedding_dim
+                projections.append(nn.Linear(input_dim, embedding_dim))
 
         self.projections = nn.ModuleList(projections)
 
@@ -401,8 +406,12 @@ class JaggedPreprocessor(nn.Module):
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
             jagged_mask = numer_mask & categ_mask
 
-            jagged_cat = rearrange(jagged_cat, "b o f d -> b o (f d)")
-            jagged_cat_proj = self.projections[i](jagged_cat)
+            if self.use_conv2d:
+                jagged_cat = rearrange(jagged_cat, "b o f d -> b f o d")
+                jagged_cat_proj = self.projections[i](jagged_cat).squeeze(dim=1)
+            else:
+                jagged_cat = rearrange(jagged_cat, "b o f d -> b o (f d)")
+                jagged_cat_proj = self.projections[i](jagged_cat)
 
             jagged_inputs.append(jagged_cat_proj)
             jagged_masks.append(jagged_mask)
