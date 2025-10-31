@@ -10,6 +10,9 @@ import mplhep as hep
 import numpy as np
 import torch
 from f9columnar.histograms import HistogramProcessor
+from f9columnar.ml.dataloader_helpers import DatasetColumn
+from f9columnar.ml.hdf5_dataloader import WeightedBatchType, events_collate_fn
+from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
 from f9columnar.utils.helpers import dump_pickle, load_pickle
 from lightning.pytorch import seed_everything
 from matplotlib.backends.backend_pdf import PdfPages
@@ -19,9 +22,6 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from uncertainties import unumpy as unp
 
-from seesaw.dataset_utils.data_module import LightningHdf5DataModule
-from seesaw.dataset_utils.dataloader_helpers import DatasetColumn
-from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType, events_collate_fn
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.utils import handle_fakes_dataset, nn_reweight

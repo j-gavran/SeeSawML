@@ -1,9 +1,9 @@
 import os
 
 import hydra
+from f9columnar.ml.dataset_scaling import DatasetScaler
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dataset_scaling import DatasetScaler
 from seesaw.utils.helpers import setup_analysis_dirs
 from seesaw.utils.loggers import setup_logger
 

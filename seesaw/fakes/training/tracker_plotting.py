@@ -7,7 +7,7 @@ from plothist import plot_comparison, plot_error_hist, plot_hist
 from uncertainties import unumpy as unp
 
 from seesaw.utils.features import get_feature
-from seesaw.utils.plots_utils import atlas_label, get_color
+from seesaw.utils.plots_utils import atlas_label
 
 
 @handle_plot_exception
@@ -27,14 +27,12 @@ def plot_num_den_weights(
         "mc_reweighted": "MC reweighted",
     }
 
-    c = get_color("Blue").rgb
-
     figs = []
     for k, label in labels.items():
         fig, ax = plt.subplots(figsize=(7, 5.8))
 
         h = weights_hists[k]
-        plot_hist(h, ax=ax, histtype="step", lw=2, color=c)
+        plot_hist(h, ax=ax, histtype="step", lw=2, color="C0")
 
         label = labels[k]
 
@@ -76,7 +74,7 @@ def plot_num_den_hists(
         for log_y in [True, False]:
             for p in range(2):
                 fig, (ax_main, ax_comparison) = plt.subplots(
-                    2, 1, figsize=(7, 7), gridspec_kw={"height_ratios": [3, 1], "hspace": 0.05}
+                    2, 1, figsize=(7, 7), gridspec_kw={"height_ratios": [3, 1], "hspace": 0.08}
                 )
 
                 # data
@@ -116,7 +114,7 @@ def plot_num_den_hists(
                     sub_h,
                     data_reweighted_h if p == 0 else mc_reweighted_h,
                     ax=ax_comparison,
-                    comparison_ylim=[0, 2.0],
+                    comparison_ylim=[0.5, 1.5],
                     color="k",
                 )
 

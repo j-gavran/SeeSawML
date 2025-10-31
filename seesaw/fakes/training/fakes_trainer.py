@@ -6,13 +6,13 @@ import hydra
 import lightning as L
 import optuna
 import torch
+from f9columnar.ml.hdf5_dataloader import events_collate_fn, get_column_selection
+from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
 from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from omegaconf import DictConfig
 from optuna.integration import PyTorchLightningPruningCallback
 
-from seesaw.dataset_utils.data_module import LightningHdf5DataModule
-from seesaw.dataset_utils.hdf5_ml_dataloader import events_collate_fn, get_column_selection
 from seesaw.fakes.models.dre_classifiers import NumDenClassifier, RatioClassifier
 from seesaw.fakes.models.pt_sliced_model import get_numer_scaler, get_pt_idx, load_pt_sliced_model, scale_pt_slice
 from seesaw.fakes.training.trackers import NumDenTracker, RatioTracker

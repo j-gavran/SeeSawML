@@ -5,11 +5,11 @@ import os
 import hist
 import matplotlib.pyplot as plt
 import numpy as np
+from f9columnar.ml.hdf5_dataloader import get_ml_hdf5_dataloader
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import create_comparison_figure, plot_data_model_comparison
 from tqdm import tqdm
 
-from seesaw.dataset_utils.hdf5_ml_dataloader import get_ml_hdf5_dataloader
 from seesaw.fakes.utils import handle_fakes_dataset
 from seesaw.utils.features import get_feature
 from seesaw.utils.helpers import setup_analysis_dirs

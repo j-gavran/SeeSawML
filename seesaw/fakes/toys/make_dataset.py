@@ -3,10 +3,10 @@ import os
 
 import hydra
 import numpy as np
+from f9columnar.ml.hdf5_writer import ArraysHdf5Writer
 from f9columnar.utils.loggers import get_progress, setup_logger
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.hdf5_writer import ArraysHdf5Writer
 from seesaw.fakes.toys.distributions import WeightedToyDistributions
 
 

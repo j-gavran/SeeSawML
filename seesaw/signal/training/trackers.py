@@ -3,6 +3,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from f9columnar.ml.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
 from omegaconf import DictConfig
 from torchmetrics.classification import (
     BinaryAUROC,
@@ -13,8 +14,14 @@ from torchmetrics.classification import (
     MulticlassConfusionMatrix,
 )
 
-from seesaw.dataset_utils.hdf5_ml_dataloader import FullWeightedBatchType, WeightedBatchType
 from seesaw.models.tracker import Tracker
+from seesaw.signal.training.group_plotting import (
+    plot_group_one_vs_rest_discriminant,
+    plot_group_one_vs_rest_roc,
+    plot_group_one_vs_rest_score,
+    plot_multiclass_group_discriminant,
+    plot_multiclass_group_score,
+)
 from seesaw.signal.training.tracker_plotting import (
     plot_binary_bkg_rej_vs_sig_eff,
     plot_binary_confusion_matrix,
@@ -28,13 +35,6 @@ from seesaw.signal.training.tracker_plotting import (
     plot_multiclass_one_vs_rest_roc,
     plot_multiclass_one_vs_rest_score,
     plot_multiclass_tsne_pca,
-)
-from seesaw.signal.training.group_plotting import (
-    plot_group_one_vs_rest_discriminant,
-    plot_group_one_vs_rest_roc,
-    plot_group_one_vs_rest_score,
-    plot_multiclass_group_discriminant,
-    plot_multiclass_group_score,
 )
 
 

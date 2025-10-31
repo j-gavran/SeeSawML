@@ -5,11 +5,11 @@ import os
 import hist
 import mplhep as hep
 import numpy as np
+from f9columnar.ml.dataloader_helpers import DatasetColumn, column_selection_from_dict
+from f9columnar.ml.hdf5_dataloader import WeightedBatchType
 from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.dataloader_helpers import DatasetColumn, column_selection_from_dict
-from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.tracker_plotting import (
     plot_num_den_hists,

@@ -2,19 +2,15 @@ import copy
 import logging
 import os
 from typing import Any
+
 import hist
 import hydra
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
-from f9columnar.utils.loggers import get_progress
-from matplotlib.backends.backend_pdf import PdfPages
-from omegaconf import DictConfig, ListConfig
-from plothist import get_color_palette, plot_data_model_comparison, plot_model
-
-from seesaw.dataset_utils.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
-from seesaw.dataset_utils.hdf5_ml_dataloader import (
+from f9columnar.ml.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
+from f9columnar.ml.hdf5_dataloader import (
     MLHdf5Iterator,
     StackedDatasets,
     WeightedBatch,
@@ -22,6 +18,11 @@ from seesaw.dataset_utils.hdf5_ml_dataloader import (
     get_ml_hdf5_dataloader,
     remap_labels_lookup,
 )
+from f9columnar.utils.loggers import get_progress
+from matplotlib.backends.backend_pdf import PdfPages
+from omegaconf import DictConfig, ListConfig
+from plothist import get_color_palette, plot_data_model_comparison, plot_model
+
 from seesaw.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesaw.signal.utils import get_classifier_labels, torch_multiclass_discriminant
 from seesaw.utils.features import PhysicsFeature
@@ -30,13 +31,6 @@ from seesaw.utils.labels import get_label
 from seesaw.utils.loggers import get_batch_progress, setup_logger
 from seesaw.utils.plot_piles import fill_hists, make_hists
 from seesaw.utils.plots_utils import atlas_label
-from seesaw.signal.training.group_plotting import (
-    plot_multiclass_group_discriminant,
-    plot_multiclass_group_score,
-    plot_group_one_vs_rest_discriminant,
-    plot_group_one_vs_rest_roc,
-    plot_group_one_vs_rest_score,
-)
 
 
 def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:

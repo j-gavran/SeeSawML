@@ -3,11 +3,10 @@ import os
 
 import numpy as np
 import torch
+from f9columnar.ml.dataloader_helpers import DatasetColumn, column_selection_from_dict
 from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig, open_dict
 from sklearn.model_selection import train_test_split
-
-from seesaw.dataset_utils.dataloader_helpers import DatasetColumn, column_selection_from_dict
 
 
 def get_splits(

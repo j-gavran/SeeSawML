@@ -2,10 +2,10 @@ from abc import abstractmethod
 from typing import Any
 
 import torch
+from f9columnar.ml.hdf5_dataloader import WeightedBatchType
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
-from seesaw.dataset_utils.hdf5_ml_dataloader import WeightedBatchType
 from seesaw.fakes.models.crack_veto_model import get_crack_veto_model
 from seesaw.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesaw.fakes.utils import get_num_den_weights

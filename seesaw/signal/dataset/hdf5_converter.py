@@ -11,6 +11,7 @@ import h5py
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.ml.dataloader_helpers import get_hdf5_writer_branches
 from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
     CheckpointProcessor,
@@ -22,7 +23,6 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import dump_json, load_json, open_root_file
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.hdf5_writer import get_hdf5_writer_branches
 from seesaw.utils.loggers import setup_logger
 
 
@@ -303,7 +303,6 @@ def build_hdf_writer_analysis(
     output_file: str,
     n_piles: int,
     pile_assignment: str,
-    merge_piles: bool,
     chunk_shape: int,
     labels: list[str],
     custom_chunk_shapes_dct: dict[str, int] | None = None,
@@ -371,9 +370,7 @@ def build_hdf_writer_analysis(
         pad_values=pad_values,
         n_piles=n_piles,
         pile_assignment=pile_assignment,
-        merge_piles=merge_piles,
         enforce_dtypes=enforced_types_dct,
-        save_node="output",
         max_workers=num_workers,
     )
     analysis_collection += hdf5_writer
@@ -412,7 +409,6 @@ def convert_to_hdf5(
     max_files: int | None,
     n_piles: int,
     pile_assignment: str,
-    merge_piles: bool,
     chunk_shape: int,
     custom_chunk_shapes_dct: dict[str, int] | None,
     enforced_types_dct: dict[str, str] | None,
@@ -458,7 +454,6 @@ def convert_to_hdf5(
         output_file,
         n_piles,
         pile_assignment,
-        merge_piles,
         chunk_shape,
         labels,
         custom_chunk_shapes_dct=custom_chunk_shapes_dct,
@@ -583,7 +578,7 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
-        "split_uniform_factor": config.convert_config.n_piles,
+        "partition_size": config.convert_config.n_piles,
         "dataloader_kwargs": {"multiprocessing_context": convert_config.multiprocessing_context},
     }
 
@@ -623,7 +618,6 @@ def main(config: DictConfig) -> None:
         max_files=convert_config.max_files,
         n_piles=convert_config.get("n_piles", None),
         pile_assignment=convert_config.get("pile_assignment", "random"),
-        merge_piles=merge_piles,
         chunk_shape=convert_config.chunk_shape,
         custom_chunk_shapes_dct=custom_chunk_shapes_dct,
         enforced_types_dct=enforced_types_dct,

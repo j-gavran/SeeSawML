@@ -4,9 +4,9 @@ import os
 import numpy as np
 import torch
 import torch.nn as nn
+from f9columnar.ml.scalers import NumericalFeatureScaler
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 from seesaw.fakes.models.dre_classifiers import RatioClassifier
 from seesaw.models.utils import load_model_from_config, load_reports
 from seesaw.utils.helpers import load_dataset_column

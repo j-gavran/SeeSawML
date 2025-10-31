@@ -6,11 +6,11 @@ from typing import Any, Callable, Iterator
 import lightning as L
 import psutil
 import torch
+from f9columnar.ml.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
 from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.hdf5_ml_dataloader import FullWeightedBatchType, WeightedBatchType
 from seesaw.models.lr_schedulers import select_nn_lr_scheduler
 from seesaw.models.optimizers import select_nn_optimizer
 from seesaw.models.tracker import Tracker

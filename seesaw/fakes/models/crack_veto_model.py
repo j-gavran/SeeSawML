@@ -1,10 +1,9 @@
 import numpy as np
 import torch
+from f9columnar.ml.dataloader_helpers import ColumnSelection
+from f9columnar.ml.scalers import NumericalFeatureScaler
 from omegaconf import DictConfig
 from torch import nn
-
-from seesaw.dataset_utils.dataloader_helpers import ColumnSelection
-from seesaw.dataset_utils.scalers import NumericalFeatureScaler
 
 
 class CrackVetoModel(nn.Module):

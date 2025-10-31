@@ -1,15 +1,14 @@
 import numpy as np
 import torch
-from omegaconf import DictConfig, ListConfig
-from sklearn.preprocessing import OneHotEncoder
-
-from seesaw.dataset_utils.hdf5_ml_dataloader import (
+from f9columnar.ml.hdf5_dataloader import (
     MLHdf5Iterator,
     StackedDatasets,
     WeightedBatch,
     WeightedDatasetBatch,
     remap_labels_lookup,
 )
+from omegaconf import DictConfig, ListConfig
+from sklearn.preprocessing import OneHotEncoder
 
 
 def handle_events_signal_dataset(

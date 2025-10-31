@@ -9,6 +9,7 @@ import awkward as ak
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.ml.hdf5_writer import Hdf5WriterPostprocessor
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -21,7 +22,6 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.hdf5_writer import Hdf5WriterPostprocessor
 from seesaw.fakes.dataset.hdf5_converter import AbsEtaProcessor, BranchesProcessor, CrackVetoProcessor, dump_branches
 from seesaw.utils.dsid_store import DSIDStore
 from seesaw.utils.loggers import setup_logger

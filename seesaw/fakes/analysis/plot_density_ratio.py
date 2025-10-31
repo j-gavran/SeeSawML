@@ -9,11 +9,11 @@ import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
 import torch
+from f9columnar.ml.scalers import FeatureScaler
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 from tqdm import tqdm
 
-from seesaw.dataset_utils.scalers import FeatureScaler
 from seesaw.fakes.models.loss import DensityRatio
 from seesaw.fakes.training.fakes_trainer import load_ratio_model
 from seesaw.fakes.training.tracker_plotting import atlas_label

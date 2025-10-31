@@ -8,18 +8,9 @@ from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 from sklearn.metrics import auc, roc_curve
 
-from seesaw.signal.utils import multiclass_discriminant, multiclass_group_discriminant
+from seesaw.signal.utils import multiclass_discriminant
 from seesaw.utils.labels import get_label
 from seesaw.utils.plots_utils import atlas_label, get_color, iqr_remove_outliers, iqr_remove_outliers_mask, save_plot
-
-# Re-export group plotting utilities to avoid duplication
-from seesaw.signal.training.group_plotting import (
-    plot_multiclass_group_score,
-    plot_multiclass_group_discriminant,
-    plot_group_one_vs_rest_score,
-    plot_group_one_vs_rest_roc,
-    plot_group_one_vs_rest_discriminant,
-)
 
 
 @handle_plot_exception

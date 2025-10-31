@@ -13,6 +13,7 @@ import plothist
 import torch
 from f9columnar.dataset_builder import RootPhysicsDataset
 from f9columnar.histograms import HistogramProcessor, NtupleHistogramMerger
+from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from f9columnar.processors import (
     CheckpointPostprocessor,
     CheckpointProcessor,
@@ -26,7 +27,6 @@ from f9columnar.utils.helpers import load_pickle
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
-from seesaw.dataset_utils.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
 from seesaw.fakes.analysis.ratio_closure import BinnedFakeFactorIndexer
 from seesaw.fakes.dataset.hdf5_converter import AbsEtaProcessor, CrackVetoProcessor
 from seesaw.fakes.dataset.hdf5_opendata_converter import (
