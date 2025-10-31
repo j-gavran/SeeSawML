@@ -126,9 +126,12 @@ class SetMultiheadAttentionBlock(nn.Module):
         ff_dropout: float = 0.1,
         normalize_q: bool = True,
         use_setnorm: bool = True,
+        attention_residual: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
+        self.attention_residual = attention_residual
+
         self.attn = SetNormAttention(
             dim,
             heads=heads,
@@ -150,7 +153,11 @@ class SetMultiheadAttentionBlock(nn.Module):
         set_q_mask: torch.Tensor | None = None,
         set_kv_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        h = x + self.attn(x, context=context, attn_mask=attn_mask, set_q_mask=set_q_mask, set_kv_mask=set_kv_mask)
+        h = self.attn(x, context=context, attn_mask=attn_mask, set_q_mask=set_q_mask, set_kv_mask=set_kv_mask)
+
+        if self.attention_residual:
+            h = x + h
+
         h_norm = self.norm(h, mask=set_q_mask)
         out = h + self.ff(h_norm)
         return out
@@ -166,6 +173,7 @@ class SetAttentionBlock(nn.Module):
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
         use_setnorm: bool = True,
+        attention_residual: bool = True,
         use_flash: bool = False,
     ) -> None:
         super().__init__()
@@ -178,6 +186,7 @@ class SetAttentionBlock(nn.Module):
             ff_dropout=ff_dropout,
             normalize_q=True,
             use_setnorm=use_setnorm,
+            attention_residual=attention_residual,
             use_flash=use_flash,
         )
 
@@ -319,39 +328,17 @@ class SetPredictorNet(nn.Module):
         else:
             n_in = dim
 
-        decoder_in = FeedForwardLayer(
-            n_in=n_in,
-            n_out=inner_dim,
-            act=act,
-            use_batchnorm=False,
-            dropout=ff_dropout,
-        )
-        set_predictor.append(decoder_in)
-
-        if depth in [0, 1, 2]:
-            used_depth = 0
-        else:
-            used_depth = depth - 2
-
-        for _ in range(used_depth):
+        for i in range(depth):
+            is_last = i == depth - 1
             set_predictor.append(
                 FeedForwardLayer(
-                    n_in=inner_dim,
-                    n_out=inner_dim,
-                    act=act,
+                    n_in=n_in if i == 0 else inner_dim,
+                    n_out=dim_out if is_last else inner_dim,
+                    act=act_out if is_last else act,
                     use_batchnorm=False,
-                    dropout=ff_dropout,
+                    dropout=0.0 if is_last else ff_dropout,
                 )
             )
-
-        decoder_out = FeedForwardLayer(
-            n_in=inner_dim,
-            n_out=dim_out,
-            act=act_out,
-            use_batchnorm=False,
-            dropout=False,
-        )
-        set_predictor.append(decoder_out)
 
         self.set_predictor = nn.Sequential(*set_predictor)
 
@@ -379,9 +366,11 @@ class SetTransformer(nn.Module):
         ff_dropout: float = 0.1,
         act_predict: str = "ReLU",
         depth_predict: int = 2,
+        pool_predict: bool = False,
         disable_decoder_masking: bool = False,
         use_predict: bool = True,
         use_setnorm: bool = True,
+        first_attn_no_residual: bool = False,
         use_flash: bool = False,
     ) -> None:
         """Set Transformer: Attention-based permutation invariant neural network for sets.
@@ -402,7 +391,7 @@ class SetTransformer(nn.Module):
         else:
             self.use_induced = True
 
-        for _ in range(encoder_depth):
+        for i in range(encoder_depth):
             if not self.use_induced:
                 self.encoder.append(
                     SetAttentionBlock(
@@ -413,6 +402,7 @@ class SetTransformer(nn.Module):
                         attn_dropout=attn_dropout,
                         ff_dropout=ff_dropout,
                         use_setnorm=use_setnorm,
+                        attention_residual=False if first_attn_no_residual and i == 0 else True,
                         use_flash=use_flash,
                     )
                 )
@@ -479,7 +469,7 @@ class SetTransformer(nn.Module):
                 act_out=act_out,
                 depth=depth_predict,
                 act=act_predict,
-                pool_predict=False,
+                pool_predict=pool_predict,
                 ff_dropout=ff_dropout,
             )
 

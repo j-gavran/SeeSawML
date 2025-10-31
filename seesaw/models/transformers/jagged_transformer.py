@@ -17,7 +17,7 @@ from seesaw.models.transformers.set_attention import EventsSetDecoder, SetPredic
 
 def build_object_padding_mask(valid_i: torch.Tensor, valid_j: torch.Tensor) -> torch.Tensor:
     # 1 = valid, 0 = invalid
-    outer = torch.einsum("b i, b j -> b i j", valid_i, valid_j)
+    outer = torch.einsum("b i, b j -> b i j", valid_i.bool(), valid_j.bool())
     # 0 = valid, 1 = invalid
     outer = ~outer
 
@@ -79,9 +79,8 @@ class JaggedTransformer(nn.Module):
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
         seed_strategy: str = "pooling",
+        set_predictor_dct: dict[str, Any] | None = None,
         cross_decoder_depth: int = 2,
-        cross_decoder_act: str = "ReLU",
-        cross_decoder_pool: bool = False,
         embedding_config_dct: dict[str, Any] | None = None,
         disable_events: bool = False,
         use_setnorm: bool = True,
@@ -90,6 +89,9 @@ class JaggedTransformer(nn.Module):
     ) -> None:
         super().__init__()
         self.debug_masks = debug_masks
+
+        if set_predictor_dct is None:
+            set_predictor_dct = {}
 
         events_numer_idx, events_categ_idx = numer_idx["events"], categ_idx["events"]
         self.has_events = len(events_numer_idx) > 0 and len(events_categ_idx) > 0
@@ -146,7 +148,7 @@ class JaggedTransformer(nn.Module):
                 dim_head=dim_head,
                 mlp_dim=2 * ff_hidden_mult * embedding_dim,
                 num_inducing_points=None,
-                num_seeds=num_seeds,
+                num_seeds=self.num_seeds,
                 dim_out=dim_out,
                 act_out=act_out,
                 attn_dropout=attn_dropout,
@@ -165,13 +167,14 @@ class JaggedTransformer(nn.Module):
             dim_head=dim_head,
             mlp_dim=2 * ff_hidden_mult * embedding_dim,
             num_inducing_points=None,
-            num_seeds=num_seeds,
+            num_seeds=self.num_seeds,
             dim_out=dim_out,
             act_out=act_out,
             attn_dropout=attn_dropout,
             ff_dropout=ff_dropout,
-            act_predict=cross_decoder_act,
-            depth_predict=cross_decoder_depth,
+            act_predict=set_predictor_dct.get("act", "ReLU"),
+            depth_predict=set_predictor_dct.get("depth", 1),
+            pool_predict=set_predictor_dct.get("mean_pooling", False),
             disable_decoder_masking=self.disable_decoder_masking,
             use_predict=True if not self.has_events else False,
             use_setnorm=use_setnorm,
@@ -187,14 +190,14 @@ class JaggedTransformer(nn.Module):
                 heads=heads,
                 dim_head=dim_head,
                 mlp_dim=2 * ff_hidden_mult * embedding_dim,
-                num_seeds=num_seeds,
+                num_seeds=self.num_seeds,
                 dim_out=dim_out,
                 act_out=act_out,
                 attn_dropout=attn_dropout,
                 ff_dropout=ff_dropout,
-                act_predict=cross_decoder_act,
-                depth_predict=cross_decoder_depth,
-                pool_predict=cross_decoder_pool,
+                act_predict=set_predictor_dct.get("act", "ReLU"),
+                depth_predict=set_predictor_dct.get("depth", 1),
+                pool_predict=set_predictor_dct.get("mean_pooling", False),
                 disable_decoder_masking=self.disable_decoder_masking,
                 use_flash=use_flash,
             )
@@ -202,12 +205,12 @@ class JaggedTransformer(nn.Module):
         if self.has_events and self.num_seeds == 1:
             self.set_decoder = SetPredictorNet(
                 dim=embedding_dim,
-                num_seeds=num_seeds,
+                num_seeds=self.num_seeds,
                 dim_out=dim_out,
                 act_out=act_out,
-                depth=cross_decoder_depth,
-                act=cross_decoder_act,
-                pool_predict=cross_decoder_pool,
+                depth=set_predictor_dct.get("depth", 1),
+                act=set_predictor_dct.get("act", "ReLU"),
+                pool_predict=set_predictor_dct.get("mean_pooling", False),
                 ff_dropout=ff_dropout,
             )
 
