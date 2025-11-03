@@ -18,8 +18,25 @@ class AttentionWarmupScheduler(LRScheduler):
         freeze_step: int | None = None,
         last_epoch: int = -1,
     ) -> None:
-        """Implementation of Eq. 3 from https://arxiv.org/abs/1706.03762."""
+        """Implementation of Eq. 3 from https://arxiv.org/abs/1706.03762.
 
+        Parameters
+        ----------
+        optimizer : torch.optim.Optimizer
+            The optimizer to apply the scheduler to.
+        d_model : float
+            The model dimension.
+        n_warmup_steps : int
+            The number of warmup steps.
+        lr_mul : float, optional
+            A multiplier for the learning rate, by default 1.0.
+        min_lr : float, optional
+            The minimum learning rate, by default 1e-6.
+        freeze_step : int | None, optional
+            The step at which to freeze the learning rate, by default None.
+        last_epoch : int, optional
+            The index of the last epoch, by default -1.
+        """
         self.lr_mul = lr_mul
         self.d_model = d_model
         self.n_warmup_steps = n_warmup_steps
@@ -68,8 +85,25 @@ class SqrtExpWarmupScheduler(LRScheduler):
         freeze_step: int | None = None,
         last_epoch: int = -1,
     ) -> None:
-        """Simple sqrt(x)exp(-x) scheduler."""
+        """Simple sqrt(x)exp(-x) scheduler.
 
+        Parameters
+        ----------
+        optimizer : torch.optim.Optimizer
+            The optimizer to apply the scheduler to.
+        a : float
+            The scaling factor for the learning rate.
+        c : float
+            The decay factor for the learning rate.
+        lr_mul : float, optional
+            A multiplier for the learning rate, by default 1.0.
+        min_lr : float, optional
+            The minimum learning rate, by default 1e-6.
+        freeze_step : int | None, optional
+            The step at which to freeze the learning rate, by default None.
+        last_epoch : int, optional
+            The index of the last epoch, by default -1.
+        """
         self.lr_mul = lr_mul
         self.a = a
         self.c = c
@@ -113,6 +147,25 @@ class CosineWarmupScheduler(LRScheduler):
         freeze_step: int | None = None,
         last_epoch: int = -1,
     ) -> None:
+        """Cosine scheduler with linear warmup.
+
+        Parameters
+        ----------
+        optimizer : torch.optim.Optimizer
+            The optimizer to apply the scheduler to.
+        n_warmup_steps : int
+            The number of warmup steps.
+        T_max : int
+            The maximum number of iterations.
+        max_lr : float, optional
+            The maximum learning rate, by default 1e-3.
+        min_lr : float, optional
+            The minimum learning rate, by default 1e-6.
+        freeze_step : int | None, optional
+            The step at which to freeze the learning rate, by default None.
+        last_epoch : int, optional
+            The index of the last epoch, by default -1.
+        """
         self.n_warmup_steps = n_warmup_steps
         self.T_max = T_max
         self.max_lr = max_lr
@@ -161,6 +214,21 @@ class LinearWarmupScheduler(LRScheduler):
         max_lr: float = 1e-3,
         last_epoch: int = -1,
     ) -> None:
+        """Linear warmup scheduler from min_lr to max_lr and then constant max_lr.
+
+        Parameters
+        ----------
+        optimizer : torch.optim.Optimizer
+            The optimizer to apply the scheduler to.
+        n_warmup_steps : int
+            The number of warmup steps.
+        min_lr : float, optional
+            The minimum learning rate, by default 1e-6.
+        max_lr : float, optional
+            The maximum learning rate, by default 1e-3.
+        last_epoch : int, optional
+            The index of the last epoch, by default -1.
+        """
         self.n_warmup_steps = n_warmup_steps
         self.min_lr = min_lr
         self.max_lr = max_lr

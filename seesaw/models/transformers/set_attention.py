@@ -57,7 +57,7 @@ class MaskedLayerNorm(nn.LayerNorm):
         return super().forward(x)
 
 
-class SetNormAttention(nn.Module):
+class SetAttention(nn.Module):
     def __init__(
         self,
         dim: int,
@@ -132,7 +132,7 @@ class SetMultiheadAttentionBlock(nn.Module):
         super().__init__()
         self.attention_residual = attention_residual
 
-        self.attn = SetNormAttention(
+        self.attn = SetAttention(
             dim,
             heads=heads,
             dim_head=dim_head,

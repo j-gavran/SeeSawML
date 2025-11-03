@@ -13,8 +13,8 @@ def distance_corr(
 
     See: https://arxiv.org/abs/2001.05310
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     var_1: torch.Tensor
         First variable to decorrelate (e.g., mass)
     var_2: torch.Tensor
