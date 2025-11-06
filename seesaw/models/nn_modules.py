@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Iterator
 
@@ -107,9 +108,21 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         return loss
 
+    @staticmethod
+    def _clean_model_str(text: str) -> str:
+        pattern = r"\s*\([^)]+\): ParameterList\([\s\S]*?\)\n"
+
+        try:
+            text = re.sub(pattern, r"\n", text)
+            text = re.sub(r"\n\s*\n", r"\n", text)
+        except Exception:
+            pass
+
+        return text
+
     def on_train_start(self) -> None:
         try:
-            self.logger.experiment.log_text(self.logger.run_id, str(self), "model_str.txt")  # type: ignore[union-attr]
+            self.logger.experiment.log_text(self.logger.run_id, self._clean_model_str(str(self)), "model_str.txt")  # type: ignore[union-attr]
         except AttributeError:
             pass
 

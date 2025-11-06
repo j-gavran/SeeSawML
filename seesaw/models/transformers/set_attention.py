@@ -44,7 +44,7 @@ class SetNorm(nn.Module):
 
         out = (x - means.unsqueeze(-1)) / std.unsqueeze(-1)
 
-        out = F.linear(out, torch.diag_embed(self.weights), self.biases)
+        out = out * self.weights + self.biases
 
         return out
 
@@ -310,6 +310,7 @@ class SetPredictorNet(nn.Module):
         depth: int = 3,
         act: str = "ReLU",
         pool_predict: bool = False,
+        disable_reshape: bool = False,
         ff_dropout: float = 0.1,
     ) -> None:
         super().__init__()
@@ -320,10 +321,10 @@ class SetPredictorNet(nn.Module):
 
         set_predictor: list[nn.Module] = []
 
-        if not self.pool_predict:
+        if not pool_predict and not disable_reshape:
             set_predictor.append(Rearrange("b k d -> b (k d)"))
 
-        if num_seeds > 1:
+        if num_seeds > 1 and not pool_predict:
             n_in = dim * num_seeds
         else:
             n_in = dim

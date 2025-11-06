@@ -8,10 +8,12 @@ import numpy as np
 import seaborn as sns
 import torch
 from einops import rearrange
+from einops.layers.torch import Rearrange
 from torch import nn
 
 from seesaw.models.flat_preprocessor import FlatPreprocessor
 from seesaw.models.jagged_preprocessor import JaggedPreprocessor
+from seesaw.models.layers import FlatJaggedFuser
 from seesaw.models.transformers.set_attention import EventsSetDecoder, SetPredictorNet, SetTransformer
 
 
@@ -82,19 +84,29 @@ class JaggedTransformer(nn.Module):
         set_predictor_dct: dict[str, Any] | None = None,
         cross_decoder_depth: int = 2,
         embedding_config_dct: dict[str, Any] | None = None,
-        disable_events: bool = False,
+        set_transform_events: bool = False,
         use_setnorm: bool = True,
+        flat_model: nn.Module | None = None,
+        flat_fuse: dict[str, Any] | None = None,
         use_flash: bool = False,
         debug_masks: bool = False,
     ) -> None:
         super().__init__()
+        if set_transform_events and flat_model is not None:
+            raise ValueError("Cannot use set transform on events and a flat model simultaneously.")
+
         self.debug_masks = debug_masks
 
         if set_predictor_dct is None:
             set_predictor_dct = {}
 
         events_numer_idx, events_categ_idx = numer_idx["events"], categ_idx["events"]
-        self.has_events = len(events_numer_idx) > 0 and len(events_categ_idx) > 0
+        total_events_features = len(events_numer_idx) + len(events_categ_idx)
+
+        if not total_events_features > 0 and set_transform_events:
+            raise ValueError("Set transform with events is set to True but no event features were provided!")
+
+        self.set_transform_events = set_transform_events
 
         self.disable_decoder_masking = True
 
@@ -109,9 +121,6 @@ class JaggedTransformer(nn.Module):
 
         self.num_seeds = num_seeds
 
-        if disable_events:
-            self.has_events = False
-
         if embedding_config_dct is None:
             embedding_config_dct = {}
 
@@ -123,12 +132,13 @@ class JaggedTransformer(nn.Module):
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            conv2d_projection=embedding_config_dct.get("conv2d_projection", False),
+            reduction=embedding_config_dct.get("reduction", "mean"),
+            conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
         )
 
-        if self.has_events:
+        if self.set_transform_events:
             self.flat_preprocessor = FlatPreprocessor(
                 embedding_dim=embedding_dim,
                 numer_idx=events_numer_idx,
@@ -159,6 +169,11 @@ class JaggedTransformer(nn.Module):
                 use_flash=use_flash,
             )
 
+            self.to_set_events_proj = nn.Sequential(
+                Rearrange("b f e -> b 1 (f e)"),
+                nn.Linear(total_events_features * embedding_dim, embedding_dim),
+            )
+
         self.set_jagged_transformer = SetTransformer(
             dim=embedding_dim,
             encoder_depth=encoder_depth,
@@ -176,14 +191,14 @@ class JaggedTransformer(nn.Module):
             depth_predict=set_predictor_dct.get("depth", 1),
             pool_predict=set_predictor_dct.get("mean_pooling", False),
             disable_decoder_masking=self.disable_decoder_masking,
-            use_predict=True if not self.has_events else False,
+            use_predict=True if not self.set_transform_events else False,
             use_setnorm=use_setnorm,
             use_flash=use_flash,
         )
 
         self.set_decoder: nn.Module
 
-        if self.has_events and self.num_seeds > 1:
+        if self.set_transform_events and self.num_seeds > 1:
             self.set_decoder = EventsSetDecoder(
                 dim=embedding_dim,
                 depth=cross_decoder_depth,
@@ -202,7 +217,7 @@ class JaggedTransformer(nn.Module):
                 use_flash=use_flash,
             )
 
-        if self.has_events and self.num_seeds == 1:
+        if self.set_transform_events and self.num_seeds == 1:
             self.set_decoder = SetPredictorNet(
                 dim=embedding_dim,
                 num_seeds=self.num_seeds,
@@ -211,10 +226,23 @@ class JaggedTransformer(nn.Module):
                 depth=set_predictor_dct.get("depth", 1),
                 act=set_predictor_dct.get("act", "ReLU"),
                 pool_predict=set_predictor_dct.get("mean_pooling", False),
+                disable_reshape=True,
                 ff_dropout=ff_dropout,
             )
 
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor):
+        if flat_fuse is None:
+            flat_fuse = {}
+
+        self.flat_model = flat_model
+
+        if flat_model or set_transform_events:
+            self.fuser = FlatJaggedFuser(
+                flat_fuse.get("mode", "add"),
+                output_dim=dim_out,
+                fuse_kwargs=flat_fuse.get("fuse_kwargs", None),
+            )
+
+    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
         x_jagged, x_jagged_valid = self.jagged_preprocessor(*Xs)
 
         x_jagged_object_mask = build_object_padding_mask(x_jagged_valid, x_jagged_valid)
@@ -237,7 +265,11 @@ class JaggedTransformer(nn.Module):
             pooling_set_kv_mask=x_jagged_valid,
         )
 
-        if not self.has_events:
+        if self.flat_model is not None:
+            flat_out = self.flat_model(X_events)
+            return self.fuser(flat_out, x_jagged_set_out)
+
+        if not self.set_transform_events:
             return x_jagged_set_out
 
         x_events = self.flat_preprocessor(X_events)
@@ -251,6 +283,7 @@ class JaggedTransformer(nn.Module):
         if self.debug_masks and not self.disable_decoder_masking:
             plot_attention_mask(x_events_mask, title="Object Events Mask", postfix=f"{timestamp}_obj_events")  # type: ignore[arg-type]
 
+        x_events = self.to_set_events_proj(x_events)
         x_events_set_out = self.set_events_transformer(x_events)
 
         if self.num_seeds > 1:
@@ -262,7 +295,7 @@ class JaggedTransformer(nn.Module):
                 set_kv_mask=x_events_valid,
             )
         else:
-            x_add = x_jagged_set_out + x_events_set_out
-            x_enc_out = self.set_decoder(x_add)
+            x_fused = self.fuser(x_events_set_out, x_jagged_set_out)
+            x_enc_out = self.set_decoder(x_fused)
 
         return x_enc_out

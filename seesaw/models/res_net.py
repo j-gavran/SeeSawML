@@ -39,8 +39,6 @@ class ResNet(nn.Module):
 
         Parameters
         ----------
-        input_dim : int
-            The number of input features.
         output_dim : int
             The number of output features.
         num_blocks : int, optional

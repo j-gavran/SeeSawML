@@ -157,6 +157,53 @@ class Attention(nn.Module):
         return self.to_out(out)
 
 
+class CrossAttention(nn.Module):
+    def __init__(
+        self,
+        dim: int,
+        heads: int = 8,
+        dim_head: int = 64,
+        attn_dropout: float = 0.1,
+        normalize_q: bool = False,
+        dim_out: int | None = None,
+        use_flash: bool = False,
+    ) -> None:
+        super().__init__()
+        self.heads = heads
+        self.normalize_q = normalize_q
+
+        if self.normalize_q:
+            self.q_norm = nn.LayerNorm(dim)
+
+        self.kv_norm = nn.LayerNorm(dim)
+
+        self.scale = dim_head**-0.5
+
+        inner_dim = dim_head * heads
+
+        self.to_q = nn.Linear(dim, inner_dim, bias=False)
+        self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
+
+        self.attend = Attend(heads, attn_dropout, use_flash)
+
+        self.to_out = nn.Linear(inner_dim, dim if dim_out is None else dim_out, bias=False)
+
+    def forward(self, x: torch.Tensor, context: torch.Tensor, attn_mask: torch.Tensor | None = None) -> torch.Tensor:
+        if self.normalize_q:
+            x = self.q_norm(x)
+
+        context = self.kv_norm(context)
+
+        q = self.to_q(x)
+        k, v = self.to_kv(context).chunk(2, dim=-1)
+
+        attn = self.attend(q, k, v, self.scale, attn_mask)
+
+        out = rearrange(attn, "b h n d -> b n (h d)")
+
+        return self.to_out(out)
+
+
 class ClassAttention(Attention):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)

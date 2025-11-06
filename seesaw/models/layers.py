@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from seesaw.models.activations import get_activation
+from seesaw.models.transformers.attention import CrossAttention
 
 
 class FeedForwardLayer(nn.Module):
@@ -90,6 +91,19 @@ class ResidualFeedForwardLayer(nn.Module):
 
 class FeatureWiseLinear(nn.Module):
     def __init__(self, n_features: int, n_out: int, feature_idx: int = 1, bias: bool = True) -> None:
+        """Layer that applies a separate linear transformation to each feature independently.
+
+        Parameters
+        ----------
+        n_features : int
+            Number of features to transform.
+        n_out : int
+            Output dimension for each feature.
+        feature_idx : int, optional
+            Index of the feature dimension in the input tensor, by default 1.
+        bias : bool, optional
+            Whether to include a bias term in the linear transformations, by default True.
+        """
         super().__init__()
         self.feature_idx = feature_idx
         self.n_features = n_features
@@ -107,6 +121,15 @@ class FeatureWiseLinear(nn.Module):
 class StackedLinear(nn.Module):
     def __init__(self, in_features: int, out_features: int, channels: int) -> None:
         """Efficient implementation of linear layers for ensembles of networks.
+
+        Parameters
+        ----------
+        in_features : int
+            Number of input features.
+        out_features : int
+            Number of output features.
+        channels : int
+            Number of linear layers (channels) to stack.
 
         References
         ----------
@@ -133,3 +156,112 @@ class StackedLinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return torch.baddbmm(self.bias[:, None, :], x, self.weight.transpose(1, 2))
+
+
+class MeanPoolingLayer(nn.Module):
+    def __init__(self, dim: int, keepdim: bool = False) -> None:
+        """Mean pooling layer.
+
+        Parameters
+        ----------
+        dim : int | None, optional
+            Dimension along which to compute the mean, by default None.
+        keepdim : bool, optional
+            Whether to keep the dimension after reduction, by default False.
+
+        Note
+        ----
+        If a mask is provided during the forward pass, the mean is computed only over the valid elements.
+
+        """
+        super().__init__()
+        self.dim = dim
+        self.keepdim = keepdim
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if mask is None:
+            return torch.mean(x, dim=self.dim, keepdim=self.keepdim)
+
+        x = x.masked_fill(mask, 0.0)
+        valid = (~mask).sum(dim=self.dim, keepdim=True).clamp(min=1)
+        x = x.sum(dim=self.dim, keepdim=True) / valid
+
+        return x.squeeze(self.dim) if not self.keepdim else x
+
+
+class FlatJaggedFuser(nn.Module):
+    def __init__(self, fuse_mode: str, output_dim: int | None, fuse_kwargs: dict[str, Any] | None = None) -> None:
+        """Fusing layer to combine flat and jagged inputs coming from a flat model and a jagged model.
+
+        Parameters
+        ----------
+        fuse_mode : str
+            Mode of fusion. Options are 'add', 'cat', 'learn', 'gate', 'attn'.
+        output_dim : int | None
+            Expected output dimension. If None, will be 1.
+        fuse_kwargs : dict[str, Any] | None, optional
+            Additional keyword arguments for specific fusion modes, by default None.
+
+        Note
+        ----
+        Should be used at the end of a model combining flat and jagged inputs.
+
+        """
+        super().__init__()
+        if output_dim is None:
+            output_dim = 1
+
+        if fuse_kwargs is None:
+            fuse_kwargs = {}
+
+        self.fuse_add = fuse_mode == "add"
+        self.fuse_cat = fuse_mode == "cat"
+        self.fuse_learn = fuse_mode == "learn"
+        self.fuse_gate = fuse_mode == "gate"
+        self.fuse_attn = fuse_mode == "attn"
+
+        if self.fuse_cat:
+            self.cat_model = nn.Linear(2 * output_dim, output_dim)
+
+        if self.fuse_learn:
+            self.alpha_param = nn.Parameter(torch.tensor(0.5), requires_grad=True)
+
+        if self.fuse_gate:
+            self.gate = nn.Sequential(nn.Linear(2 * output_dim, output_dim), nn.Sigmoid())
+
+        if self.fuse_attn:
+            embedding_dim = fuse_kwargs.get("embedding_dim", 64)
+            dropout = fuse_kwargs.get("dropout", 0.1)
+
+            self.flat_proj = nn.Linear(output_dim, embedding_dim)
+            self.jagged_proj = nn.Linear(output_dim, embedding_dim)
+
+            self.attn_layer = CrossAttention(
+                dim=embedding_dim,
+                heads=fuse_kwargs.get("heads", 4),
+                dim_head=fuse_kwargs.get("dim_head", 16),
+                attn_dropout=dropout,
+                normalize_q=True,
+                dim_out=output_dim,
+                use_flash=fuse_kwargs.get("use_flash", False),
+            )
+
+    def forward(self, flat_x: torch.Tensor, jagged_x: torch.Tensor) -> torch.Tensor:
+        if self.fuse_add:
+            return flat_x + jagged_x
+        elif self.fuse_cat:
+            return self.cat_model(torch.cat([flat_x, jagged_x], dim=-1))
+        elif self.fuse_learn:
+            alpha = torch.sigmoid(self.alpha_param)
+            return alpha * flat_x + (1 - alpha) * jagged_x
+        elif self.fuse_gate:
+            gate_score = self.gate(torch.cat([flat_x, jagged_x], dim=-1))
+            return gate_score * flat_x + (1 - gate_score) * jagged_x
+        elif self.fuse_attn:
+            flat_x_proj = self.flat_proj(flat_x).unsqueeze(1)
+            jagged_x_proj = self.jagged_proj(jagged_x).unsqueeze(1)
+
+            attn = self.attn_layer(jagged_x_proj, flat_x_proj)
+            return attn.squeeze(1)
+        else:
+            raise RuntimeError(f"Fuse mode {self.fuse_add} not recognized!")

@@ -10,8 +10,9 @@ from f9columnar.ml.dataloader_helpers import ColumnSelection, column_selection_f
 from f9columnar.ml.hdf5_dataloader import get_column_selection
 from f9columnar.ml.scalers import CategoricalFeatureScaler
 from f9columnar.utils.helpers import load_json, load_pickle
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig, ListConfig, open_dict
 
+from seesaw.models.deep_sets import FlatDeepSets, JaggedDeepsets
 from seesaw.models.mlp import MLP
 from seesaw.models.res_net import ResNet
 from seesaw.models.transformers.event_transformer import EventTransformer
@@ -166,6 +167,32 @@ def _build_events_network(
             disable_embeddings=architecture_config.get("disable_embeddings", False),
             **architecture_config.get("act_kwargs", {}),
         )
+    elif model_name == "DeepSets":
+        encoder_layers = architecture_config.get("encoder_layers", 2)
+        decoder_layers = architecture_config.get("decoder_layers", 2)
+
+        if type(encoder_layers) is ListConfig:
+            encoder_layers = list(encoder_layers)
+
+        if type(decoder_layers) is ListConfig:
+            decoder_layers = list(decoder_layers)
+
+        model = FlatDeepSets(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            encoder_layers=encoder_layers,
+            decoder_layers=decoder_layers,
+            n_hidden=architecture_config["n_hidden"],
+            embedding_dim=architecture_config.get("embedding_dim", None),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", True),
+            dropout=architecture_config.get("dropout", 0.0),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            **architecture_config.get("act_kwargs", {}),
+        )
     elif model_name == "EventTransformer":
         model = EventTransformer(
             numer_idx=numer_columns_idx,
@@ -302,9 +329,51 @@ def _build_jagged_network(
     if use_flash:
         logging.info("[yellow]Using flash attention!")
 
+    if "flat_model_config" in architecture_config:
+        flat_model_arhitecture = architecture_config.flat_model_config.architecture_config
+        events_model = _build_events_network(
+            selection=selection,
+            dataset_conf=dataset_conf,
+            architecture_config=flat_model_arhitecture,
+        )
+    else:
+        events_model = None
+
     model: nn.Module
 
-    if model_name == "JaggedTransformer":
+    if model_name == "DeepSets":
+        encoder_layers = architecture_config.get("encoder_layers", 2)
+        decoder_layers = architecture_config.get("decoder_layers", 2)
+
+        if type(encoder_layers) is ListConfig:
+            encoder_layers = list(encoder_layers)
+
+        if type(decoder_layers) is ListConfig:
+            decoder_layers = list(decoder_layers)
+
+        model = JaggedDeepsets(
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            output_dim=output_dim,
+            object_dimensions=object_dims,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            encoder_layers=encoder_layers,
+            decoder_layers=decoder_layers,
+            n_hidden=architecture_config["n_hidden"],
+            embedding_dim=architecture_config.get("embedding_dim", None),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", True),
+            dropout=architecture_config.get("dropout", 0.0),
+            mean_pooling=architecture_config.get("mean_pooling", True),
+            embedding_config_dct=embedding_config,
+            flat_model=events_model,
+            flat_fuse=architecture_config.get("flat_fuse", {}),
+            **architecture_config.get("act_kwargs", {}),
+        )
+    elif model_name == "JaggedTransformer":
         model = JaggedTransformer(
             embedding_dim=architecture_config.get("embedding_dim", 64),
             numer_idx=numer_columns_idx_dct,
@@ -326,8 +395,10 @@ def _build_jagged_network(
             set_predictor_dct=dict(architecture_config.get("set_predictor", {})),
             cross_decoder_depth=architecture_config.get("cross_decoder_depth", 2),
             embedding_config_dct=embedding_config,
-            disable_events=architecture_config.get("disable_events", False),
+            set_transform_events=architecture_config.get("set_transform_events", False),
             use_setnorm=architecture_config.get("use_setnorm", True),
+            flat_model=events_model,
+            flat_fuse=architecture_config.get("flat_fuse", {}),
             use_flash=use_flash,
             debug_masks=architecture_config.get("debug_masks", False),
         )

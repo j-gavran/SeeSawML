@@ -54,7 +54,7 @@ if __name__ == "__main__":
     if is_data:
         plt.plot(f, r, label="r")
         plt.plot(f, w01, label=r"$1 - 1/r$ for MC=0, data=1")
-        plt.plot(f, w10, label=r"$1 - r$ for MC=1, data=0")
+        # plt.plot(f, w10, label=r"$1 - r$ for MC=1, data=0")
     else:
         plt.plot(f, r, label="r")
         plt.plot(f, w01, label=r"$1/r - 1$ for MC=0, data=1")
@@ -81,9 +81,9 @@ if __name__ == "__main__":
     else:
         plt.axhline(-1, c="k", alpha=0.2)
 
-    plt.plot(f, sa, c="C5", label="Softabs")
+    plt.plot(f, sa, c="C2", label="Softabs")
 
-    plt.xlabel("Logits")
+    plt.xlabel("$q$ (logit output)")
 
     if is_data:
         plt.ylabel("Data weights")

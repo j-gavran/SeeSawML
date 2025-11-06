@@ -13,18 +13,18 @@ class ToyDistributions:
 
         Parameters
         ---------
-        dist_type: str
+        dist_type : str
             Type of distribution: ('signal', 'background', 'resonance').
 
         Other Parameters
         ----------------
-        dist_x: np.ndarray or None
+        dist_x : np.ndarray or None
             x values of the distribution.
-        dist_y: np.ndarray or None
+        dist_y : np.ndarray or None
             y values of the distribution.
-        n_samples: int or None
+        n_samples : int or None
             Number of samples to generate.
-        dist_kwargs
+        dist_kwargs : Any
             Additional parameters for the distribution.
 
         Returns:
@@ -136,12 +136,12 @@ class WeightedToyDistributions(ToyDistributions):
 
         Parameters
         ----------
-        weight_type: str
+        weight_type : str
             Type of weight distribution: ('lognormal', 'normal', 'uniform', 'cauchy', 'unity').
 
         Other Parameters
         ----------------
-        weights: np.ndarray or None
+        weights : np.ndarray or None
             Weights for the samples.
 
         """

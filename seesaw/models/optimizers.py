@@ -2,15 +2,11 @@ import logging
 from typing import Any, Iterator, Type
 
 import torch
-from lion_pytorch import Lion
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
 
 
 def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> Type[torch.optim.Optimizer]:
-    if optimizer_name == "lucidrainsLion":
-        return Lion
-
     try:
         torch_optimizer = getattr(torch.optim, optimizer_name)
     except AttributeError:

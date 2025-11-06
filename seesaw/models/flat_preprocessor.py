@@ -156,9 +156,7 @@ class FlatPreprocessor(nn.Module):
             logging.warning("Embeddings are disabled in FlatPreprocessor!")
 
         if self.conv1d_reduction:
-            self.conv1d_reduction_layer = nn.Conv1d(
-                in_channels=len(numer_idx) + len(categ_idx), out_channels=1, kernel_size=1
-            )
+            self.conv1d_reduction_layer = nn.Conv1d(in_channels=embedding_dim, out_channels=1, kernel_size=1)
 
         self._get_output_dim(numer_idx, categ_idx, embedding_dim)
 
@@ -222,7 +220,7 @@ class FlatPreprocessor(nn.Module):
     def _get_output_dim(self, numer_idx: np.ndarray, categ_idx: np.ndarray, embedding_dim: int) -> None:
         n_features = len(numer_idx) + len(categ_idx)
 
-        if self.disable_embeddings:
+        if self.disable_embeddings or self.conv1d_reduction:
             self._output_dim = n_features
             return None
 
@@ -280,8 +278,9 @@ class FlatPreprocessor(nn.Module):
         if self.mean_reduction:
             x_embedded = torch.mean(x_embedded, dim=1)
         elif self.reshape_reduction:
-            x_embedded = rearrange(x_embedded, "b f emb -> b (f emb)")
+            x_embedded = rearrange(x_embedded, "b f e -> b (f e)")
         elif self.conv1d_reduction:
+            x_embedded = rearrange(x_embedded, "b f e -> b e f")
             x_embedded = self.conv1d_reduction_layer(x_embedded).squeeze(dim=1)
         elif self.none_reduction:
             pass

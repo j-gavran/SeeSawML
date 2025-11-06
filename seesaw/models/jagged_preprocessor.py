@@ -1,13 +1,15 @@
+import logging
 import math
 from typing import Any
 
 import numpy as np
 import torch
 from einops import rearrange
+from einops.layers.torch import Rearrange
 from torch import nn
 
 from seesaw.models.activations import get_activation
-from seesaw.models.layers import FeatureWiseLinear
+from seesaw.models.layers import FeatureWiseLinear, MeanPoolingLayer
 from seesaw.models.ple import LearnablePiecewiseEncodingLayer, QuantilePiecewiseEncodingLayer
 
 
@@ -161,6 +163,46 @@ class IdentityEmbedder(nn.Module):
         return rearrange(x, "b o f -> b o f 1").expand(-1, -1, -1, self.embedding_dim)
 
 
+class MaskedSequential(nn.Module):
+    def __init__(
+        self,
+        seq: nn.Sequential,
+        first_mask_rearrange: Rearrange | None = None,
+        second_mask_rearrange: Rearrange | None = None,
+        skip_second_mask: bool = False,
+    ) -> None:
+        super().__init__()
+        self.seq = seq
+        self.first_mask_rearrange = first_mask_rearrange
+        self.second_mask_rearrange = second_mask_rearrange
+        self.skip_second_mask = skip_second_mask
+
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if mask is None:
+            return self.seq(x)
+
+        if self.first_mask_rearrange is not None:
+            first_mask = self.first_mask_rearrange(mask)
+        else:
+            first_mask = mask
+
+        x = x.masked_fill(first_mask, 0.0)  # type: ignore[arg-type]
+
+        x = self.seq(x)
+
+        if self.skip_second_mask:
+            return x
+
+        if self.second_mask_rearrange is not None:
+            second_mask = self.second_mask_rearrange(mask)
+        else:
+            second_mask = first_mask
+
+        x = x.masked_fill(second_mask, 0.0)  # type: ignore[arg-type]
+
+        return x
+
+
 class JaggedPreprocessor(nn.Module):
     def __init__(
         self,
@@ -171,35 +213,34 @@ class JaggedPreprocessor(nn.Module):
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         numer_feature_wise_linear: bool = False,
-        conv2d_projection: bool = False,
+        reduction: str = "mean",
+        conv1d_embedding: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         ple_dct: dict[str, Any] | None = None,
     ) -> None:
         super().__init__()
+        if conv1d_embedding and ple_dct is not None:
+            raise ValueError("conv1d_embedding and ple_dct cannot be used together!")
+
+        self.conv1d_embedding = conv1d_embedding
+
         self.use_ple = True if ple_dct is not None else False
-        self.use_conv2d = conv2d_projection
+
+        if conv1d_embedding:
+            logging.info("Using object conv1d embedding, disabling other embeddings.")
+            reduction = "conv1d"
+            self.disable_embeddings = True
+        else:
+            self.disable_embeddings = False
 
         self._setup_numer_categ_indices(numer_idx, categ_idx)
         self._setup_padding_tokens(numer_padding_tokens, categ_padding_tokens)
 
         self._setup_embeddings(embedding_dim, numer_idx, categories, numer_feature_wise_linear, ple_dct=ple_dct)
+
+        self._setup_projections(embedding_dim, numer_idx, categ_idx, reduction)
+
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
-
-        projections: list[nn.Module] = []
-        for k in numer_idx.keys():
-            if k == "events":
-                continue
-
-            numer_idx_k, categ_idx_k = numer_idx[k], categ_idx[k]
-            total_features = len(numer_idx_k) + len(categ_idx_k)
-
-            if conv2d_projection:
-                projections.append(nn.Conv2d(in_channels=total_features, out_channels=1, kernel_size=1))
-            else:
-                input_dim = total_features * embedding_dim
-                projections.append(nn.Linear(input_dim, embedding_dim))
-
-        self.projections = nn.ModuleList(projections)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
         numer_jagged_idx: list[np.ndarray | None] = []
@@ -278,6 +319,9 @@ class JaggedPreprocessor(nn.Module):
         numer_feature_wise_linear: bool = False,
         ple_dct: dict[str, Any] | None = None,
     ) -> None:
+        if self.disable_embeddings:
+            return None
+
         numer_embedding_lst: list[nn.Module] = []
 
         for obj_name, idx in numer_idx.items():
@@ -337,9 +381,22 @@ class JaggedPreprocessor(nn.Module):
 
         post_embeddings: list[nn.Module] = []
 
+        post_bn = post_embeddings_dct.get("batchnorm", False)
         post_layernorm = post_embeddings_dct.get("layernorm", False)
         post_act = post_embeddings_dct.get("act", None)
         post_dropout = post_embeddings_dct.get("dropout", 0.0)
+
+        if post_bn and post_layernorm:
+            raise ValueError("Only one of batchnorm or layernorm can be used in post embeddings!")
+
+        if post_bn:
+            post_embeddings.append(
+                nn.Sequential(
+                    Rearrange("b o e -> b e o"),
+                    nn.BatchNorm1d(embedding_dim),
+                    Rearrange("b e o -> b o e"),
+                )
+            )
 
         if post_layernorm:
             post_embeddings.append(nn.LayerNorm(embedding_dim))
@@ -356,6 +413,69 @@ class JaggedPreprocessor(nn.Module):
 
         self.post_embeddings = nn.Sequential(*post_embeddings)
 
+    def _setup_projections(
+        self, embedding_dim: int, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray], reduction: str
+    ) -> None:
+        projections: list[nn.Module] = []
+
+        self.masked_mean = False
+
+        for k in numer_idx.keys():
+            if k == "events":
+                continue
+
+            # input: (batch_size, n_objects, features)
+            # itermediate: (batch_size, n_objects, features, embedding_dim)
+            # output: (batch_size, n_objects, embedding_dim)
+
+            numer_idx_k, categ_idx_k = numer_idx[k], categ_idx[k]
+            total_features = len(numer_idx_k) + len(categ_idx_k)
+
+            if reduction == "mean":
+                self.masked_mean = True
+                projections.append(MeanPoolingLayer(dim=2))
+            elif reduction == "reshape":
+                projections.append(
+                    MaskedSequential(
+                        seq=nn.Sequential(
+                            Rearrange("b o f e -> b o (f e)"),
+                            nn.Linear(total_features * embedding_dim, embedding_dim),
+                        ),
+                        first_mask_rearrange=Rearrange("b o -> b o 1 1") if not self.use_ple else None,
+                        skip_second_mask=True,
+                    )
+                )
+            elif reduction == "conv1d":
+                projections.append(
+                    MaskedSequential(
+                        seq=nn.Sequential(
+                            Rearrange("b o f -> b f o"),
+                            nn.BatchNorm1d(total_features),
+                            nn.Conv1d(in_channels=total_features, out_channels=embedding_dim, kernel_size=1),
+                            nn.BatchNorm1d(embedding_dim),
+                            nn.ReLU(),
+                            Rearrange("b e o -> b o e"),
+                        ),
+                        first_mask_rearrange=Rearrange("b o -> b o 1"),
+                    )
+                )
+            elif reduction == "conv2d":
+                projections.append(
+                    MaskedSequential(
+                        seq=nn.Sequential(
+                            Rearrange("b o f e -> b f o e"),
+                            nn.Conv2d(in_channels=total_features, out_channels=1, kernel_size=1),
+                            Rearrange("b 1 o e -> b o e"),
+                        ),
+                        first_mask_rearrange=Rearrange("b o -> b o 1 1") if not self.use_ple else None,
+                        second_mask_rearrange=Rearrange("b o -> b o 1") if not self.use_ple else None,
+                    ),
+                )
+            else:
+                raise ValueError(f"Unknown reduction method: {reduction}!")
+
+        self.projections = nn.ModuleList(projections)
+
     def forward(self, *Xs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         numer_jagged_embeddings: list[torch.Tensor] = []
         numer_jagged_masks: list[torch.Tensor] = []
@@ -370,7 +490,9 @@ class JaggedPreprocessor(nn.Module):
             mask = torch.isclose(x, padding_token)
             mask_all = mask.all(dim=-1)
 
-            if self.use_ple:
+            if self.disable_embeddings:
+                embedded = x
+            elif self.use_ple:
                 embedded = self.numer_jagged_embeddings[i](x, padding_token)
             else:
                 embedded = self.numer_jagged_embeddings[i](x)
@@ -391,7 +513,10 @@ class JaggedPreprocessor(nn.Module):
             mask = x == padding_token
             mask_all = mask.all(dim=-1)
 
-            embedded = self.categ_jagged_embeddings[i](x)
+            if self.disable_embeddings:
+                embedded = x
+            else:
+                embedded = self.categ_jagged_embeddings[i](x)
 
             categ_jagged_masks.append(mask_all)
             categ_jagged_embeddings.append(embedded)
@@ -406,12 +531,11 @@ class JaggedPreprocessor(nn.Module):
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
             jagged_mask = numer_mask & categ_mask
 
-            if self.use_conv2d:
-                jagged_cat = rearrange(jagged_cat, "b o f d -> b f o d")
-                jagged_cat_proj = self.projections[i](jagged_cat).squeeze(dim=1)
+            if self.masked_mean:
+                proj_jagged_mask = rearrange(jagged_mask, "b o -> b o 1 1") if not self.use_ple else None
+                jagged_cat_proj = self.projections[i](jagged_cat, proj_jagged_mask)
             else:
-                jagged_cat = rearrange(jagged_cat, "b o f d -> b o (f d)")
-                jagged_cat_proj = self.projections[i](jagged_cat)
+                jagged_cat_proj = self.projections[i](jagged_cat, jagged_mask if not self.use_ple else None)
 
             jagged_inputs.append(jagged_cat_proj)
             jagged_masks.append(jagged_mask)

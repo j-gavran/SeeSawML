@@ -55,7 +55,11 @@ def plot_num_den_weights(
 
 @handle_plot_exception
 def plot_num_den_hists(
-    hists: dict[str, dict[str, hist.Hist]], save_dir: str, save_prefix: str, atlas_marker: str = "Internal"
+    hists: dict[str, dict[str, hist.Hist]],
+    num_den: str,
+    save_dir: str,
+    save_prefix: str,
+    atlas_marker: str = "Internal",
 ) -> None:
     figs = []
 
@@ -76,6 +80,11 @@ def plot_num_den_hists(
                 fig, (ax_main, ax_comparison) = plt.subplots(
                     2, 1, figsize=(7, 7), gridspec_kw={"height_ratios": [3, 1], "hspace": 0.08}
                 )
+
+                if num_den == "num":
+                    fig.suptitle("Numerator (tight)")
+                else:
+                    fig.suptitle("Denominator (loose)")
 
                 # data
                 plot_error_hist(
@@ -103,7 +112,7 @@ def plot_num_den_hists(
                 # nn reweighted
                 plot_hist(
                     data_reweighted_h if p == 0 else mc_reweighted_h,
-                    label="NN data reweighted" if p == 0 else "NN MC reweighted",
+                    label="NN-reweighted data" if p == 0 else "NN-reweighted MC",
                     ax=ax_main,
                     histtype="step",
                     linewidth=2,
@@ -120,7 +129,7 @@ def plot_num_den_hists(
 
                 handles, labels = ax_main.get_legend_handles_labels()
 
-                order = ["Data", "MC", "Binned Data - MC", "NN data reweighted" if p == 0 else "NN MC reweighted"]
+                order = ["Data", "MC", "Binned Data - MC", "NN-reweighted data" if p == 0 else "NN-reweighted MC"]
 
                 ordered_handles = [handles[labels.index(l)] for l in order if l in labels]
                 ordered_labels = [l for l in order if l in labels]
@@ -146,6 +155,9 @@ def plot_num_den_hists(
                 if log_y:
                     ax_main.set_yscale("log")
                     ax_main.set_ylim(0.01, data_h.values().max() * 10)
+
+                if "eta" in k:
+                    ax_main.set_ylim(None, data_h.values().max() * 1.5)
 
                 figs.append(fig)
                 plt.close(fig)

@@ -144,9 +144,21 @@ def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
             logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
 
 
+def add_flat_model_config(config: DictConfig) -> None:
+    if "flat_model_config" not in config.model_config:
+        return None
+
+    logging.info("Adding flat model configuration to the main model configuration.")
+    with open_dict(config):
+        flat_model_config = config.model_config.pop("flat_model_config")
+        config.model_config.architecture_config.flat_model_config = flat_model_config
+
+
 def sig_bkg_trainer(config: DictConfig) -> None:
     setup_analysis_dirs(config)
     log_hydra_config(config)
+
+    add_flat_model_config(config)
 
     experiment_config = config.experiment_config
     experiment_config = set_run_name(experiment_config, config.model_config)
