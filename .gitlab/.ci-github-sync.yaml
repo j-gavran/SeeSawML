@@ -15,7 +15,7 @@ sync-to-github:
     - git clone https://$GITHUB_USERNAME:$GITHUB_TOKEN@github.com/j-gavran/SeeSawML.git github_mirror
 
     # Clean all files except .git
-    - find github_mirror -mindepth 1 ! -name '.git' -exec rm -rf {} +
+    - find github_mirror -mindepth 1 -not -path "github_mirror/.git*" -exec rm -rf {} +
 
     # Add docs
     - git clone https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.cern.ch/atlas-dch-seesaw-analyses/seesaw-ml-docs.git tmp_docs
@@ -43,4 +43,4 @@ sync-to-github:
     # Push changes
     - git add .
     - git commit -m "GitLab Sync @ ${CI_COMMIT_SHORT_SHA} - ${CI_COMMIT_MESSAGE}" || echo "No changes to commit"
-    - git push --force origin main
+    - git push origin main --force
