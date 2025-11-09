@@ -6,6 +6,8 @@ workflow:
 
 stages:
   - 'pre-commit'
+  - 'sync'
 
 include:
   - '.gitlab/.ci-pre-commit.yaml'
+  - '.gitlab/.ci-github-sync.yaml'
