@@ -14,6 +14,9 @@ sync-to-github:
     # Clone the GitHub repository
     - git clone https://$GITHUB_USERNAME:$GITHUB_TOKEN@github.com/j-gavran/SeeSawML.git github_mirror
 
+    # Clean all files except .git
+    - find github_mirror -mindepth 1 ! -name '.git' -exec rm -rf {} +
+
     # Add docs
     - git clone https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.cern.ch/atlas-dch-seesaw-analyses/seesaw-ml-docs.git tmp_docs
     - rm -rf tmp_docs/.git
