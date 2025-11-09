@@ -39,5 +39,5 @@ sync-to-github:
 
     # Push changes
     - git add .
-    - git commit -m "Sync from GitLab - ${CI_COMMIT_SHORT_SHA} — ${CI_COMMIT_MESSAGE}" || echo "No changes to commit"
+    - git commit -m "GitLab Sync @ ${CI_COMMIT_SHORT_SHA} - ${CI_COMMIT_MESSAGE}" || echo "No changes to commit"
     - git push origin main
