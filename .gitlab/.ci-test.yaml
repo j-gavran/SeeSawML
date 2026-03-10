@@ -1,0 +1,46 @@
+# Test job using the custom image
+test:
+  stage: test
+  image: $CI_REGISTRY_IMAGE:latest
+  before_script:
+    # Install the project (deps already in image)
+    - uv pip install --system --break-system-packages -e . --no-deps
+  script:
+    - COVERAGE_FILE=.coverage.${CI_NODE_INDEX} pytest ${TEST_FILE} -v --cov=seesawml --cov-report=term-missing --junitxml=report-${CI_NODE_INDEX}.xml
+  parallel:
+    matrix:
+      - TEST_FILE:
+        - tests/test_imports.py
+  artifacts:
+    when: always
+    reports:
+      junit: report-${CI_NODE_INDEX}.xml
+    paths:
+      - .coverage.${CI_NODE_INDEX}
+    expire_in: 1 week
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+
+# Combine coverage from all test jobs
+coverage:
+  stage: coverage
+  image: $CI_REGISTRY_IMAGE:latest
+  needs: [test]
+  script:
+    - coverage combine
+    - coverage xml
+    - coverage html
+    - coverage report
+  artifacts:
+    when: always
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - htmlcov/
+      - coverage.xml
+    expire_in: 1 week
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

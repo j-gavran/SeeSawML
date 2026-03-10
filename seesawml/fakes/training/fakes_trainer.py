@@ -181,6 +181,7 @@ def load_ratio_model(conf: DictConfig) -> tuple[BaseLightningModule | torch.nn.M
 
 def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -> float | None:
     setup_analysis_dirs(config)
+
     log_hydra_config(config)
 
     if trial is not None:

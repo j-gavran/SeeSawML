@@ -1,5 +1,7 @@
-# SeeSaw Machine Learning Repository
+# SeeSawML - A Machine Learning Toolkit for HEP Analyses
 
-This repository contains machine learning code for the SeeSaw analysis.
+SeeSawML is a PyTorch/Lightning-based machine learning toolkit designed for HEP analyses. It provides end-to-end workflows - from data preparation through training to production deployment via ONNX - with neural network architectures purpose-built for particle physics event data.
 
-Documentation can be found [here](https://seesawml.docs.cern.ch/).
+## Documentation
+
+Full documentation is available at [seesawml.docs.cern.ch](https://seesawml.docs.cern.ch/).

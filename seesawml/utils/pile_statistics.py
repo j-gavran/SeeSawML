@@ -13,8 +13,10 @@ from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
 def get_detailed_statistics(
-    piles_path: str, feature: str = "ptl1", num_workers: int = -1
-) -> dict[str, dict[str, tuple[int, ...]]]:
+    piles_path: str,
+    feature: str = "ptl1",
+    num_workers: int = -1,
+) -> dict[str, dict[str, int]]:
     piles_path_wildcard = os.path.join(piles_path, "*")
 
     dataloader_kwargs: dict[str, Any] = {}
@@ -73,7 +75,7 @@ def get_detailed_statistics(
 
     inv_labels = {v: k for k, v in labels.items()}
 
-    labels_detailed_stats_dct: dict[str, dict[str, tuple[int, ...]]] = {}
+    labels_detailed_stats_dct: dict[str, dict[str, int]] = {}
     for p_name, stats in detail_stats_dct.items():
         labels_detailed_stats_dct[p_name] = {}
         for k, v in stats.items():
@@ -146,8 +148,8 @@ def main(piles_path: str, detail: bool = False, feature: str = "ptl1", num_worke
 
         if detail:
             file_stats_str += "  Detailed statistics:\n"
-            stats = detailed_stats_dct[f"p{file_idx}"]
-            for label_name, count in stats.items():
+            detail_stats = detailed_stats_dct[f"p{file_idx}"]
+            for label_name, count in detail_stats.items():
                 file_stats_str += f"    {label_name}: {count}\n"
 
     file_stats_str += "Total counts across all piles:\n"

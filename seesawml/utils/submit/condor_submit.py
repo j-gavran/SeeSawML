@@ -1,22 +1,15 @@
 import argparse
-import logging
 import os
 from pathlib import Path
 
+from seesawml.utils.loggers import setup_logger
 from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.condor_handler import CondorHandler
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="[%(asctime)s] %(levelname)s - %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-
 
 VALID_COMMANDS = {
     "convert_signal": "seesawml.signal.dataset.hdf5_converter",
     "scale_signal": "seesawml.signal.dataset.dataset_scaling",
-    "calculate_class_weights": "seesawml.signal.dataset.class_weights.py",
+    "calculate_class_weights": "seesawml.signal.dataset.class_weights",
     "calculate_quantiles": "seesawml.signal.dataset.quantiles",
     "train_signal": "seesawml.signal.training.sig_bkg_trainer",
     "calibrate_signal": "seesawml.signal.training.calibrate",
@@ -42,8 +35,12 @@ def get_job_command(job_name: str, command_args: list[str] | None = None) -> str
 
 
 def main() -> None:
+    setup_logger()
+
     parser = argparse.ArgumentParser(
-        description="Submit batch jobs to HTCondor. Docs: https://batchdocs.web.cern.ch/index.html."
+        description="Submit batch jobs to HTCondor. "
+        "Resources scale automatically by CPU count (3 GB RAM + 20 GB disk per core). "
+        "Docs: https://batchdocs.web.cern.ch/index.html."
     )
     parser.add_argument(
         "-c",
@@ -55,7 +52,7 @@ def main() -> None:
     )
     parser.add_argument(
         "-a",
-        "--command_args",
+        "--command-args",
         nargs="*",
         default=None,
         type=str,
@@ -64,14 +61,9 @@ def main() -> None:
     parser.add_argument(
         "-t",
         "--tag",
-        default="ml_job",
+        default="seesawml_job",
         type=str,
         help="Tag for the job. Used to identify the job by name.",
-    )
-    parser.add_argument(
-        "--dry_run",
-        action="store_true",
-        help="Flag for dry run.",
     )
     parser.add_argument(
         "--universe",
@@ -92,24 +84,13 @@ def main() -> None:
         help="Number of GPUs to use.",
     )
     parser.add_argument(
-        "--memory",
-        default=3000,
-        type=int,
-        help="Requested memory in MB.",
-    )
-    parser.add_argument(
-        "--disk",
-        default=None,
-        type=int,
-        help="Requested disk in KB.",
-    )
-    parser.add_argument(
         "-f",
         "--jobflavour",
         default=None,
         choices=["espresso", "microcentury", "longlunch", "workday", "tomorrow", "testmatch", "nextweek"],
         type=str,
-        help="Job flavour for the job. Espresso = 20 minutes, microcentury = 1 hour, longlunch = 2 hours, workday = 8 hours, tomorrow = 1 day, testmatch = 3 days, nextweek = 1 week",
+        help="Job flavour for the job. Espresso = 20 minutes, microcentury = 1 hour, longlunch = 2 hours, "
+        "workday = 8 hours, tomorrow = 1 day, testmatch = 3 days, nextweek = 1 week",
     )
     parser.add_argument(
         "--runtime",
@@ -125,19 +106,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--requirements",
-        default="AlmaLinux9",
-        type=str,
-        choices=["AlmaLinux9", "CentOS7"],
-        help="Requirements for OS.",
-    )
-    parser.add_argument(
-        "-o",
-        "--output_destination",
         default=None,
         type=str,
-        help="Condor output destination. Should be a path to an eos directory.",
+        choices=["AlmaLinux9", "CentOS7"],
+        help="Requirements for OS. Defaults to any.",
     )
-
     args = parser.parse_args()
 
     if args.jobflavour is None and args.runtime is None and args.maxruntime is None:
@@ -158,59 +131,59 @@ def main() -> None:
         batch_path=str(batch_path),
         log_path=str(log_path),
         base_dir=base_dir,
-        output_destination=args.output_destination,
     )
 
     handler["universe"] = args.universe
     handler["cpu"] = args.cpu
     handler["gpu"] = args.gpu
-    handler["memory"] = args.memory
-    handler["disk"] = args.disk
     handler["jobflavour"] = args.jobflavour
     handler["runtime"] = args.runtime
     handler["maxruntime"] = args.maxruntime
-    handler["requirements"] = f'OpSysAndVer == "{args.requirements}"'
+
+    if args.requirements:
+        handler["requirements"] = f'OpSysAndVer == "{args.requirements}"'
+
+    # use the Singularity container
+    handler["container"] = '"/eos/user/j/jgavrano/containers/seesawml.sif"'
+    nv_flag = "--nv " if args.gpu else ""
+    handler["containerargs"] = f'"{nv_flag}--writable-tmpfs --bind /eos --bind /afs"'
 
     # construct and submit the job command
     command = "export OMP_NUM_THREADS=1"
 
     # environment variables
     for export in EXPORTED.keys():
-        if export == "ANALYSIS_ML_DATA_DIR":
-            continue
-        add_export = os.environ.get(export)
-        if add_export:
+        add_export = os.environ.get(export, None)
+        if add_export is not None:
             command += f"\nexport {export}={add_export}"
 
-    command += '\nexport ANALYSIS_ML_DATA_DIR="${CURRENT_DIR}"\n'
+    # job path and python setup — install seesawml to /tmp with --target
+    seesawml_dir = Path(os.path.dirname(os.path.abspath(__file__))).parents[2]
 
-    # virutual environment setup
-    command += 'echo "Unpacking environment"\n'
-    command += "mkdir venv\n"
-    command += "tar -xzf batch_venv.tar.gz -C venv\n"
-    command += "source venv/bin/activate\n"
-    command += "conda-unpack\n"
-    command += 'echo "Unpacking done"\n'
+    username = os.environ.get("USER", os.getlogin())
+    site_packages = f"/tmp/{username}/site-packages"
 
-    # job path and python setup
-    command += "cd ${BASE_DIR} \n"
-    analysis_code_dir = os.environ["ANALYSIS_ML_CODE_DIR"]
-    command += "export PYTHONPATH=${PYTHONPATH}:" + f"{analysis_code_dir}/modules/SeeSawML\n"
+    command += '\necho "Installing SeeSawML..."\n'
+    command += f"uv pip install --system {seesawml_dir} --no-deps --no-cache --target={site_packages}\n"
+    command += f"export PYTHONPATH={site_packages}:$PYTHONPATH\n"
+    command += "python -m seesawml.utils.setup.run_setup\n"
+
+    command += "cd ${BASE_DIR}\n"
 
     # construct the job command with the specified job name and arguments
     job_command = get_job_command(args.command, command_args=args.command_args)
 
     # run the command as a job
-    command += 'echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"\n'
-    command += 'echo "Checking CUDA version..."\n'
-    command += "(nvcc --version || nvidia-smi)\n"
+    if args.gpu:
+        command += 'echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES}"\n'
+        command += 'echo "Checking CUDA version..."\n'
+        command += "(nvcc --version || nvidia-smi)\n"
+
     command += 'echo "Running job"\n'
     command += f"{job_command}\n"
     command += 'echo "Job done"\n'
-    command += "cd ${CURRENT_DIR}"
 
-    if args.dry_run:
-        handler.activate_testmode()
+    command += "cd ${CURRENT_DIR}"
 
     handler.send_job(command, args.tag)
 

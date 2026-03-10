@@ -1,15 +1,11 @@
 stages:
-  - 'sync'
+  - sync
 
 sync-to-github:
-  stage: 'sync'
-  image: 'ubuntu:latest'
+  stage: sync
+  image: $CI_REGISTRY_IMAGE:latest
   only:
-    - main  # Run only when pushing to main
-  before_script:
-    # Install required tools
-    - 'apt-get update -qq'
-    - 'apt-get install -y git rsync'
+    - main
   script:
     # Clone the GitHub repository
     - git clone https://$GITHUB_USERNAME:$GITHUB_TOKEN@github.com/j-gavran/SeeSawML.git github_mirror

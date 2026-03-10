@@ -1,13 +1,17 @@
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: 'never'
-    - when: 'always'
+    - if: '$CI_COMMIT_BRANCH'
 
 stages:
-  - 'pre-commit'
-  - 'sync'
+  - pre-commit
+  - build
+  - test
+  - coverage
+  - sync
 
 include:
-  - '.gitlab/.ci-pre-commit.yaml'
-  - '.gitlab/.ci-github-sync.yaml'
+  - .gitlab/.ci-pre-commit.yaml
+  - .gitlab/.ci-build.yaml
+  - .gitlab/.ci-test.yaml
+  - .gitlab/.ci-github-sync.yaml

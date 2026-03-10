@@ -1,14 +1,26 @@
-export ANALYSIS_ML_CODE_DIR="path/to/your/analysis" # Path to the analysis code directory (repository)
-export ANALYSIS_ML_OUTPUT_DIR="path/to/your/output" # Use eos if running with condor
+# Path to the analysis code directory (repository)
+export ANALYSIS_ML_CODE_DIR="path/to/your/analysis"
+export ANALYSIS_ML_OUTPUT_DIR="path/to/your/output" # Use eos if running on lxplus
 
-export ANALYSIS_ML_VENV_PATH="${ANALYSIS_ML_OUTPUT_DIR}/venv" # Path to the virtual environment, set to TNAnalysis venv if not set
+# Path to the virtual environment, not needed if running from a container, defaults to .venv in SeeSawML project dir
+export ANALYSIS_ML_VENV_PATH="${ANALYSIS_ML_OUTPUT_DIR}/venv"
 
 export ANALYSIS_ML_CONFIG_DIR="${ANALYSIS_ML_CODE_DIR}/seesaw/config"
-export ANALYSIS_ML_DATA_DIR="${ANALYSIS_ML_OUTPUT_DIR}/data" # Use eos if running with condor
+export ANALYSIS_ML_DATA_DIR="${ANALYSIS_ML_OUTPUT_DIR}/data" # Use eos if running on lxplus
 export ANALYSIS_ML_RESULTS_DIR="${ANALYSIS_ML_OUTPUT_DIR}/results"
 export ANALYSIS_ML_MODELS_DIR="${ANALYSIS_ML_RESULTS_DIR}/models"
 export ANALYSIS_ML_LOGS_DIR="${ANALYSIS_ML_RESULTS_DIR}/logs"
 
-export ANALYSIS_ML_NTUPLES_DIR="path/to/your/ntuples" # Directory for HDF5 converter input, if not set will be ANALYSIS_ML_DATA_DIR, use eos if running with condor
+# Directory for HDF5 converter input, if not set will be ANALYSIS_ML_DATA_DIR, use eos if running on lxplus
+export ANALYSIS_ML_NTUPLES_DIR="path/to/your/ntuples"
 
-source "${ANALYSIS_ML_CODE_DIR}/modules/SeeSawML/seesaw/utils/setup/setup.sh"
+# Python version (default: 3.12)
+export ANALYSIS_ML_PYTHON="3.12"
+
+# Torch variant: cpu, cu126, cu128 (default), cu130
+export ANALYSIS_ML_TORCH="cu128"
+
+# uv cache directory, see: https://docs.astral.sh/uv/concepts/cache/#cache-directory
+# export UV_CACHE_DIR="path/to/.cache/uv"
+
+source "${ANALYSIS_ML_CODE_DIR}/modules/SeeSawML/seesawml/utils/setup/setup.sh"

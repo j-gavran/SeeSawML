@@ -17,57 +17,22 @@ from f9columnar.processors import (
 )
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.helpers import dump_json, load_json, open_root_file
+from f9columnar.utils.helpers import open_root_file
 from omegaconf import DictConfig
 
+from seesawml.utils.helpers import TmpStager
 from seesawml.utils.loggers import setup_logger
 
 
 class BranchesProcessor(Processor):
-    def __init__(self, analysis_dir: str, contents_config: DictConfig) -> None:
+    def __init__(self, config_branches: list[str], input_branches: list[str]) -> None:
         super().__init__(name="branchesProcessor")
-        self.analysis_dir = analysis_dir
 
-        self.particle_type = contents_config.particle_type
+        for branch in config_branches:
+            if branch not in input_branches:
+                raise ValueError(f"Branch {branch} not found in input branches: {input_branches}!")
 
-        input_data_branches, input_mc_branches = self._get_hdf_inputs(contents_config)
-
-        self.branch_name = list(set(input_data_branches + input_mc_branches))
-
-    def _get_hdf_inputs(self, contents_config) -> tuple[list[str], list[str]]:
-        input_data_branches = contents_config["data"]
-        input_mc_branches = contents_config["mc"]
-
-        self._validate_input_branches(input_data_branches, input_mc_branches)
-
-        return input_data_branches, input_mc_branches
-
-    def _validate_input_branches(self, input_data_branches: list[str], input_mc_branches: list[str]) -> None:
-        data_file_name = f"{self.analysis_dir}/data_branches"
-        mc_file_name = f"{self.analysis_dir}/mc_branches"
-
-        data_branches = load_json(f"{data_file_name}.json")["branches"]
-        mc_branches = load_json(f"{mc_file_name}.json")["branches"]
-
-        if not set(input_data_branches).issubset(set(data_branches)):
-            raise ValueError("Mismatch in data branches!")
-
-        if not set(input_mc_branches).issubset(mc_branches):
-            raise ValueError("Mismatch in mc branches!")
-
-        if self.particle_type == "el":
-            if not len([b for b in input_data_branches if "mu_" in b]) == 0:
-                raise ValueError("Invalid config!")
-
-            if not len([b for b in input_mc_branches if "mu_" in b]) == 0:
-                raise ValueError("Invalid config!")
-
-        if self.particle_type == "mu":
-            if not len([b for b in input_data_branches if "el_" in b]) == 0:
-                raise ValueError("Invalid config!")
-
-            if not len([b for b in input_mc_branches if "el_" in b]) == 0:
-                raise ValueError("Invalid config!")
+        self.branch_name = config_branches
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         return {"arrays": arrays}
@@ -123,7 +88,7 @@ class CrackVetoProcessor(Processor):
         super().__init__(name="crackVetoProcessor")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        abs_eta_branch_name = self.previous_processors["absEtaProcessor"].abs_eta_branch_name
+        abs_eta_branch_name = self.previous_processors["absEtaProcessor"].abs_eta_branch_name  # type: ignore[attr-defined]
 
         abs_eta = arrays[abs_eta_branch_name]
         mask = (abs_eta < 1.37) | (abs_eta > 1.52)
@@ -212,7 +177,7 @@ class ScaleWZjetsProcessor(Processor):
         super().__init__(name="scaleWZjetsProcessor")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        if "Wjets" in self.reports["file_path"] or "Zjets" in self.reports["file_path"]:
+        if "Wjets" in self.reports["file_path"] or "Zjets" in self.reports["file_path"]:  # type: ignore[index]
             arrays["weights"] = arrays["weights"] * 0.95
 
         return {"arrays": arrays}
@@ -282,7 +247,7 @@ def build_datasets(
 
 
 def build_hdf_writer_analysis(
-    analysis_dir: str,
+    input_branches: list[str],
     contents_config: DictConfig,
     output_file: str,
     n_piles: int,
@@ -298,7 +263,9 @@ def build_hdf_writer_analysis(
 ) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
-    analysis_collection += BranchesProcessor(analysis_dir, contents_config)
+    config_branches = list(set(contents_config["data"] + contents_config["mc"]))
+
+    analysis_collection += BranchesProcessor(config_branches, input_branches)
     analysis_collection += WeightProcessor()
     analysis_collection += AbsEtaProcessor()
     analysis_collection += NJetsProcessor(njets_cut)
@@ -355,22 +322,13 @@ def build_hdf_writer_analysis(
     return analysis_collection, analysis_graph, postprocessors_graph
 
 
-def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) -> list[str]:
-    name = "data" if is_data else "mc"
-
+def get_branches(root_file: str, key: str) -> list[str]:
     f_data = open_root_file(root_file, to_arrays=False, key=key)
-    branches = f_data.keys()
-
-    file_name = os.path.join(analysis_dir, f"{name}_branches")
-
-    dump_json({"branches": branches}, f"{file_name}.json")
-
-    return branches
+    return f_data.keys()
 
 
 def convert_to_hdf5(
     *,
-    analysis_dir: str,
     ntuples_dir: str,
     contents_config: DictConfig,
     dataloader_config: dict[str, Any],
@@ -394,21 +352,11 @@ def convert_to_hdf5(
 
     data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files, "ROOTDataset")
 
-    dump_branches(
-        data_datasets[0].root_files[0],
-        analysis_dir,
-        is_data=True,
-        key=dataloader_config["key"],
-    )
-    dump_branches(
-        mc_datasets[0].root_files[0],
-        analysis_dir,
-        is_data=False,
-        key=dataloader_config["key"],
-    )
+    input_data_branches = get_branches(data_datasets[0].root_files[0], dataloader_config["key"])
+    input_mc_branches = get_branches(mc_datasets[0].root_files[0], dataloader_config["key"])
 
     analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
-        analysis_dir,
+        list(set(input_data_branches + input_mc_branches)),
         contents_config,
         output_file,
         n_piles,
@@ -423,7 +371,7 @@ def convert_to_hdf5(
         apply_crack_veto=apply_crack_veto,
     )
 
-    branch_filter = analysis_collection.branch_name_filter
+    branch_filter = analysis_collection.branch_name_filter  # type: ignore[attr-defined]
     dataloader_config["filter_name"] = branch_filter
 
     logging.info("[green]Setting up data dataloaders...[/green]")
@@ -445,7 +393,7 @@ def convert_to_hdf5(
     )
     event_loop.run()
 
-    postprocessors_graph["hdf5WriterPostprocessor"].close()
+    postprocessors_graph["hdf5WriterPostprocessor"].close()  # type: ignore[attr-defined]
 
 
 @hydra.main(
@@ -469,19 +417,27 @@ def main(config: DictConfig) -> None:
     ntuples_dir = convert_config.ntuples_dir
     if ntuples_dir is None:
         ntuples_dir = os.environ["ANALYSIS_ML_NTUPLES_DIR"]
-        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
+        logging.info(f"Using environment ntuples dir: {ntuples_dir}.")
+    else:
+        logging.info(f"Using config ntuples dir: {ntuples_dir}.")
 
     output_dir = convert_config.output_dir
     if output_dir is None:
         output_dir = ml_data_dir
-        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
+        logging.info(f"Using environment output dir: {output_dir}.")
+    else:
+        logging.info(f"Using config output dir: {output_dir}.")
+
+    stager = TmpStager(input_dir=ntuples_dir, output_dir=output_dir, tag=TmpStager.make_tag(ml_data_dir) + "_hdf5")
+
+    ntuples_dir = stager.input_dir
+    if stager.output_dir is None:
+        raise RuntimeError("TmpStager output_dir is None, but output_dir is required for conversion.")
+
+    output_dir = stager.output_dir
 
     if not os.path.exists(output_dir):
         raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
-
-    if "/eos/" in ntuples_dir:
-        ntuples_dir = ml_data_dir
-        logging.info(f"Detected eos, changed ntuples dir: {ntuples_dir}.")
 
     output_file = os.path.join(output_dir, convert_config.output_file)
     merge_piles = convert_config.get("merge_piles", False)
@@ -489,7 +445,6 @@ def main(config: DictConfig) -> None:
     scale_dct = config.hdf5_config.get("scale", None)
 
     convert_to_hdf5(
-        analysis_dir=ml_data_dir,
         ntuples_dir=ntuples_dir,
         contents_config=config.hdf5_config,
         dataloader_config=dataloader_config,
@@ -506,6 +461,8 @@ def main(config: DictConfig) -> None:
         apply_crack_veto=convert_config.get("crack_veto", True),
         output_file=output_file,
     )
+
+    stager.finalize(remove_output=True)
 
 
 if __name__ == "__main__":

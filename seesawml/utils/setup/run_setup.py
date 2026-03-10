@@ -10,7 +10,6 @@ from rich.text import Text
 console = Console()
 
 EXPORTED = {
-    "ANALYSIS_ML_CODE_DIR": "Analysis code",
     "ANALYSIS_ML_OUTPUT_DIR": "Output",
     "ANALYSIS_ML_CONFIG_DIR": "Configuration",
     "ANALYSIS_ML_DATA_DIR": "Data",
@@ -18,12 +17,19 @@ EXPORTED = {
     "ANALYSIS_ML_MODELS_DIR": "Saved models",
     "ANALYSIS_ML_LOGS_DIR": "Logs",
     "ANALYSIS_ML_NTUPLES_DIR": "Ntuples",
-    "ANALYSIS_ML_PYTHON": "Python environment",
+    "ANALYSIS_ML_USE_TMP": "Use /tmp for file staging",
+    "ANALYSIS_ML_PYTHON": "Python version",
     "ANALYSIS_ML_TORCH": "PyTorch installation",
     "ANALYSIS_COLUMNAR_DEV": "Columnar analysis utils",
 }
 
-OPTIONAL = {"ANALYSIS_ML_NTUPLES_DIR", "ANALYSIS_ML_PYTHON", "ANALYSIS_ML_TORCH", "ANALYSIS_COLUMNAR_DEV"}
+OPTIONAL = {
+    "ANALYSIS_ML_NTUPLES_DIR",
+    "ANALYSIS_ML_USE_TMP",
+    "ANALYSIS_ML_PYTHON",
+    "ANALYSIS_ML_TORCH",
+    "ANALYSIS_COLUMNAR_DEV",
+}
 
 
 def print_motd() -> None:
@@ -70,10 +76,7 @@ def check_exported_paths() -> None:
 
 def create_exported_dirs() -> None:
     for variable in EXPORTED.keys():
-        if variable in {
-            "ANALYSIS_ML_CODE_DIR",
-            "ANALYSIS_ML_OUTPUT_DIR",
-        }:
+        if variable == "ANALYSIS_ML_OUTPUT_DIR":
             continue
 
         if "DIR" not in variable:

@@ -1,8 +1,10 @@
 pre-commit:
-  stage: 'pre-commit'
+  stage: pre-commit
   needs: []
-  image: 'registry.cern.ch/docker.io/python:3.11'
+  image: registry.cern.ch/docker.io/python:3.12
   script:
-    - 'pip install pre-commit'
-    - 'pre-commit install'
-    - 'pre-commit run --all-files -v'
+    - pip install pre-commit
+    - pre-commit install
+    - pre-commit run --all-files -v
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

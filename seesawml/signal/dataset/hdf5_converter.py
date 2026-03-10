@@ -1,7 +1,6 @@
 import copy
 import gc
 import glob
-import hashlib
 import json
 import logging
 import os
@@ -21,32 +20,23 @@ from f9columnar.processors import (
 )
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.helpers import dump_json, load_json, open_root_file
+from f9columnar.utils.helpers import open_root_file
 from omegaconf import DictConfig
 
 from seesawml.utils.constants import PARTICLE_PREFIX_MAP
+from seesawml.utils.helpers import TmpStager
 from seesawml.utils.loggers import setup_logger
 
 
 class BranchesProcessor(Processor):
-    def __init__(self, analysis_dir: str, config_branches: list[str], labels: list[str]) -> None:
+    def __init__(self, config_branches: list[str], input_branches: list[str]) -> None:
         super().__init__(name="branchesProcessor")
-        self.analysis_dir = analysis_dir
-        self.labels = labels
 
-        self._validate_input_branches(config_branches)
+        for branch in config_branches:
+            if branch not in input_branches:
+                raise ValueError(f"Branch {branch} not found in input branches: {input_branches}!")
 
         self.branch_name = config_branches
-
-    def _validate_input_branches(self, branches: list[str]) -> None:
-        label_id = hashlib.md5("".join(sorted(self.labels)).encode()).hexdigest()
-        branches_file_name = f"{self.analysis_dir}/{label_id}_branches.json"
-
-        test_branches = load_json(branches_file_name)["branches"]
-
-        for branch in branches:
-            if branch not in test_branches:
-                raise ValueError(f"Branch {branch} not found in {branches_file_name}!")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         return {"arrays": arrays}
@@ -71,12 +61,12 @@ class SignalMassProcessor(Processor):
     def __init__(self, signal_label: str | None, ml_mass_branches: list[str] | None) -> None:
         super().__init__(name="signalMassProcessor")
         if signal_label is None:
-            logging.warning("No signal name provided, sig_type will be 0.0!")
+            logging.info("No signal name provided, sig_type will be 0.0!")
         else:
             logging.info(f"Signal name set to {signal_label}.")
 
         if ml_mass_branches is None:
-            logging.warning("No MLMass branches provided, sig_type will be 0.0!")
+            logging.info("No MLMass branches provided, sig_type will be 0.0!")
         else:
             logging.info(f"MLMass branches set to {ml_mass_branches}.")
 
@@ -398,7 +388,7 @@ def build_datasets(
                 logging.info("Disabling other label, not using files that do not match any labels.")
                 files = filter_files
             else:
-                logging.info(f"Using label 0 for files: {list(other_label_files)}.")
+                logging.info(f"Using label 0 for {len(other_label_files)} files.")
                 other_label = True
 
     if max_files is None:
@@ -420,7 +410,7 @@ def build_datasets(
 
 
 def build_hdf_writer_analysis(
-    analysis_dir: str,
+    input_branches: list[str],
     contents_config: DictConfig,
     output_file: str,
     n_piles: int,
@@ -443,15 +433,15 @@ def build_hdf_writer_analysis(
 
     flat_branches, jagged_branches, max_lengths, pad_values = get_hdf5_writer_branches(dict(contents_config))
 
-    input_branches: list[str] = []
+    config_branches: list[str] = []
 
     if len(flat_branches) != 0:
-        input_branches += flat_branches["output"] + flat_branches["extra_input"]
+        config_branches += flat_branches["output"] + flat_branches["extra_input"]
 
     for object_dct in jagged_branches.values():
-        input_branches += object_dct["output"] + object_dct["extra_input"]
+        config_branches += object_dct["output"] + object_dct["extra_input"]
 
-    analysis_collection += BranchesProcessor(analysis_dir, input_branches, labels)
+    analysis_collection += BranchesProcessor(config_branches, input_branches)
 
     if len(flat_branches) != 0:
         analysis_collection += WeightsProcessor()
@@ -473,10 +463,10 @@ def build_hdf_writer_analysis(
             }
 
     if len(jagged_branches) != 0:
-        if same_sign_leptons and "el_charge" in input_branches and "mu_charge" in input_branches:
+        if same_sign_leptons and "el_charge" in config_branches and "mu_charge" in config_branches:
             logging.info("Same sign leptons enabled.")
             analysis_collection += SameSignProcessor()
-        elif same_sign_leptons and ("el_charge" not in input_branches or "mu_charge" not in input_branches):
+        elif same_sign_leptons and ("el_charge" not in config_branches or "mu_charge" not in config_branches):
             logging.warning("Same sign leptons enabled, but charge branches are not present in the input data.")
         else:
             logging.info("No restriction on lepton charges.")
@@ -494,9 +484,9 @@ def build_hdf_writer_analysis(
         flat_output_columns = []
 
     if replace_infs:
-        logging.info(f"Replacing inf values in flat branches with {inf_replace}.")
         logging.warning(
-            "THIS IS A TEMPORARY FIX! Check: https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/issues/18."
+            f"Replacing inf values in flat branches with {inf_replace}. "
+            "This is a temporary fix! Check: https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/issues/18."
         )
         analysis_collection += ReplaceInfProcessor(flat_output_columns, inf_replace)
 
@@ -534,21 +524,8 @@ def build_hdf_writer_analysis(
     return analysis_collection, analysis_graph
 
 
-def dump_branches(root_file: str, analysis_dir: str, key: str, labels: list[str]) -> list[str]:
-    f_data = open_root_file(root_file, to_arrays=False, key=key)
-    branches = f_data.keys()
-
-    label_id = hashlib.md5("".join(sorted(labels)).encode()).hexdigest()
-    file_name = os.path.join(analysis_dir, f"{label_id}_branches")
-
-    dump_json({"branches": branches}, f"{file_name}.json")
-
-    return branches
-
-
 def convert_to_hdf5(
     *,
-    analysis_dir: str,
     ntuples_dir: str,
     signal_label: str | None,
     labels: list[str],
@@ -586,20 +563,16 @@ def convert_to_hdf5(
         disable_other_label=disable_other_label,
     )
 
-    branches = dump_branches(
-        datasets[0].root_files[0],
-        analysis_dir,
-        key=dataloader_config["key"],
-        labels=labels,
-    )
+    f_data = open_root_file(datasets[0].root_files[0], to_arrays=False, key=dataloader_config["key"])
+    input_branches = f_data.keys()
 
     ml_mass_branches = []
-    for branch in branches:
+    for branch in input_branches:
         if "mlmass" in branch.lower():
             ml_mass_branches.append(branch)
 
     analysis_collection, analysis_graph = build_hdf_writer_analysis(
-        analysis_dir,
+        input_branches,
         contents_config,
         output_file,
         n_piles,
@@ -750,19 +723,27 @@ def main(config: DictConfig) -> None:
     ntuples_dir = convert_config.ntuples_dir
     if ntuples_dir is None:
         ntuples_dir = os.environ["ANALYSIS_ML_NTUPLES_DIR"]
-        logging.info(f"Using default ntuples dir: {ntuples_dir}.")
+        logging.info(f"Using environment ntuples dir: {ntuples_dir}.")
+    else:
+        logging.info(f"Using config ntuples dir: {ntuples_dir}.")
 
     output_dir = convert_config.output_dir
     if output_dir is None:
         output_dir = ml_data_dir
-        logging.info(f"Using default output dir: {output_dir}. Make sure to have write access.")
+        logging.info(f"Using environment output dir: {output_dir}.")
+    else:
+        logging.info(f"Using config output dir: {output_dir}.")
+
+    stager = TmpStager(input_dir=ntuples_dir, output_dir=output_dir, tag=TmpStager.make_tag(ml_data_dir) + "_hdf5")
+
+    ntuples_dir = stager.input_dir
+    if stager.output_dir is None:
+        raise RuntimeError("TmpStager output_dir is None, but output_dir is required for conversion.")
+
+    output_dir = stager.output_dir
 
     if not os.path.exists(output_dir):
         raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
-
-    if "/eos/" in ntuples_dir:
-        ntuples_dir = ml_data_dir
-        logging.info(f"Detected eos, changed ntuples dir: {ntuples_dir}.")
 
     output_file = os.path.join(output_dir, convert_config.output_file)
     merge_piles = convert_config.get("merge_piles", False)
@@ -773,7 +754,6 @@ def main(config: DictConfig) -> None:
     inf_replace = convert_config.get("inf_replace", 0.0)
 
     other_label = convert_to_hdf5(
-        analysis_dir=ml_data_dir,
         ntuples_dir=ntuples_dir,
         signal_label=signal_label,
         labels=labels,
@@ -795,6 +775,8 @@ def main(config: DictConfig) -> None:
     )
 
     add_labels_to_metadata(output_file, labels, merge_piles, signal_label, other_label)
+
+    stager.finalize(remove_output=True)
 
 
 if __name__ == "__main__":

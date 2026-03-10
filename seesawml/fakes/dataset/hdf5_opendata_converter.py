@@ -19,12 +19,75 @@ from f9columnar.processors import (
 )
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.helpers import load_json
+from f9columnar.utils.helpers import dump_json, load_json, open_root_file
 from omegaconf import DictConfig
 
-from seesawml.fakes.dataset.hdf5_converter import AbsEtaProcessor, BranchesProcessor, CrackVetoProcessor, dump_branches
+from seesawml.fakes.dataset.hdf5_converter import AbsEtaProcessor, CrackVetoProcessor
 from seesawml.utils.dsid_store import DSIDStore
 from seesawml.utils.loggers import setup_logger
+
+
+def dump_branches(root_file: str, analysis_dir: str, is_data: bool, key: str) -> list[str]:
+    name = "data" if is_data else "mc"
+
+    f_data = open_root_file(root_file, to_arrays=False, key=key)
+    branches = f_data.keys()
+
+    file_name = os.path.join(analysis_dir, f"{name}_branches")
+
+    dump_json({"branches": branches}, f"{file_name}.json")
+
+    return branches
+
+
+class BranchesProcessor(Processor):
+    def __init__(self, analysis_dir: str, contents_config: DictConfig) -> None:
+        super().__init__(name="branchesProcessor")
+        self.analysis_dir = analysis_dir
+
+        self.particle_type = contents_config.particle_type
+
+        input_data_branches, input_mc_branches = self._get_hdf_inputs(contents_config)
+
+        self.branch_name = list(set(input_data_branches + input_mc_branches))
+
+    def _get_hdf_inputs(self, contents_config) -> tuple[list[str], list[str]]:
+        input_data_branches = contents_config["data"]
+        input_mc_branches = contents_config["mc"]
+
+        self._validate_input_branches(input_data_branches, input_mc_branches)
+
+        return input_data_branches, input_mc_branches
+
+    def _validate_input_branches(self, input_data_branches: list[str], input_mc_branches: list[str]) -> None:
+        data_file_name = f"{self.analysis_dir}/data_branches"
+        mc_file_name = f"{self.analysis_dir}/mc_branches"
+
+        data_branches = load_json(f"{data_file_name}.json")["branches"]
+        mc_branches = load_json(f"{mc_file_name}.json")["branches"]
+
+        if not set(input_data_branches).issubset(set(data_branches)):
+            raise ValueError("Mismatch in data branches!")
+
+        if not set(input_mc_branches).issubset(mc_branches):
+            raise ValueError("Mismatch in mc branches!")
+
+        if self.particle_type == "el":
+            if not len([b for b in input_data_branches if "mu_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+            if not len([b for b in input_mc_branches if "mu_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+        if self.particle_type == "mu":
+            if not len([b for b in input_data_branches if "el_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+            if not len([b for b in input_mc_branches if "el_" in b]) == 0:
+                raise ValueError("Invalid config!")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        return {"arrays": arrays}
 
 
 @dataclass
@@ -36,7 +99,7 @@ class OpendataMetadata:
         metadata_files = list(self.path.glob("*.metadata.json"))
         for meta_file in metadata_files:
             meta_id = meta_file.stem.split(".")[0]
-            meta_dct = load_json(meta_file)
+            meta_dct = load_json(str(meta_file))
             self.metadata_dct[meta_id] = meta_dct
 
         logging.info(f"Loaded metadata for {len(self.metadata_dct)} files from {self.path}.")
@@ -82,7 +145,7 @@ class WeightProcessor(Processor):
         self.luminosity = 36.0e3  # pb-1
 
     def _luminosity_weight(self) -> float:
-        dsid = self.reports["file"].split(".")[0].split("_")[-1]
+        dsid = self.reports["file"].split(".")[0].split("_")[-1]  # type: ignore[index]
         m = self.metadata[dsid]
         return self.luminosity * m["cross_section_pb"] * m["genFiltEff"] * m["kFactor"] / m["sumOfWeights"]
 
@@ -339,7 +402,7 @@ class ScaleWZjetsProcessor(Processor):
         if self.is_data:
             return {"arrays": arrays}
 
-        dsid = int(self.reports["file"].split(".")[0].split("_")[-1])
+        dsid = int(self.reports["file"].split(".")[0].split("_")[-1])  # type: ignore[index]
 
         sample_name = self.dsid_store.get_sample(dsid)
 
@@ -585,7 +648,7 @@ def convert_to_hdf5(
         dsid_store=dsid_store,
     )
 
-    branch_filter = analysis_collection.branch_name_filter
+    branch_filter = analysis_collection.branch_name_filter  # type: ignore[attr-defined]
     dataloader_config["filter_name"] = branch_filter
 
     logging.info("[green]Setting up data dataloader ...[/green]")
@@ -605,7 +668,7 @@ def convert_to_hdf5(
     )
     event_loop.run()
 
-    postprocessors_graph["hdf5WriterPostprocessor"].close()
+    postprocessors_graph["hdf5WriterPostprocessor"].close()  # type: ignore[attr-defined]
 
 
 @hydra.main(

@@ -210,6 +210,7 @@ def add_flat_model_config(config: DictConfig) -> None:
 
 def sig_bkg_trainer(config: DictConfig) -> None:
     setup_analysis_dirs(config)
+
     log_hydra_config(config)
 
     add_flat_model_config(config)
