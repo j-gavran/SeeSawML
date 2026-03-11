@@ -12,7 +12,7 @@ from tqdm import tqdm
 
 from seesawml.fakes.utils import handle_fakes_dataset
 from seesawml.utils.features import get_feature
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.hydra_initalize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plot_piles import fill_hists, make_hists
@@ -194,7 +194,7 @@ def main():
         dataset_kwargs["numer_scaler_type"] = config.dataset_config.feature_scaling.get("numer_scaler_type", None)
         dataset_kwargs["categ_scaler_type"] = config.dataset_config.feature_scaling.get("categ_scaler_type", None)
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.save_path
-        dataset_kwargs["scalers_extra_hash"] = str(config.dataset_config.files)
+        dataset_kwargs["scalers_extra_hash"] = get_hash_key(config.dataset_config)
 
     run_plot_fakes(
         config.dataset_config.files,

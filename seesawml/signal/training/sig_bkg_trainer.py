@@ -23,7 +23,7 @@ from seesawml.signal.training.trackers import (
 )
 from seesawml.signal.utils import get_classifier_labels, handle_events_signal_dataset, handle_full_signal_dataset
 from seesawml.utils.constants import add_type_fields_to_features
-from seesawml.utils.helpers import setup_analysis_dirs, verify_num_workers
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs, verify_num_workers
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import (
     get_callbacks,
@@ -58,7 +58,7 @@ def get_signal_data_module(
             "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
             "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
             "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": str(dataset_conf.files),
+            "scalers_extra_hash": get_hash_key(dataset_conf),
         }
     else:
         logging.warning("Feature scaling is disabled!")

@@ -11,7 +11,7 @@ from plothist import plot_hist
 from tqdm import tqdm
 
 from seesawml.utils.features import PhysicsFeature, get_feature
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.hydra_initalize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import atlas_label
@@ -218,7 +218,7 @@ def main():
         dataset_kwargs["numer_scaler_type"] = config.dataset_config.feature_scaling.get("numer_scaler_type", None)
         dataset_kwargs["categ_scaler_type"] = config.dataset_config.feature_scaling.get("categ_scaler_type", None)
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.get("save_path", None)
-        dataset_kwargs["scalers_extra_hash"] = str(config.dataset_config.files)
+        dataset_kwargs["scalers_extra_hash"] = get_hash_key(config.dataset_config)
 
     if args.weighted:
         logging.info("Using weighted histograms.")

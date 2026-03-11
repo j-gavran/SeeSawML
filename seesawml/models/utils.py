@@ -23,6 +23,7 @@ from seesawml.models.transformers.pairwise_features import build_particle_attent
 from seesawml.models.transformers.particle_transformer import ParticleTransformer
 from seesawml.models.transformers.set_transformer import SetTransformer
 from seesawml.utils.constants import add_type_fields_to_features
+from seesawml.utils.helpers import get_hash_key
 
 
 def get_categories(
@@ -48,7 +49,7 @@ def get_categories(
     categ_scaler: CategoricalFeatureScaler | None
 
     categ_scaler = CategoricalFeatureScaler("categorical", save_path=scaler_path)
-    categ_scaler = categ_scaler.load(categ_columns, postfix=postfix, extra_hash=str(dataset_conf.files))
+    categ_scaler = categ_scaler.load(categ_columns, postfix=postfix, extra_hash=get_hash_key(dataset_conf))
 
     if categ_scaler is None:
         raise RuntimeError("Failed to load categorical feature scaler!")
@@ -523,7 +524,7 @@ def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> di
             ple_config["act"] = embeddings_ple_config.get("act", None)
             ple_config["dropout"] = embeddings_ple_config.get("dropout", 0.0)
             ple_config["layernorm"] = embeddings_ple_config.get("layernorm", False)
-            ple_config["ple_file_hash_str"] = str(dataset_conf.files) + str(sorted(dataset_conf.features)) + str(n_bins)
+            ple_config["ple_file_hash_str"] = get_hash_key(dataset_conf, extra_str=str(n_bins))
         else:
             ple_config = None
     else:

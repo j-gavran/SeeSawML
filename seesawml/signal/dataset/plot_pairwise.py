@@ -41,7 +41,7 @@ from seesawml.models.transformers.pairwise_features import (
 from seesawml.models.transformers.particle_transformer import ParticleTransformer
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.hydra_initalize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import save_plot
@@ -1357,7 +1357,7 @@ def _run_attention_gradient_analysis(
                     "numer_scaler_type": feature_scaling.get("numer_scaler_type"),
                     "categ_scaler_type": feature_scaling.get("categ_scaler_type"),
                     "scaler_path": feature_scaling.get("save_path"),
-                    "scalers_extra_hash": str(config.dataset_config.files),
+                    "scalers_extra_hash": get_hash_key(config.dataset_config),
                 }
             )
 
@@ -1552,7 +1552,7 @@ Examples:
                 "numer_scaler_type": fs.get("numer_scaler_type"),
                 "categ_scaler_type": fs.get("categ_scaler_type"),
                 "scaler_path": fs.get("save_path"),
-                "scalers_extra_hash": str(config.dataset_config.files),
+                "scalers_extra_hash": get_hash_key(config.dataset_config),
             }
         )
 

@@ -20,7 +20,7 @@ from seesawml.fakes.utils import handle_fakes_dataset
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import load_model_from_config
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import (
     get_callbacks,
@@ -69,7 +69,7 @@ def get_fakes_data_module(
             "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
             "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
             "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": str(dataset_conf.files),
+            "scalers_extra_hash": get_hash_key(dataset_conf),
         }
     else:
         logging.warning("Feature scaling is disabled!")

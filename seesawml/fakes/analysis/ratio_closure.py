@@ -26,7 +26,7 @@ from seesawml.fakes.models.loss import DensityRatio
 from seesawml.fakes.training.fakes_trainer import load_ratio_model
 from seesawml.fakes.utils import handle_fakes_dataset, nn_reweight
 from seesawml.utils.features import get_feature
-from seesawml.utils.helpers import get_log_binning, setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, get_log_binning, setup_analysis_dirs
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import atlas_label, get_color, save_plot
 
@@ -48,7 +48,7 @@ def get_data_module(dataset_conf: DictConfig, disable_scaling: bool = False) -> 
             "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
             "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
             "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": str(dataset_conf.files),
+            "scalers_extra_hash": get_hash_key(dataset_conf),
         }
     else:
         logging.info("Feature scaling is disabled.")

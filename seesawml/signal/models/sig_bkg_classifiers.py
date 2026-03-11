@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 from typing import Any
@@ -15,6 +14,7 @@ from seesawml.models.losses import select_nn_loss
 from seesawml.models.nn_modules import BaseEventsLightningModule, BaseFullLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
+from seesawml.utils.helpers import get_hash_key
 
 
 class BaseSigBkgNNClassifier:
@@ -75,8 +75,7 @@ class BaseSigBkgNNClassifier:
 
             class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
 
-            hash_name = "".join(str(classes)) + str(self.dataset_conf.files)
-            class_weights_file_name = hashlib.md5(hash_name.encode()).hexdigest()
+            class_weights_file_name = get_hash_key(self.dataset_conf, to_hash=True)
 
             logging.info("Loading class weights.")
             try:

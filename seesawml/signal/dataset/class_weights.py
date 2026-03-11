@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 
@@ -9,7 +8,7 @@ from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig
 
 from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
@@ -137,8 +136,7 @@ def main(config: DictConfig) -> None:
     class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
     os.makedirs(class_weights_dir, exist_ok=True)
 
-    hash_name = "".join(str(classes)) + str(config.dataset_config.files)
-    class_weights_file_name = hashlib.md5(hash_name.encode()).hexdigest()
+    class_weights_file_name = get_hash_key(config.dataset_config, to_hash=True)
 
     class_weights_file_path = os.path.join(class_weights_dir, f"{class_weights_file_name}.p")
     logging.info(f"Saving class weights to {class_weights_file_path}.")

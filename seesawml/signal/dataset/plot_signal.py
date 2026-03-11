@@ -26,7 +26,7 @@ from plothist import get_color_palette, plot_data_model_comparison, plot_model
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels, torch_multiclass_discriminant
 from seesawml.utils.features import PhysicsFeature
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.labels import get_label
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 from seesawml.utils.plot_piles import fill_hists, make_hists
@@ -735,7 +735,7 @@ def main(config: DictConfig):
         dataset_kwargs["numer_scaler_type"] = config.dataset_config.feature_scaling.get("numer_scaler_type", None)
         dataset_kwargs["categ_scaler_type"] = config.dataset_config.feature_scaling.get("categ_scaler_type", None)
         dataset_kwargs["scaler_path"] = config.dataset_config.feature_scaling.get("save_path", None)
-        dataset_kwargs["scalers_extra_hash"] = str(config.dataset_config.files)
+        dataset_kwargs["scalers_extra_hash"] = get_hash_key(config.dataset_config)
 
     if signal_plot_conf.rescale:
         logging.info("Using feature rescaling to the original range.")

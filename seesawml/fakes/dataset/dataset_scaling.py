@@ -4,7 +4,7 @@ import hydra
 from f9columnar.ml.dataset_scaling import DatasetScaler
 from omegaconf import DictConfig
 
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import setup_logger
 
 
@@ -32,7 +32,7 @@ def main(config: DictConfig) -> None:
         categ_scaler_type=categ_scaler_type,
         scaler_save_path=feature_scaling_config.save_path,
         n_max=feature_scaling_config.get("n_max", None),
-        extra_hash=str(dataset_config.files),
+        extra_hash=get_hash_key(dataset_config),
         scaler_kwargs=scaler_kwargs,
         dataloader_kwargs=dict(dataset_config.dataloader_kwargs),
     )

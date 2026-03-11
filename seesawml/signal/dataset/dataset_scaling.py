@@ -8,7 +8,7 @@ from f9columnar.utils.loggers import timeit
 from omegaconf import DictConfig
 
 from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import setup_logger
 
 
@@ -53,7 +53,7 @@ def main(config: DictConfig) -> None:
         categ_scaler_type=categ_scaler_type,
         scaler_save_path=feature_scaling_config.save_path,
         n_max=feature_scaling_config.get("n_max", None),
-        extra_hash=str(config.dataset_config.files),
+        extra_hash=get_hash_key(config.dataset_config),
         scaler_kwargs=scaler_kwargs,
         dataset_kwargs=None if len(dataset_kwargs) == 0 else dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,

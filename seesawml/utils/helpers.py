@@ -56,6 +56,22 @@ def to_cpu_numpy(*tensors: torch.Tensor) -> list[np.ndarray]:
     return cpu_numpy_tensors
 
 
+def get_hash_key(dataset_conf: DictConfig, to_hash: bool = False, extra_str: str = "") -> str:
+    parts = [
+        os.environ.get("ANALYSIS_ML_DATA_DIR", ""),
+        dataset_conf.get("name", ""),
+        str(sorted(str(c) for c in dataset_conf.get("classes", []))),
+        str(sorted(str(f) for f in dataset_conf.get("features", []))),
+        extra_str,
+    ]
+    key = "|".join(parts)
+
+    if to_hash:
+        return hashlib.md5(key.encode()).hexdigest()
+
+    return key
+
+
 def setup_analysis_dirs(config: DictConfig, verbose: bool = True) -> None:
     with open_dict(config):
         if config.experiment_config.get("save_dir", None) is None:

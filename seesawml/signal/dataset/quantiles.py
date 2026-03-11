@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 from typing import Any
@@ -13,7 +12,7 @@ from omegaconf import DictConfig
 from pytdigest import TDigest
 
 from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
@@ -36,7 +35,7 @@ def main(config: DictConfig) -> None:
             "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
             "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
             "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": str(dataset_conf.files),
+            "scalers_extra_hash": get_hash_key(dataset_conf),
         }
     else:
         logging.info("Feature scaling is disabled.")
@@ -148,8 +147,7 @@ def main(config: DictConfig) -> None:
     quantile_bins_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "quantile_bins")
     os.makedirs(quantile_bins_dir, exist_ok=True)
 
-    hash_name = str(config.dataset_config.files) + str(sorted(config.dataset_config.features)) + str(ple_bins)
-    quantile_bins_file_name = hashlib.md5(hash_name.encode()).hexdigest()
+    quantile_bins_file_name = get_hash_key(config.dataset_config, to_hash=True, extra_str=str(ple_bins))
 
     quantile_bins_file_path = os.path.join(quantile_bins_dir, f"{quantile_bins_file_name}.p")
     logging.info(f"Saving quantile bins to {quantile_bins_file_path}.")

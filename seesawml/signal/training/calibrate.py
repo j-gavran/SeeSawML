@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import os
 
@@ -15,7 +14,7 @@ from torch.utils.data import DataLoader
 from seesawml.models.calibration import Calibrator, get_calibration_wrapper
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.signal.training.sig_bkg_trainer import get_signal_data_module, load_sig_bkg_model
-from seesawml.utils.helpers import setup_analysis_dirs
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
@@ -54,8 +53,7 @@ def _get_class_weights(dataset_conf: DictConfig) -> dict[int, float]:
 
     class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
 
-    hash_name = "".join(str(classes)) + str(dataset_conf.files)
-    class_weights_file_name = hashlib.md5(hash_name.encode()).hexdigest()
+    class_weights_file_name = get_hash_key(dataset_conf, to_hash=True)
 
     logging.info("Loading class weights.")
     try:
