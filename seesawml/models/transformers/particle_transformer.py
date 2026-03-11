@@ -9,6 +9,13 @@ from seesawml.models.activations import get_activation
 from seesawml.models.jagged_preprocessor import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 from seesawml.models.transformers.attention import AttentionBlock, build_adjacency_attention_mask
+from seesawml.models.transformers.met import (
+    METConfig,
+    METFeatureEmbedder,
+    METInjector,
+    METParticleFeatureCalculator,
+    METPairwiseBias,
+)
 from seesawml.models.transformers.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
@@ -73,19 +80,62 @@ class ParticleTransformer(nn.Module):
         # Pairwise attention setup
         self.particle_attention = particle_attention
         self._particle_attention_specs: list[ParticleFeatureSpec] = []
+        self._met_config: METConfig | None = None
         self.pairwise_feature_dim: int | None = None
 
         if self.particle_attention is not None:
             spec_by_name = self.particle_attention.as_dict()
 
+            # Particle-particle pairwise features (no MET here)
             self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=self.particle_attention.quantities)
 
-            self._particle_attention_specs = [spec_by_name[name] for name in self.object_names]
+            # Only include specs for participating objects, preserving sequence order
+            self._particle_attention_specs = [spec_by_name[name] for name in self.object_names if name in spec_by_name]
+
+            # Precompute indices of participating positions in full sequence
+            participating_idx: list[int] = []
+            for spec in self._particle_attention_specs:
+                s = self.object_slices[spec.object_name]
+                participating_idx.extend(range(s.start, s.stop))
+            self.register_buffer(
+                "_participating_idx",
+                torch.tensor(participating_idx, dtype=torch.long),
+                persistent=False,
+            )
+            self._partial_participation = len(self._particle_attention_specs) < len(self.object_names)
+
+            self._met_config = self.particle_attention.met_config
             self.pairwise_embedder = PairwiseFeaturesEmbedder(
                 input_dim=len(self.particle_attention.quantities),
                 embed_dims=self.particle_attention.embed_dims,
             )
             self.pairwise_feature_dim = self.pairwise_embedder.output_dim
+
+            # MET-particle features: separate pathway with dedicated MLP
+            if self._met_config is not None:
+                self.met_calculator = METParticleFeatureCalculator(
+                    quantities=self._met_config.quantities,
+                )
+                self.met_embedder = METFeatureEmbedder(
+                    input_dim=self.met_calculator.feature_dim,
+                    embed_dims=(self._met_config.embedding_dim, self._met_config.embedding_dim),
+                    output_dim=embedding_dim,
+                )
+                self.met_injector = METInjector(
+                    mode=self._met_config.injection_mode,
+                    embed_dim=embedding_dim,
+                    gate_init_bias=self._met_config.gate_init_bias,
+                )
+
+                # Optional MET pairwise attention bias
+                self.met_pairwise: METPairwiseBias | None = None
+                if self._met_config.pairwise_bias:
+                    self.met_pairwise = METPairwiseBias(
+                        input_dim=self.met_calculator.feature_dim,
+                        num_heads=heads,
+                        hidden_dim=self._met_config.pairwise_dim,
+                        symmetric=self._met_config.pairwise_symmetric,
+                    )
 
         self.jagged_preprocessor = JaggedPreprocessor(
             embedding_dim=embedding_dim,
@@ -180,10 +230,41 @@ class ParticleTransformer(nn.Module):
         particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
         pairwise_bias: torch.Tensor | None = None
+        met_bias: torch.Tensor | None = None
 
         if self.particle_attention is not None:
-            pairwise_raw, pairwise_mask = self._build_pairwise_bias_raw(Xs, x_jagged_valid)
+            # Extract kinematics once for both pairwise and MET paths
+            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
+
+            # Particle-particle pairwise features -> attention bias
+            pairwise_raw, pairwise_mask = self._build_pairwise_features(pt, eta, phi, energy, sub_mask)
             pairwise_bias = self.pairwise_embedder(pairwise_raw, pairwise_mask.unsqueeze(1))
+
+            # Scatter sub-matrix bias into full N_total x N_total if partial participation
+            if self._partial_participation:
+                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])
+
+            # MET-particle features -> per-particle embedding (separate pathway)
+            if self._met_config is not None:
+                met_embedding, met_features, met_sub_mask = self._build_met_embedding(pt, phi, sub_mask, X_events)
+
+                # Optional: MET pairwise attention bias (from raw features, not embeddings)
+                if self.met_pairwise is not None:
+                    met_bias = self.met_pairwise(met_features, met_sub_mask)
+                    if self._partial_participation:
+                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])
+
+                    pairwise_bias = pairwise_bias + met_bias
+
+                # Expand met_embedding to full sequence length for injection
+                if self._partial_participation:
+                    full_met = met_embedding.new_zeros(x_jagged.shape[0], x_jagged.shape[1], met_embedding.shape[-1])
+                    full_met[:, self._participating_idx, :] = met_embedding
+                    met_embedding = full_met
+
+                # Inject MET embeddings into particle embeddings
+                # (met_embedding is zero for padded/non-participating particles, so injection is a no-op)
+                x_jagged = self.met_injector(x_jagged, met_embedding)
 
         if self.flat_embeddings is not None:
             x_flat = self.flat_embeddings(X_events)
@@ -213,13 +294,16 @@ class ParticleTransformer(nn.Module):
 
         return logits
 
-    def _build_pairwise_bias_raw(
+    def _extract_kinematics(
         self,
         jagged_inputs: tuple[torch.Tensor, ...],
         valid_mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Build pairwise features (B, N, N, C) and corresponding pair mask."""
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Extract kinematic variables for all participating particles.
 
+        Returns concatenated (pt, eta, phi, energy, mask) tensors, extracted
+        once and shared by both pairwise feature computation and MET embedding.
+        """
         pt_parts: list[torch.Tensor] = []
         eta_parts: list[torch.Tensor] = []
         phi_parts: list[torch.Tensor] = []
@@ -233,19 +317,14 @@ class ParticleTransformer(nn.Module):
             mask_slice = self.object_slices[spec.object_name]
             obj_mask = valid_mask[:, mask_slice]
 
-            pt = x_obj[:, :, spec.pt_index]
-            eta = x_obj[:, :, spec.eta_index]
-            phi = x_obj[:, :, spec.phi_index]
-
-            pt = pt.masked_fill(obj_mask, 0.0)
-            eta = eta.masked_fill(obj_mask, 0.0)
-            phi = phi.masked_fill(obj_mask, 0.0)
+            pt = x_obj[:, :, spec.pt_index].masked_fill(obj_mask, 0.0)
+            eta = x_obj[:, :, spec.eta_index].masked_fill(obj_mask, 0.0)
+            phi = x_obj[:, :, spec.phi_index].masked_fill(obj_mask, 0.0)
 
             if spec.energy_index is not None:
                 energy = x_obj[:, :, spec.energy_index]
             else:
                 energy = derive_energy_from_mass(pt, eta, spec.rest_mass)  # type: ignore[arg-type]
-
             energy = energy.masked_fill(obj_mask, 0.0)
 
             pt_parts.append(pt)
@@ -254,18 +333,90 @@ class ParticleTransformer(nn.Module):
             energy_parts.append(energy)
             mask_parts.append(obj_mask)
 
-        pt_all = torch.cat(pt_parts, dim=1)
-        eta_all = torch.cat(eta_parts, dim=1)
-        phi_all = torch.cat(phi_parts, dim=1)
-        energy_all = torch.cat(energy_parts, dim=1)
-        is_padded_all = torch.cat(mask_parts, dim=1)
-
-        pairwise_features, pairwise_mask = self.pairwise_calculator(
-            pt=pt_all,
-            eta=eta_all,
-            phi=phi_all,
-            energy=energy_all,
-            mask=is_padded_all,
+        return (
+            torch.cat(pt_parts, dim=1),
+            torch.cat(eta_parts, dim=1),
+            torch.cat(phi_parts, dim=1),
+            torch.cat(energy_parts, dim=1),
+            torch.cat(mask_parts, dim=1),
         )
 
-        return pairwise_features, pairwise_mask
+    def _build_pairwise_features(
+        self,
+        pt: torch.Tensor,
+        eta: torch.Tensor,
+        phi: torch.Tensor,
+        energy: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Build particle-particle pairwise features (B, N, N, C) and pair mask.
+
+        Uses pre-extracted kinematics from _extract_kinematics.
+        """
+        return self.pairwise_calculator(pt=pt, eta=eta, phi=phi, energy=energy, mask=mask)
+
+    def _build_met_embedding(
+        self,
+        particle_pt: torch.Tensor,
+        particle_phi: torch.Tensor,
+        sub_mask: torch.Tensor,
+        X_events: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Build MET-particle embeddings using pre-extracted kinematics.
+
+        Parameters
+        ----------
+        particle_pt : torch.Tensor
+            Shape (B, N_sub) — pt for participating particles (padded zeroed).
+        particle_phi : torch.Tensor
+            Shape (B, N_sub) — phi for participating particles (padded zeroed).
+        sub_mask : torch.Tensor
+            Shape (B, N_sub) — mask for participating particles (True=padded).
+        X_events : torch.Tensor
+            Event-level features containing MET.
+
+        Returns
+        -------
+        met_embedding : torch.Tensor
+            Shape (B, N_sub, D) — embeddings for participating particles only.
+        met_features : torch.Tensor
+            Shape (B, N_sub, C) — raw MET-particle features (for pairwise bias).
+        sub_mask : torch.Tensor
+            Shape (B, N_sub) — mask for participating particles (True=padded).
+        """
+        if self._met_config is None:
+            raise ValueError("MET config not set")
+
+        # Extract MET from event features (MET is always valid)
+        met_spec = self._met_config.spec
+        met_pt = X_events[:, met_spec.pt_index]  # (B,)
+        met_phi = X_events[:, met_spec.phi_index]  # (B,)
+
+        # Compute MET-particle features: (B, N_sub, C)
+        met_features = self.met_calculator(
+            particle_pt=particle_pt,
+            particle_phi=particle_phi,
+            met_pt=met_pt,
+            met_phi=met_phi,
+        )
+
+        # Zero raw features for padded particles (for pairwise bias consistency)
+        met_features = met_features.masked_fill(sub_mask.unsqueeze(-1), 0.0)
+
+        # Embed to particle dimension: (B, N_sub, D)
+        # Pass sub_mask so BN excludes padded particles from statistics
+        met_embedding = self.met_embedder(met_features, mask=sub_mask)
+
+        # Zero embeddings for padded particles — MET is valid but
+        # MET-enrichment of an invalid particle should not contribute
+        met_embedding = met_embedding.masked_fill(sub_mask.unsqueeze(-1), 0.0)
+
+        return met_embedding, met_features, sub_mask
+
+    def _scatter_pairwise_bias(self, bias: torch.Tensor, n_total: int) -> torch.Tensor:
+        """Scatter (B, H, N_sub, N_sub) bias into (B, H, N_total, N_total) zero tensor."""
+        b, h = bias.shape[:2]
+        idx = self._participating_idx
+        full = bias.new_zeros(b, h, n_total, n_total)
+        full[:, :, idx.unsqueeze(1), idx.unsqueeze(0)] = bias
+        return full

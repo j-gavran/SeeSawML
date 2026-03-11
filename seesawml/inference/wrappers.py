@@ -371,12 +371,15 @@ class JaggedInferenceWrapper(ScalingModule):
         Per-collection scaling configurations.
     num_classes : int
         Number of output classes.
+    has_events_input : bool
+        Whether the model expects X_events as first input (for MET injection).
 
     Notes
     -----
     This wrapper is for jagged-only models (no events features).
     Input tensors have type field as last column: shape (B, max_obj, features+1).
     Collections are passed in the order defined by collection_names.
+    If has_events_input=True, the first input is X_events (2D tensor for MET values).
     """
 
     def __init__(
@@ -384,11 +387,13 @@ class JaggedInferenceWrapper(ScalingModule):
         base_model: nn.Module,
         collection_configs: dict[str, CollectionScalerConfig],
         num_classes: int,
+        has_events_input: bool = False,
     ) -> None:
         super().__init__()
         self.base_model = base_model
         self.num_classes = num_classes
         self.collection_names = list(collection_configs.keys())
+        self.has_events_input = has_events_input
         self._preserve_padding_masks = False
         self._collection_pad_tokens: dict[str, float] = {}
         self._collection_padding_numer_idx: dict[str, torch.Tensor] = {}
@@ -509,14 +514,15 @@ class JaggedInferenceWrapper(ScalingModule):
 
         return x_scaled, type_tensor
 
-    def forward(self, *Xs: torch.Tensor) -> torch.Tensor:
+    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
         """Forward pass with per-collection scaling.
 
         Parameters
         ----------
-        *Xs : torch.Tensor
-            Collection tensors in order of collection_names.
-            Each has shape (B, max_obj, features+1) with type as last column.
+        *inputs : torch.Tensor
+            If has_events_input=True: first tensor is X_events (B, F), remaining are collections.
+            Otherwise: all tensors are collections.
+            Collection tensors have shape (B, max_obj, features+1) with type as last column.
 
         Returns
         -------
@@ -526,12 +532,20 @@ class JaggedInferenceWrapper(ScalingModule):
         Raises
         ------
         ValueError
-            If number of input tensors doesn't match number of collections.
+            If number of input tensors doesn't match expected count.
         """
-        if len(Xs) != len(self.collection_names):
+        # Extract X_events if present
+        if self.has_events_input:
+            X_events = inputs[0]
+            Xs = inputs[1:]
+        else:
+            X_events = None
+            Xs = inputs
+
+        expected_collections = len(self.collection_names)
+        if len(Xs) != expected_collections:
             raise ValueError(
-                f"Expected {len(self.collection_names)} input tensors for collections "
-                f"{self.collection_names}, but got {len(Xs)}"
+                f"Expected {expected_collections} collection tensors for {self.collection_names}, but got {len(Xs)}"
             )
 
         scaled_Xs = []
@@ -543,8 +557,7 @@ class JaggedInferenceWrapper(ScalingModule):
             type_tensors.append(type_t)
 
         # Forward through base model
-        # Base model expects: X_events (None for jagged-only), *Xs, type_tensors=...
-        logits = self.base_model(None, *scaled_Xs, type_tensors=type_tensors)
+        logits = self.base_model(X_events, *scaled_Xs, type_tensors=type_tensors)
 
         if self.num_classes > 2:
             return torch.softmax(logits, dim=-1)
@@ -560,27 +573,32 @@ class RawJaggedWrapper(nn.Module):
         The trained PyTorch model.
     collection_names : list[str]
         Names of collections in order.
+    has_events_input : bool
+        Whether the model expects X_events as first input (for MET injection).
 
     Notes
     -----
     This wrapper adapts the model signature for ONNX export:
     - Accepts collection tensors with type field as last column
-    - Passes None for X_events (jagged-only models)
+    - Passes X_events if has_events_input=True, else None
     - Returns raw logits
     """
 
-    def __init__(self, base_model: nn.Module, collection_names: list[str]) -> None:
+    def __init__(self, base_model: nn.Module, collection_names: list[str], has_events_input: bool = False) -> None:
         super().__init__()
         self.base_model = base_model
         self.collection_names = collection_names
+        self.has_events_input = has_events_input
 
-    def forward(self, *Xs: torch.Tensor) -> torch.Tensor:
+    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
         """Forward pass extracting type tensors from input.
 
         Parameters
         ----------
-        *Xs : torch.Tensor
-            Collection tensors with type field as last column.
+        *inputs : torch.Tensor
+            If has_events_input=True: first tensor is X_events (B, F), remaining are collections.
+            Otherwise: all tensors are collections.
+            Collection tensors have shape (B, max_obj, features+1) with type as last column.
 
         Returns
         -------
@@ -590,20 +608,28 @@ class RawJaggedWrapper(nn.Module):
         Raises
         ------
         ValueError
-            If number of input tensors doesn't match number of collections.
+            If number of input tensors doesn't match expected count.
         """
-        if len(Xs) != len(self.collection_names):
+        # Extract X_events if present
+        if self.has_events_input:
+            X_events = inputs[0]
+            Xs = inputs[1:]
+        else:
+            X_events = None
+            Xs = inputs
+
+        expected_collections = len(self.collection_names)
+        if len(Xs) != expected_collections:
             raise ValueError(
-                f"Expected {len(self.collection_names)} input tensors for collections "
-                f"{self.collection_names}, but got {len(Xs)}"
+                f"Expected {expected_collections} collection tensors for {self.collection_names}, but got {len(Xs)}"
             )
 
-        scaled_Xs = []
+        feature_Xs = []
         type_tensors = []
 
         for X in Xs:
             features, type_t = split_features_and_type(X)
-            scaled_Xs.append(features)
+            feature_Xs.append(features)
             type_tensors.append(type_t)
 
-        return self.base_model(None, *scaled_Xs, type_tensors=type_tensors)
+        return self.base_model(X_events, *feature_Xs, type_tensors=type_tensors)

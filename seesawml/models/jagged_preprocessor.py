@@ -733,9 +733,9 @@ class JaggedPreprocessor(nn.Module):
 
         x_jagged = torch.cat(jagged_inputs, dim=1)
 
+        x_jagged_masks = torch.cat(jagged_masks, dim=1)  # padded: True, valid: False
+
         if self.post_embeddings is not None:
             x_jagged = self.post_embeddings(x_jagged)
-
-        x_jagged_masks = torch.cat(jagged_masks, dim=1)  # padded: True, valid: False
 
         return x_jagged, x_jagged_masks

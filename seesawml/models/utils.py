@@ -546,7 +546,7 @@ def build_network(
     valid_type_values = architecture_config.get("valid_type_values", None)
     features = add_type_fields_to_features(features, valid_type_values)
 
-    if os.path.exists(path_to_selection) and not valid_type_values:
+    if os.path.exists(path_to_selection):
         logging.info(f"Loading saved column selection from {path_to_selection}.")
         selection_dct = load_json(path_to_selection)
         selection = column_selection_from_dict(selection_dct)

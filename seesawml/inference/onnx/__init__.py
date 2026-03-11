@@ -52,6 +52,8 @@ from seesawml.inference.onnx.export import (
     ExportResult,
     export_onnx_model,
     extract_valid_type_values,
+    get_met_spec,
+    has_met_injection,
     prepare_model_for_export,
     to_tensor_list,
     validate_onnx_model,
@@ -93,4 +95,6 @@ __all__ = [
     "export_onnx_model",
     "prepare_model_for_export",
     "extract_valid_type_values",
+    "has_met_injection",
+    "get_met_spec",
 ]

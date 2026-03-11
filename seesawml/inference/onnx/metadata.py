@@ -29,6 +29,17 @@ class ScalingConfig:
 
 
 @dataclass
+class METIndices:
+    """Indices for MET features in X_events tensor.
+
+    Used by TNAnalysis to fill the X_events buffer with MET values.
+    """
+
+    pt: int
+    phi: int
+
+
+@dataclass
 class ONNXMetadata:
     """Metadata for ONNX model inference.
 
@@ -39,7 +50,7 @@ class ONNXMetadata:
     output : str
         Output type: "probabilities" (scaling embedded) or "logits" (raw).
     inputs : list[str]
-        Input tensor names (e.g., ["X"] or ["X_jets", "X_leptons"]).
+        Input tensor names (e.g., ["X"] or ["X_events", "X_jets", "X_leptons"]).
     class_labels : dict[str, int]
         Mapping from class name to label index.
     scaling : dict | None
@@ -51,6 +62,8 @@ class ONNXMetadata:
         Maximum objects per collection for jagged models (e.g., {"jets": 15}).
     custom_groups : dict[str, list[str]] | None
         Custom class groupings for computing group-level scores (e.g., {"ttH": ["ttH_bb", "ttH_cc"]}).
+    met_indices : METIndices | None
+        Indices for MET features in X_events tensor (for MET injection models).
     """
 
     model_type: Literal["flat", "jagged"]
@@ -61,6 +74,7 @@ class ONNXMetadata:
     feature_names: dict[str, list[str]] = field(default_factory=dict)
     max_objects: dict[str, int] | None = None
     custom_groups: dict[str, list[str]] | None = None
+    met_indices: METIndices | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, excluding None values and empty dicts."""
@@ -155,8 +169,9 @@ def build_metadata(
             if n_obj is not None:
                 max_objects[coll_name] = int(n_obj)
 
-    # Custom groups (from checkpoint hyper_parameters -> dataset_conf)
+    # Load checkpoint for additional info (custom_groups, MET spec)
     custom_groups: dict[str, list[str]] | None = None
+    met_indices: METIndices | None = None
     try:
         loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         hyper_params = loaded.get("hyper_parameters", {})
@@ -167,8 +182,22 @@ def build_metadata(
         if raw_groups:
             custom_groups = {str(k): list(v) for k, v in dict(raw_groups).items()}
             logging.info(f"  Found custom_groups: {list(custom_groups.keys())}")
+
+        # Check for MET injection (jagged models only)
+        if is_jagged:
+            _, has_met = _extract_met_indices(loaded)
+            if has_met:
+                # MET injection only uses 2 features: met, metphi
+                feature_names["events"] = ["met", "metphi"]
+                met_indices = METIndices(pt=0, phi=1)
+                logging.info("  Found MET injection: X_events=[met, metphi]")
+
+                # Add X_events to inputs (first position)
+                inputs = ["X_events"] + inputs
+                logging.info(f"  Added X_events to inputs: {inputs}")
+
     except Exception:
-        logging.debug("Could not extract custom_groups from checkpoint.", exc_info=True)
+        logging.debug("Could not extract custom_groups/MET from checkpoint.", exc_info=True)
 
     return ONNXMetadata(
         model_type=model_type,
@@ -179,7 +208,41 @@ def build_metadata(
         feature_names=feature_names,
         max_objects=max_objects,
         custom_groups=custom_groups,
+        met_indices=met_indices,
     )
+
+
+def _extract_met_indices(loaded: dict[str, Any]) -> tuple[METIndices | None, bool]:
+    """Extract MET indices from loaded checkpoint.
+
+    Parameters
+    ----------
+    loaded : dict
+        Loaded checkpoint dictionary.
+
+    Returns
+    -------
+    tuple[METIndices | None, bool]
+        (met_indices, has_met) - METIndices if found, None otherwise, and bool indicating presence.
+    """
+    try:
+        # Check model_conf for particle_attention with met config
+        hyper_params = loaded.get("hyper_parameters", {})
+        model_conf = hyper_params.get("model_conf", {})
+        arch_config = model_conf.get("architecture_config", {})
+        particle_attention = arch_config.get("particle_attention", {})
+
+        # Get met config from nested met: block
+        met_block = particle_attention.get("met", {})
+        if not met_block.get("enabled", False):
+            return None, False
+
+        # MET ONNX export always uses [met, metphi] → indices 0, 1
+        return METIndices(pt=0, phi=1), True
+
+    except Exception:
+        logging.debug("Could not extract MET indices from checkpoint.", exc_info=True)
+        return None, False
 
 
 def _extract_scaling_config(

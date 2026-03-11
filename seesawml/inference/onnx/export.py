@@ -232,6 +232,9 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     # Enable ONNX-compatible mode for pairwise features (full N×N matrix instead of tril_indices)
     _enable_pairwise_onnx_mode(model)
 
+    # Update MET spec indices for ONNX export (X_events has only 2 features: met, metphi)
+    _update_met_spec_for_export(model)
+
     # Disable SDP attention for ONNX export - use manual attention with nan_to_num
     # to properly handle 100% masking (all -inf softmax inputs)
     try:
@@ -250,6 +253,39 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     return model
 
 
+def _update_met_spec_for_export(model: torch.nn.Module) -> None:
+    """Update MET spec indices for ONNX export.
+
+    ONNX export uses a simplified X_events with only 2 features: [met, metphi].
+    This updates the model's MET config spec to use indices 0, 1 instead of the
+    original training indices.
+    """
+    try:
+        from seesawml.models.transformers.met import METConfig, METFeatureSpec
+    except ImportError:
+        return
+
+    for module in model.modules():
+        if hasattr(module, "_met_config") and module._met_config is not None:
+            old_config = module._met_config
+            new_spec = METFeatureSpec(
+                object_name=old_config.spec.object_name,
+                pt_index=0,
+                phi_index=1,
+            )
+            module._met_config = METConfig(
+                spec=new_spec,
+                quantities=old_config.quantities,
+                injection_mode=old_config.injection_mode,
+                gate_init_bias=old_config.gate_init_bias,
+                embedding_dim=old_config.embedding_dim,
+                pairwise_bias=old_config.pairwise_bias,
+                pairwise_dim=old_config.pairwise_dim,
+                pairwise_symmetric=old_config.pairwise_symmetric,
+            )
+            logging.info("  Updated MET config spec for ONNX export: indices=[0, 1]")
+
+
 def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
     """Enable ONNX-compatible mode for pairwise feature modules.
 
@@ -262,6 +298,7 @@ def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
         Model to configure (modified in-place).
     """
     try:
+        from seesawml.models.transformers.met import METPairwiseBias
         from seesawml.models.transformers.pairwise_features import (
             PairwiseFeaturesCalculator,
             PairwiseFeaturesEmbedder,
@@ -271,6 +308,7 @@ def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
 
     calculator_count = 0
     embedder_count = 0
+    met_pairwise_count = 0
 
     for module in model.modules():
         if isinstance(module, PairwiseFeaturesCalculator):
@@ -281,11 +319,16 @@ def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
             if not module.onnx_compatible:
                 module.onnx_compatible = True
                 embedder_count += 1
+        elif isinstance(module, METPairwiseBias):
+            if not module.onnx_compatible:
+                module.onnx_compatible = True
+                met_pairwise_count += 1
 
-    if calculator_count > 0 or embedder_count > 0:
+    if calculator_count > 0 or embedder_count > 0 or met_pairwise_count > 0:
         logging.info(
             f"  Enabled ONNX-compatible pairwise features: "
-            f"{calculator_count} calculator(s), {embedder_count} embedder(s)"
+            f"{calculator_count} calculator(s), {embedder_count} embedder(s), "
+            f"{met_pairwise_count} MET pairwise bias(es)"
         )
 
 
@@ -320,3 +363,43 @@ def extract_valid_type_values(torch_model: torch.nn.Module) -> dict[str, list[fl
             logging.info(f"  Found valid_types for {obj_name}: {valid_type_values[obj_name]}")
 
     return valid_type_values
+
+
+def has_met_injection(model: torch.nn.Module) -> bool:
+    """Check if model has MET injection enabled.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model to check (may be wrapped).
+
+    Returns
+    -------
+    bool
+        True if the model uses MET injection.
+    """
+    if hasattr(model, "_met_config"):
+        return model._met_config is not None
+    if hasattr(model, "base_model"):
+        return has_met_injection(model.base_model)
+    return False
+
+
+def get_met_spec(model: torch.nn.Module) -> Any:
+    """Get MET spec from model if present.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model to check (may be wrapped).
+
+    Returns
+    -------
+    METFeatureSpec | None
+        The MET feature spec if present, None otherwise.
+    """
+    if hasattr(model, "_met_config"):
+        return model._met_config.spec if model._met_config is not None else None
+    if hasattr(model, "base_model"):
+        return get_met_spec(model.base_model)
+    return None

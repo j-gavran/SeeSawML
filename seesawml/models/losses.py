@@ -103,23 +103,25 @@ def multiclass_focal_loss(
     - Multi-class Focal Loss: https://github.com/AdeelH/pytorch-multi-class-focal-loss
 
     """
-    if smoothing > 0.0:
-        target = _smooth_labels(output.size(1), target, smoothing)
-
-    # compute weighted cross entropy term: -alpha * log(pt)
-    # (alpha is already part of self.nll_loss)
     log_p = F.log_softmax(output, dim=-1)
-    ce = F.nll_loss(log_p, target)
 
-    # get true class column from each row
-    all_rows = torch.arange(len(output))
-    log_pt = log_p[all_rows, target]
+    if smoothing > 0.0:
+        smooth_target = _smooth_labels(output.size(1), target, smoothing)
+        # per-sample CE with soft targets: -sum(target_dist * log_p, dim=-1)
+        ce = -(smooth_target * log_p).sum(dim=-1)
+        # p_t = expected probability under the soft target distribution
+        pt = (smooth_target * log_p.exp()).sum(dim=-1)
+    else:
+        # per-sample CE with hard targets
+        ce = F.nll_loss(log_p, target, reduction="none")
+        all_rows = torch.arange(len(output), device=output.device)
+        log_pt = log_p[all_rows, target]
+        pt = log_pt.exp()
 
     # compute focal term: (1 - pt)^gamma
-    pt = log_pt.exp()
     focal_term = (1 - pt) ** gamma
 
-    # the full loss: -alpha * ((1 - pt)^gamma) * log(pt)
+    # the full loss: ((1 - pt)^gamma) * ce
     loss = focal_term * ce
 
     if reduction == "mean":

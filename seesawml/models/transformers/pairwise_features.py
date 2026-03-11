@@ -1,175 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Iterable
-
 import torch
-from f9columnar.ml.dataloader_helpers import ColumnSelection
-from omegaconf import DictConfig, ListConfig
 from torch import nn
 
 from seesawml.models.activations import get_activation
 from seesawml.models.masked_batchnorm import MaskedBatchNorm1d
-
-DEFAULT_PARTICLE_MASSES = {
-    "el": 0.000511,
-    "mu": 0.105658,
-    "tau": 1.77686,
-    "jet": None,
-}
-
-OBJECTS_SHORT_NAMES = {
-    "electrons": "el",
-    "muons": "mu",
-    "taus": "tau",
-    "jets": "jet",
-}
-
-
-@dataclass(frozen=True)
-class ParticleFeatureSpec:
-    object_name: str
-    pt_index: int
-    eta_index: int
-    phi_index: int
-    energy_index: int | None = None
-    rest_mass: float | None = None
-
-    def requires_energy_derivation(self) -> bool:
-        return self.energy_index is None
-
-
-@dataclass(frozen=True)
-class ParticleAttentionConfig:
-    specs: list[ParticleFeatureSpec]
-    participating_objects: list[str]
-    embed_dims: tuple[int, ...]
-    quantities: list[str]
-
-    @property
-    def feature_dim(self) -> int:
-        return 4
-
-    def objects(self) -> Iterable[str]:
-        return (spec.object_name for spec in self.specs)
-
-    def as_dict(self) -> dict[str, ParticleFeatureSpec]:
-        return {spec.object_name: spec for spec in self.specs}
-
-    def is_participating(self, object_name: str) -> bool:
-        """Check if an object participates in pairwise attention."""
-        return object_name in self.participating_objects
-
-
-def _build_particle_feature_spec(
-    dataset_name: str, dataset_selection: ColumnSelection, rest_mass: float | None = None
-) -> ParticleFeatureSpec:
-    if len(dataset_selection.numer_columns) == 0:
-        raise ValueError(f"No numerical columns available for '{dataset_name}' to enable particle attention.")
-
-    columns = list(dataset_selection.offset_used_columns)
-
-    short_name = OBJECTS_SHORT_NAMES[dataset_name]
-
-    vars_set = {"pt", "eta", "phi", "e"}
-    available_vars: dict[str, int] = {}  # variable name -> column index
-
-    for i, c in enumerate(columns):
-        var_name = c.split(f"{short_name}_")[-1]
-        if var_name in vars_set:
-            available_vars[var_name] = i
-
-    non_optional = {"pt", "eta", "phi"}
-    for var in non_optional:
-        if var not in available_vars:
-            raise ValueError(f"Missing required column for '{dataset_name}': {short_name}_{var}.")
-
-    if rest_mass is None:
-        rest_mass = DEFAULT_PARTICLE_MASSES[short_name]
-    else:
-        rest_mass = float(rest_mass)
-
-    if "e" not in available_vars and rest_mass is None:
-        raise ValueError(f"No energy column found for '{dataset_name}' and no rest mass specified.")
-
-    return ParticleFeatureSpec(
-        object_name=dataset_name,
-        pt_index=available_vars["pt"],
-        eta_index=available_vars["eta"],
-        phi_index=available_vars["phi"],
-        energy_index=available_vars.get("e", None),
-        rest_mass=rest_mass,
-    )
-
-
-def build_particle_attention_config(
-    selection: ColumnSelection,
-    particle_attention_cfg: DictConfig | None,
-    num_heads: int,
-) -> ParticleAttentionConfig | None:
-    """Build particle attention config from architecture config.
-
-    particle_attention:
-        objects: all / list of object names / list of short names / one object name / one short name
-        embedding_layers: 2 / list of ints
-        embedding_dim: 64 / null
-    """
-    if particle_attention_cfg is None:
-        return None
-
-    objects = particle_attention_cfg.get("objects", None)
-    if objects is None:
-        return None
-
-    available_objects = [name for name in selection.keys() if name != "events"]
-    available_objects_aliases = [OBJECTS_SHORT_NAMES[name] for name in available_objects]
-
-    if objects == "all":
-        participating_objects = available_objects
-    elif isinstance(objects, str):
-        if objects in available_objects:
-            participating_objects = [objects]
-        elif objects in available_objects_aliases:
-            idx = available_objects_aliases.index(objects)
-            participating_objects = [available_objects[idx]]
-        else:
-            raise ValueError("Invalid objects value in particle_attention config.")
-    elif isinstance(objects, ListConfig):
-        participating_objects = []
-        for obj in objects:
-            if obj in available_objects:
-                participating_objects.append(obj)
-            elif obj in available_objects_aliases:
-                idx = available_objects_aliases.index(obj)
-                participating_objects.append(available_objects[idx])
-            else:
-                raise ValueError("Invalid objects value in particle_attention config.")
-    else:
-        raise ValueError("Invalid objects value in particle_attention config.")
-
-    embedding_dim = particle_attention_cfg.get("embedding_dim", 48)
-    embedding_layers = particle_attention_cfg.get("embedding_layers", 2)
-
-    if isinstance(embedding_layers, ListConfig) and embedding_dim is None:
-        embed_dims_tuple = tuple([int(dim) for dim in embedding_layers] + [num_heads])
-    else:
-        embed_dims_tuple = (*[embedding_dim] * embedding_layers, num_heads)
-
-    specs: list[ParticleFeatureSpec] = []
-    for dataset_name in available_objects:
-        spec = _build_particle_feature_spec(
-            dataset_name, selection[dataset_name], particle_attention_cfg.get("rest_mass", None)
-        )
-        specs.append(spec)
-
-    quantities = particle_attention_cfg.get("quantities", ["delta_r", "kt", "z", "m2"])
-
-    return ParticleAttentionConfig(
-        specs=specs,
-        participating_objects=participating_objects,
-        embed_dims=embed_dims_tuple,
-        quantities=quantities,
-    )
+from seesawml.models.transformers.config import (  # noqa: F401
+    DEFAULT_PARTICLE_MASSES,
+    OBJECTS_SHORT_NAMES,
+    METConfig,
+    METFeatureSpec,
+    ParticleAttentionConfig,
+    ParticleFeatureSpec,
+    build_particle_attention_config,
+)
 
 
 def derive_energy_from_mass(
@@ -189,7 +33,30 @@ def derive_energy_from_mass(
     return torch.sqrt(torch.clamp(energy_sq, min=epsilon))
 
 
-class PairwiseFeaturesCalculator(nn.Module):
+class ParticleFeatureCalculator(nn.Module):
+    """Base class for particle feature calculators.
+
+    Provides shared numerical utilities (log-clamping, delta-phi wrapping)
+    used by both pairwise and MET-particle feature calculators.
+    """
+
+    def __init__(self, epsilon: float = 1e-6) -> None:
+        super().__init__()
+        self.epsilon = epsilon
+
+    def _log_clamp(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.log(torch.clamp(x, min=self.epsilon))
+
+    def _log1p_clamp(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.log1p(torch.clamp(x, min=self.epsilon))
+
+    @staticmethod
+    def _wrap_delta_phi(delta_phi: torch.Tensor) -> torch.Tensor:
+        """Wrap phi into [-pi, pi]."""
+        return (delta_phi + torch.pi) % (2 * torch.pi) - torch.pi
+
+
+class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
     def __init__(
         self,
         epsilon: float = 1e-6,
@@ -213,8 +80,7 @@ class PairwiseFeaturesCalculator(nn.Module):
             If False, computes only lower triangle and mirrors to upper triangle (faster), by default False.
 
         """
-        super().__init__()
-        self.epsilon = epsilon
+        super().__init__(epsilon=epsilon)
         self.use_log = use_log
         self.onnx_compatible = onnx_compatible
 
@@ -223,6 +89,7 @@ class PairwiseFeaturesCalculator(nn.Module):
             "kt": False,
             "z": False,
             "m2": False,
+            "m_t": False,
         }
 
         if quantities is None:
@@ -237,12 +104,6 @@ class PairwiseFeaturesCalculator(nn.Module):
         for q, v in available_quantities.items():
             setattr(self, f"use_{q}", v)
 
-    def _log_clamp(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.log(torch.clamp(x, min=self.epsilon))
-
-    def _log1p_clamp(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.log1p(torch.clamp(x, min=self.epsilon))
-
     def _calculate_pz(self, pt: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
         # Use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
         sinh_eta = (torch.exp(eta) - torch.exp(-eta)) * 0.5
@@ -255,11 +116,6 @@ class PairwiseFeaturesCalculator(nn.Module):
         rapidity = 0.5 * self._log_clamp(e_plus_pz / e_minus_pz)
         return rapidity
 
-    @staticmethod
-    def _wrap_delta_phi(delta_phi: torch.Tensor) -> torch.Tensor:
-        """Wrap phi into [-pi, pi]."""
-        return (delta_phi + torch.pi) % (2 * torch.pi) - torch.pi
-
     def _calculate_delta_r_ij(
         self,
         phi: torch.Tensor,
@@ -267,6 +123,11 @@ class PairwiseFeaturesCalculator(nn.Module):
         i: torch.Tensor,
         j: torch.Tensor,
     ) -> torch.Tensor:
+        """Compute raw delta_r for particle pairs. Log transform is NOT applied here.
+
+        Returns raw delta_r so callers can decide whether to apply log (for delta_r feature)
+        or use raw value (for kt = min_pt * delta_r before logging).
+        """
         phi_i, phi_j = phi[:, i], phi[:, j]
         rap_i, rap_j = rapidity[:, i], rapidity[:, j]
 
@@ -274,9 +135,6 @@ class PairwiseFeaturesCalculator(nn.Module):
         delta_phi = self._wrap_delta_phi(phi_i - phi_j)
 
         delta_r = torch.sqrt(delta_rap.square() + delta_phi.square())
-
-        if self.use_log:
-            delta_r = self._log1p_clamp(delta_r)
 
         return delta_r
 
@@ -344,6 +202,33 @@ class PairwiseFeaturesCalculator(nn.Module):
 
         return invariant_mass_sq
 
+    def _calculate_transverse_mass_sq_ij(
+        self,
+        pt: torch.Tensor,
+        phi: torch.Tensor,
+        i: torch.Tensor,
+        j: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute transverse mass squared for particle pairs (i, j).
+
+        m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
+
+        Returns log1p(m_T^2) when use_log=True, consistent with invariant mass transform.
+        Using m_T^2 directly (no sqrt) avoids unnecessary computation.
+        """
+        pt_i, pt_j = pt[:, i], pt[:, j]
+        phi_i, phi_j = phi[:, i], phi[:, j]
+
+        delta_phi = self._wrap_delta_phi(phi_i - phi_j)
+        cos_dphi = torch.cos(delta_phi)
+
+        m_t_sq = 2 * pt_i * pt_j * (1 - cos_dphi)
+
+        if self.use_log:
+            m_t_sq = self._log1p_clamp(m_t_sq)
+
+        return m_t_sq
+
     @torch.no_grad()
     def forward(
         self,
@@ -356,10 +241,12 @@ class PairwiseFeaturesCalculator(nn.Module):
         """Return ParT-style pairwise features with shape (B, N, N, C).
 
         Uses rapidity (computed from E and pz) instead of pseudorapidity for angular features.
-        If onnx_compatible=True, computes full N×N matrix using broadcasting.
-        Otherwise, computes only lower triangle and mirrors to upper triangle (faster).
-        Diagonal is always zero.
+        If onnx_compatible=True, computes full NxN matrix using broadcasting.
+        Otherwise, computes only lower triangle + diagonal and mirrors to upper triangle (faster).
+        Diagonal contains self-interaction features (e.g., z~0.5, m^2=4m^2).
 
+        Note: MET-particle features are computed separately via METParticleFeatureCalculator.
+        This calculator only handles particle-particle pairs.
         """
         if self.onnx_compatible:
             return self._forward_full_matrix(pt, eta, phi, energy, mask)
@@ -374,7 +261,7 @@ class PairwiseFeaturesCalculator(nn.Module):
         energy: torch.Tensor,
         mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Full N×N matrix computation using broadcasting (ONNX-compatible)."""
+        """Full NxN matrix computation using broadcasting (ONNX-compatible)."""
         b, n = pt.shape
 
         # Build pairwise mask: True if either particle is padded (B, N, N)
@@ -385,6 +272,7 @@ class PairwiseFeaturesCalculator(nn.Module):
 
         calculated: list[torch.Tensor] = []
         delta_r: torch.Tensor | None = None
+        delta_phi: torch.Tensor | None = None
 
         if self.use_delta_r or self.use_kt:
             rapidity = self._calculate_rapidity(pz, energy)
@@ -446,16 +334,30 @@ class PairwiseFeaturesCalculator(nn.Module):
 
             calculated.append(m2)
 
+        if self.use_m_t:
+            # Transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
+            # Using m_T^2 directly (no sqrt) matches METParticleFeatureCalculator convention
+            # Reuse delta_phi if already computed for delta_r, otherwise compute it
+            if delta_phi is None:
+                delta_phi = self._wrap_delta_phi(phi.unsqueeze(2) - phi.unsqueeze(1))
+
+            cos_dphi = torch.cos(delta_phi)
+
+            pt_i = pt.unsqueeze(2)  # (B, N, 1)
+            pt_j = pt.unsqueeze(1)  # (B, 1, N)
+
+            m_t_sq = 2 * pt_i * pt_j * (1 - cos_dphi)
+
+            if self.use_log:
+                m_t_sq = self._log1p_clamp(m_t_sq)
+
+            calculated.append(m_t_sq)
+
         # Stack features: (B, N, N, C)
         features = torch.stack(calculated, dim=-1)
 
         # Apply pair mask (zero out padded pairs)
         features = features.masked_fill(pair_mask.unsqueeze(-1), 0.0)
-
-        # Zero out diagonal (self-pairs) using mask multiplication for ONNX compatibility
-        # Create (N, N) mask where diagonal is 0, off-diagonal is 1
-        diag_mask = 1.0 - torch.eye(n, dtype=features.dtype, device=features.device)
-        features = features * diag_mask.view(1, n, n, 1)
 
         return features, pair_mask
 
@@ -467,11 +369,11 @@ class PairwiseFeaturesCalculator(nn.Module):
         energy: torch.Tensor,
         mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Lower triangle computation with mirroring (faster, not ONNX-compatible)."""
+        """Lower triangle + diagonal computation with mirroring (faster, not ONNX-compatible)."""
         b, n = pt.shape
 
-        # Get lower triangular indices (offset=-1 excludes diagonal)
-        i, j = torch.tril_indices(n, n, offset=-1, device=pt.device)
+        # Get lower triangular indices including diagonal (self-interaction features)
+        i, j = torch.tril_indices(n, n, offset=0, device=pt.device)
 
         mask_i, mask_j = mask[:, i], mask[:, j]
 
@@ -485,7 +387,8 @@ class PairwiseFeaturesCalculator(nn.Module):
             delta_r_ij = self._calculate_delta_r_ij(phi, rapidity, i, j)
 
             if self.use_delta_r:
-                calculated.append(delta_r_ij)
+                delta_r_out = self._log1p_clamp(delta_r_ij) if self.use_log else delta_r_ij
+                calculated.append(delta_r_out)
 
         if self.use_kt:
             kt_ij = self._calculate_kt_ij(pt, delta_r_ij, i, j)  # type: ignore[arg-type]
@@ -502,12 +405,16 @@ class PairwiseFeaturesCalculator(nn.Module):
             invariant_mass_sq_ij = self._calculate_invariant_mass_sq_ij(pt, phi, pz, energy, i, j)
             calculated.append(invariant_mass_sq_ij)
 
+        if self.use_m_t:
+            m_t_sq_ij = self._calculate_transverse_mass_sq_ij(pt, phi, i, j)
+            calculated.append(m_t_sq_ij)
+
         pair_features = torch.stack(calculated, dim=-1)  # (B, num_pairs, C)
 
         pair_mask = mask_i | mask_j  # True if padded and should be masked
         pair_features = pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0)
 
-        # Build symmetric output matrix (B, N, N, C) with zero diagonal
+        # Build symmetric output matrix (B, N, N, C) with self-interaction diagonal
         features = pt.new_zeros(b, n, n, len(calculated))
         features[:, i, j, :] = pair_features
         features[:, j, i, :] = pair_features  # Mirror to upper triangle
@@ -584,7 +491,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         Note
         ----
         Forward embeds pairwise features and returns tensor shaped (B, output_dim, N, N).
-        Diagonal remains zero.
+        Diagonal contains embedded self-interaction features.
 
         """
         super().__init__()
@@ -626,7 +533,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
     def _forward_full_matrix(
         self, pairwise_features: torch.Tensor, pairwise_mask: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Full N×N matrix processing (ONNX-compatible)."""
+        """Full NxN matrix processing (ONNX-compatible)."""
         b, n, _, c = pairwise_features.shape
 
         # Flatten N×N to single dimension: (B, N, N, C) -> (B, N*N, C) -> (B, C, N*N)
@@ -658,11 +565,11 @@ class PairwiseFeaturesEmbedder(nn.Module):
     def _forward_triangular(
         self, pairwise_features: torch.Tensor, pairwise_mask: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Lower triangle processing with mirroring (faster, not ONNX-compatible)."""
+        """Lower triangle + diagonal processing with mirroring (faster, not ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
-        # Get lower triangular indices (offset=-1 excludes diagonal)
-        i, j = torch.tril_indices(n, n, offset=-1, device=pairwise_features.device)
+        # Get lower triangular indices including diagonal (self-interaction)
+        i, j = torch.tril_indices(n, n, offset=0, device=pairwise_features.device)
 
         # Extract lower triangle features: (B, num_pairs, C)
         lower_tri_features = pairwise_features[:, i, j, :]
@@ -687,7 +594,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         if self.post_ln is not None:
             embedded = self.post_ln(embedded)
 
-        # Build symmetric output matrix (B, output_dim, N, N) with zero diagonal
+        # Build symmetric output matrix (B, output_dim, N, N) with self-interaction diagonal
         output = embedded.new_zeros(b, self.output_dim, n, n)
 
         # Assign to lower and upper triangle (mirror)

@@ -100,6 +100,9 @@ class Attend(nn.Module):
         with self.sdp_context_manager():
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=additive_mask, dropout_p=dropout_p, scale=scale)
 
+        # Match the manual attention path: all-masked rows produce NaN from softmax, replace with 0
+        out = torch.nan_to_num(out)
+
         return out
 
     def attention(

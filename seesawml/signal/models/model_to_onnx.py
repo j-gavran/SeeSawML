@@ -30,6 +30,8 @@ from seesawml.inference.onnx import (
     extract_categ_scaler_config,
     extract_numer_scaler_config,
     extract_valid_type_values,
+    get_met_spec,
+    has_met_injection,
     prepare_model_for_export,
     save_metadata,
 )
@@ -464,9 +466,21 @@ def _export_jagged_classifier(
     else:
         logging.info("  PAIRWISE ATTENTION DISABLED")
 
+    # Check for MET injection
+    model_has_met_injection = has_met_injection(torch_model)
+    if model_has_met_injection:
+        logging.info("  MET INJECTION ENABLED")
+
     # Get object slices and valid type values
     object_slices = getattr(torch_model, "object_slices", {})
     valid_type_values = extract_valid_type_values(torch_model)
+
+    # Build X_events example input if MET injection is enabled
+    # MET injection only uses 2 features: met, metphi
+    X_events_example: torch.Tensor | None = None
+    if model_has_met_injection:
+        logging.info("  Building X_events input with 2 MET features: [met, metphi]")
+        X_events_example = torch.zeros(1, 2, dtype=torch.float32)
 
     if in_model_scaling:
         logging.info("Exporting model with embedded scaling...")
@@ -485,10 +499,17 @@ def _export_jagged_classifier(
             raw_model=False,
         )
 
+        # Add X_events to inputs if MET injection is enabled
+        if X_events_example is not None:
+            input_names = ["X_events"] + input_names
+            example_inputs = [X_events_example] + example_inputs
+            dynamic_axes["X_events"] = {0: "batch_size"}
+
         wrapped_model = JaggedInferenceWrapper(
             base_model=torch_model,
             collection_configs=collection_configs,
             num_classes=num_classes,
+            has_events_input=model_has_met_injection,
         )
         wrapped_model.eval()
 
@@ -515,7 +536,15 @@ def _export_jagged_classifier(
             raw_model=True,
         )
 
-        raw_wrapper = RawJaggedWrapper(base_model=torch_model, collection_names=collection_names)
+        # Add X_events to inputs if MET injection is enabled
+        if X_events_example is not None:
+            input_names = ["X_events"] + input_names
+            example_inputs = [X_events_example] + example_inputs
+            dynamic_axes["X_events"] = {0: "batch_size"}
+
+        raw_wrapper = RawJaggedWrapper(
+            base_model=torch_model, collection_names=collection_names, has_events_input=model_has_met_injection
+        )
         raw_wrapper.eval()
 
         save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
