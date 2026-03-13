@@ -2,6 +2,7 @@ import logging
 import os
 
 import hydra
+import torch
 from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
 from f9columnar.ml.hdf5_dataloader import get_ml_hdf5_dataloader
 from f9columnar.utils.helpers import dump_pickle
@@ -19,6 +20,8 @@ def calculate_weights(
     dataset_kwargs: dict,
     dataloader_kwargs: dict,
     norm: bool = False,
+    ess: bool = False,
+    max_class_weight_ratio: float | None = None,
 ) -> dict[int, float]:
     inverse_labels = {v: k for k, v in labels.items()}
 
@@ -37,38 +40,90 @@ def calculate_weights(
     bar = progress.add_task("Processing batches", total=None)
 
     counts = {label: 0 for label in labels.values()}
+    if ess:
+        sum_w = {label: 0.0 for label in labels.values()}
+        sum_w2 = {label: 0.0 for label in labels.values()}
 
     for batch in hdf5_dataloader:
         ds_batch, _ = batch
 
         y = ds_batch["events"].y
+
+        if y is None:
+            raise RuntimeError("No labels found in the batch, cannot calculate class weights!")
+
+        if ess:
+            w = ds_batch["events"].w
+            if w is None:
+                raise RuntimeError("No weights found in the batch, cannot calculate effective sample size!")
+
         for label in labels.values():
-            counts[label] += (y == label).sum().item()
+            mask = y == label
+            counts[label] += mask.sum().item()
+
+            if ess:
+                w_label = torch.abs(w[mask])
+                sum_w[label] += w_label.sum().item()
+                sum_w2[label] += (w_label**2).sum().item()
 
         progress.update(bar, advance=1)
 
     progress.stop()
 
-    total = sum(counts.values())
+    if ess:
+        ess_counts = {}
+        for label in labels.values():
+            if sum_w2[label] > 0:
+                ess_counts[label] = sum_w[label] ** 2 / sum_w2[label]
+            else:
+                ess_counts[label] = 0.0
+
+    effective_counts = ess_counts if ess else counts
+    total = sum(effective_counts.values())
 
     logging.info("Calculating class weights...")
-    logging.info("Counts per class:")
-    for label, count in counts.items():
-        logging.info(f"  {inverse_labels[label]}: {count}, {count / total:.2%} of total events")
+    if ess:
+        logging.info("Using effective sample size (ESS) for class weights.")
 
-    num_classes = len(counts)
+    logging.info("Counts per class:")
+    for label in counts:
+        raw = counts[label]
+        eff = effective_counts[label]
+
+        if ess:
+            logging.info(f"  {inverse_labels[label]}: {raw} raw, {eff:.1f} ESS, {eff / total:.2%} of total ESS")
+        else:
+            logging.info(f"  {inverse_labels[label]}: {raw}, {raw / total:.2%} of total events")
+
+    num_classes = len(effective_counts)
     logging.info(f"Total number of classes: {num_classes}.")
 
     if norm:
-        inv_weights = {label: 1 / count if count > 0 else 0.0 for label, count in counts.items()}
-        weight_sum = sum(inv_weights[label] * counts[label] for label in counts)
-        class_weights = {label: (inv_weights[label] / weight_sum) for label in counts}
+        inv_weights = {
+            label: 1 / effective_counts[label] if effective_counts[label] > 0 else 0.0 for label in effective_counts
+        }
+        weight_sum = sum(inv_weights[label] * effective_counts[label] for label in effective_counts)
+        class_weights = {label: (inv_weights[label] / weight_sum) for label in effective_counts}
 
-        total_weight = sum(class_weights[label] * counts[label] for label in counts)
+        total_weight = sum(class_weights[label] * effective_counts[label] for label in effective_counts)
         if not abs(total_weight - 1.0) < 1e-6:
             logging.warning(f"Normalized class weights do not sum to 1.0, got {total_weight:.6f} instead.")
     else:
-        class_weights = {label: total / (count * num_classes) if count > 0 else 0.0 for label, count in counts.items()}
+        class_weights = {
+            label: total / (effective_counts[label] * num_classes) if effective_counts[label] > 0 else 0.0
+            for label in effective_counts
+        }
+
+    if max_class_weight_ratio is not None:
+        min_weight = min(class_weights.values())
+        max_allowed = min_weight * max_class_weight_ratio
+        for label in class_weights:
+            if class_weights[label] > max_allowed:
+                logging.info(
+                    f"  Clipping {inverse_labels[label]} class weight from {class_weights[label]:.3f} to {max_allowed:.3f}"
+                    f" (max ratio: {max_class_weight_ratio}x)"
+                )
+                class_weights[label] = max_allowed
 
     logging.info("Class weights:")
     for label, weight in class_weights.items():
@@ -116,6 +171,14 @@ def main(config: DictConfig) -> None:
     if norm:
         logging.info("Normalizing class weights to sum to 1.")
 
+    ess = config.dataset_config.get("use_ess", False)
+    if ess:
+        logging.info("Using effective sample size (ESS) for class weight calculation.")
+
+    max_class_weight_ratio = config.dataset_config.get("max_class_weight_ratio", None)
+    if max_class_weight_ratio is not None:
+        logging.info(f"Clipping class weight ratio to max {max_class_weight_ratio}x.")
+
     stage_class_weights = {}
     for stage, stage_piles in config.dataset_config.stage_split_piles.items():
         if stage_piles == 0:
@@ -130,6 +193,8 @@ def main(config: DictConfig) -> None:
             dataset_kwargs=dataset_kwargs,
             dataloader_kwargs=dataloader_kwargs,
             norm=norm,
+            ess=ess,
+            max_class_weight_ratio=max_class_weight_ratio,
         )
         stage_class_weights[stage] = class_weights
 

@@ -130,10 +130,11 @@ class FlatCatEmbeddingModel(nn.Module):
             raise ValueError("All embedding dimensions must be the same!")
 
         self.embeddings = nn.ModuleList(
-            [nn.Embedding(num_categories, emb_dim) for num_categories, emb_dim in embedding_sizes]
+            [nn.Embedding(num_categories + 1, emb_dim, padding_idx=0) for num_categories, emb_dim in embedding_sizes]
         )
 
     def forward(self, x_cat: torch.Tensor) -> torch.Tensor:
+        x_cat = (x_cat + 1).clamp(min=0)  # [0,N-1] -> [1,N], invalid negatives -> 0 (padding)
         embedded = [emb(x_cat[:, i]) for i, emb in enumerate(self.embeddings)]
         return torch.stack(embedded, dim=1)
 
@@ -306,6 +307,7 @@ class FlatPreprocessor(nn.Module):
 
         if self.has_numer:
             x_numer = x[:, self.numer_flat_idx]
+            x_numer = torch.nan_to_num(x_numer, nan=0.0)
             numer_embedded = self.numer_embeddings(x_numer)
             embeddings.append(numer_embedded)
 

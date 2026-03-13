@@ -7,11 +7,9 @@ import awkward as ak
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.ml.hdf5_writer import Hdf5WriterPostprocessor
+from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
-    CheckpointPostprocessor,
     CheckpointProcessor,
-    PostprocessorsGraph,
     Processor,
     ProcessorsGraph,
 )
@@ -32,7 +30,7 @@ class BranchesProcessor(Processor):
             if branch not in input_branches:
                 raise ValueError(f"Branch {branch} not found in input branches: {input_branches}!")
 
-        self.branch_name = config_branches
+        self.branch_names = config_branches
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         return {"arrays": arrays}
@@ -249,18 +247,18 @@ def build_datasets(
 def build_hdf_writer_analysis(
     input_branches: list[str],
     contents_config: DictConfig,
-    output_file: str,
+    output_files_path: str,
     n_piles: int,
     pile_assignment: str,
     chunk_shape: int,
-    merge_piles: bool,
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
     scale_wzjets: bool = False,
     njets_cut: tuple[int, int | str] | None = None,
     met_cut: tuple[float, float | str] | None = None,
     apply_crack_veto: bool = True,
-) -> tuple[ProcessorsCollection, ProcessorsGraph, PostprocessorsGraph]:
+    num_workers: int = 1,
+) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
     config_branches = list(set(contents_config["data"] + contents_config["mc"]))
@@ -288,6 +286,18 @@ def build_hdf_writer_analysis(
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
 
+    hdf5_writer = Hdf5WriterProcessor(
+        output_files_path=output_files_path,
+        flat_column_names=list(contents_config.output),
+        jagged_column_names=None,
+        default_chunk_shape=chunk_shape,
+        n_piles=n_piles,
+        pile_assignment=pile_assignment,
+        enforce_dtypes=enforced_types_dct,
+        max_workers=num_workers,
+    )
+    analysis_collection += hdf5_writer
+
     analysis_graph = ProcessorsGraph()
     analysis_graph.add(
         CheckpointProcessor("input"),
@@ -296,30 +306,7 @@ def build_hdf_writer_analysis(
     )
     analysis_graph.chain()
 
-    analysis_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_analysis_graph.pdf"))
-
-    hdf5_writer = Hdf5WriterPostprocessor(
-        output_file,
-        flat_column_names=list(contents_config.output),
-        jagged_column_names=None,
-        default_chunk_shape=chunk_shape,
-        n_piles=n_piles,
-        pile_assignment=pile_assignment,
-        merge_piles=merge_piles,
-        enforce_dtypes=enforced_types_dct,
-        save_node="output",
-    )
-
-    postprocessors_graph = PostprocessorsGraph()
-    postprocessors_graph.add(
-        CheckpointPostprocessor("input"),
-        hdf5_writer,
-    )
-    postprocessors_graph.chain()
-
-    postprocessors_graph.draw(os.path.join(os.environ["ANALYSIS_ML_LOGS_DIR"], "hdf_post_analysis_graph.pdf"))
-
-    return analysis_collection, analysis_graph, postprocessors_graph
+    return analysis_collection, analysis_graph
 
 
 def get_branches(root_file: str, key: str) -> list[str]:
@@ -336,14 +323,13 @@ def convert_to_hdf5(
     n_piles: int,
     pile_assignment: str,
     chunk_shape: int,
-    merge_piles: bool,
     enforced_types_dct: dict[str, str] | None,
     scale_dct: dict[str, float] | None,
     scale_wzjets: bool,
     njets_cut: tuple[int, int | str] | None,
     met_cut: tuple[float, float | str] | None,
     apply_crack_veto: bool,
-    output_file: str,
+    output_files_path: str,
 ) -> None:
     particle_type = contents_config.particle_type
 
@@ -355,45 +341,39 @@ def convert_to_hdf5(
     input_data_branches = get_branches(data_datasets[0].root_files[0], dataloader_config["key"])
     input_mc_branches = get_branches(mc_datasets[0].root_files[0], dataloader_config["key"])
 
-    analysis_collection, analysis_graph, postprocessors_graph = build_hdf_writer_analysis(
+    analysis_collection, analysis_graph = build_hdf_writer_analysis(
         list(set(input_data_branches + input_mc_branches)),
         contents_config,
-        output_file,
+        output_files_path,
         n_piles,
         pile_assignment,
         chunk_shape,
-        merge_piles,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         scale_wzjets=scale_wzjets,
         njets_cut=njets_cut,
         met_cut=met_cut,
         apply_crack_veto=apply_crack_veto,
+        num_workers=dataloader_config["num_workers"],
     )
 
-    branch_filter = analysis_collection.branch_name_filter  # type: ignore[attr-defined]
-    dataloader_config["filter_name"] = branch_filter
+    dataloader_config["filter_name"] = analysis_collection.get_branch_name_filter()
 
-    logging.info("[green]Setting up data dataloaders...[/green]")
-    for data_dataset in data_datasets:
-        data_dataset.setup_dataloader(**dataloader_config)
-        data_dataset.init_dataloader(processors=analysis_graph)
+    all_datasets = data_datasets + mc_datasets
 
-    logging.info("[green]Setting up mc dataloaders...[/green]")
-    for mc_dataset in mc_datasets:
-        mc_dataset.setup_dataloader(**dataloader_config)
-        mc_dataset.init_dataloader(processors=analysis_graph)
+    logging.info("[green]Initializing dataloaders...[/green]")
+    for ds in all_datasets:
+        ds.setup_dataloader(**dataloader_config)
+        ds.init_dataloader(processors=analysis_graph)
 
     event_loop = ColumnarEventLoop(
         mc_datasets=mc_datasets,
         data_datasets=data_datasets,
-        postprocessors_graph=postprocessors_graph,
-        fit_postprocessors=True,
+        postprocessors_graph=None,
+        fit_postprocessors=False,
         cut_flow=False,
     )
     event_loop.run()
-
-    postprocessors_graph["hdf5WriterPostprocessor"].close()  # type: ignore[attr-defined]
 
 
 @hydra.main(
@@ -411,7 +391,8 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
-        "dataloader_kwargs": {"multiprocessing_context": convert_config.multiprocessing_context},
+        "partition_size": convert_config.n_piles,
+        "multiprocessing_context": convert_config.multiprocessing_context,
     }
 
     ntuples_dir = convert_config.ntuples_dir
@@ -439,8 +420,6 @@ def main(config: DictConfig) -> None:
     if not os.path.exists(output_dir):
         raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
 
-    output_file = os.path.join(output_dir, convert_config.output_file)
-    merge_piles = convert_config.get("merge_piles", False)
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
 
@@ -452,14 +431,13 @@ def main(config: DictConfig) -> None:
         n_piles=convert_config.n_piles,
         pile_assignment=convert_config.get("pile_assignment", "random"),
         chunk_shape=convert_config.chunk_shape,
-        merge_piles=merge_piles,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         scale_wzjets=convert_config.get("scale_wzjets", False),
         njets_cut=convert_config.get("njets_cut", None),
         met_cut=convert_config.get("met_cut", None),
         apply_crack_veto=convert_config.get("crack_veto", True),
-        output_file=output_file,
+        output_files_path=output_dir,
     )
 
     stager.finalize(remove_output=True)

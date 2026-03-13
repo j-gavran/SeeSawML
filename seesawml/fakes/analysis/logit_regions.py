@@ -32,7 +32,7 @@ def get_weights(r: np.ndarray, mc_label: int, data_label: int, is_data: bool = T
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Plot logit regions with Softabs.")
     parser.add_argument(
-        "--is_data",
+        "--is-data",
         action="store_true",
         help="If true, plot data prescale weights. Otherwise, plot MC weights.",
     )

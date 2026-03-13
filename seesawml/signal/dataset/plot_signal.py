@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
+from f9columnar.analysis.plotting.labels import get_label
 from f9columnar.ml.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
 from f9columnar.ml.hdf5_dataloader import (
     MLHdf5Iterator,
@@ -27,7 +28,6 @@ from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels, torch_multiclass_discriminant
 from seesawml.utils.features import PhysicsFeature
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
-from seesawml.utils.labels import get_label
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 from seesawml.utils.plot_piles import fill_hists, make_hists
 from seesawml.utils.plots_utils import atlas_label
@@ -713,6 +713,12 @@ def run_plot_signal(
 )
 def main(config: DictConfig):
     setup_logger(config.min_logging_level)
+
+    logging.warning(
+        "This is a legacy script for plotting signal distributions and performing closure tests. "
+        "Consider exporting to ONNX and using TNAnalysis."
+    )
+
     setup_analysis_dirs(config, verbose=False)
 
     torch.set_float32_matmul_precision(config.experiment_config.get("float32_matmul_precision", "high"))

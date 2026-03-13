@@ -1,6 +1,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
+from f9columnar.analysis.plotting.labels import get_label
 from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import get_color_palette
@@ -9,7 +10,6 @@ from sklearn.manifold import TSNE
 from sklearn.metrics import auc, roc_curve
 
 from seesawml.signal.utils import multiclass_discriminant
-from seesawml.utils.labels import get_label
 from seesawml.utils.plots_utils import atlas_label, save_plot
 
 
@@ -196,8 +196,9 @@ def plot_multiclass_confusion_matrix(cm: np.ndarray, labels: dict[str, int], sav
         fig, ax = plt.subplots(figsize=(fig_size, fig_size))
 
         if to_perc:
-            cm_perc = cm / cm.sum(axis=1, keepdims=True)
-            cm_perc = np.nan_to_num(cm_perc, nan=0.0, posinf=0.0, neginf=0.0)
+            row_sums = cm.sum(axis=1, keepdims=True)
+            with np.errstate(invalid="ignore"):
+                cm_perc = np.where(row_sums == 0, 0.0, cm / row_sums)
 
         sns.heatmap(
             cm_perc if to_perc else cm,
@@ -379,6 +380,9 @@ def plot_multiclass_one_vs_rest_roc(
     y_ohe = np.eye(num_classes)[y_true.reshape(-1)]
 
     for i in range(num_classes):
+        if y_ohe[:, i].sum() == 0:
+            continue
+
         fpr[i], tpr[i], _ = roc_curve(y_ohe[:, i], y_pred[:, i])
         roc_auc[i] = auc(fpr[i], tpr[i])
 
@@ -389,6 +393,9 @@ def plot_multiclass_one_vs_rest_roc(
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
     for i in range(num_classes):
+        if i not in fpr:
+            continue
+
         label = get_label(inverse_class_labels[i]).latex_name
 
         if i == 0:
@@ -428,7 +435,7 @@ def plot_multiclass_discriminant(
         else:
             c = colors[i - 1]
 
-        bins = np.linspace(min(ds[i]), max(ds[i]), nbins)
+        bins = list(np.linspace(min(ds[i]), max(ds[i]), nbins))
 
         ax.hist(
             ds[i],
@@ -475,6 +482,9 @@ def plot_multiclass_one_vs_rest_score(
 
         background_mask = y_true != class_idx
         background_scores = class_scores[background_mask]
+
+        if len(signal_scores) == 0 or len(background_scores) == 0:
+            continue
 
         fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
@@ -549,15 +559,20 @@ def plot_multiclass_discriminant_one_vs_rest(
         background_mask = y_true != i
         background_scores = class_scores[background_mask]
 
+        if len(signal_scores) == 0 or len(background_scores) == 0:
+            continue
+
         fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
         signal_min_max = (min(signal_scores), max(signal_scores))
         background_min_max = (min(background_scores), max(background_scores))
 
-        bins = np.linspace(
-            min(signal_min_max[0], background_min_max[0]),
-            max(signal_min_max[1], background_min_max[1]),
-            nbins,
+        bins = list(
+            np.linspace(
+                min(signal_min_max[0], background_min_max[0]),
+                max(signal_min_max[1], background_min_max[1]),
+                nbins,
+            )
         )
 
         ax.hist(
@@ -620,29 +635,51 @@ def plot_significance_summary(
     ax1 = axes[0]
     ax1.plot(scan_thresholds, scan_significances, color="C0", lw=2.5)
     ax1.axvline(optimal_threshold, color="C1", ls="--", lw=2.0, label=f"Optimal cut = {optimal_threshold:.3f}")
+    mu_upper_max = 1.645 / max_significance if max_significance > 0 else float("inf")
     ax1.axhline(max_significance, color="C2", ls=":", lw=1.5, label=f"Max Z = {max_significance:.3f}")
+    ax1.text(
+        0.95,
+        0.05,
+        f"Expected (approx.) 95% CL: $\\mu$ < {mu_upper_max:.2f}",
+        transform=ax1.transAxes,
+        fontsize=11,
+        ha="right",
+        va="bottom",
+        bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
+    )
     ax1.set_xlabel("Signal Score Threshold", fontsize=14)
     ax1.set_ylabel("Significance (Asimov)", fontsize=14)
     ax1.set_ylim(bottom=0.0)
     ax1.legend(loc="best", fontsize=11)
     ax1.set_title("Threshold Scan", fontsize=14, loc="right")
-    atlas_label(ax1, loc=0, fontsize=14)
+    atlas_label(ax1, loc=1, fontsize=14)
 
     # Right: Binned significance
     ax2 = axes[1]
     width = bin_centers[1] - bin_centers[0] if len(bin_centers) > 1 else 0.1
     ax2.bar(bin_centers, bin_significances, width=width * 0.8, color="C0", alpha=0.7, label="Per-bin Z")
+    mu_upper_int = 1.645 / integrated_significance if integrated_significance > 0 else float("inf")
     ax2.axhline(
         integrated_significance, color="C3", ls="-", lw=2.5, label=f"Integrated Z = {integrated_significance:.3f}"
+    )
+    ax2.text(
+        0.95,
+        0.05,
+        f"Expected (approx.) 95% CL: $\\mu$ < {mu_upper_int:.2f}",
+        transform=ax2.transAxes,
+        fontsize=11,
+        ha="right",
+        va="bottom",
+        bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
     )
     ax2.set_xlabel("Signal Score Bin Center", fontsize=14)
     ax2.set_ylabel("Significance (Asimov)", fontsize=14)
     ax2.set_ylim(bottom=0.0)
     ax2.legend(loc="best", fontsize=11)
     ax2.set_title("Binned Significance", fontsize=14, loc="right")
-    atlas_label(ax2, loc=0, fontsize=14)
+    atlas_label(ax2, loc=1, fontsize=14)
 
     fig.suptitle(name, fontsize=16)
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
 
     save_plot(fig, f"{save_path}/significance_summary_{name}_{save_postfix}.pdf", use_format="pdf")

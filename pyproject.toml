@@ -104,7 +104,11 @@ torch = [
     { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", branch = "v0.3.15" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "e383fc4236dfacd90eda73961a13630079244e70" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
 
 [tool.ruff]
 src = ["seesawml"]

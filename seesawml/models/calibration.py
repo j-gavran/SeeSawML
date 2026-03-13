@@ -76,8 +76,8 @@ class FullTemperatureWrapperModel(nn.Module):
         self.model = model
         self.temperature = nn.Parameter(temperature, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
-        logits = self.model(X_events, *Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
+        logits = self.model(X_events, Xs)
         return logits / self.temperature
 
 
@@ -88,8 +88,8 @@ class FullVectorScalingWrapperModel(nn.Module):
         self.w = nn.Parameter(w, requires_grad=False)
         self.b = nn.Parameter(b, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
-        logits = self.model(X_events, *Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
+        logits = self.model(X_events, Xs)
         return logits * self.w + self.b
 
 
@@ -100,8 +100,8 @@ class FullMatrixScalingWrapperModel(nn.Module):
         self.W = nn.Parameter(W, requires_grad=False)
         self.b = nn.Parameter(b, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
-        logits = self.model(X_events, *Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
+        logits = self.model(X_events, Xs)
         return logits @ self.W.T + self.b
 
 

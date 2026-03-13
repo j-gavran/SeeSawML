@@ -149,7 +149,7 @@ def main() -> None:
     handler["containerargs"] = f'"{nv_flag}--writable-tmpfs --bind /eos --bind /afs"'
 
     # construct and submit the job command
-    command = "export OMP_NUM_THREADS=1"
+    command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
 
     # environment variables
     for export in EXPORTED.keys():

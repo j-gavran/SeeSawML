@@ -557,7 +557,7 @@ class JaggedInferenceWrapper(ScalingModule):
             type_tensors.append(type_t)
 
         # Forward through base model
-        logits = self.base_model(X_events, *scaled_Xs, type_tensors=type_tensors)
+        logits = self.base_model(X_events, scaled_Xs, type_tensors=type_tensors)
 
         if self.num_classes > 2:
             return torch.softmax(logits, dim=-1)
@@ -632,4 +632,4 @@ class RawJaggedWrapper(nn.Module):
             feature_Xs.append(features)
             type_tensors.append(type_t)
 
-        return self.base_model(X_events, *feature_Xs, type_tensors=type_tensors)
+        return self.base_model(X_events, feature_Xs, type_tensors=type_tensors)

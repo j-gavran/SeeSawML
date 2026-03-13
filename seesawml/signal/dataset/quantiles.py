@@ -30,15 +30,8 @@ def main(config: DictConfig) -> None:
 
     feature_scaling_config = dataset_conf.get("feature_scaling", None)
 
-    if feature_scaling_config is not None:
-        feature_scaling_kwargs = {
-            "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
-            "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
-            "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": get_hash_key(dataset_conf),
-        }
-    else:
-        logging.info("Feature scaling is disabled.")
+    if feature_scaling_config.get("numer_scaler_type", None) is not None:
+        raise ValueError("Numerical feature scaling cannot be used with PLE! Please disable numerical scaling or PLE.")
 
     ple_bins = dataset_conf.get("ple_bins", None)
     if ple_bins is None:
@@ -52,7 +45,6 @@ def main(config: DictConfig) -> None:
         logging.warning("Batch size is set, consider setting it to null.")
 
     dataset_kwargs: dict[str, Any] = {}
-    dataset_kwargs = dataset_kwargs | feature_scaling_kwargs
     dataset_kwargs["drop_last"] = False
 
     metadata = get_hdf5_metadata(dataset_conf.files, resolve_path=True)

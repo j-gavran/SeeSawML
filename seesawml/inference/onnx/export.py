@@ -261,7 +261,7 @@ def _update_met_spec_for_export(model: torch.nn.Module) -> None:
     original training indices.
     """
     try:
-        from seesawml.models.transformers.met import METConfig, METFeatureSpec
+        from seesawml.models.transformers.config import METConfig, METFeatureSpec
     except ImportError:
         return
 

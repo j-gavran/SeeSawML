@@ -64,6 +64,21 @@ def get_signal_data_module(
         logging.warning("Feature scaling is disabled!")
         feature_scaling_kwargs = {}
 
+    if model_conf is not None:
+        has_ple = model_conf.architecture_config.get("embeddings", {}).get("ple", None) not in {None, False}
+
+        if has_ple and feature_scaling_kwargs.get("numer_scaler_type", None) is not None:
+            raise ValueError(
+                "Numerical feature scaling cannot be used with PLE! Please disable numerical scaling or PLE."
+            )
+
+        if model_conf.architecture_config.get("particle_attention", None) is not None and not has_ple:
+            logging.info(
+                "Particle attention detected without PLE. "
+                "Enabling saving of unscaled jagged features for attention bias computation."
+            )
+            feature_scaling_kwargs["save_numer_unscaled_jagged_features"] = True
+
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"]) | feature_scaling_kwargs
 
     if dataset_kwargs.get("imbalanced_sampler", None) is not None:
@@ -72,6 +87,9 @@ def get_signal_data_module(
 
         if dataset_conf.get("use_mc_weights", False):
             raise ValueError("Imbalanced sampling cannot be used with MC weights!")
+
+    if dataset_kwargs.get("use_ess", False) and dataset_conf.get("use_class_weights", False):
+        raise ValueError("Effective sample size (ESS) cannot be used with class weights!")
 
     if dataset_kwargs.get("imbalanced_sampler_kwargs", None) is not None:
         imbalanced_sampler_kwargs = OmegaConf.to_container(dataset_kwargs["imbalanced_sampler_kwargs"], resolve=True)

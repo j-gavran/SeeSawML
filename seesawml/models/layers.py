@@ -270,14 +270,17 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
         # For cat_proj/gate modes: flat_dim may differ from output_dim (jagged_dim)
         flat_dim = fuse_kwargs.get("flat_dim", output_dim)
 
+        # Project flat_x to output_dim when dimensions differ (e.g. conv1d/conv2d reduction)
+        self.flat_proj = nn.Linear(flat_dim, output_dim) if flat_dim != output_dim else None
+
         if fuse_mode == "cat_proj":
-            self.cat_project = nn.Linear(flat_dim + output_dim, output_dim)
+            self.cat_project = nn.Linear(output_dim + output_dim, output_dim)
 
         if fuse_mode == "learn":
             self.alpha_param = nn.Parameter(torch.tensor(0.5), requires_grad=True)
 
         if fuse_mode == "gate":
-            self.gate = nn.Sequential(nn.Linear(flat_dim + output_dim, output_dim), nn.Sigmoid())
+            self.gate = nn.Sequential(nn.Linear(output_dim + output_dim, output_dim), nn.Sigmoid())
 
         if fuse_mode in ("attn", "res_attn"):
             self.attn_layer = CrossAttention(
@@ -295,6 +298,9 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
 
         if mode not in ("attn", "res_attn"):
             flat_x = rearrange(flat_x, "b e -> b 1 e")
+
+        if self.flat_proj is not None:
+            flat_x = self.flat_proj(flat_x)
 
         if mode == "add":
             fused = flat_x + jagged_x

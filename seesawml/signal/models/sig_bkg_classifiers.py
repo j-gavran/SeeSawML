@@ -195,7 +195,13 @@ class BaseSigBkgNNClassifier:
         loss = self.loss_func(y_hat, y)
 
         if self.use_mc_weights:
-            loss = torch.abs(w) * loss
+            abs_w = torch.abs(w)
+            for class_label in torch.unique(y):
+                mask = y == class_label
+                if mask.sum() > 0:
+                    abs_w[mask] = abs_w[mask] / abs_w[mask].mean()
+
+            loss = abs_w * loss
 
         if self.use_class_weights:
             class_weights = torch.zeros_like(y, dtype=X.dtype)
@@ -212,7 +218,7 @@ class BaseSigBkgNNClassifier:
             disco_weights = torch.ones_like(w, dtype=X.dtype)
 
             if self.disco_weighted and self.use_mc_weights:
-                disco_weights = disco_weights * torch.abs(w)
+                disco_weights = disco_weights * abs_w
             if self.disco_weighted and self.use_class_weights:
                 disco_weights = disco_weights * class_weights
 
@@ -258,16 +264,7 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         if use_class_weights and self.tracker is not None:
             self.tracker.add_class_weights(self.class_weights)
 
-    def forward(self, X: torch.Tensor, use_sigmoid: bool = False, use_softmax: bool = False) -> torch.Tensor:
-        if self.training:
-            return self.model(X)
-
-        if use_sigmoid:
-            return torch.sigmoid(self.model(X))
-
-        if use_softmax:
-            return torch.softmax(self.model(X), dim=1)
-
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
         return self.model(X)
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -324,36 +321,35 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        use_sigmoid: bool = False,
-        use_softmax: bool = False,
         type_tensors: list[torch.Tensor | None] | None = None,
+        Xs_pairwise: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        if self.training:
-            return self.model(X_events, *Xs, type_tensors=type_tensors)
+        if Xs_pairwise is not None:
+            return self.model(X_events, Xs, type_tensors=type_tensors, Xs_pairwise=Xs_pairwise)
 
-        if use_sigmoid:
-            return torch.sigmoid(self.model(X_events, *Xs, type_tensors=type_tensors))
-
-        if use_softmax:
-            return torch.softmax(self.model(X_events, *Xs, type_tensors=type_tensors), dim=1)
-
-        return self.model(X_events, *Xs, type_tensors=type_tensors)
+        return self.model(X_events, Xs, type_tensors=type_tensors)
 
     def get_loss(
         self, batch: FullWeightedBatchType, stage: str | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         Xs: list[torch.Tensor] = []
+        Xs_pairwise: list[torch.Tensor] = []
+
         type_tensors: list[torch.Tensor | None] = []
         has_any_type_tensor = False
 
         for k in batch[0].keys():
             if k != "events":
                 Xs.append(batch[0][k][0])
-                # Extract type tensor from y_aux field (index 3)
+
                 type_tensor = batch[0][k][3]
                 type_tensors.append(type_tensor)
+
                 if type_tensor is not None:
                     has_any_type_tensor = True
+
+                if len(batch[0][k]) == 6:
+                    Xs_pairwise.append(batch[0][k][4])
 
         X_events = batch[0]["events"][0]
         y, w = batch[0]["events"][1], batch[0]["events"][2]
@@ -361,8 +357,19 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         if y is None or w is None:
             raise ValueError("y, or w is None, cannot compute loss!")
 
-        # Pass type_tensors if any are available, else None
-        y_hat = self(X_events, Xs, type_tensors=type_tensors if has_any_type_tensor else None)
+        if len(Xs_pairwise) > 0 and any(x is not None for x in Xs_pairwise):
+            y_hat = self(
+                X_events,
+                Xs,
+                type_tensors=type_tensors if has_any_type_tensor else None,
+                Xs_pairwise=Xs_pairwise,
+            )
+        else:
+            y_hat = self(
+                X_events,
+                Xs,
+                type_tensors=type_tensors if has_any_type_tensor else None,
+            )
 
         loss = self.get_classifier_loss(X_events, y, w, y_hat, batch[1], stage)
 

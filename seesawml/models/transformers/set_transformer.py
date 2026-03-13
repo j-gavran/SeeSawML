@@ -390,7 +390,7 @@ class SetTransformer(nn.Module):
         embedding_dim: int,
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
-        categories: dict[str, np.ndarray],
+        categories: dict[str, np.ndarray | None],
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
@@ -505,10 +505,10 @@ class SetTransformer(nn.Module):
     def forward(
         self,
         X_events: torch.Tensor,
-        *Xs: torch.Tensor,
+        Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
     ) -> torch.Tensor:
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(*Xs, type_tensors=type_tensors)
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
         x_jagged_object_mask = rearrange(x_jagged_valid, "b i -> b 1 1 i")
 
         x_pooling_valid = torch.ones(x_jagged.shape[0], self.num_seeds, dtype=torch.bool, device=x_jagged.device)

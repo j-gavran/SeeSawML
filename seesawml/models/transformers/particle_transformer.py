@@ -9,18 +9,16 @@ from seesawml.models.activations import get_activation
 from seesawml.models.jagged_preprocessor import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 from seesawml.models.transformers.attention import AttentionBlock, build_adjacency_attention_mask
+from seesawml.models.transformers.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
 from seesawml.models.transformers.met import (
-    METConfig,
     METFeatureEmbedder,
     METInjector,
-    METParticleFeatureCalculator,
     METPairwiseBias,
+    METParticleFeatureCalculator,
 )
 from seesawml.models.transformers.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
-    ParticleAttentionConfig,
-    ParticleFeatureSpec,
     derive_energy_from_mass,
 )
 
@@ -31,7 +29,7 @@ class ParticleTransformer(nn.Module):
         embedding_dim: int,
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
-        categories: dict[str, np.ndarray],
+        categories: dict[str, np.ndarray | None],
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
@@ -205,10 +203,14 @@ class ParticleTransformer(nn.Module):
         self.disable_flat_embeddings_mask = True if embedding_config_dct.get("ple_config", None) is not None else False
 
         if flat_embeddings is not None:
+            fuse_kwargs = flat_embeddings_fuse.get("fuse_kwargs", None) or {}
+            if "flat_dim" not in fuse_kwargs:
+                fuse_kwargs["flat_dim"] = flat_embeddings.output_dim
+
             self.embeddings_fuser = FlatJaggedEmbeddingsFuser(
                 flat_embeddings_fuse.get("mode", "add"),
                 output_dim=embedding_dim,
-                fuse_kwargs=flat_embeddings_fuse.get("fuse_kwargs", None),
+                fuse_kwargs=fuse_kwargs,
             )
 
         self.flat_model = flat_model
@@ -223,10 +225,14 @@ class ParticleTransformer(nn.Module):
     def forward(
         self,
         X_events: torch.Tensor,
-        *Xs: torch.Tensor,
+        Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
+        Xs_pairwise: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(*Xs, type_tensors=type_tensors)
+        if Xs_pairwise is None:
+            Xs_pairwise = Xs
+
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
         particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
         pairwise_bias: torch.Tensor | None = None
@@ -234,7 +240,10 @@ class ParticleTransformer(nn.Module):
 
         if self.particle_attention is not None:
             # Extract kinematics once for both pairwise and MET paths
-            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
+            if Xs_pairwise is None:
+                raise RuntimeError("Xs_pairwise required when particle_attention is enabled!")
+
+            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs_pairwise, x_jagged_valid)
 
             # Particle-particle pairwise features -> attention bias
             pairwise_raw, pairwise_mask = self._build_pairwise_features(pt, eta, phi, energy, sub_mask)
@@ -242,7 +251,7 @@ class ParticleTransformer(nn.Module):
 
             # Scatter sub-matrix bias into full N_total x N_total if partial participation
             if self._partial_participation:
-                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])
+                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])  # type: ignore[arg-type]
 
             # MET-particle features -> per-particle embedding (separate pathway)
             if self._met_config is not None:
@@ -252,14 +261,14 @@ class ParticleTransformer(nn.Module):
                 if self.met_pairwise is not None:
                     met_bias = self.met_pairwise(met_features, met_sub_mask)
                     if self._partial_participation:
-                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])
+                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])  # type: ignore[arg-type]
 
-                    pairwise_bias = pairwise_bias + met_bias
+                    pairwise_bias = pairwise_bias + met_bias  # type: ignore[operator]
 
                 # Expand met_embedding to full sequence length for injection
                 if self._partial_participation:
                     full_met = met_embedding.new_zeros(x_jagged.shape[0], x_jagged.shape[1], met_embedding.shape[-1])
-                    full_met[:, self._participating_idx, :] = met_embedding
+                    full_met[:, self._participating_idx, :] = met_embedding  # type: ignore[index]
                     met_embedding = full_met
 
                 # Inject MET embeddings into particle embeddings
@@ -295,9 +304,7 @@ class ParticleTransformer(nn.Module):
         return logits
 
     def _extract_kinematics(
-        self,
-        jagged_inputs: tuple[torch.Tensor, ...],
-        valid_mask: torch.Tensor,
+        self, jagged_inputs: list[torch.Tensor], valid_mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Extract kinematic variables for all participating particles.
 
@@ -325,6 +332,7 @@ class ParticleTransformer(nn.Module):
                 energy = x_obj[:, :, spec.energy_index]
             else:
                 energy = derive_energy_from_mass(pt, eta, spec.rest_mass)  # type: ignore[arg-type]
+
             energy = energy.masked_fill(obj_mask, 0.0)
 
             pt_parts.append(pt)
@@ -418,5 +426,5 @@ class ParticleTransformer(nn.Module):
         b, h = bias.shape[:2]
         idx = self._participating_idx
         full = bias.new_zeros(b, h, n_total, n_total)
-        full[:, :, idx.unsqueeze(1), idx.unsqueeze(0)] = bias
+        full[:, :, idx.unsqueeze(1), idx.unsqueeze(0)] = bias  # type: ignore[operator]
         return full

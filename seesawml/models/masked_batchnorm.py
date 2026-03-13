@@ -27,22 +27,37 @@ def masked_batch_norm(
     _dims = (0,) + tuple(range(-num_dims, 0))
     _slice = (None, ...) + (None,) * num_dims
 
+    # Replace masked (padded) positions with zeros so they don't contribute to
+    # statistics or produce extreme values during normalization
+    mask_bool = mask > 0.5
+    input = torch.where(mask_bool, input, torch.zeros_like(input))
+
     if training:
         num_elements = mask.sum(_dims)
-        mean = (input * mask).sum(_dims) / num_elements  # (C,)
-        var = (((input - mean[_slice]) * mask) ** 2).sum(_dims) / num_elements  # (C,)
+        num_elements = num_elements.clamp(min=1)
+        mean = input.sum(_dims) / num_elements  # (C,)
+        centered = torch.where(mask_bool, input - mean[_slice], torch.zeros_like(input))
+        var = centered.pow(2).sum(_dims) / num_elements  # (C,)
 
         if running_mean is not None:
             running_mean.copy_(running_mean * (1 - momentum) + momentum * mean.detach())
         if running_var is not None:
             running_var.copy_(running_var * (1 - momentum) + momentum * var.detach())
     else:
-        mean, var = running_mean, running_var  # type: ignore[assignment]
+        if running_mean is None or running_var is None:
+            raise RuntimeError("Expected running_mean and running_var to be not None when training=False")
 
-    out = (input - mean[_slice]) / torch.sqrt(var[_slice] + eps)  # (N, C, ...)
+        mean, var = running_mean, running_var
+        centered = torch.where(mask_bool, input - mean[_slice], torch.zeros_like(input))
+
+    # Normalize only valid (unmasked) positions. torch.where avoids large
+    # intermediate values on masked positions that cause NaN gradients
+    inv_std = 1.0 / torch.sqrt(var[_slice] + eps)
+    out = centered * inv_std  # (N, C, ...)
 
     if weight is not None and bias is not None:
         out = out * weight[_slice] + bias[_slice]
+        out = torch.where(mask_bool, out, torch.zeros_like(out))
 
     return out
 

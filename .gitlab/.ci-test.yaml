@@ -1,16 +1,18 @@
 # Test job using the custom image
 test:
   stage: test
+  needs: [download-test-data]
   image: $CI_REGISTRY_IMAGE:latest
   before_script:
-    # Install the project (deps already in image)
-    - uv pip install --system --break-system-packages -e . --no-deps
+    # Set up test environment variables and install the package
+    - source tests/test_config.sh
   script:
     - COVERAGE_FILE=.coverage.${CI_NODE_INDEX} pytest ${TEST_FILE} -v --cov=seesawml --cov-report=term-missing --junitxml=report-${CI_NODE_INDEX}.xml
   parallel:
     matrix:
       - TEST_FILE:
-        - tests/test_imports.py
+        - tests/test_tthcc_signal_converter.py
+        - tests/test_tthcc_signal_training.py
   artifacts:
     when: always
     reports:

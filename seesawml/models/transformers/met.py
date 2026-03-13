@@ -3,11 +3,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from seesawml.models.transformers.config import METConfig, METFeatureSpec  # noqa: F401
-from seesawml.models.transformers.pairwise_features import (
-    ParticleFeatureCalculator,
-    PairwiseFeaturesEmbeddingModule,
-)
+from seesawml.models.transformers.pairwise_features import PairwiseFeaturesEmbeddingModule, ParticleFeatureCalculator
 
 
 class METParticleFeatureCalculator(ParticleFeatureCalculator):

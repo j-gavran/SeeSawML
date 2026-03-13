@@ -1,5 +1,4 @@
 import copy
-import gc
 import glob
 import json
 import logging
@@ -36,7 +35,7 @@ class BranchesProcessor(Processor):
             if branch not in input_branches:
                 raise ValueError(f"Branch {branch} not found in input branches: {input_branches}!")
 
-        self.branch_name = config_branches
+        self.branch_names = config_branches
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         return {"arrays": arrays}
@@ -278,44 +277,6 @@ class ScaleWZjetsProcessor(Processor):
         return {"arrays": arrays}
 
 
-class ReplaceInfProcessor(Processor):
-    def __init__(self, columns: list[str], replace_value: float) -> None:
-        super().__init__(name="replaceInfProcessor")
-        self.columns = columns
-        self.replace_value = replace_value
-
-    def _get_primitive(self, array: ak.Array) -> str | None:
-        t = ak.type(array)
-        while hasattr(t, "content"):
-            t = t.content
-        return getattr(t, "primitive", None)
-
-    def _cast_replace_value(self, primitive: str) -> Any:
-        try:
-            return np.asarray(self.replace_value, dtype=primitive)[()]
-        except Exception:
-            return self.replace_value
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        for column in self.columns:
-            if column not in arrays.fields:
-                continue
-
-            data = arrays[column]
-            primitive = self._get_primitive(data)
-            if primitive is None or not str(primitive).startswith("float"):
-                del data
-                continue
-
-            replace_value = self._cast_replace_value(str(primitive))
-            inf_mask = np.isinf(data)
-            arrays[column] = ak.where(inf_mask, replace_value, data)
-            del data
-            del inf_mask
-
-        return {"arrays": arrays}
-
-
 class SameSignProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="sameSignProcessor")
@@ -412,7 +373,7 @@ def build_datasets(
 def build_hdf_writer_analysis(
     input_branches: list[str],
     contents_config: DictConfig,
-    output_file: str,
+    output_files_path: str,
     n_piles: int,
     pile_assignment: str,
     chunk_shape: int,
@@ -425,8 +386,6 @@ def build_hdf_writer_analysis(
     scale_dct: dict[str, float] | None = None,
     same_sign_leptons: bool = False,
     scale_wzjets: bool = False,
-    replace_infs: bool = False,
-    inf_replace: float = 0.0,
     num_workers: int = 1,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
@@ -483,13 +442,6 @@ def build_hdf_writer_analysis(
     else:
         flat_output_columns = []
 
-    if replace_infs:
-        logging.warning(
-            f"Replacing inf values in flat branches with {inf_replace}. "
-            "This is a temporary fix! Check: https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/issues/18."
-        )
-        analysis_collection += ReplaceInfProcessor(flat_output_columns, inf_replace)
-
     jagged_object_output_columns = {}
     for key, object_dct in jagged_branches.items():
         jagged_object_output_columns[key] = object_dct["output"] + object_dct["extra_output"]
@@ -499,7 +451,7 @@ def build_hdf_writer_analysis(
         analysis_collection += TypeFieldProcessor(max_lengths, type_field_config)
 
     hdf5_writer = Hdf5WriterProcessor(
-        file_path=output_file,
+        output_files_path=output_files_path,
         flat_column_names=flat_output_columns,
         jagged_column_names=jagged_object_output_columns,
         default_chunk_shape=chunk_shape,
@@ -541,9 +493,7 @@ def convert_to_hdf5(
     same_sign_leptons: bool = False,
     scale_wzjets: bool = False,
     disable_other_label: bool = False,
-    replace_infs: bool = False,
-    inf_replace: float = 0.0,
-    output_file: str,
+    output_files_path: str,
 ) -> bool:
     if signal_label and any(signal_label in label for label in labels):
         raise ValueError(f"Signal label '{signal_label}' cannot be part of labels: {labels}.")
@@ -574,7 +524,7 @@ def convert_to_hdf5(
     analysis_collection, analysis_graph = build_hdf_writer_analysis(
         input_branches,
         contents_config,
-        output_file,
+        output_files_path,
         n_piles,
         pile_assignment,
         chunk_shape,
@@ -587,13 +537,10 @@ def convert_to_hdf5(
         scale_dct=scale_dct,
         same_sign_leptons=same_sign_leptons,
         scale_wzjets=scale_wzjets,
-        replace_infs=replace_infs,
-        inf_replace=inf_replace,
         num_workers=dataloader_config["num_workers"],
     )
 
-    branch_filter = analysis_collection.branch_name_filter
-    dataloader_config["filter_name"] = branch_filter
+    dataloader_config["filter_name"] = analysis_collection.get_branch_name_filter()
 
     num_entries = 0
     logging.info("[green]Initializing dataloaders...[/green]")
@@ -618,25 +565,11 @@ def convert_to_hdf5(
     )
     event_loop.run(data_only=True)
 
-    # Cleanup to prevent memory leaks
-    for ds in datasets:
-        ds.dataloader = None
-        ds.file_desc_dct = None
-    del datasets
-    del event_loop
-    del analysis_collection
-    del analysis_graph
-    gc.collect()
-
     return other_label
 
 
 def add_labels_to_metadata(
-    file_path: str,
-    labels: list[str],
-    merge_piles: bool,
-    signal_label: str | None,
-    other_label: bool = False,
+    output_files_path: str, labels: list[str], signal_label: str | None, other_label: bool = False
 ) -> None:
     logging.info("Adding labels to metadata.")
 
@@ -673,18 +606,7 @@ def add_labels_to_metadata(
 
     logging.info(f"Labels dictionary: {labels_dct}")
 
-    if merge_piles:
-        with h5py.File(file_path, "r+") as f:
-            metadata = json.loads(f["metadata"][()])
-            metadata["labels"] = labels_dct
-
-            del f["metadata"]
-            f.create_dataset("metadata", data=json.dumps(metadata))
-
-        return None
-
-    base_path = os.path.dirname(file_path)
-    pile_files = glob.glob(os.path.join(base_path, "p*.hdf5"))
+    pile_files = glob.glob(os.path.join(output_files_path, "p*.hdf5"))
 
     if len(pile_files) == 0:
         raise RuntimeError("No piles found in the output directory!")
@@ -714,7 +636,7 @@ def main(config: DictConfig) -> None:
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
         "partition_size": config.convert_config.n_piles,
-        "dataloader_kwargs": {"multiprocessing_context": convert_config.multiprocessing_context},
+        "multiprocessing_context": convert_config.multiprocessing_context,
     }
 
     signal_label = config.hdf5_config.get("signal_label", None)
@@ -745,13 +667,9 @@ def main(config: DictConfig) -> None:
     if not os.path.exists(output_dir):
         raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
 
-    output_file = os.path.join(output_dir, convert_config.output_file)
-    merge_piles = convert_config.get("merge_piles", False)
     custom_chunk_shapes_dct = config.hdf5_config.get("custom_chunk_shapes", None)
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
-    replace_infs = convert_config.get("replace_infs", False)
-    inf_replace = convert_config.get("inf_replace", 0.0)
 
     other_label = convert_to_hdf5(
         ntuples_dir=ntuples_dir,
@@ -769,12 +687,10 @@ def main(config: DictConfig) -> None:
         same_sign_leptons=convert_config.get("same_sign_leptons", False),
         scale_wzjets=convert_config.get("scale_wzjets", False),
         disable_other_label=convert_config.get("disable_other_label", False),
-        replace_infs=replace_infs,
-        inf_replace=inf_replace,
-        output_file=os.path.join(output_dir, convert_config.output_file),
+        output_files_path=output_dir,
     )
 
-    add_labels_to_metadata(output_file, labels, merge_piles, signal_label, other_label)
+    add_labels_to_metadata(output_dir, labels, signal_label, other_label)
 
     stager.finalize(remove_output=True)
 

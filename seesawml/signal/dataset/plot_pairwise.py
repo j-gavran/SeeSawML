@@ -32,12 +32,8 @@ from tqdm import tqdm
 
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.transformers.attention import build_adjacency_attention_mask
-from seesawml.models.transformers.pairwise_features import (
-    DEFAULT_PARTICLE_MASSES,
-    OBJECTS_SHORT_NAMES,
-    PairwiseFeaturesCalculator,
-    derive_energy_from_mass,
-)
+from seesawml.models.transformers.config import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
+from seesawml.models.transformers.pairwise_features import PairwiseFeaturesCalculator, derive_energy_from_mass
 from seesawml.models.transformers.particle_transformer import ParticleTransformer
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels
@@ -1038,12 +1034,12 @@ def compute_attention_gradients(
             continue
 
         X_events = batch_data["events"][0].to(device)
-        Xs = tuple(batch_data[spec.name][0].to(device) for spec in specs)
+        Xs = list(batch_data[spec.name][0].to(device) for spec in specs)
         y_true = y_true.to(device)
 
         part_model: ParticleTransformer = model.model  # type: ignore[assignment]
 
-        x_jagged, x_jagged_valid = part_model.jagged_preprocessor(*Xs)
+        x_jagged, x_jagged_valid = part_model.jagged_preprocessor(Xs)
 
         # Build pairwise features manually for gradient tracking
         pt_parts, eta_parts, phi_parts, energy_parts, mask_parts = [], [], [], [], []

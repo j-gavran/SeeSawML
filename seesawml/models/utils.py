@@ -18,8 +18,8 @@ from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
+from seesawml.models.transformers.config import build_particle_attention_config
 from seesawml.models.transformers.event_transformer import EventTransformer
-from seesawml.models.transformers.pairwise_features import build_particle_attention_config
 from seesawml.models.transformers.particle_transformer import ParticleTransformer
 from seesawml.models.transformers.set_transformer import SetTransformer
 from seesawml.utils.constants import add_type_fields_to_features
@@ -78,7 +78,7 @@ def _build_events_network(
     numer_columns_idx = events_selection.offset_numer_columns_idx
     categ_columns_idx = events_selection.offset_categ_columns_idx
 
-    categories, _ = get_categories(dataset_conf, categ_columns, postfix="events_0")
+    categories, _ = get_categories(dataset_conf, categ_columns, postfix="events")
 
     classes = dataset_conf.get("classes", None)
     if classes is not None:
@@ -282,48 +282,20 @@ def _build_jagged_network(
         categ_columns_idx_dct[dataset_name] = selection[dataset_name].offset_categ_columns_idx
 
     numer_padding_tokens: dict[str, float | None] = {}
-    for dataset_name in selection.keys():
-        if dataset_name == "events":
-            continue
-        numer_padding_tokens[dataset_name] = selection[dataset_name].pad_value
-
     categ_padding_tokens: dict[str, int | None] = {}
+
     for dataset_name in selection.keys():
         if dataset_name == "events":
             continue
 
-        first_obj_name = f"{dataset_name}_0"
-        _, categories_lst = get_categories(dataset_conf, categ_columns_dct[dataset_name], first_obj_name)
+        numer_padding_tokens[dataset_name] = selection[dataset_name].pad_value
+        categ_padding_tokens[dataset_name] = selection[dataset_name].pad_value
 
-        original_token = numer_padding_tokens[dataset_name]
-
-        if categories_lst is None or original_token is None:
-            categ_padding_tokens[dataset_name] = None
-        else:
-            categ_padding_tokens[dataset_name] = categories_lst[0][original_token]
-
-    categories_dct: dict[str, np.ndarray] = {}
+    categories_dct: dict[str, np.ndarray | None] = {}
 
     for dataset_name in selection.keys():
-        if dataset_name == "events":
-            object_names = ["events_0"]
-        else:
-            dataset_shape = selection[dataset_name].shape
-            object_names = [f"{dataset_name}_{i}" for i in range(dataset_shape[1])]
-
-        obj_categories = []
-        for obj_name in object_names:
-            categories_arr, _ = get_categories(dataset_conf, categ_columns_dct[dataset_name], obj_name)
-
-            if categories_arr is None:
-                categories_arr = np.array([])
-
-            obj_categories.append(categories_arr)
-
-        if dataset_name == "events":
-            categories_dct[dataset_name] = obj_categories[0]
-        else:
-            categories_dct[dataset_name] = np.stack(obj_categories, axis=0)  # (objects, features)
+        categories_arr, _ = get_categories(dataset_conf, categ_columns_dct[dataset_name], dataset_name)
+        categories_dct[dataset_name] = categories_arr
 
     object_dims = {}  # not used for now
     for dataset_name in selection.keys():
@@ -455,16 +427,19 @@ def _build_jagged_network(
             architecture_config.get("heads", 8),
         )
 
-        if particle_attention_config is not None:
-            if dataset_conf.feature_scaling.numer_scaler_type is not None:
-                raise ValueError("Particle attention is not compatible with numerical feature scaling! Disable it.")
+        has_numer_scaler = dataset_conf.feature_scaling.get("numer_scaler_type", None) is not None
+        has_ple = architecture_config.get("embeddings", {}).get("ple", None) not in {None, False}
 
-            if architecture_config.get("embeddings", {}).get("ple", None) in [None, False]:
-                raise ValueError("Particle attention requires PLE jagged embeddings!")
+        if particle_attention_config is not None:
+            if not has_ple:
+                logging.info("ONNX export of particle attention requires PLE jagged embeddings.")
 
             if architecture_config.get("flat_embeddings", None) is not None:
-                if architecture_config.flat_embeddings.get("ple", None) in [None, False]:
-                    raise ValueError("Particle attention requires PLE flat embeddings!")
+                if architecture_config.flat_embeddings.get("ple", None) in {None, False}:
+                    logging.info("ONNX export of particle attention with flat embeddings requires PLE flat embeddings.")
+
+            if has_numer_scaler:
+                logging.info("ONNX export of particle attention is not compatible with numerical feature scaling.")
 
         model = ParticleTransformer(
             embedding_dim=architecture_config.get("embedding_dim", 64),

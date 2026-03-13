@@ -161,7 +161,7 @@ class JaggedDeepsets(nn.Module):
         self,
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
-        categories: dict[str, np.ndarray],
+        categories: dict[str, np.ndarray | None],
         output_dim: int,
         object_dimensions: dict[str, int],
         numer_padding_tokens: dict[str, float | None],
@@ -265,11 +265,11 @@ class JaggedDeepsets(nn.Module):
     def forward(
         self,
         X_events: torch.Tensor,
-        *Xs: torch.Tensor,
+        Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
     ) -> torch.Tensor:
         # N x (batch_size, n_objects, features) -> (batch_size, n_objects, embedding_dim)
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(*Xs, type_tensors=type_tensors)
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
 
         if self.flat_embeddings is not None:
             x_flat = self.flat_embeddings(X_events)

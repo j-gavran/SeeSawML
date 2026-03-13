@@ -1,0 +1,12 @@
+# Download test data from CERNBox (shared across test jobs via artifacts)
+download-test-data:
+  stage: setup
+  image: $CI_REGISTRY_IMAGE:latest
+  script:
+    - python -c "from tests.conftest import ttHcc2L; ds = ttHcc2L(); ds.download()"
+  artifacts:
+    paths:
+      - tests/data/
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

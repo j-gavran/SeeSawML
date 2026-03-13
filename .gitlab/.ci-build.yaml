@@ -19,7 +19,7 @@ build-image:
   rules:
     - if: '$CI_PROJECT_NAMESPACE != "atlas-dch-seesaw-analyses"'
       when: never
-    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         - Dockerfile
         - pyproject.toml

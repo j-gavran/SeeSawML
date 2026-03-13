@@ -89,7 +89,7 @@ def _fit_calibrator_iterative(
             jagged_batch = _get_jagged_batch(dl_batch, device)
             X_events, Xs, y = jagged_batch
             with torch.no_grad():
-                logits = logits_model(X_events, *Xs)
+                logits = logits_model(X_events, Xs)
 
         if class_weights is not None:
             class_weights_t = torch.zeros_like(y, dtype=logits[0].dtype)
@@ -171,7 +171,7 @@ def _fit_calibrator_all(
             jagged_batch = _get_jagged_batch(dl_batch, device)
             X, Xs, y = jagged_batch
             with torch.no_grad():
-                logits = logits_model(X, *Xs)
+                logits = logits_model(X, Xs)
 
         logits_all.append(logits)
         y_all.append(y)

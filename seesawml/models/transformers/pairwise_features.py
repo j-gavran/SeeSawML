@@ -5,15 +5,6 @@ from torch import nn
 
 from seesawml.models.activations import get_activation
 from seesawml.models.masked_batchnorm import MaskedBatchNorm1d
-from seesawml.models.transformers.config import (  # noqa: F401
-    DEFAULT_PARTICLE_MASSES,
-    OBJECTS_SHORT_NAMES,
-    METConfig,
-    METFeatureSpec,
-    ParticleAttentionConfig,
-    ParticleFeatureSpec,
-    build_particle_attention_config,
-)
 
 
 def derive_energy_from_mass(
@@ -485,7 +476,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         post_ln : bool, optional
             Whether to apply LayerNorm after the final embedding layer, by default False.
         onnx_compatible : bool, optional
-            If True, processes full N×N matrix (ONNX-compatible but slower).
+            If True, processes full NxN matrix (ONNX-compatible but slower).
             If False, processes only lower triangle and mirrors to upper triangle (faster), by default False.
 
         Note

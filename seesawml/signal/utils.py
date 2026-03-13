@@ -52,7 +52,9 @@ def handle_events_signal_dataset(
     return weighted_datase_batch
 
 
-def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:
+def handle_full_signal_dataset(
+    stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator
+) -> WeightedDatasetBatch | None:
     weighted_dataset_batch_dct = {}
 
     X: np.ndarray = stacked_datasets["events"].X
@@ -94,6 +96,10 @@ def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: M
         "jets": "jet_type",
         "muons": "mu_type",
     }
+    unscaled_extra: dict[str, np.ndarray | None] = {
+        "X_numer_unscaled": None,
+        "X_categ_unscaled": None,
+    }
 
     for ds_name, ds in stacked_datasets.items():
         if ds_name == "events":
@@ -109,6 +115,9 @@ def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: M
             if type_tensor is not None:
                 type_tensor = type_tensor.astype(np.float32)
 
+        unscaled_extra["X_numer_unscaled"] = ds.get_extra("X_numer_unscaled")
+        unscaled_extra["X_categ_unscaled"] = ds.get_extra("X_categ_unscaled")
+
         if mask_unmapped is not None:
             if mask_unmapped.shape[0] != X_other.shape[0]:
                 raise RuntimeError(
@@ -118,10 +127,22 @@ def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: M
             if type_tensor is not None:
                 type_tensor = type_tensor[mask_unmapped]
 
+            if unscaled_extra["X_numer_unscaled"] is not None:
+                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][mask_unmapped]
+
+            if unscaled_extra["X_categ_unscaled"] is not None:
+                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][mask_unmapped]
+
         if imbalanced_sampler is not None:
             X_other = X_other[resampled_indices]
             if type_tensor is not None:
                 type_tensor = type_tensor[resampled_indices]
+
+            if unscaled_extra["X_numer_unscaled"] is not None:
+                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][resampled_indices]
+
+            if unscaled_extra["X_categ_unscaled"] is not None:
+                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][resampled_indices]
 
         if shuffle_idx is not None:
             if shuffle_idx.shape[0] != X_other.shape[0]:
@@ -132,7 +153,20 @@ def handle_full_signal_dataset(stacked_datasets: StackedDatasets, ml_iterator: M
             if type_tensor is not None:
                 type_tensor = type_tensor[shuffle_idx]
 
-        weighted_dataset_batch_dct[ds_name] = WeightedBatch(X_other, None, None, type_tensor)
+            if unscaled_extra["X_numer_unscaled"] is not None:
+                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][shuffle_idx]
+
+            if unscaled_extra["X_categ_unscaled"] is not None:
+                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][shuffle_idx]
+
+        weighted_dataset_batch_dct[ds_name] = WeightedBatch(
+            X=X_other,
+            y=None,
+            w=None,
+            y_aux=type_tensor,
+            X_numer_unscaled=unscaled_extra["X_numer_unscaled"],
+            X_categ_unscaled=unscaled_extra["X_categ_unscaled"],
+        )
 
     weighted_dataset_batch = WeightedDatasetBatch()
 
