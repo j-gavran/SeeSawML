@@ -1,6 +1,6 @@
 [project]
 name = "SeeSawML"
-version = "1.3.0"
+version = "1.4.0"
 description = "Machine learning for the SeeSaw analysis"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
