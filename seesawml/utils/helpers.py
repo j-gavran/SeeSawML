@@ -266,6 +266,6 @@ class TmpStager:
 
         logging.info(f"Copy complete. {len(files)} files copied to {self._final_output_dir}.")
 
-        if remove_output:
+        if remove_output and self.use_tmp:
             logging.info("Removing tmp output dir...")
             shutil.rmtree(self.output_dir)
