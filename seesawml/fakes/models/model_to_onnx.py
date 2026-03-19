@@ -7,12 +7,9 @@ import torch
 from omegaconf import DictConfig, open_dict
 
 from seesawml.fakes.training.fakes_trainer import load_ratio_model
-from seesawml.fakes.training.run_pt_sliced_training import TRIGGER_PT
 from seesawml.inference.onnx import save_metadata, test_onnx_export
 from seesawml.utils.helpers import setup_analysis_dirs
 from seesawml.utils.loggers import setup_logger
-
-TRIGGER_PT_REVERSE = {v: k for k, v in TRIGGER_PT.items()}
 
 
 def convert_ratio_model(
@@ -58,11 +55,6 @@ def convert_ratio_model(
     )
     if extra_metadata:
         metadata.update(extra_metadata)
-
-    # check if pt slice is present
-    if metadata.get("pt_slice", None) is not None:
-        pt_low, pt_high = TRIGGER_PT_REVERSE[metadata["pt_slice"][0]], TRIGGER_PT_REVERSE[metadata["pt_slice"][1]]
-        model_save_name += f"_pt_{pt_low}_{pt_high}"
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 

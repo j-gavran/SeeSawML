@@ -4,9 +4,9 @@ import copy
 import os
 
 import hist
-import torch
 import mplhep as hep
 import numpy as np
+import torch
 from f9columnar.ml.dataloader_helpers import DatasetColumn, column_selection_from_dict
 from f9columnar.ml.hdf5_dataloader import WeightedBatchType
 from f9columnar.utils.helpers import load_json
@@ -20,7 +20,7 @@ from seesawml.fakes.training.tracker_plotting import (
     plot_num_den_weights_with_errors,
     plot_ratio_distributions,
 )
-from seesawml.fakes.utils import get_num_den_weights, get_num_den_weights_with_errors
+from seesawml.fakes.utils import EnsembleReweighter, Reweighter
 from seesawml.models.tracker import Tracker
 from seesawml.utils.helpers import get_log_binning, to_cpu_numpy
 
@@ -46,6 +46,8 @@ class NumDenTracker(Tracker):
         self.tracker_epoch = -1
 
         self.density_ratio = DensityRatio(name=self.model_conf["training_config"]["loss"])
+        self.reweighter = Reweighter(self.density_ratio)
+        self.ensemble_reweighter = EnsembleReweighter()
 
         self.events_column: DatasetColumn | None = None
 
@@ -101,8 +103,7 @@ class NumDenTracker(Tracker):
             hs[h_name] = self._get_all_weights_bins(h_name)
 
         for h_name, bins in hs.items():
-            h = hist.Hist(hist.axis.Variable(bins, name=h_name))
-            self.weights_hists[h_name] = h
+            self.weights_hists[h_name] = hist.Hist(hist.axis.Variable(bins, name=h_name))
 
     def _data_mc_reweighted(self, plot_column: str, column_names: list[str]) -> None:
         plot_conf = self.plotting_conf["subtraction_plot"]["variables"][plot_column]
@@ -174,7 +175,7 @@ class NumDenTracker(Tracker):
         return {"hists": f"{self.base_dir}/hists/"}
 
     def _get_predictions(self, batch: WeightedBatchType) -> None:
-        X, y, w, _, reports = batch
+        X, y, w, _, reports = batch  # type: ignore[misc]
 
         data_label, mc_label = 1, 0
 
@@ -184,12 +185,11 @@ class NumDenTracker(Tracker):
         w_data, w_mc = w[data_mask], w[mc_mask]
 
         # get reweighted weights and densities for data and mc
-        w_nn_data, density_data, f_data = get_num_den_weights(
-            self.module, X_data, is_data=True, density_ratio=self.density_ratio
-        )
-        w_nn_mc, density_mc, f_mc = get_num_den_weights(
-            self.module, X_mc, is_data=False, density_ratio=self.density_ratio
-        )
+        res_data = self.reweighter.reweight_with_subtraction(self.module, X_data, is_data=True)
+        res_mc = self.reweighter.reweight_with_subtraction(self.module, X_mc, is_data=False)
+
+        w_nn_data, density_data, f_data = res_data.w, res_data.r, res_data.f
+        w_nn_mc, density_mc, f_mc = res_mc.w, res_mc.r, res_mc.f
 
         if self.events_column is None:
             raise RuntimeError("Events column not loaded!")
@@ -255,7 +255,7 @@ class NumDenTracker(Tracker):
                         h.fill(X_mc_np[:, idx], weight=w_mc_np)
 
     def _get_predictions_with_errors(self, batch: WeightedBatchType) -> None:
-        X, y, w, _, reports = batch
+        X, y, w, _, reports = batch  # type: ignore[misc]
 
         data_label, mc_label = 1, 0
 
@@ -264,13 +264,28 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X[data_mask], X[mc_mask]
         w_data, w_mc = w[data_mask], w[mc_mask]
 
-        # get reweighted weights and densities for data and mc (with errors)
-        w_nn_data_mean, w_nn_data_std, density_data_mean, _, f_data_mean, _ = get_num_den_weights_with_errors(
-            self.module, X_data, is_data=True, density_ratio=self.density_ratio
+        if X_data.shape[0] == 0 or X_mc.shape[0] == 0:
+            return None
+
+        # get reweighted weights and densities for data and mc (with percentiles)
+        res_data = self.ensemble_reweighter.reweight_with_subtraction(self.module, X_data, is_data=True)
+        res_mc = self.ensemble_reweighter.reweight_with_subtraction(self.module, X_mc, is_data=False)
+
+        w_nn_data_med, w_nn_data_lo, w_nn_data_hi = (
+            res_data.weight.median,
+            res_data.weight.lower,
+            res_data.weight.upper,
         )
-        w_nn_mc_mean, w_nn_mc_std, density_mc_mean, _, f_mc_mean, _ = get_num_den_weights_with_errors(
-            self.module, X_mc, is_data=False, density_ratio=self.density_ratio
+        w_nn_mc_med, w_nn_mc_lo, w_nn_mc_hi = (
+            res_mc.weight.median,
+            res_mc.weight.lower,
+            res_mc.weight.upper,
         )
+        density_data_med = res_data.ratio.median
+        density_mc_med = res_mc.ratio.median
+
+        f_data_med = res_data.logit.median
+        f_mc_med = res_mc.logit.median
 
         if self.events_column is None:
             raise RuntimeError("Events column not loaded!")
@@ -279,21 +294,42 @@ class NumDenTracker(Tracker):
         X_data, X_mc = X_data[:, numer_idx], X_mc[:, numer_idx]
 
         # flatten tensors
-        w_nn_data_mean, w_nn_data_std = w_nn_data_mean.flatten(), w_nn_data_std.flatten()
-        w_nn_mc_mean, w_nn_mc_std = w_nn_mc_mean.flatten(), w_nn_mc_std.flatten()
-        density_data_mean, density_mc_mean = density_data_mean.flatten(), density_mc_mean.flatten()
-        f_data_mean, f_mc_mean = f_data_mean.flatten(), f_mc_mean.flatten()
+        w_nn_data_med, w_nn_data_lo, w_nn_data_hi = (
+            w_nn_data_med.flatten(),
+            w_nn_data_lo.flatten(),
+            w_nn_data_hi.flatten(),
+        )
+        w_nn_mc_med, w_nn_mc_lo, w_nn_mc_hi = (
+            w_nn_mc_med.flatten(),
+            w_nn_mc_lo.flatten(),
+            w_nn_mc_hi.flatten(),
+        )
+        density_data_med, density_mc_med = density_data_med.flatten(), density_mc_med.flatten()
+        f_data_med, f_mc_med = f_data_med.flatten(), f_mc_med.flatten()
 
         # convert to numpy
         X_data_np, X_mc_np, w_data_np, w_mc_np = to_cpu_numpy(X_data, X_mc, w_data, w_mc)
-        w_nn_data_mean_np, w_nn_data_std_np = to_cpu_numpy(w_nn_data_mean, w_nn_data_std)
-        w_nn_mc_mean_np, w_nn_mc_std_np = to_cpu_numpy(w_nn_mc_mean, w_nn_mc_std)
-        density_data_mean_np, density_mc_mean_np = to_cpu_numpy(density_data_mean, density_mc_mean)
-        f_data_mean_np, f_mc_mean_np = to_cpu_numpy(f_data_mean, f_mc_mean)
+        w_nn_data_med_np, w_nn_data_lo_np, w_nn_data_hi_np = to_cpu_numpy(
+            w_nn_data_med,
+            w_nn_data_lo,
+            w_nn_data_hi,
+        )
+        w_nn_mc_med_np, w_nn_mc_lo_np, w_nn_mc_hi_np = to_cpu_numpy(
+            w_nn_mc_med,
+            w_nn_mc_lo,
+            w_nn_mc_hi,
+        )
+        density_data_med_np, density_mc_med_np = to_cpu_numpy(density_data_med, density_mc_med)
+        f_data_med_np, f_mc_med_np = to_cpu_numpy(f_data_med, f_mc_med)
 
         # handle NaN values
-        w_nn_data_mean_np, w_nn_mc_mean_np = np.nan_to_num(w_nn_data_mean_np), np.nan_to_num(w_nn_mc_mean_np)
-        w_nn_data_std_np, w_nn_mc_std_np = np.nan_to_num(w_nn_data_std_np), np.nan_to_num(w_nn_mc_std_np)
+        w_nn_data_med_np = np.nan_to_num(w_nn_data_med_np)
+        w_nn_data_lo_np = np.nan_to_num(w_nn_data_lo_np)
+        w_nn_data_hi_np = np.nan_to_num(w_nn_data_hi_np)
+
+        w_nn_mc_med_np = np.nan_to_num(w_nn_mc_med_np)
+        w_nn_mc_lo_np = np.nan_to_num(w_nn_mc_lo_np)
+        w_nn_mc_hi_np = np.nan_to_num(w_nn_mc_hi_np)
 
         # inverse transform features for plotting if scaler is provided
         feature_scaler = reports["numer_scaler"]
@@ -304,29 +340,31 @@ class NumDenTracker(Tracker):
             if X_mc_np.shape[0] >= 1:
                 X_mc_np = feature_scaler.inverse_transform(X_mc_np)
 
-        # precompute reweighted weight arrays (each used in both weight and variable hists)
-        w_data_reweighted = w_data_np * w_nn_data_mean_np
-        w_mc_reweighted = w_mc_np * w_nn_mc_mean_np
-        w_data_reweighted_up = w_data_np * (w_nn_data_mean_np + w_nn_data_std_np)
-        w_data_reweighted_down = w_data_np * (w_nn_data_mean_np - w_nn_data_std_np)
-        w_mc_reweighted_up = w_mc_np * (w_nn_mc_mean_np + w_nn_mc_std_np)
-        w_mc_reweighted_down = w_mc_np * (w_nn_mc_mean_np - w_nn_mc_std_np)
+        # precompute reweighted weight arrays using median and percentile bands
+        w_data_reweighted = w_data_np * w_nn_data_med_np
+        w_mc_reweighted = w_mc_np * w_nn_mc_med_np
+        w_data_reweighted_up = w_data_np * w_nn_data_hi_np
+        w_data_reweighted_down = w_data_np * w_nn_data_lo_np
+        w_mc_reweighted_up = w_mc_np * w_nn_mc_hi_np
+        w_mc_reweighted_down = w_mc_np * w_nn_mc_lo_np
 
         # fill weight histograms
         self.weights_hists["data_prescales"].fill(w_data_np)
         self.weights_hists["mc_weights"].fill(w_mc_np)
-        self.weights_hists["data_out"].fill(f_data_mean_np)
-        self.weights_hists["mc_out"].fill(f_mc_mean_np)
-        self.weights_hists["data_density"].fill(density_data_mean_np)
-        self.weights_hists["mc_density"].fill(density_mc_mean_np)
-        self.weights_hists["data_sub"].fill(w_nn_data_mean_np)
-        self.weights_hists["mc_sub"].fill(w_nn_mc_mean_np)
+        self.weights_hists["data_out"].fill(f_data_med_np)
+        self.weights_hists["mc_out"].fill(f_mc_med_np)
+        self.weights_hists["data_density"].fill(density_data_med_np)
+        self.weights_hists["mc_density"].fill(density_mc_med_np)
+        self.weights_hists["data_sub"].fill(w_nn_data_med_np)
+        self.weights_hists["mc_sub"].fill(w_nn_mc_med_np)
         self.weights_hists["data_reweighted"].fill(w_data_reweighted)
         self.weights_hists["mc_reweighted"].fill(w_mc_reweighted)
 
-        # fill weight histograms (errors)
-        self.weights_hists["data_sub_errors"].fill(w_nn_data_std_np)
-        self.weights_hists["mc_sub_errors"].fill(w_nn_mc_std_np)
+        # fill weight histograms (percentile spread as error proxy)
+        w_nn_data_iqr = (w_nn_data_hi_np - w_nn_data_lo_np) / 2.0
+        w_nn_mc_iqr = (w_nn_mc_hi_np - w_nn_mc_lo_np) / 2.0
+        self.weights_hists["data_sub_errors"].fill(w_nn_data_iqr)
+        self.weights_hists["mc_sub_errors"].fill(w_nn_mc_iqr)
         self.weights_hists["data_reweighted_up_errors"].fill(w_data_reweighted_up)
         self.weights_hists["mc_reweighted_up_errors"].fill(w_mc_reweighted_up)
         self.weights_hists["data_reweighted_down_errors"].fill(w_data_reweighted_down)
@@ -482,24 +520,26 @@ class RatioTracker(Tracker):
         model_output = self.module(X)
         logits = model_output.squeeze(-1)  # (channels, batch)
 
-        y_hat_mean = torch.mean(logits, dim=0)
-        y_hat_std = torch.std(logits, dim=0)
+        y_hat_med = torch.median(logits, dim=0).values
+        y_hat_lo = torch.quantile(logits, 0.16, dim=0)
+        y_hat_hi = torch.quantile(logits, 0.84, dim=0)
 
-        r_samples = torch.exp(logits)
-        y_ratio_mean = torch.mean(r_samples, dim=0)
-        y_ratio_std = torch.std(r_samples, dim=0)
+        # quantiles in log-space, then exp to avoid overflow
+        y_ratio_med = torch.exp(y_hat_med)
+        y_ratio_lo = torch.exp(y_hat_lo)
+        y_ratio_hi = torch.exp(y_hat_hi)
 
-        y_hat_mean_np, y_hat_std_np = to_cpu_numpy(y_hat_mean, y_hat_std)
-        y_ratio_mean_np, y_ratio_std_np = to_cpu_numpy(y_ratio_mean, y_ratio_std)
+        y_hat_med_np, y_hat_lo_np, y_hat_hi_np = to_cpu_numpy(y_hat_med, y_hat_lo, y_hat_hi)
+        y_ratio_med_np, y_ratio_lo_np, y_ratio_hi_np = to_cpu_numpy(y_ratio_med, y_ratio_lo, y_ratio_hi)
 
-        self.dists["density"].fill(y_ratio_mean_np)
-        self.dists["logits"].fill(y_hat_mean_np)
+        self.dists["density"].fill(y_ratio_med_np)
+        self.dists["logits"].fill(y_hat_med_np)
 
-        self.dists["density_up"].fill(y_ratio_mean_np + y_ratio_std_np)
-        self.dists["density_down"].fill(y_ratio_mean_np - y_ratio_std_np)
+        self.dists["density_up"].fill(y_ratio_hi_np)
+        self.dists["density_down"].fill(y_ratio_lo_np)
 
-        self.dists["logits_up"].fill(y_hat_mean_np + y_hat_std_np)
-        self.dists["logits_down"].fill(y_hat_mean_np - y_hat_std_np)
+        self.dists["logits_up"].fill(y_hat_hi_np)
+        self.dists["logits_down"].fill(y_hat_lo_np)
 
     @property
     def plotting_dirs(self) -> dict[str, str]:

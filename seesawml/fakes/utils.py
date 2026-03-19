@@ -1,9 +1,13 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 import numpy as np
 import torch
-
 from f9columnar.ml.hdf5_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
+
 from seesawml.fakes.models.loss import DensityRatio
-from seesawml.models.ensembles import torch_predict_from_ensemble_logits
+from seesawml.models.ensembles import _bernoulli_entropy
 
 
 def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch | None:
@@ -83,150 +87,6 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
     return weighted_datase_batch
 
 
-def nn_reweight(
-    model: torch.nn.Module, X: torch.Tensor, density_ratio: DensityRatio
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Compute the density ratio from a trained classifier.
-
-    Runs the model in inference mode and converts the raw network output
-    to a density ratio using the link function defined by `density_ratio`.
-
-    Parameters
-    ----------
-    model : torch.nn.Module
-        Trained classifier that maps input features to a scalar output.
-    X : torch.Tensor
-        Input feature tensor of shape `(N, D)`.
-    density_ratio : DensityRatio
-        Converts the raw model output `f` to the density ratio `r`
-        via the appropriate link function for the training loss.
-
-    Returns
-    -------
-    r : torch.Tensor
-        Estimated density ratio of shape `(N,)`.
-    f : torch.Tensor
-        Raw model output of shape `(N,)`.
-    """
-    with torch.no_grad():
-        f = model(X)
-        r = density_ratio(f)
-
-    return r, f
-
-
-def get_num_den_weights(
-    model: torch.nn.Module,
-    X: torch.Tensor,
-    density_ratio: DensityRatio,
-    data_label: int = 1,
-    mc_label: int = 0,
-    is_data: bool = True,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Derive numerator/denominator subtraction weights from the density ratio.
-
-    Given the density ratio `r = p_num / p_den` estimated by a trained
-    classifier, computes the weight `w`. The formula depends on which class
-    (data or MC) the numerator corresponds to and whether the input
-    `X` comes from data or MC.
-
-    Parameters
-    ----------
-    model : torch.nn.Module
-        Trained classifier that maps input features to a scalar output.
-    X : torch.Tensor
-        Input feature tensor of shape `(N, D)`.
-    density_ratio : DensityRatio
-        Converts the raw model output to the density ratio.
-    data_label : int, optional
-        Label assigned to data events during training, by default 1.
-    mc_label : int, optional
-        Label assigned to MC events during training, by default 0.
-    is_data : bool, optional
-        `True` if `X` consists of data events, `False` for MC,
-        by default `True`.
-
-    Returns
-    -------
-    w : torch.Tensor
-        Subtraction weights of shape `(N,)`.
-    r : torch.Tensor
-        Estimated density ratio of shape `(N,)`.
-    f : torch.Tensor
-        Raw model output of shape `(N,)`.
-
-    Raises
-    ------
-    ValueError
-        If `(mc_label, data_label)` is not one of the two expected
-        combinations `(0, 1)` or `(1, 0)`.
-    """
-    r, f = nn_reweight(model, X, density_ratio)
-
-    if mc_label == 1 and data_label == 0:
-        if is_data:
-            w = 1.0 - r
-        else:
-            w = 1.0 / r - 1.0
-    elif mc_label == 0 and data_label == 1:
-        if is_data:
-            w = 1.0 - 1.0 / r
-        else:
-            w = r - 1.0
-    else:
-        raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
-
-    return w, r, f
-
-
-def nn_reweight_with_errors(
-    model: torch.nn.Module, X: torch.Tensor, density_ratio: DensityRatio
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute the density ratio and its uncertainty from an ensemble model.
-
-    Runs the ensemble model, averages the per-member logits (log-ratios) via
-    :func:`torch_predict_from_ensemble_logits`, then propagates the epistemic
-    uncertainty through the density-ratio link function via
-    `DensityRatio.ratio_with_errors`.
-
-    Parameters
-    ----------
-    model : torch.nn.Module
-        Trained ensemble classifier (e.g. wrapping `StackedEnsembleNetWrapper`
-        with `use_log_var=False`) whose forward pass returns a
-        `(channels, batch, 1)` tensor of per-member logit predictions.
-    X : torch.Tensor
-        Input feature tensor of shape `(N, D)`.
-    density_ratio : DensityRatio
-        Converts the raw model output and its uncertainty to the density
-        ratio and its propagated uncertainty.
-
-    Returns
-    -------
-    r_mean : torch.Tensor
-        Mean of the estimated density ratio, shape `(N,)`.
-    r_std : torch.Tensor
-        Standard deviation of the estimated density ratio, shape `(N,)`.
-    f_mean : torch.Tensor
-        Mean of the raw model output, shape `(N,)`.
-    f_std : torch.Tensor
-        Total standard deviation of the raw model output, shape `(N,)`.
-    """
-    with torch.no_grad():
-        model_output = model(X)  # (channels, batch, output_dim)
-
-        if density_ratio.name == "bce":
-            f_mean, f_std = torch_predict_from_ensemble_logits(model_output)
-        else:
-            raise ValueError(f"Unsupported loss for ensemble reweighting: {density_ratio.name}")
-
-        r_samples = torch.exp(model_output.squeeze(-1))  # (channels, batch)
-        r_mean = torch.mean(r_samples, dim=0)
-        r_std = torch.std(r_samples, dim=0)
-
-    return r_mean, r_std, f_mean, f_std
-
-
 def sample_subtraction_weights(
     model: torch.nn.Module,
     X: torch.Tensor,
@@ -301,81 +161,262 @@ def sample_subtraction_weights(
         raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
 
 
-def get_num_den_weights_with_errors(
-    model: torch.nn.Module,
-    X: torch.Tensor,
-    density_ratio: DensityRatio,
-    data_label: int = 1,
-    mc_label: int = 0,
-    is_data: bool = True,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Derive subtraction weights with propagated uncertainties.
+@dataclass
+class ReweightResult:
+    """Density ratio and raw logit from a single-model reweight."""
 
-    Equivalent to :func:`get_num_den_weights`, but uses an ensemble
-    model that exposes predictive uncertainties.  The density-ratio
-    uncertainty is propagated through the weight formula analytically
-    using first-order error propagation, and the result is returned
-    as a pair of tensors `(w_mean, w_std)`.
+    r: torch.Tensor
+    f: torch.Tensor
+
+
+@dataclass
+class SubtractionResult:
+    """Density ratio, raw logit, and subtraction weight."""
+
+    r: torch.Tensor
+    f: torch.Tensor
+    w: torch.Tensor
+
+
+class Reweighter:
+    """Compute density ratios and subtraction weights from a trained classifier.
 
     Parameters
     ----------
-    model : torch.nn.Module
-        Trained model returning `(f_mean, f_std)` — the mean
-        and standard deviation of the network output.
-    X : torch.Tensor
-        Input feature tensor of shape `(N, D)`.
     density_ratio : DensityRatio
-        Converts the raw model output and its uncertainty to the density
-        ratio and its propagated uncertainty.
-    data_label : int, optional
-        Label assigned to data events during training, by default 1.
-    mc_label : int, optional
-        Label assigned to MC events during training, by default 0.
-    is_data : bool, optional
-        `True` if `X` consists of data events, `False` for MC,
-        by default `True`.
-
-    Returns
-    -------
-    w_mean : torch.Tensor
-        Mean of the subtraction weights, shape `(N,)`.
-    w_std : torch.Tensor
-        Standard deviation of the subtraction weights, shape `(N,)`.
-    r_mean : torch.Tensor
-        Mean of the estimated density ratio, shape `(N,)`.
-    r_std : torch.Tensor
-        Standard deviation of the estimated density ratio, shape `(N,)`.
-    f_mean : torch.Tensor
-        Mean of the raw model output, shape `(N,)`.
-    f_std : torch.Tensor
-        Standard deviation of the raw model output, shape `(N,)`.
-
-    Raises
-    ------
-    ValueError
-        If `(mc_label, data_label)` is not one of the two expected
-        combinations `(0, 1)` or `(1, 0)`.
+        Converts the raw model output `f` to the density ratio `r`
+        via the appropriate link function for the training loss.
     """
-    r_mean, r_std, f_mean, f_std = nn_reweight_with_errors(model, X, density_ratio)
 
-    # first-order error propagation: w_std = |dw/dr| * r_std
-    if mc_label == 1 and data_label == 0:
-        if is_data:  # w = 1 - r -> |dw/dr| = 1
-            w_mean = 1.0 - r_mean
-            w_std = r_std
-        else:  # w = 1/r - 1 -> |dw/dr| = 1/r^2
-            w_mean = 1.0 / r_mean - 1.0
-            w_std = r_std / r_mean**2
+    def __init__(self, density_ratio: DensityRatio) -> None:
+        self.density_ratio = density_ratio
 
-    elif mc_label == 0 and data_label == 1:
-        if is_data:  # w = 1 - 1/r -> |dw/dr| = 1/r^2
-            w_mean = 1.0 - 1.0 / r_mean
-            w_std = r_std / r_mean**2
-        else:  # w = r - 1 -> |dw/dr| = 1
-            w_mean = r_mean - 1.0
-            w_std = r_std
+    @torch.no_grad()
+    def reweight(self, model: torch.nn.Module, X: torch.Tensor) -> ReweightResult:
+        """Compute the density ratio from input features.
 
-    else:
-        raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Trained classifier that maps input features to a scalar output.
+        X : torch.Tensor
+            Input feature tensor of shape `(N, D)`.
+        """
+        f = model(X)
+        r = self.density_ratio(f)
+        return ReweightResult(r=r, f=f)
 
-    return w_mean, w_std, r_mean, r_std, f_mean, f_std
+    @staticmethod
+    def _subtraction_weight(
+        r: torch.Tensor,
+        mc_label: int,
+        data_label: int,
+        is_data: bool,
+    ) -> torch.Tensor:
+        if mc_label == 1 and data_label == 0:
+            return (1.0 - r) if is_data else (1.0 / r - 1.0)
+        elif mc_label == 0 and data_label == 1:
+            return (1.0 - 1.0 / r) if is_data else (r - 1.0)
+        else:
+            raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
+
+    @torch.no_grad()
+    def reweight_with_subtraction(
+        self,
+        model: torch.nn.Module,
+        X: torch.Tensor,
+        data_label: int = 1,
+        mc_label: int = 0,
+        is_data: bool = True,
+    ) -> SubtractionResult:
+        """Compute density ratio and subtraction weights.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Trained classifier that maps input features to a scalar output.
+        X : torch.Tensor
+            Input feature tensor of shape `(N, D)`.
+        data_label : int, optional
+            Label assigned to data events during training, by default 1.
+        mc_label : int, optional
+            Label assigned to MC events during training, by default 0.
+        is_data : bool, optional
+            `True` if `X` consists of data events, by default `True`.
+        """
+        result = self.reweight(model, X)
+        w = self._subtraction_weight(result.r, mc_label, data_label, is_data)
+        return SubtractionResult(r=result.r, f=result.f, w=w)
+
+
+@dataclass
+class PercentileBand:
+    """Median and quantile bands for a distribution of samples."""
+
+    median: torch.Tensor
+    lower: torch.Tensor
+    upper: torch.Tensor
+
+
+@dataclass
+class EntropyDecomposition:
+    """Aleatoric/epistemic decomposition via mutual information of predictive entropy.
+
+    total     = H[p_bar]                (predictive entropy of ensemble mean)
+    aleatoric = mean_k H[p_k]           (expected per-member entropy)
+    epistemic = total - aleatoric       (mutual information, >= 0)
+    """
+
+    total: torch.Tensor
+    aleatoric: torch.Tensor
+    epistemic: torch.Tensor
+
+
+@dataclass
+class PercentileReweightResult:
+    """Percentile bands for density ratio and logit."""
+
+    ratio: PercentileBand
+    logit: PercentileBand
+    entropy: EntropyDecomposition
+
+
+@dataclass
+class PercentileSubtractionResult:
+    """Percentile bands for density ratio, logit, and subtraction weight."""
+
+    ratio: PercentileBand
+    logit: PercentileBand
+    weight: PercentileBand
+    entropy: EntropyDecomposition
+
+
+class EnsembleReweighter:
+    def __init__(self, lower: float = 0.16, upper: float = 0.84) -> None:
+        """Compute density ratios and subtraction weights from an ensemble model.
+
+        Parameters
+        ----------
+        lower : float, optional
+            Lower quantile (0-1 scale), by default 0.16.
+        upper : float, optional
+            Upper quantile (0-1 scale), by default 0.84.
+        """
+        self.lower = lower
+        self.upper = upper
+
+    @staticmethod
+    def _percentile_band(
+        samples: torch.Tensor,
+        lower: float,
+        upper: float,
+    ) -> PercentileBand:
+        return PercentileBand(
+            median=torch.median(samples, dim=0).values,
+            lower=torch.quantile(samples, lower, dim=0),
+            upper=torch.quantile(samples, upper, dim=0),
+        )
+
+    @staticmethod
+    def _entropy_decomposition(logits: torch.Tensor) -> EntropyDecomposition:
+        """Mutual-information decomposition of predictive entropy."""
+        p_k = torch.sigmoid(logits)  # (channels, N)
+        p_bar = torch.mean(p_k, dim=0)  # (N,)
+
+        H_total = _bernoulli_entropy(p_bar)
+        H_aleatoric = torch.mean(_bernoulli_entropy(p_k), dim=0)
+
+        return EntropyDecomposition(
+            total=H_total,
+            aleatoric=H_aleatoric,
+            epistemic=H_total - H_aleatoric,
+        )
+
+    @staticmethod
+    def _subtraction_weight(
+        r: torch.Tensor,
+        mc_label: int,
+        data_label: int,
+        is_data: bool,
+    ) -> torch.Tensor:
+        """Convert density ratio `r` to subtraction weight `w`."""
+        if mc_label == 0 and data_label == 1:
+            return (1.0 - 1.0 / r) if is_data else (r - 1.0)
+        elif mc_label == 1 and data_label == 0:
+            return (1.0 - r) if is_data else (1.0 / r - 1.0)
+        else:
+            raise ValueError(f"Invalid labels: mc_label={mc_label}, data_label={data_label}")
+
+    @torch.no_grad()
+    def reweight(self, model: torch.nn.Module, X: torch.Tensor) -> PercentileReweightResult:
+        """Compute density ratio and logit percentile bands.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Trained ensemble classifier whose forward pass returns a
+            `(channels, batch, 1)` tensor of per-member logit predictions.
+        X : torch.Tensor
+            Input feature tensor of shape `(N, D)`.
+        """
+        logits = model(X).squeeze(-1)  # (channels, N)
+
+        # compute ratio percentile band in log-space to avoid exp overflow
+        logit_band = self._percentile_band(logits, self.lower, self.upper)
+        ratio_band = PercentileBand(
+            median=torch.exp(logit_band.median),
+            lower=torch.exp(logit_band.lower),
+            upper=torch.exp(logit_band.upper),
+        )
+
+        return PercentileReweightResult(
+            ratio=ratio_band,
+            logit=logit_band,
+            entropy=self._entropy_decomposition(logits),
+        )
+
+    @torch.no_grad()
+    def reweight_with_subtraction(
+        self,
+        model: torch.nn.Module,
+        X: torch.Tensor,
+        data_label: int = 1,
+        mc_label: int = 0,
+        is_data: bool = True,
+    ) -> PercentileSubtractionResult:
+        """Compute subtraction weights, density ratios, and logit percentile bands.
+
+        Parameters
+        ----------
+        model : torch.nn.Module
+            Trained ensemble classifier whose forward pass returns a
+            `(channels, batch, 1)` tensor of per-member logit predictions.
+        X : torch.Tensor
+            Input feature tensor of shape `(N, D)`.
+        data_label : int, optional
+            Label assigned to data events during training, by default 1.
+        mc_label : int, optional
+            Label assigned to MC events during training, by default 0.
+        is_data : bool, optional
+            `True` if `X` consists of data events, by default `True`.
+        """
+        logits = model(X).squeeze(-1)  # (channels, N)
+
+        # clamp logits before exp to prevent overflow; 80 ~ exp(80) ~ 5e34
+        r_members = torch.exp(logits.clamp(max=80))
+        w_members = self._subtraction_weight(r_members, mc_label, data_label, is_data)
+
+        # ratio percentile band from log-space
+        logit_band = self._percentile_band(logits, self.lower, self.upper)
+        ratio_band = PercentileBand(
+            median=torch.exp(logit_band.median),
+            lower=torch.exp(logit_band.lower),
+            upper=torch.exp(logit_band.upper),
+        )
+
+        return PercentileSubtractionResult(
+            ratio=ratio_band,
+            logit=logit_band,
+            weight=self._percentile_band(w_members, self.lower, self.upper),
+            entropy=self._entropy_decomposition(logits),
+        )

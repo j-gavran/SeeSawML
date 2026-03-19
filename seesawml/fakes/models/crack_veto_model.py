@@ -5,6 +5,8 @@ from f9columnar.ml.scalers import NumericalFeatureScaler
 from omegaconf import DictConfig
 from torch import nn
 
+from seesawml.utils.helpers import get_hash_key
+
 
 class CrackVetoModel(nn.Module):
     def __init__(self, eta_idx: int, eta_crack_start: float, eta_crack_end: float) -> None:
@@ -57,7 +59,7 @@ def get_numer_scaler(
     scaler_path = dataset_config.feature_scaling.save_path
 
     numer_scaler = NumericalFeatureScaler(numer_scaler_type, save_path=scaler_path).load(
-        column_names=numer_column_names, postfix="events_0", extra_hash=extra_hash
+        column_names=numer_column_names, postfix="events", extra_hash=extra_hash
     )
 
     if numer_scaler is None:
@@ -79,7 +81,11 @@ def get_crack_veto_model(dataset_conf: DictConfig, selection: ColumnSelection) -
 
     eta_idx = etas_idx[0]
 
-    numer_scaler = get_numer_scaler(dataset_conf, selection["events"].numer_columns, extra_hash=dataset_conf.files)
+    numer_scaler = get_numer_scaler(
+        dataset_conf,
+        selection["events"].numer_columns,
+        extra_hash=get_hash_key(dataset_conf),
+    )
 
     eta_low, eta_high = 1.37, 1.52
 

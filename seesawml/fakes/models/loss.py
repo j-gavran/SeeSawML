@@ -11,7 +11,6 @@ VALID_LOSSES = [
     "savage",
     "tangent",
     "bregman",
-    "gaussian_nll",
 ]
 
 
@@ -67,7 +66,7 @@ class DensityRatioLoss:
             self.ess_lambda = ess_lambda
 
         if self.w_lambda is not None or self.ess_lambda is not None:
-            if name not in {"bce", "gaussian_nll"}:
+            if name != "bce":
                 raise ValueError("Weight decay and ESS penalties not supported for this loss function!")
 
     def _handle_penalty(self, w: torch.Tensor | None, y_model: torch.Tensor, loss: torch.Tensor) -> torch.Tensor:
@@ -77,16 +76,24 @@ class DensityRatioLoss:
 
             return torch.mean(loss)
 
-        if y_model.dim() == 3 and (self.w_lambda is not None or self.ess_lambda is not None):
-            y_model = torch.mean(y_model[..., 0], dim=0)  # mean over ensembles
+        if y_model.dim() == 3:
+            logits = y_model[..., 0]  # (channels, batch)
+        else:
+            logits = y_model
 
         if self.w_lambda is not None:
-            w_penalty = torch.mean(y_model**2)
+            w_penalty = torch.mean(logits**2)
 
         if self.ess_lambda is not None:
-            r = torch.exp(y_model)
-            ess = (torch.sum(r) ** 2) / (torch.sum(r**2) + 1e-8)
-            ess_penalty = 1 / (ess + 1e-8)
+            # compute log(ESS) in log-space to avoid exp overflow:
+            # log(ESS) = 2*logsumexp(logits) - logsumexp(2*logits)
+            if logits.dim() == 2:
+                # per-member ESS, penalize the mean across members
+                log_ess_per_member = 2 * torch.logsumexp(logits, dim=1) - torch.logsumexp(2 * logits, dim=1)
+                ess_penalty = -torch.mean(log_ess_per_member)
+            else:
+                log_ess = 2 * torch.logsumexp(logits, dim=0) - torch.logsumexp(2 * logits, dim=0)
+                ess_penalty = -log_ess
 
         if loss.dim() == 3:
             base_loss = torch.mean(w * loss.squeeze(-1))

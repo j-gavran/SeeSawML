@@ -14,6 +14,7 @@ from f9columnar.utils.helpers import load_json, load_pickle
 from omegaconf import DictConfig, ListConfig, open_dict
 
 from seesawml.models.deep_sets import FlatDeepSets, JaggedDeepsets
+from seesawml.models.ensembles import EnsembleNet
 from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
@@ -241,6 +242,33 @@ def _build_events_network(
             remove_first_attn_residual=architecture_config.get("remove_first_attn_residual", False),
             remove_first_attn_layernorm=architecture_config.get("remove_first_attn_layernorm", True),
             use_cls_token=architecture_config.get("use_cls_token", True),
+        )
+    elif model_name == "EnsembleNet":
+        if architecture_config.get("layers_dim", None) is None:
+            layers_dim = None
+        else:
+            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
+
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
+
+        model = EnsembleNet(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            n_layers=n_layers,
+            n_hidden=n_hidden,
+            layers_dim=layers_dim,
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_layernorm=architecture_config.get("layernorm", False),
+            residual=architecture_config.get("residual", False),
+            dropout=architecture_config.get("dropout", 0.0),
+            channels=architecture_config.get("channels", 1),
+            use_log_var=architecture_config.get("use_log_var", False),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            disable_embeddings=architecture_config.get("disable_embeddings", False),
         )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")

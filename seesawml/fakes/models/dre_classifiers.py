@@ -2,14 +2,14 @@ from abc import abstractmethod
 from typing import Any
 
 import torch
+from f9columnar.ml.hdf5_dataloader import WeightedBatchType
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 
-from f9columnar.ml.hdf5_dataloader import WeightedBatchType
 from seesawml.fakes.models.crack_veto_model import get_crack_veto_model
 from seesawml.fakes.models.loss import DensityRatio, DensityRatioLoss
-from seesawml.fakes.utils import get_num_den_weights, sample_subtraction_weights
-from seesawml.models.ensembles import StackedEnsembleNetWrapper
+from seesawml.fakes.utils import Reweighter, sample_subtraction_weights
+from seesawml.models.ensembles import StackedEnsembleNetWrapper, _bernoulli_entropy
 from seesawml.models.nn_modules import BaseBatchCompletedLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
@@ -37,7 +37,18 @@ class FakesNNClassifier(BaseBatchCompletedLightningModule):
         # effectively trains on a different resampled dataset
         self.poisson_bootstrap: bool = self.training_conf.get("poisson_bootstrap", False)
 
-        if ensemble_config is not None:
+        # diversity regularization: penalize low variance across ensemble channels
+        # to prevent channel collapse during joint optimization
+        diversity_lambda = self.training_conf.get("diversity_lambda", None)
+        self.diversity_lambda: float
+        if diversity_lambda is not None:
+            self.diversity_lambda = diversity_lambda
+        else:
+            self.diversity_lambda = 0.0
+
+        if model_conf.architecture_config.model == "EnsembleNet":
+            self.has_ensemble = True
+        elif ensemble_config is not None:
             loss_name = model_conf.training_config.loss
             if loss_name != "bce":
                 raise ValueError("Ensemble is only supported for BCE loss!")
@@ -83,6 +94,68 @@ class FakesNNClassifier(BaseBatchCompletedLightningModule):
     def forward(self, X: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         return self.model(X)
 
+    @torch.no_grad()
+    def _log_ratio_stats(self, y_hat: torch.Tensor, batch: WeightedBatchType, stage: str) -> None:
+        batch_size = self.get_batch_size(batch)
+
+        if self.has_ensemble:
+            logits = y_hat.squeeze(-1)  # (channels, batch)
+            f_median = torch.median(logits, dim=0).values
+
+            # compute quantiles in log-space, then exp - avoids inf when logits are large
+            log_r_median = torch.median(logits, dim=0).values
+            log_r_lo = torch.quantile(logits, 0.16, dim=0)
+            log_r_hi = torch.quantile(logits, 0.84, dim=0)
+
+            r_median = torch.exp(log_r_median)
+            r_lo = torch.exp(log_r_lo)
+            r_hi = torch.exp(log_r_hi)
+
+            logits_for_stats = f_median
+            log_r = f_median
+        else:
+            logits_for_stats = y_hat
+            log_r = y_hat
+
+        # log-space ESS: avoids overflow in exp
+        log_ess = 2 * torch.logsumexp(log_r, dim=0) - torch.logsumexp(2 * log_r, dim=0)
+        ess = torch.exp(log_ess)
+
+        self.log(f"{stage}_ess", ess, batch_size=batch_size)
+
+        self.log(f"{stage}_mean_r", torch.mean(logits_for_stats), batch_size=batch_size)
+        self.log(f"{stage}_std_r", torch.std(logits_for_stats), batch_size=batch_size)
+
+        self.log(f"{stage}_max_r", torch.max(logits_for_stats), batch_size=batch_size)
+        self.log(f"{stage}_min_r", torch.min(logits_for_stats), batch_size=batch_size)
+
+        if self.has_ensemble:
+            # ensemble spread statistics (all mean-aggregated over events)
+            self.log(f"{stage}_mean_r_ensemble", torch.mean(r_median), batch_size=batch_size)
+            self.log(f"{stage}_r_lo_ensemble", torch.mean(r_lo), batch_size=batch_size)
+            self.log(f"{stage}_r_hi_ensemble", torch.mean(r_hi), batch_size=batch_size)
+
+            # mean relative band width: (p84 - p16) / median, averaged over events
+            rel_band = torch.mean((r_hi - r_lo) / (r_median + 1e-9))
+            self.log(f"{stage}_rel_band_r", rel_band, batch_size=batch_size)
+
+            # aleatoric / epistemic decomposition via mutual information
+            p_k = torch.sigmoid(logits)  # (channels, batch)
+            p_bar = torch.mean(p_k, dim=0)  # (batch,)
+            H_total = _bernoulli_entropy(p_bar)
+            H_aleatoric = torch.mean(_bernoulli_entropy(p_k), dim=0)
+            H_epistemic = H_total - H_aleatoric
+
+            self.log(f"{stage}_H_total", torch.mean(H_total), batch_size=batch_size)
+            self.log(f"{stage}_H_aleatoric", torch.mean(H_aleatoric), batch_size=batch_size)
+            self.log(f"{stage}_H_epistemic", torch.mean(H_epistemic), batch_size=batch_size)
+
+            # fraction of total uncertainty that is irreducible (class overlap)
+            # high values (~1) mean the two distributions genuinely overlap,
+            # low values mean the ensemble members disagree (model uncertainty)
+            aleatoric_fraction = H_aleatoric / (H_total + 1e-8)
+            self.log(f"{stage}_aleatoric_frac", torch.mean(aleatoric_fraction), batch_size=batch_size)
+
 
 class NumDenClassifier(FakesNNClassifier):
     def __init__(
@@ -95,10 +168,10 @@ class NumDenClassifier(FakesNNClassifier):
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        return self.binary_acc(y_hat, batch[1])
+        return self.binary_acc(y_hat, batch[1])  # type: ignore[misc]
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        X, y, w, _, reports = batch
+        X, y, w, _, reports = batch  # type: ignore[misc]
 
         if reports["use_data"] is False or reports["use_mc"] is False:
             raise RuntimeError("Invalid data/mc configuration!")
@@ -129,35 +202,14 @@ class NumDenClassifier(FakesNNClassifier):
 
         loss = self.loss_func(y_hat, y, w)
 
-        batch_size = self.get_batch_size(batch)
-        stage = "train" if self.training else "val"
-
-        if self.has_ensemble:
+        if self.has_ensemble and self.training and self.diversity_lambda > 0.0:
             logits = y_hat.squeeze(-1)  # (channels, batch)
-            f_mean = torch.mean(logits, dim=0)
-            r_samples = torch.exp(logits)
-            r_mean = torch.mean(r_samples, dim=0)
-            r_std = torch.std(r_samples, dim=0)
-            logits_for_stats = f_mean
-            r_for_ess = r_mean
-        else:
-            logits_for_stats = y_hat
-            r_for_ess = torch.exp(y_hat)
+            var = torch.var(logits, dim=0)
+            diversity_loss = -self.diversity_lambda * torch.mean(torch.log(var / (var + 1) + 1e-8))
+            loss = loss + diversity_loss
 
-        ess = (torch.sum(r_for_ess) ** 2) / (torch.sum(r_for_ess**2) + 1e-9)
-
-        self.log(f"{stage}_ess", ess, batch_size=batch_size)
-        self.log(f"{stage}_inv_ess", 1.0 / (ess + 1e-9), batch_size=batch_size)
-
-        self.log(f"{stage}_mean_r", torch.mean(logits_for_stats), batch_size=batch_size)
-        self.log(f"{stage}_std_r", torch.std(logits_for_stats), batch_size=batch_size)
-
-        self.log(f"{stage}_max_r", torch.max(logits_for_stats), batch_size=batch_size)
-        self.log(f"{stage}_min_r", torch.min(logits_for_stats), batch_size=batch_size)
-
-        if self.has_ensemble:
-            self.log(f"{stage}_mean_r_ensemble", torch.mean(r_mean), batch_size=batch_size)
-            self.log(f"{stage}_std_r_ensemble", torch.mean(r_std), batch_size=batch_size)
+        stage = "train" if self.training else "val"
+        self._log_ratio_stats(y_hat, batch, stage)
 
         return loss, y_hat
 
@@ -184,6 +236,7 @@ class RatioClassifier(FakesNNClassifier):
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
         self.density_ratio = DensityRatio(self.training_conf["loss"])
+        self.reweighter = Reweighter(self.density_ratio)
 
         # quantile threshold for per-channel weight clipping during ratio training.
         self.weight_clip_quantile: float | None = self.training_conf.get("weight_clip_quantile", None)
@@ -194,14 +247,14 @@ class RatioClassifier(FakesNNClassifier):
         if den_model is not None:
             self.den_model = den_model.eval()
 
-    def state_dict(self) -> dict[str, Any]:  # type: ignore
+    def state_dict(self) -> dict[str, Any]:  # type: ignore[override]
         return {k: v for k, v in super().state_dict().items() if k.startswith("model.")}
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        return self.binary_acc(y_hat, batch[3])
+        return self.binary_acc(y_hat, batch[3])  # type: ignore[misc]
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        X, _, w, y_lt, reports = batch
+        X, _, w, y_lt, reports = batch  # type: ignore[misc]
 
         if reports["use_loose"] is False or reports["use_tight"] is False:
             raise RuntimeError("Invalid loose/tight configuration!")
@@ -264,24 +317,20 @@ class RatioClassifier(FakesNNClassifier):
 
             loss = self.loss_func(y_hat, y_lt, w_full)
 
+            if self.training and self.diversity_lambda > 0.0:
+                logits = y_hat.squeeze(-1)  # (channels, batch)
+                var = torch.var(logits, dim=0)
+                diversity_loss = -self.diversity_lambda * torch.mean(torch.log(var / (var + 1) + 1e-8))
+                loss = loss + diversity_loss
+
         else:
             y_hat = y_hat.flatten()
 
-            tight_reweighted, _, _ = get_num_den_weights(
-                self.num_model,
-                tight,
-                is_data=is_data,
-                density_ratio=self.density_ratio,
-            )
-            w[tight_idx] = tight_reweighted.flatten() * w[tight_mask]
+            tight_res = self.reweighter.reweight_with_subtraction(self.num_model, tight, is_data=is_data)
+            w[tight_idx] = tight_res.w.flatten() * w[tight_mask]
 
-            loose_reweighted, _, _ = get_num_den_weights(
-                self.den_model,
-                loose,
-                is_data=is_data,
-                density_ratio=self.density_ratio,
-            )
-            w[loose_idx] = loose_reweighted.flatten() * w[loose_mask]
+            loose_res = self.reweighter.reweight_with_subtraction(self.den_model, loose, is_data=is_data)
+            w[loose_idx] = loose_res.w.flatten() * w[loose_mask]
 
             if self.training and self.weight_clip_quantile is not None:
                 clip_val = torch.quantile(w, self.weight_clip_quantile)
@@ -290,33 +339,6 @@ class RatioClassifier(FakesNNClassifier):
             loss = self.loss_func(y_hat, y_lt, w)
 
         stage = "train" if self.training else "val"
-        batch_size = self.get_batch_size(batch)
-
-        if self.has_ensemble:
-            logits = y_hat.squeeze(-1)  # (channels, batch)
-            f_mean = torch.mean(logits, dim=0)
-            r_samples = torch.exp(logits)
-            r_mean = torch.mean(r_samples, dim=0)
-            r_std = torch.std(r_samples, dim=0)
-            logits_for_stats = f_mean
-            r_for_ess = r_mean
-        else:
-            logits_for_stats = y_hat
-            r_for_ess = torch.exp(y_hat)
-
-        ess = (torch.sum(r_for_ess) ** 2) / (torch.sum(r_for_ess**2) + 1e-9)
-
-        self.log(f"{stage}_ess", ess, batch_size=batch_size)
-        self.log(f"{stage}_inv_ess", 1.0 / (ess + 1e-9), batch_size=batch_size)
-
-        self.log(f"{stage}_mean_r", torch.mean(logits_for_stats), batch_size=batch_size)
-        self.log(f"{stage}_std_r", torch.std(logits_for_stats), batch_size=batch_size)
-
-        self.log(f"{stage}_max_r", torch.max(logits_for_stats), batch_size=batch_size)
-        self.log(f"{stage}_min_r", torch.min(logits_for_stats), batch_size=batch_size)
-
-        if self.has_ensemble:
-            self.log(f"{stage}_mean_r_ensemble", torch.mean(r_mean), batch_size=batch_size)
-            self.log(f"{stage}_std_r_ensemble", torch.mean(r_std), batch_size=batch_size)
+        self._log_ratio_stats(y_hat, batch, stage)
 
         return loss, y_hat

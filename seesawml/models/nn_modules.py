@@ -197,7 +197,7 @@ class BaseEventsLightningModule(BaseLightningModule):
         return None
 
     def get_batch_size(self, batch: WeightedBatchType) -> int:
-        return batch[0].size()[0]
+        return batch[0].size()[0]  # type: ignore[union-attr]
 
     def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)
@@ -255,7 +255,7 @@ class BaseFullLightningModule(BaseLightningModule):
         return None
 
     def get_batch_size(self, batch: FullWeightedBatchType) -> int:
-        return batch[0][list(batch[0].keys())[0]][0].size()[0]
+        return batch[0][list(batch[0].keys())[0]][0].size()[0]  # type: ignore[union-attr]
 
     def training_step(self, batch: FullWeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)
@@ -344,7 +344,7 @@ class BaseBatchCompletedLightningModule(BaseEventsLightningModule):
             except StopIteration:
                 return None
 
-            X, y, w, y_lt, reports = batch
+            X, y, w, y_lt, reports = batch  # type: ignore[misc]
             actual_batch_size, expected_batch_size = len(X), reports["batch_size"]
 
             if current_batch_size == 0:
