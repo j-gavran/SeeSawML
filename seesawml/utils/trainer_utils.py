@@ -145,6 +145,11 @@ def get_trainer(
     float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")
     torch.set_float32_matmul_precision(float32_matmul_precision)
 
+    # user override from config takes priority, then the programmatic argument (e.g. T_0)
+    config_val_check_interval = experiment_conf.get("val_check_interval", None)
+    if config_val_check_interval is not None:
+        val_check_interval = config_val_check_interval
+
     if val_check_interval is None:
         check_val_every_n_epoch = experiment_conf.check_eval_n_epoch
     else:
@@ -169,6 +174,7 @@ def get_trainer(
         callbacks=callbacks,
         precision=precision,
         gradient_clip_val=training_conf.get("gradient_clip_val", None),
+        limit_val_batches=experiment_conf.get("limit_val_batches", None),
     )
 
     root_logger.handlers = saved_handlers

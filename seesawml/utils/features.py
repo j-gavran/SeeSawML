@@ -750,5 +750,52 @@ def switch_on_feature(name: str, nbins: int) -> PhysicsFeature:
                 latex_name=r"Toy $p_\mathrm{T}$",
                 unit="GeV",
             )
+        case "tau_pt":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(10.0, 1000.0),
+                x_range_scaled=(-2.0, 10.0),
+                latex_name=r"Tau $p_\mathrm{T}$",
+                unit="GeV",
+            )
+        case "tau_eta":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(-2.47, 2.47),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"Tau $\eta$",
+            )
+        case "tau_phi":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(-3.14, 3.14),
+                x_range_scaled=(-5.0, 5.0),
+                latex_name=r"Tau $\phi$",
+            )
+        case "tau_charge":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                centers=np.array([-1.0, 1.0]),
+                latex_name=r"Tau charge",
+            )
+        case "tau_nTracks":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                centers=np.arange(1, 4, 1),
+                latex_name=r"Tau number of tracks",
+            )
+        case "jet_FTag_GN2v01_PCFT_quantile":
+            return PhysicsFeature(
+                name=name,
+                nbins=nbins,
+                x_range=(0.0, 1.0),
+                x_range_scaled=(0.0, 1.0),
+                latex_name=r"Jet FTag GN2v01 PCFT quantile",
+            )
         case _:
             return PhysicsFeature(name=name, nbins=nbins)

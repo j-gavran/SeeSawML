@@ -18,6 +18,7 @@ class Tracker(ABC):
 
         self.check_metrics_n_epoch = experiment_conf.get("check_metrics_n_epoch", None)
         self.plot_metrics_n_epoch = experiment_conf.get("plot_metrics_n_epoch", None)
+        self.val_check_interval = experiment_conf.get("val_check_interval", None)
 
         self.skip_check_metrics = True if self.check_metrics_n_epoch is None else False
         self.skip_plot_metrics = True if self.plot_metrics_n_epoch is None else False
@@ -44,6 +45,10 @@ class Tracker(ABC):
         self._create_plotting_dirs()
 
         self._class_weights: dict[str, dict[int, float]] | None = None
+
+    @property
+    def step_based(self) -> bool:
+        return self.val_check_interval is not None
 
     def __call__(self, module: L.LightningModule) -> Tracker:
         self.module = module
@@ -77,6 +82,17 @@ class Tracker(ABC):
             return False
         else:
             return True
+
+    @property
+    def progress_tag(self) -> str:
+        """Return e.g. 'step_500' or 'epoch_3'."""
+        return f"step_{self.module.global_step}" if self.step_based else f"epoch_{self.current_epoch}"
+
+    def get_save_postfix(self, stage: str) -> str:
+        if stage == "test":
+            return "test_epoch"
+        else:
+            return f"{stage}_{self.progress_tag}"
 
     def log_artifacts(self) -> None:
         try:

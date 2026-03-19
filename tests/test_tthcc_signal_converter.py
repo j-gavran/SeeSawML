@@ -143,7 +143,6 @@ class TestConvertToHdf5Integration:
             "step_size": 4096,
             "key": convert_cfg.key(),
             "num_workers": 0,
-            "partition_size": convert_cfg.n_piles(),
         }
 
         other_label = convert_to_hdf5(
@@ -152,7 +151,6 @@ class TestConvertToHdf5Integration:
             labels=convert_cfg.labels(),
             contents_config=convert_cfg.hdf5_config(),
             dataloader_config=dataloader_config,
-            max_files=None,
             n_piles=convert_cfg.n_piles(),
             pile_assignment="random",
             chunk_shape=convert_cfg.chunk_shape(),
@@ -195,7 +193,6 @@ class TestConvertToHdf5Integration:
         add_labels_to_metadata(
             output_dir,
             convert_cfg.labels(),
-            signal_label=convert_cfg.signal_label(),
             other_label=other_label,
         )
 
@@ -206,11 +203,7 @@ class TestConvertToHdf5Integration:
             labels_dct = metadata["labels"]
 
             for label in convert_cfg.labels():
-                if label != "data":
-                    assert label in labels_dct, f"Label '{label}' missing from metadata"
-
-            if "data" in labels_dct:
-                assert labels_dct["data"] == max(labels_dct.values())
+                assert label in labels_dct, f"Label '{label}' missing from metadata"
 
         # Check total events across all piles
         total_events = sum(h5py.File(pf, "r")["events"].shape[0] for pf in pile_files)

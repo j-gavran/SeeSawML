@@ -1,3 +1,6 @@
+variables:
+  SEESAWML_IMAGE: gitlab-registry.cern.ch/atlas-dch-seesaw-analyses/seesawml:latest
+
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'

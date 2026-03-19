@@ -391,7 +391,6 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
-        "partition_size": convert_config.n_piles,
         "multiprocessing_context": convert_config.multiprocessing_context,
     }
 

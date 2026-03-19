@@ -1,7 +1,7 @@
 # Download test data from CERNBox (shared across test jobs via artifacts)
 download-test-data:
   stage: setup
-  image: $CI_REGISTRY_IMAGE:latest
+  image: $SEESAWML_IMAGE
   script:
     - python -c "from tests.conftest import ttHcc2L; ds = ttHcc2L(); ds.download()"
   artifacts:
@@ -10,4 +10,4 @@ download-test-data:
     expire_in: 1 day
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'

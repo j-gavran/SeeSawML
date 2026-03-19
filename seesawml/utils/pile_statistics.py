@@ -85,7 +85,7 @@ def get_detailed_statistics(
     return labels_detailed_stats_dct
 
 
-def main(piles_path: str, detail: bool = False, feature: str = "ptl1", num_workers: int = -1) -> None:
+def run_get_stats(piles_path: str, detail: bool = False, feature: str = "ptl1", num_workers: int = -1) -> None:
     """Compute statistics of HDF5 piles in the given directory and save to a text file.
 
     Parameters
@@ -166,28 +166,32 @@ def main(piles_path: str, detail: bool = False, feature: str = "ptl1", num_worke
         f.write(file_stats_str)
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser(description="Compute statistics of HDF5 piles.")
     parser.add_argument(
-        "--piles_path",
+        "-p",
+        "--piles-path",
         type=str,
         required=False,
         help="Path to the directory containing HDF5 piles.",
-        default=os.environ["ANALYSIS_ML_DATA_DIR"],
+        default=os.environ.get("ANALYSIS_ML_DATA_DIR"),
     )
     parser.add_argument(
+        "-d",
         "--detail",
         action="store_true",
         help="Whether to print detailed statistics for each pile.",
     )
     parser.add_argument(
-        "--num_workers",
+        "-w",
+        "--num-workers",
         type=int,
         default=-1,
         help="Number of workers for data loading.",
     )
     parser.add_argument(
-        "--representative_feature",
+        "-r",
+        "--representative-feature",
         type=str,
         default="ptl1",
         help="Representative feature for detailed statistics.",
@@ -196,4 +200,13 @@ if __name__ == "__main__":
 
     setup_logger()
 
-    main(args.piles_path, detail=args.detail, feature=args.representative_feature, num_workers=args.num_workers)
+    run_get_stats(
+        args.piles_path,
+        detail=args.detail,
+        feature=args.representative_feature,
+        num_workers=args.num_workers,
+    )
+
+
+if __name__ == "__main__":
+    main()

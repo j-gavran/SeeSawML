@@ -128,7 +128,7 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_events >= self._max_events:
             return False
 
-        X, y_true, mc_weights, _, reports = batch
+        X, y_true, mc_weights, _, reports = batch  # type: ignore[misc]
 
         if "signal" not in reports["class_labels"] or "background" not in reports["class_labels"]:
             logging.warning("Expected 'signal' and 'background' labels in class_labels, but they are missing.")
@@ -177,10 +177,7 @@ class SigBkgClassifierTracker(Tracker):
         precision, recall = self.calulate_prc(accumulated_pred, accumulated_true)
         bcm = self.calculate_bcm(accumulated_pred, accumulated_true)
 
-        if stage == "test":
-            save_postfix = "test_epoch"
-        else:
-            save_postfix = f"{stage}_epoch_{self.current_epoch}"
+        save_postfix = self.get_save_postfix(stage)
 
         plot_binary_roc(
             fpr,
@@ -487,10 +484,7 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         np_accumulated_true = self.to_int64_numpy(accumulated_true)
         np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
 
-        if stage == "test":
-            save_postfix = "test_epoch"
-        else:
-            save_postfix = f"{stage}_epoch_{self.current_epoch}"
+        save_postfix = self.get_save_postfix(stage)
 
         plot_multiclass_confusion_matrix(
             cm,
@@ -769,10 +763,7 @@ class JaggedSigBkgClassifierTracker(Tracker):
         precision, recall = self.calulate_prc(accumulated_pred, accumulated_true)
         bcm = self.calculate_bcm(accumulated_pred, accumulated_true)
 
-        if stage == "test":
-            save_postfix = "test_epoch"
-        else:
-            save_postfix = f"{stage}_epoch_{self.current_epoch}"
+        save_postfix = self.get_save_postfix(stage)
 
         plot_binary_roc(
             fpr,
@@ -952,10 +943,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         np_accumulated_true = self.to_int64_numpy(accumulated_true)
         np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
 
-        if stage == "test":
-            save_postfix = "test_epoch"
-        else:
-            save_postfix = f"{stage}_epoch_{self.current_epoch}"
+        save_postfix = self.get_save_postfix(stage)
 
         plot_multiclass_confusion_matrix(
             cm,

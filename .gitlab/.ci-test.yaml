@@ -2,7 +2,7 @@
 test:
   stage: test
   needs: [download-test-data]
-  image: $CI_REGISTRY_IMAGE:latest
+  image: $SEESAWML_IMAGE
   before_script:
     # Set up test environment variables and install the package
     - source tests/test_config.sh
@@ -22,12 +22,12 @@ test:
     expire_in: 1 week
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'
 
 # Combine coverage from all test jobs
 coverage:
   stage: coverage
-  image: $CI_REGISTRY_IMAGE:latest
+  image: $SEESAWML_IMAGE
   needs: [test]
   script:
     - coverage combine
@@ -47,4 +47,4 @@ coverage:
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'

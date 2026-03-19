@@ -386,9 +386,9 @@ class NumDenTracker(Tracker):
         if not self.validate_compute():
             return False
 
-        if self.current_epoch != self.tracker_epoch:
+        if self.module.global_step != self.tracker_epoch:
             self.on_new_epoch()
-            self.tracker_epoch = self.current_epoch
+            self.tracker_epoch = self.module.global_step
 
         if self.module.has_ensemble:
             self._get_predictions_with_errors(batch)
@@ -406,17 +406,19 @@ class NumDenTracker(Tracker):
         plot_weights = plot_num_den_weights_with_errors if self.module.has_ensemble else plot_num_den_weights
         plot_hists = plot_num_den_hists_with_errors if self.module.has_ensemble else plot_num_den_hists
 
+        save_prefix = f"{self.num_den}_{self.get_save_postfix(stage)}_"
+
         plot_weights(
             self.weights_hists,
             save_dir=self.plotting_dirs["hists"],
-            save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+            save_prefix=save_prefix,
             atlas_marker=self.plotting_conf.subtraction_plot.get("atlas_label", "Internal"),
         )
         plot_hists(
             self.hists,
             self.num_den,
             save_dir=self.plotting_dirs["hists"],
-            save_prefix=f"{self.num_den}_{stage}_{self.current_epoch}_",
+            save_prefix=save_prefix,
             atlas_marker=self.plotting_conf.subtraction_plot.get("atlas_label", "Internal"),
         )
 
@@ -509,9 +511,9 @@ class RatioTracker(Tracker):
         if not self.validate_compute():
             return False
 
-        if self.current_epoch != self.tracker_epoch:
+        if self.module.global_step != self.tracker_epoch:
             self.on_new_epoch()
-            self.tracker_epoch = self.current_epoch
+            self.tracker_epoch = self.module.global_step
 
         if self.module.has_ensemble:
             self._get_predictions_with_errors(batch)
@@ -529,7 +531,7 @@ class RatioTracker(Tracker):
         plot_ratio_distributions(
             self.dists,
             save_dir=self.plotting_dirs["dist"],
-            save_prefix=f"{stage}_{self.current_epoch}_",
+            save_prefix=f"{self.get_save_postfix(stage)}_",
             atlas_marker=self.plotting_conf.get("atlas_label", "Internal"),
         )
 

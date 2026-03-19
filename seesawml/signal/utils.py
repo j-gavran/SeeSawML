@@ -16,6 +16,8 @@ def handle_events_signal_dataset(
     weighted_datase_batch = WeightedDatasetBatch()
 
     events_ds = stacked_datasets["events"]
+    if events_ds.is_empty:
+        return None
 
     X = events_ds.X
     y: np.ndarray = events_ds.get_extra("label_type")  # type: ignore[assignment]
@@ -57,7 +59,7 @@ def handle_full_signal_dataset(
 ) -> WeightedDatasetBatch | None:
     weighted_dataset_batch_dct = {}
 
-    X: np.ndarray = stacked_datasets["events"].X
+    X: np.ndarray | None = stacked_datasets["events"].X if not stacked_datasets["events"].is_empty else None
     y: np.ndarray = stacked_datasets["events"].get_extra("label_type")  # type: ignore[assignment]
     w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
 
@@ -69,24 +71,37 @@ def handle_full_signal_dataset(
     if remap_labels is not None:
         max_label = ml_iterator.dataset_kwargs["max_label"]
         y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
-        X, w = X[mask_unmapped], w[mask_unmapped]
+        if X is not None:
+            X = X[mask_unmapped]
+        w = w[mask_unmapped]
 
     y = y.astype(np.int64)
 
     if imbalanced_sampler is not None:
         if len(np.unique(y)) >= 2:
-            X = np.concatenate([X, w[:, None]], axis=1)
-            X, y = imbalanced_sampler.fit(X, y)
-            X, w = X[:, :-1], X[:, -1]
+            if X is not None:
+                X = np.concatenate([X, w[:, None]], axis=1)
+                X, y = imbalanced_sampler.fit(X, y)
+                X, w = X[:, :-1], X[:, -1]
+            else:
+                dummy = w[:, None]
+                dummy, y = imbalanced_sampler.fit(dummy, y)
+                w = dummy[:, 0]
+
             resampled_indices = imbalanced_sampler.sampler.sample_indices_
         else:
             return None
 
     if ml_iterator.shuffle:
         shuffle_idx = np.random.permutation(len(y))
-        X, y, w = X[shuffle_idx], y[shuffle_idx], w[shuffle_idx]
+        if X is not None:
+            X = X[shuffle_idx]
+        y, w = y[shuffle_idx], w[shuffle_idx]
     else:
         shuffle_idx = None
+
+    if X is None:
+        X = np.empty((y.shape[0], 0), dtype=np.float32)
 
     weighted_dataset_batch_dct["events"] = WeightedBatch(X, y, w, None)
 
