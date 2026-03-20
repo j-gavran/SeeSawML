@@ -47,8 +47,8 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         self._log_train_memory = self.training_conf.get("log_train_memory", False)
 
-        self._val_loss_sum = 0.0
-        self._val_loss_weight = 0
+        self._train_loss_sum, self._train_loss_weight = 0.0, 0
+        self._val_loss_sum, self._val_loss_weight = 0.0, 0
 
         self.loss_func: Callable[..., torch.Tensor]
         self.model: torch.nn.Module
@@ -102,7 +102,8 @@ class BaseLightningModule(ABC, L.LightningModule):
             return {"optimizer": optimizer}
 
     def _training_step(self, loss: torch.Tensor, batch_size: int, reports: dict[str, Any], *args: Any) -> torch.Tensor:
-        self.log("train_loss", loss, batch_size=batch_size, prog_bar=True)
+        self._train_loss_sum += float(loss.detach().item()) * batch_size
+        self._train_loss_weight += batch_size
 
         if self.global_step == 0:
             try:
@@ -162,8 +163,12 @@ class BaseLightningModule(ABC, L.LightningModule):
                 param_group["lr"] = param_group["lr"] * reduce_lr_on_epoch
 
     def on_validation_start(self) -> None:
-        self._val_loss_sum = 0.0
-        self._val_loss_weight = 0
+        if self._train_loss_weight > 0:
+            mean_train_loss = self._train_loss_sum / self._train_loss_weight
+            self.log("train_loss", mean_train_loss, prog_bar=True)
+
+        self._train_loss_sum, self._train_loss_weight = 0.0, 0
+        self._val_loss_sum, self._val_loss_weight = 0.0, 0
 
     def accumulate_val_loss(self, loss: torch.Tensor, batch_size: int) -> None:
         self._val_loss_sum += float(loss.detach().item()) * batch_size
