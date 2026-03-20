@@ -231,8 +231,7 @@ class BaseSigBkgNNClassifier:
         return loss
 
     def on_validation_epoch_end(self):
-        if self.tracker:
-            self.tracker.plot(stage="val")
+        super().on_validation_epoch_end()
 
 
 class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule):
@@ -275,7 +274,10 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         loss = self.get_classifier_loss(X, y, w, y_hat, reports, stage)
 
         if self.use_disco:
-            self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
+            if stage == "val":
+                self.log_val_metric("val_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
+            else:
+                self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
 
         return loss, y_hat
 
@@ -374,7 +376,10 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         loss = self.get_classifier_loss(X_events, y, w, y_hat, batch[1], stage)
 
         if self.use_disco:
-            self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
+            if stage == "val":
+                self.log_val_metric("val_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
+            else:
+                self.log(f"{stage}_dcorr", self.dcorr, batch_size=self.get_batch_size(batch))
 
         return loss, y_hat
 

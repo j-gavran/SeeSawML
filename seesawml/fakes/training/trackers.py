@@ -418,6 +418,7 @@ class NumDenTracker(Tracker):
 
         return np.mean(chi2_data_lst), np.mean(chi2_mc_list)
 
+    @torch.no_grad()
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -545,6 +546,7 @@ class RatioTracker(Tracker):
     def plotting_dirs(self) -> dict[str, str]:
         return {"dist": f"{self.base_dir}/dist/"}
 
+    @torch.no_grad()
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 

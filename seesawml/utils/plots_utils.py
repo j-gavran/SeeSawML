@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np

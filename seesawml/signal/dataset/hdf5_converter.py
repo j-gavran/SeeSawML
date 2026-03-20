@@ -303,15 +303,12 @@ def build_datasets(
     disable_other_label: bool = False,
     filter_file_name: str | None = None,
 ) -> tuple[dict[str, RootPhysicsDataset], bool]:
-    files = glob.glob(f"{input_dir}/**/*.root", recursive=True)
+    files = sorted(glob.glob(f"{input_dir}/**/*.root", recursive=True))
 
     if filter_file_name is not None:
-        for file in files:
-            base_name = os.path.basename(file).split(".")[0]
-            if not re.search(filter_file_name, base_name):
-                continue
-            else:
-                files.remove(file)
+        logging.info(f"Initially found {len(files)} files, filtering with pattern '{filter_file_name}'.")
+        filter_pattern = re.compile(filter_file_name)
+        files = [file for file in files if filter_pattern.search(os.path.basename(file).split(".")[0])]
 
     if len(files) == 0:
         raise RuntimeError(f"No files found in {input_dir}!")
@@ -573,6 +570,19 @@ def convert_to_hdf5(
         cut_flow=False,
     )
     event_loop.run(data_only=has_data and not has_mc, mc_only=has_mc and not has_data)
+
+    pile_files = glob.glob(os.path.join(output_files_path, "p*.hdf5"))
+    total_written = 0
+    for pile_file in pile_files:
+        with h5py.File(pile_file, "r") as f:
+            first_dataset = next(iter(k for k in f.keys() if k != "metadata"), None)
+            if first_dataset is not None:
+                total_written += f[first_dataset].shape[0]
+
+    if total_written != num_entries:
+        logging.info(f"Events written: {total_written}, events total: {num_entries}.")
+    else:
+        logging.info(f"All {total_written} events written successfully.")
 
     return other_label
 

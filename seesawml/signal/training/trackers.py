@@ -1,6 +1,10 @@
 import logging
 from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
+
 import mplhep as hep
 import numpy as np
 import torch
@@ -119,6 +123,7 @@ class SigBkgClassifierTracker(Tracker):
 
         return bcm
 
+    @torch.no_grad()
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -137,18 +142,21 @@ class SigBkgClassifierTracker(Tracker):
         self.sig_label = reports["class_labels"]["signal"]
         self.bkg_label = reports["class_labels"]["background"]
 
-        y_pred_logits = self.module(X).squeeze()
+        y_pred_logits = self.module(X).detach().squeeze()
         y_pred = torch.sigmoid(y_pred_logits)
 
         y_true = y_true.long()
 
-        self.accumulated_true.append(y_true.cpu())
-        self.accumulated_pred.append(y_pred.cpu())
+        y_pred_cpu = y_pred.cpu()
+        y_true_cpu = y_true.cpu()
+
+        self.accumulated_true.append(y_true_cpu)
+        self.accumulated_pred.append(y_pred_cpu)
         self.accumulated_logit_pred.append(y_pred_logits.cpu())
         self.accumulated_mc_weights.append(mc_weights.cpu())
 
-        self.auroc_metric.update(y_pred, y_true)
-        self.auprc_metric.update(y_pred, y_true)
+        self.auroc_metric.update(y_pred_cpu, y_true_cpu)
+        self.auprc_metric.update(y_pred_cpu, y_true_cpu)
 
         self.current_events += X.shape[0]
 
@@ -172,6 +180,11 @@ class SigBkgClassifierTracker(Tracker):
         accumulated_pred = torch.cat(self.accumulated_pred)
         accumulated_logit_pred = torch.cat(self.accumulated_logit_pred)
         accumulated_mc_weights = torch.cat(self.accumulated_mc_weights)
+
+        self.accumulated_true.clear()
+        self.accumulated_pred.clear()
+        self.accumulated_logit_pred.clear()
+        self.accumulated_mc_weights.clear()
 
         fpr, tpr = self.calculate_roc(accumulated_pred, accumulated_true)
         precision, recall = self.calulate_prc(accumulated_pred, accumulated_true)
@@ -262,7 +275,7 @@ class SigBkgMulticlassTrackerBase(Tracker):
     including significance logging, class label management, and common
     accumulator setup.
 
-    Subclasses must implement ``compute`` and ``plot`` methods.
+    Subclasses must implement `compute` and `plot` methods.
     """
 
     def __init__(
@@ -352,11 +365,11 @@ class SigBkgMulticlassTrackerBase(Tracker):
         Parameters
         ----------
         predictions : np.ndarray
-            Softmax predictions, shape ``(n_events, n_classes)``.
+            Softmax predictions, shape `(n_events, n_classes)`.
         labels : np.ndarray
-            True class labels, shape ``(n_events,)``.
+            True class labels, shape `(n_events,)`.
         mc_weights : np.ndarray
-            MC weights per event, shape ``(n_events,)``.
+            MC weights per event, shape `(n_events,)`.
         stage : str
             Training stage name (e.g., "train", "val", "test").
         save_postfix : str
@@ -364,13 +377,13 @@ class SigBkgMulticlassTrackerBase(Tracker):
 
         Notes
         -----
-        For each significance definition in ``significance_conf``, this method:
+        For each significance definition in `significance_conf`, this method:
 
         1. Maps signal/background class names to indices
-        2. Computes signal scores via ``compute_signal_score``
+        2. Computes signal scores via `compute_signal_score`
         3. Runs threshold scan and binned significance calculations
-        4. Logs ``{stage}_significance_max_{name}`` and
-           ``{stage}_significance_integrated_{name}`` to MLflow
+        4. Logs `{stage}_significance_max_{name}` and
+           `{stage}_significance_integrated_{name}` to MLflow
         5. Generates a summary plot saved to the significance directory
         """
         if self.significance_conf is None:
@@ -391,10 +404,10 @@ class SigBkgMulticlassTrackerBase(Tracker):
             is_signal = np.isin(labels, sig_indices)
 
             scan_result = scan_significance(scores, mc_weights, is_signal)
-            self.module.log(f"{stage}_significance_max_{name}", scan_result.max_significance)
+            self.module.log(f"{stage}_significance_max_{str(name)}", scan_result.max_significance)
 
             binned_result = binned_significance(scores, mc_weights, is_signal, n_bins=10)
-            self.module.log(f"{stage}_significance_integrated_{name}", binned_result.integrated_significance)
+            self.module.log(f"{stage}_significance_integrated_{str(name)}", binned_result.integrated_significance)
 
             plot_significance_summary(
                 scan_result.thresholds,
@@ -413,10 +426,11 @@ class SigBkgMulticlassTrackerBase(Tracker):
 class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
     """Multiclass classifier tracker for standard batches.
 
-    Handles ``WeightedBatchType`` inputs for multiclass signal/background
+    Handles `WeightedBatchType` inputs for multiclass signal/background
     classification.
     """
 
+    @torch.no_grad()
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -429,15 +443,15 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         if self.current_events >= self._max_events:
             return False
 
-        X, y_true, mc_weights, _, _ = batch
+        X, y_true, mc_weights, _, _ = batch  # type: ignore[misc]
         y_true = y_true.cpu()
         mc_weights = mc_weights.cpu()
 
-        y_pred_logits = self.module(X)
+        y_pred_logits = self.module(X).detach()
         y_pred = torch.softmax(y_pred_logits, dim=1).cpu()
 
         if self.current_events == 0:
-            self.tsne_pca_X.append(X.cpu())
+            self.tsne_pca_X.append(X.detach().cpu())
             self.tsne_pca_y_pred.append(torch.argmax(y_pred, dim=1))
             self.tsne_pca_y_true.append(y_true)
 
@@ -466,6 +480,7 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
             self.module.log(f"{stage}_F1", weighted_f1)
 
         if not self.validate_plot():
+            self.reset()
             return False
 
         hep.style.use(hep.style.ATLAS)
@@ -478,6 +493,14 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
             tsne_pca_X = self.to_float32_numpy(torch.cat(self.tsne_pca_X))
             tsne_pca_y_true = self.to_float32_numpy(torch.cat(self.tsne_pca_y_true))
             tsne_pca_y_pred = self.to_float32_numpy(torch.cat(self.tsne_pca_y_pred))
+
+        self.accumulated_true.clear()
+        self.accumulated_pred.clear()
+        self.accumulated_logits.clear()
+        self.accumulated_mc_weights.clear()
+        self.tsne_pca_X.clear()
+        self.tsne_pca_y_true.clear()
+        self.tsne_pca_y_pred.clear()
 
         cm = self.calculate_cm(accumulated_true, accumulated_pred)
 
@@ -694,6 +717,7 @@ class JaggedSigBkgClassifierTracker(Tracker):
 
         return bcm
 
+    @torch.no_grad()
     def compute(self, batch: FullWeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -708,7 +732,7 @@ class JaggedSigBkgClassifierTracker(Tracker):
 
         for k in batch[0].keys():
             if k != "events":
-                Xs.append(batch[0][k][0])
+                Xs.append(batch[0][k][0])  # type: ignore[arg-type]
 
         X_events = batch[0]["events"][0]
         y_true, mc_weights = batch[0]["events"][1], batch[0]["events"][2]
@@ -723,20 +747,23 @@ class JaggedSigBkgClassifierTracker(Tracker):
         self.sig_label = reports["class_labels"]["signal"]
         self.bkg_label = reports["class_labels"]["background"]
 
-        y_pred_logits = self.module(X_events, Xs).squeeze()
+        y_pred_logits = self.module(X_events, Xs).detach().squeeze()
         y_pred = torch.sigmoid(y_pred_logits)
 
         y_true = y_true.long()
 
-        self.accumulated_true.append(y_true.cpu())
-        self.accumulated_pred.append(y_pred.cpu())
+        y_pred_cpu = y_pred.cpu()
+        y_true_cpu = y_true.cpu()
+
+        self.accumulated_true.append(y_true_cpu)
+        self.accumulated_pred.append(y_pred_cpu)
         self.accumulated_logit_pred.append(y_pred_logits.cpu())
         self.accumulated_mc_weights.append(mc_weights.cpu())
 
-        self.auroc_metric.update(y_pred, y_true)
-        self.auprc_metric.update(y_pred, y_true)
+        self.auroc_metric.update(y_pred_cpu, y_true_cpu)
+        self.auprc_metric.update(y_pred_cpu, y_true_cpu)
 
-        self.current_events += X_events.shape[0]
+        self.current_events += X_events.shape[0]  # type: ignore[union-attr]
 
         return True
 
@@ -758,6 +785,11 @@ class JaggedSigBkgClassifierTracker(Tracker):
         accumulated_pred = torch.cat(self.accumulated_pred)
         accumulated_logit_pred = torch.cat(self.accumulated_logit_pred)
         accumulated_mc_weights = torch.cat(self.accumulated_mc_weights)
+
+        self.accumulated_true.clear()
+        self.accumulated_pred.clear()
+        self.accumulated_logit_pred.clear()
+        self.accumulated_mc_weights.clear()
 
         fpr, tpr = self.calculate_roc(accumulated_pred, accumulated_true)
         precision, recall = self.calulate_prc(accumulated_pred, accumulated_true)
@@ -844,10 +876,11 @@ class JaggedSigBkgClassifierTracker(Tracker):
 class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
     """Multiclass classifier tracker for jagged batches.
 
-    Handles ``FullWeightedBatchType`` inputs with variable-length sequences
+    Handles `FullWeightedBatchType` inputs with variable-length sequences
     for multiclass signal/background classification.
     """
 
+    @torch.no_grad()
     def compute(self, batch: FullWeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
@@ -869,7 +902,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
 
         for k in batch[0].keys():
             if k != "events":
-                Xs.append(batch[0][k][0])
+                Xs.append(batch[0][k][0])  # type: ignore[arg-type]
 
                 type_tensor = batch[0][k][3]
                 type_tensors.append(type_tensor)
@@ -878,7 +911,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
                     has_any_type_tensor = True
 
                 if len(batch[0][k]) == 6:
-                    Xs_pairwise.append(batch[0][k][4])
+                    Xs_pairwise.append(batch[0][k][4])  # type: ignore[arg-type]
 
         X, y_true, mc_weights = batch[0]["events"][0], batch[0]["events"][1], batch[0]["events"][2]
         if y_true is None:
@@ -890,13 +923,13 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         if len(Xs_pairwise) > 0 and any(x is not None for x in Xs_pairwise):
             y_pred_logits = self.module(
                 X, Xs, type_tensors=type_tensors if has_any_type_tensor else None, Xs_pairwise=Xs_pairwise
-            )
+            ).detach()
         else:
-            y_pred_logits = self.module(X, Xs, type_tensors=type_tensors if has_any_type_tensor else None)
+            y_pred_logits = self.module(X, Xs, type_tensors=type_tensors if has_any_type_tensor else None).detach()
         y_pred = torch.softmax(y_pred_logits, dim=1).cpu()
 
         if self.current_events == 0:
-            self.tsne_pca_X.append(X.cpu())
+            self.tsne_pca_X.append(X.detach().cpu())  # type: ignore[union-attr]
             self.tsne_pca_y_pred.append(torch.argmax(y_pred, dim=1))
             self.tsne_pca_y_true.append(y_true)
 
@@ -907,7 +940,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
 
         self.f1.update(y_pred, y_true)
 
-        self.current_events += X.shape[0]
+        self.current_events += X.shape[0]  # type: ignore[union-attr]
 
         return True
 
@@ -925,6 +958,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
             self.module.log(f"{stage}_F1", weighted_f1)
 
         if not self.validate_plot():
+            self.reset()
             return False
 
         hep.style.use(hep.style.ATLAS)
@@ -937,6 +971,14 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
             tsne_pca_X = self.to_float32_numpy(torch.cat(self.tsne_pca_X))
             tsne_pca_y_true = self.to_float32_numpy(torch.cat(self.tsne_pca_y_true))
             tsne_pca_y_pred = self.to_float32_numpy(torch.cat(self.tsne_pca_y_pred))
+
+        self.accumulated_true.clear()
+        self.accumulated_pred.clear()
+        self.accumulated_logits.clear()
+        self.accumulated_mc_weights.clear()
+        self.tsne_pca_X.clear()
+        self.tsne_pca_y_true.clear()
+        self.tsne_pca_y_pred.clear()
 
         cm = self.calculate_cm(accumulated_true, accumulated_pred)
 

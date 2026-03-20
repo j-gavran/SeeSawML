@@ -33,6 +33,9 @@ class BaseLightningModule(ABC, L.LightningModule):
             Dataset configuration.
         training_conf : dict
             Training configuration.
+        run_name : str, optional
+            Run name for logging and model saving. If None, a name will be generated based
+            on the model configuration and current time.
         tracker : object or None, optional
             Class for tracking (plots and metrices).
 
@@ -43,6 +46,9 @@ class BaseLightningModule(ABC, L.LightningModule):
         self.run_name = run_name
 
         self._log_train_memory = self.training_conf.get("log_train_memory", False)
+
+        self._val_loss_sum = 0.0
+        self._val_loss_weight = 0
 
         self.loss_func: Callable[..., torch.Tensor]
         self.model: torch.nn.Module
@@ -60,6 +66,10 @@ class BaseLightningModule(ABC, L.LightningModule):
 
     def recompile(self, **kwargs: Any) -> None:
         self.model.compile(**kwargs)
+
+    @property
+    def _is_step_based_validation(self) -> bool:
+        return self.trainer.check_val_every_n_epoch is None and self.trainer.val_check_interval is not None
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         optimizer = select_nn_optimizer(
@@ -151,13 +161,33 @@ class BaseLightningModule(ABC, L.LightningModule):
             for param_group in self.optimizers().optimizer.param_groups:  # type: ignore[union-attr]
                 param_group["lr"] = param_group["lr"] * reduce_lr_on_epoch
 
+    def on_validation_start(self) -> None:
+        self._val_loss_sum = 0.0
+        self._val_loss_weight = 0
+
+    def accumulate_val_loss(self, loss: torch.Tensor, batch_size: int) -> None:
+        self._val_loss_sum += float(loss.detach().item()) * batch_size
+        self._val_loss_weight += batch_size
+
     def on_validation_epoch_end(self) -> None:
+        if self._is_step_based_validation and self._val_loss_weight > 0:
+            mean_val_loss = self._val_loss_sum / self._val_loss_weight
+            self.log("val_loss", mean_val_loss, prog_bar=True)
+
         if self.tracker:
             self.tracker.plot(stage="val")
 
     def on_test_epoch_end(self) -> None:
         if self.tracker:
             self.tracker.plot(stage="test")
+
+    def log_val_metric(self, name: str, value: float | torch.Tensor, batch_size: int, prog_bar: bool = False) -> None:
+        # for intra-epoch validation, skip per-batch logging entirely
+        # val_loss is accumulated and logged once in on_validation_epoch_end
+        if self._is_step_based_validation:
+            return None
+
+        self.log(name, value, batch_size=batch_size, prog_bar=prog_bar, on_step=False, on_epoch=True)
 
     @abstractmethod
     def get_batch_size(self, batch: Any) -> int:
@@ -209,12 +239,14 @@ class BaseEventsLightningModule(BaseLightningModule):
         batch_size = self.get_batch_size(batch)
 
         loss, y_hat = self.get_loss(batch, "val")
-        self.log("val_loss", loss, batch_size=batch_size, prog_bar=True)
+
+        self.accumulate_val_loss(loss, batch_size)
+        self.log_val_metric("val_loss", loss, batch_size=batch_size, prog_bar=True)
 
         if y_hat is not None:
             val_acc = self.get_accuracy(y_hat, batch)
             if val_acc is not None:
-                self.log("val_accuracy", val_acc, batch_size=batch_size)
+                self.log_val_metric("val_accuracy", val_acc, batch_size=batch_size)
 
         if self.tracker:
             self.tracker.compute(batch, stage="val")
@@ -267,12 +299,14 @@ class BaseFullLightningModule(BaseLightningModule):
         batch_size = self.get_batch_size(batch)
 
         loss, y_hat = self.get_loss(batch, "val")
-        self.log("val_loss", loss, batch_size=batch_size, prog_bar=True)
+
+        self.accumulate_val_loss(loss, batch_size)
+        self.log_val_metric("val_loss", loss, batch_size=batch_size, prog_bar=True)
 
         if y_hat is not None:
             val_acc = self.get_accuracy(y_hat, batch)
             if val_acc is not None:
-                self.log("val_accuracy", val_acc, batch_size=batch_size)
+                self.log_val_metric("val_accuracy", val_acc, batch_size=batch_size)
 
         if self.tracker:
             self.tracker.compute(batch, stage="val")
@@ -401,7 +435,9 @@ class BaseBatchCompletedLightningModule(BaseEventsLightningModule):
             return None
 
         loss, _ = self.get_loss(cat_batch, "val")
-        self.log("val_loss", loss, batch_size=cat_batch[0].size()[0])
+
+        self.accumulate_val_loss(loss, cat_batch[0].size()[0])
+        self.log_val_metric("val_loss", loss, batch_size=cat_batch[0].size()[0])
 
         if self.tracker:
             self.tracker.compute(cat_batch, stage="val")

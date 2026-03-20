@@ -1,5 +1,9 @@
 import os
 
+import matplotlib
+
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import numpy as np
 from f9columnar.utils.helpers import handle_plot_exception
