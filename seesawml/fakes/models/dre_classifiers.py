@@ -10,12 +10,12 @@ from seesawml.fakes.models.crack_veto_model import get_crack_veto_model
 from seesawml.fakes.models.loss import DensityRatio, DensityRatioLoss
 from seesawml.fakes.utils import Reweighter, sample_subtraction_weights
 from seesawml.models.ensembles import StackedEnsembleNetWrapper, _bernoulli_entropy
-from seesawml.models.nn_modules import BaseBatchCompletedLightningModule
+from seesawml.models.nn_modules import BaseEventsLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
 
 
-class FakesNNClassifier(BaseBatchCompletedLightningModule):
+class FakesNNClassifier(BaseEventsLightningModule):
     def __init__(
         self,
         dataset_conf: DictConfig,
@@ -168,6 +168,9 @@ class NumDenClassifier(FakesNNClassifier):
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        if self.has_ensemble:
+            y_hat = y_hat.mean(dim=0).squeeze(-1)  # (channels, batch, 1) -> (batch,)
+
         return self.binary_acc(y_hat, batch[1])  # type: ignore[misc]
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
