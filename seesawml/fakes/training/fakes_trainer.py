@@ -6,7 +6,7 @@ import hydra
 import lightning as L
 import optuna
 import torch
-from f9columnar.ml.hdf5_dataloader import events_collate_fn
+from f9columnar.hdf5_dataloader import events_collate_fn
 from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
 from lightning.pytorch import seed_everything
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
@@ -24,7 +24,6 @@ from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import (
     get_callbacks,
     get_logger,
-    get_T_0_from_scheduler_config,
     get_trainer,
     set_run_name,
 )
@@ -255,8 +254,7 @@ def fakes_trainer(config: DictConfig, trial: optuna.trial.Trial | None = None) -
         comet_project_name=experiment_config.get("comet_project_name", None),
     )
 
-    T_0 = get_T_0_from_scheduler_config(model_config)
-    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks, val_check_interval=T_0)
+    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
     dm = get_fakes_data_module(dataset_config, dataset_name, model_name)
 

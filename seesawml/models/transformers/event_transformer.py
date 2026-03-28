@@ -3,6 +3,7 @@ from typing import Any
 import numpy as np
 import torch
 from einops import repeat
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -30,6 +31,7 @@ class EventTransformer(nn.Module):
         remove_first_attn_residual: bool = False,
         remove_first_attn_layernorm: bool = True,
         use_cls_token: bool = True,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         """Transformer classifier model for event data.
 
@@ -69,6 +71,8 @@ class EventTransformer(nn.Module):
             Whether to remove the layernorm in the first attention block, by default True.
         use_cls_token : bool, optional
             Whether to use a classification token, by default True.
+        nn_scaler : NNDatasetScaler | None, optional
+            If provided, the scaler will be applied to the input features before processing.
 
         References
         ----------
@@ -91,6 +95,7 @@ class EventTransformer(nn.Module):
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=False,
+            nn_scaler=nn_scaler,
         )
 
         self.encoder = AttentionEncoder(

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from f9columnar.ml.dataloader_helpers import ColumnSelection
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, DatasetColumn
 from omegaconf import DictConfig, ListConfig
 
 DEFAULT_PARTICLE_MASSES = {
@@ -96,12 +96,12 @@ class ParticleAttentionConfig:
 
 
 def _build_particle_feature_spec(
-    dataset_name: str, dataset_selection: ColumnSelection, rest_mass: float | None = None
+    dataset_name: str, dataset_column: DatasetColumn, rest_mass: float | None = None
 ) -> ParticleFeatureSpec:
-    if len(dataset_selection.numer_columns) == 0:
+    if len(dataset_column.numer_columns) == 0:
         raise ValueError(f"No numerical columns available for '{dataset_name}' to enable particle attention.")
 
-    columns = list(dataset_selection.offset_used_columns)
+    columns = list(dataset_column.offset_used_columns)
 
     short_name = OBJECTS_SHORT_NAMES[dataset_name]
 
@@ -136,13 +136,13 @@ def _build_particle_feature_spec(
     )
 
 
-def _build_met_feature_spec(events_selection: ColumnSelection) -> METFeatureSpec | None:
+def _build_met_feature_spec(events_column: DatasetColumn) -> METFeatureSpec | None:
     """Build MET feature spec from events ColumnSelection.
 
     Returns None if met/metphi not in selection (MET not requested in features).
     Indices refer to positions in X_events tensor.
     """
-    columns = list(events_selection.offset_used_columns)
+    columns = list(events_column.offset_used_columns)
 
     if "met" not in columns or "metphi" not in columns:
         return None

@@ -2,18 +2,28 @@ version = 1
 revision = 3
 requires-python = ">=3.11, <3.13"
 resolution-markers = [
-    "python_full_version >= '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
-    "python_full_version >= '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version >= '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version >= '3.12' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version >= '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
-    "python_full_version < '3.12' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version >= '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
+    "python_full_version < '3.12' and platform_machine == 's390x' and extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130'",
 ]
 conflicts = [[
     { package = "seesawml", extra = "torch-cpu" },
@@ -145,15 +155,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/3e/38/7859ff46355f76f8d
 
 [[package]]
 name = "anyio"
-version = "4.12.1"
+version = "4.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/f0/5eb65b2bb0d09ac6776f2eb54adee6abe8228ea05b20a5ad0e4945de8aac/anyio-4.12.1.tar.gz", hash = "sha256:41cfcc3a4c85d3f05c932da7c26d0201ac36f72abd4435ba90d0464a3ffed703", size = 228685, upload-time = "2026-01-06T11:45:21.246Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/14/2c5dd9f512b66549ae92767a9c7b330ae88e1932ca57876909410251fe13/anyio-4.13.0.tar.gz", hash = "sha256:334b70e641fd2221c1505b3890c69882fe4a2df910cba14d97019b90b24439dc", size = 231622, upload-time = "2026-03-24T12:59:09.671Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/38/0e/27be9fdef66e72d64c0cdc3cc2823101b80585f8119b5c112c2e8f5f7dab/anyio-4.12.1-py3-none-any.whl", hash = "sha256:d405828884fc140aa80a3c667b8beed277f1dfedec42ba031bd6ac3db606ab6c", size = 113592, upload-time = "2026-01-06T11:45:19.497Z" },
+    { url = "https://files.pythonhosted.org/packages/da/42/e921fccf5015463e32a3cf6ee7f980a6ed0f395ceeaa45060b61d86486c2/anyio-4.13.0-py3-none-any.whl", hash = "sha256:08b310f9e24a9594186fd75b4f73f4a4152069e3853f1ed8bfbf58369f4ad708", size = 114353, upload-time = "2026-03-24T12:59:08.246Z" },
 ]
 
 [[package]]
@@ -231,16 +241,16 @@ wheels = [
 
 [[package]]
 name = "atlasopenmagic"
-version = "1.8.0"
+version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c8/7a/1879096f923add7168689d264a79ae892ef4d6998beb865a10507f2225ee/atlasopenmagic-1.8.0.tar.gz", hash = "sha256:9d0ba66bc8119c6905359f1463b1e69687f50fff0173633c1af8c16606be0e7d", size = 32112, upload-time = "2025-11-19T13:33:51.823Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/38/5f/ccdc7adaa85b38ef6c855f107b840789a394a7c26fc322299a8e85b70403/atlasopenmagic-1.9.0.tar.gz", hash = "sha256:250b414bb36e277b9864450b251e27cbab01531ec407f6acdbaee5839ecf239f", size = 38271, upload-time = "2026-03-23T18:33:15.365Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/4d/de3ecfff1c44d27a68477339752074002dfe7991c1ce3f8d51647f0912b3/atlasopenmagic-1.8.0-py3-none-any.whl", hash = "sha256:487bbf08a8009d6da36c334c8d35d31819e1f72651718be297f2b90bb5407656", size = 21736, upload-time = "2025-11-19T13:33:50.624Z" },
+    { url = "https://files.pythonhosted.org/packages/11/37/5974c95940084f716ba49a158fc65c2ccf9ce16dc40804edd9fd901b2748/atlasopenmagic-1.9.0-py3-none-any.whl", hash = "sha256:939fc3822cef2d10ffcf1e2b98f18ab8113a32426d30a512700020b231382cef", size = 25316, upload-time = "2026-03-23T18:33:13.946Z" },
 ]
 
 [[package]]
@@ -751,47 +761,47 @@ wheels = [
 
 [[package]]
 name = "cryptography"
-version = "46.0.5"
+version = "46.0.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/60/04/ee2a9e8542e4fa2773b81771ff8349ff19cdd56b7258a0cc442639052edb/cryptography-46.0.5.tar.gz", hash = "sha256:abace499247268e3757271b2f1e244b36b06f8515cf27c4d49468fc9eb16e93d", size = 750064, upload-time = "2026-02-10T19:18:38.255Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/ba/04b1bd4218cbc58dc90ce967106d51582371b898690f3ae0402876cc4f34/cryptography-46.0.6.tar.gz", hash = "sha256:27550628a518c5c6c903d84f637fbecf287f6cb9ced3804838a1295dc1fd0759", size = 750542, upload-time = "2026-03-25T23:34:53.396Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/81/b0bb27f2ba931a65409c6b8a8b358a7f03c0e46eceacddff55f7c84b1f3b/cryptography-46.0.5-cp311-abi3-macosx_10_9_universal2.whl", hash = "sha256:351695ada9ea9618b3500b490ad54c739860883df6c1f555e088eaf25b1bbaad", size = 7176289, upload-time = "2026-02-10T19:17:08.274Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/9e/6b4397a3e3d15123de3b1806ef342522393d50736c13b20ec4c9ea6693a6/cryptography-46.0.5-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c18ff11e86df2e28854939acde2d003f7984f721eba450b56a200ad90eeb0e6b", size = 4275637, upload-time = "2026-02-10T19:17:10.53Z" },
-    { url = "https://files.pythonhosted.org/packages/63/e7/471ab61099a3920b0c77852ea3f0ea611c9702f651600397ac567848b897/cryptography-46.0.5-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4d7e3d356b8cd4ea5aff04f129d5f66ebdc7b6f8eae802b93739ed520c47c79b", size = 4424742, upload-time = "2026-02-10T19:17:12.388Z" },
-    { url = "https://files.pythonhosted.org/packages/37/53/a18500f270342d66bf7e4d9f091114e31e5ee9e7375a5aba2e85a91e0044/cryptography-46.0.5-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:50bfb6925eff619c9c023b967d5b77a54e04256c4281b0e21336a130cd7fc263", size = 4277528, upload-time = "2026-02-10T19:17:13.853Z" },
-    { url = "https://files.pythonhosted.org/packages/22/29/c2e812ebc38c57b40e7c583895e73c8c5adb4d1e4a0cc4c5a4fdab2b1acc/cryptography-46.0.5-cp311-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:803812e111e75d1aa73690d2facc295eaefd4439be1023fefc4995eaea2af90d", size = 4947993, upload-time = "2026-02-10T19:17:15.618Z" },
-    { url = "https://files.pythonhosted.org/packages/6b/e7/237155ae19a9023de7e30ec64e5d99a9431a567407ac21170a046d22a5a3/cryptography-46.0.5-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:3ee190460e2fbe447175cda91b88b84ae8322a104fc27766ad09428754a618ed", size = 4456855, upload-time = "2026-02-10T19:17:17.221Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/87/fc628a7ad85b81206738abbd213b07702bcbdada1dd43f72236ef3cffbb5/cryptography-46.0.5-cp311-abi3-manylinux_2_31_armv7l.whl", hash = "sha256:f145bba11b878005c496e93e257c1e88f154d278d2638e6450d17e0f31e558d2", size = 3984635, upload-time = "2026-02-10T19:17:18.792Z" },
-    { url = "https://files.pythonhosted.org/packages/84/29/65b55622bde135aedf4565dc509d99b560ee4095e56989e815f8fd2aa910/cryptography-46.0.5-cp311-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:e9251e3be159d1020c4030bd2e5f84d6a43fe54b6c19c12f51cde9542a2817b2", size = 4277038, upload-time = "2026-02-10T19:17:20.256Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/36/45e76c68d7311432741faf1fbf7fac8a196a0a735ca21f504c75d37e2558/cryptography-46.0.5-cp311-abi3-manylinux_2_34_ppc64le.whl", hash = "sha256:47fb8a66058b80e509c47118ef8a75d14c455e81ac369050f20ba0d23e77fee0", size = 4912181, upload-time = "2026-02-10T19:17:21.825Z" },
-    { url = "https://files.pythonhosted.org/packages/6d/1a/c1ba8fead184d6e3d5afcf03d569acac5ad063f3ac9fb7258af158f7e378/cryptography-46.0.5-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:4c3341037c136030cb46e4b1e17b7418ea4cbd9dd207e4a6f3b2b24e0d4ac731", size = 4456482, upload-time = "2026-02-10T19:17:25.133Z" },
-    { url = "https://files.pythonhosted.org/packages/f9/e5/3fb22e37f66827ced3b902cf895e6a6bc1d095b5b26be26bd13c441fdf19/cryptography-46.0.5-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:890bcb4abd5a2d3f852196437129eb3667d62630333aacc13dfd470fad3aaa82", size = 4405497, upload-time = "2026-02-10T19:17:26.66Z" },
-    { url = "https://files.pythonhosted.org/packages/1a/df/9d58bb32b1121a8a2f27383fabae4d63080c7ca60b9b5c88be742be04ee7/cryptography-46.0.5-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:80a8d7bfdf38f87ca30a5391c0c9ce4ed2926918e017c29ddf643d0ed2778ea1", size = 4667819, upload-time = "2026-02-10T19:17:28.569Z" },
-    { url = "https://files.pythonhosted.org/packages/ea/ed/325d2a490c5e94038cdb0117da9397ece1f11201f425c4e9c57fe5b9f08b/cryptography-46.0.5-cp311-abi3-win32.whl", hash = "sha256:60ee7e19e95104d4c03871d7d7dfb3d22ef8a9b9c6778c94e1c8fcc8365afd48", size = 3028230, upload-time = "2026-02-10T19:17:30.518Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/5a/ac0f49e48063ab4255d9e3b79f5def51697fce1a95ea1370f03dc9db76f6/cryptography-46.0.5-cp311-abi3-win_amd64.whl", hash = "sha256:38946c54b16c885c72c4f59846be9743d699eee2b69b6988e0a00a01f46a61a4", size = 3480909, upload-time = "2026-02-10T19:17:32.083Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/fa/a66aa722105ad6a458bebd64086ca2b72cdd361fed31763d20390f6f1389/cryptography-46.0.5-cp38-abi3-macosx_10_9_universal2.whl", hash = "sha256:4108d4c09fbbf2789d0c926eb4152ae1760d5a2d97612b92d508d96c861e4d31", size = 7170514, upload-time = "2026-02-10T19:17:56.267Z" },
-    { url = "https://files.pythonhosted.org/packages/0f/04/c85bdeab78c8bc77b701bf0d9bdcf514c044e18a46dcff330df5448631b0/cryptography-46.0.5-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:7d1f30a86d2757199cb2d56e48cce14deddf1f9c95f1ef1b64ee91ea43fe2e18", size = 4275349, upload-time = "2026-02-10T19:17:58.419Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/32/9b87132a2f91ee7f5223b091dc963055503e9b442c98fc0b8a5ca765fab0/cryptography-46.0.5-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:039917b0dc418bb9f6edce8a906572d69e74bd330b0b3fea4f79dab7f8ddd235", size = 4420667, upload-time = "2026-02-10T19:18:00.619Z" },
-    { url = "https://files.pythonhosted.org/packages/a1/a6/a7cb7010bec4b7c5692ca6f024150371b295ee1c108bdc1c400e4c44562b/cryptography-46.0.5-cp38-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:ba2a27ff02f48193fc4daeadf8ad2590516fa3d0adeeb34336b96f7fa64c1e3a", size = 4276980, upload-time = "2026-02-10T19:18:02.379Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/7c/c4f45e0eeff9b91e3f12dbd0e165fcf2a38847288fcfd889deea99fb7b6d/cryptography-46.0.5-cp38-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:61aa400dce22cb001a98014f647dc21cda08f7915ceb95df0c9eaf84b4b6af76", size = 4939143, upload-time = "2026-02-10T19:18:03.964Z" },
-    { url = "https://files.pythonhosted.org/packages/37/19/e1b8f964a834eddb44fa1b9a9976f4e414cbb7aa62809b6760c8803d22d1/cryptography-46.0.5-cp38-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:3ce58ba46e1bc2aac4f7d9290223cead56743fa6ab94a5d53292ffaac6a91614", size = 4453674, upload-time = "2026-02-10T19:18:05.588Z" },
-    { url = "https://files.pythonhosted.org/packages/db/ed/db15d3956f65264ca204625597c410d420e26530c4e2943e05a0d2f24d51/cryptography-46.0.5-cp38-abi3-manylinux_2_31_armv7l.whl", hash = "sha256:420d0e909050490d04359e7fdb5ed7e667ca5c3c402b809ae2563d7e66a92229", size = 3978801, upload-time = "2026-02-10T19:18:07.167Z" },
-    { url = "https://files.pythonhosted.org/packages/41/e2/df40a31d82df0a70a0daf69791f91dbb70e47644c58581d654879b382d11/cryptography-46.0.5-cp38-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:582f5fcd2afa31622f317f80426a027f30dc792e9c80ffee87b993200ea115f1", size = 4276755, upload-time = "2026-02-10T19:18:09.813Z" },
-    { url = "https://files.pythonhosted.org/packages/33/45/726809d1176959f4a896b86907b98ff4391a8aa29c0aaaf9450a8a10630e/cryptography-46.0.5-cp38-abi3-manylinux_2_34_ppc64le.whl", hash = "sha256:bfd56bb4b37ed4f330b82402f6f435845a5f5648edf1ad497da51a8452d5d62d", size = 4901539, upload-time = "2026-02-10T19:18:11.263Z" },
-    { url = "https://files.pythonhosted.org/packages/99/0f/a3076874e9c88ecb2ecc31382f6e7c21b428ede6f55aafa1aa272613e3cd/cryptography-46.0.5-cp38-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:a3d507bb6a513ca96ba84443226af944b0f7f47dcc9a399d110cd6146481d24c", size = 4452794, upload-time = "2026-02-10T19:18:12.914Z" },
-    { url = "https://files.pythonhosted.org/packages/02/ef/ffeb542d3683d24194a38f66ca17c0a4b8bf10631feef44a7ef64e631b1a/cryptography-46.0.5-cp38-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:9f16fbdf4da055efb21c22d81b89f155f02ba420558db21288b3d0035bafd5f4", size = 4404160, upload-time = "2026-02-10T19:18:14.375Z" },
-    { url = "https://files.pythonhosted.org/packages/96/93/682d2b43c1d5f1406ed048f377c0fc9fc8f7b0447a478d5c65ab3d3a66eb/cryptography-46.0.5-cp38-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:ced80795227d70549a411a4ab66e8ce307899fad2220ce5ab2f296e687eacde9", size = 4667123, upload-time = "2026-02-10T19:18:15.886Z" },
-    { url = "https://files.pythonhosted.org/packages/45/2d/9c5f2926cb5300a8eefc3f4f0b3f3df39db7f7ce40c8365444c49363cbda/cryptography-46.0.5-cp38-abi3-win32.whl", hash = "sha256:02f547fce831f5096c9a567fd41bc12ca8f11df260959ecc7c3202555cc47a72", size = 3010220, upload-time = "2026-02-10T19:18:17.361Z" },
-    { url = "https://files.pythonhosted.org/packages/48/ef/0c2f4a8e31018a986949d34a01115dd057bf536905dca38897bacd21fac3/cryptography-46.0.5-cp38-abi3-win_amd64.whl", hash = "sha256:556e106ee01aa13484ce9b0239bca667be5004efb0aabbed28d353df86445595", size = 3467050, upload-time = "2026-02-10T19:18:18.899Z" },
-    { url = "https://files.pythonhosted.org/packages/eb/dd/2d9fdb07cebdf3d51179730afb7d5e576153c6744c3ff8fded23030c204e/cryptography-46.0.5-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:3b4995dc971c9fb83c25aa44cf45f02ba86f71ee600d81091c2f0cbae116b06c", size = 3476964, upload-time = "2026-02-10T19:18:20.687Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/6f/6cc6cc9955caa6eaf83660b0da2b077c7fe8ff9950a3c5e45d605038d439/cryptography-46.0.5-pp311-pypy311_pp73-manylinux_2_28_aarch64.whl", hash = "sha256:bc84e875994c3b445871ea7181d424588171efec3e185dced958dad9e001950a", size = 4218321, upload-time = "2026-02-10T19:18:22.349Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/5d/c4da701939eeee699566a6c1367427ab91a8b7088cc2328c09dbee940415/cryptography-46.0.5-pp311-pypy311_pp73-manylinux_2_28_x86_64.whl", hash = "sha256:2ae6971afd6246710480e3f15824ed3029a60fc16991db250034efd0b9fb4356", size = 4381786, upload-time = "2026-02-10T19:18:24.529Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/97/a538654732974a94ff96c1db621fa464f455c02d4bb7d2652f4edc21d600/cryptography-46.0.5-pp311-pypy311_pp73-manylinux_2_34_aarch64.whl", hash = "sha256:d861ee9e76ace6cf36a6a89b959ec08e7bc2493ee39d07ffe5acb23ef46d27da", size = 4217990, upload-time = "2026-02-10T19:18:25.957Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/11/7e500d2dd3ba891197b9efd2da5454b74336d64a7cc419aa7327ab74e5f6/cryptography-46.0.5-pp311-pypy311_pp73-manylinux_2_34_x86_64.whl", hash = "sha256:2b7a67c9cd56372f3249b39699f2ad479f6991e62ea15800973b956f4b73e257", size = 4381252, upload-time = "2026-02-10T19:18:27.496Z" },
-    { url = "https://files.pythonhosted.org/packages/bc/58/6b3d24e6b9bc474a2dcdee65dfd1f008867015408a271562e4b690561a4d/cryptography-46.0.5-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:8456928655f856c6e1533ff59d5be76578a7157224dbd9ce6872f25055ab9ab7", size = 3407605, upload-time = "2026-02-10T19:18:29.233Z" },
+    { url = "https://files.pythonhosted.org/packages/47/23/9285e15e3bc57325b0a72e592921983a701efc1ee8f91c06c5f0235d86d9/cryptography-46.0.6-cp311-abi3-macosx_10_9_universal2.whl", hash = "sha256:64235194bad039a10bb6d2d930ab3323baaec67e2ce36215fd0952fad0930ca8", size = 7176401, upload-time = "2026-03-25T23:33:22.096Z" },
+    { url = "https://files.pythonhosted.org/packages/60/f8/e61f8f13950ab6195b31913b42d39f0f9afc7d93f76710f299b5ec286ae6/cryptography-46.0.6-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:26031f1e5ca62fcb9d1fcb34b2b60b390d1aacaa15dc8b895a9ed00968b97b30", size = 4275275, upload-time = "2026-03-25T23:33:23.844Z" },
+    { url = "https://files.pythonhosted.org/packages/19/69/732a736d12c2631e140be2348b4ad3d226302df63ef64d30dfdb8db7ad1c/cryptography-46.0.6-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:9a693028b9cbe51b5a1136232ee8f2bc242e4e19d456ded3fa7c86e43c713b4a", size = 4425320, upload-time = "2026-03-25T23:33:25.703Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/12/123be7292674abf76b21ac1fc0e1af50661f0e5b8f0ec8285faac18eb99e/cryptography-46.0.6-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:67177e8a9f421aa2d3a170c3e56eca4e0128883cf52a071a7cbf53297f18b175", size = 4278082, upload-time = "2026-03-25T23:33:27.423Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/ba/d5e27f8d68c24951b0a484924a84c7cdaed7502bac9f18601cd357f8b1d2/cryptography-46.0.6-cp311-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:d9528b535a6c4f8ff37847144b8986a9a143585f0540fbcb1a98115b543aa463", size = 4926514, upload-time = "2026-03-25T23:33:29.206Z" },
+    { url = "https://files.pythonhosted.org/packages/34/71/1ea5a7352ae516d5512d17babe7e1b87d9db5150b21f794b1377eac1edc0/cryptography-46.0.6-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:22259338084d6ae497a19bae5d4c66b7ca1387d3264d1c2c0e72d9e9b6a77b97", size = 4457766, upload-time = "2026-03-25T23:33:30.834Z" },
+    { url = "https://files.pythonhosted.org/packages/01/59/562be1e653accee4fdad92c7a2e88fced26b3fdfce144047519bbebc299e/cryptography-46.0.6-cp311-abi3-manylinux_2_31_armv7l.whl", hash = "sha256:760997a4b950ff00d418398ad73fbc91aa2894b5c1db7ccb45b4f68b42a63b3c", size = 3986535, upload-time = "2026-03-25T23:33:33.02Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/8b/b1ebfeb788bf4624d36e45ed2662b8bd43a05ff62157093c1539c1288a18/cryptography-46.0.6-cp311-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:3dfa6567f2e9e4c5dceb8ccb5a708158a2a871052fa75c8b78cb0977063f1507", size = 4277618, upload-time = "2026-03-25T23:33:34.567Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/52/a005f8eabdb28df57c20f84c44d397a755782d6ff6d455f05baa2785bd91/cryptography-46.0.6-cp311-abi3-manylinux_2_34_ppc64le.whl", hash = "sha256:cdcd3edcbc5d55757e5f5f3d330dd00007ae463a7e7aa5bf132d1f22a4b62b19", size = 4890802, upload-time = "2026-03-25T23:33:37.034Z" },
+    { url = "https://files.pythonhosted.org/packages/ec/4d/8e7d7245c79c617d08724e2efa397737715ca0ec830ecb3c91e547302555/cryptography-46.0.6-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:d4e4aadb7fc1f88687f47ca20bb7227981b03afaae69287029da08096853b738", size = 4457425, upload-time = "2026-03-25T23:33:38.904Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/5c/f6c3596a1430cec6f949085f0e1a970638d76f81c3ea56d93d564d04c340/cryptography-46.0.6-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:2b417edbe8877cda9022dde3a008e2deb50be9c407eef034aeeb3a8b11d9db3c", size = 4405530, upload-time = "2026-03-25T23:33:40.842Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/c9/9f9cea13ee2dbde070424e0c4f621c091a91ffcc504ffea5e74f0e1daeff/cryptography-46.0.6-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:380343e0653b1c9d7e1f55b52aaa2dbb2fdf2730088d48c43ca1c7c0abb7cc2f", size = 4667896, upload-time = "2026-03-25T23:33:42.781Z" },
+    { url = "https://files.pythonhosted.org/packages/ad/b5/1895bc0821226f129bc74d00eccfc6a5969e2028f8617c09790bf89c185e/cryptography-46.0.6-cp311-abi3-win32.whl", hash = "sha256:bcb87663e1f7b075e48c3be3ecb5f0b46c8fc50b50a97cf264e7f60242dca3f2", size = 3026348, upload-time = "2026-03-25T23:33:45.021Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/f8/c9bcbf0d3e6ad288b9d9aa0b1dee04b063d19e8c4f871855a03ab3a297ab/cryptography-46.0.6-cp311-abi3-win_amd64.whl", hash = "sha256:6739d56300662c468fddb0e5e291f9b4d084bead381667b9e654c7dd81705124", size = 3483896, upload-time = "2026-03-25T23:33:46.649Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/cc/f330e982852403da79008552de9906804568ae9230da8432f7496ce02b71/cryptography-46.0.6-cp38-abi3-macosx_10_9_universal2.whl", hash = "sha256:12cae594e9473bca1a7aceb90536060643128bb274fcea0fc459ab90f7d1ae7a", size = 7162776, upload-time = "2026-03-25T23:34:13.308Z" },
+    { url = "https://files.pythonhosted.org/packages/49/b3/dc27efd8dcc4bff583b3f01d4a3943cd8b5821777a58b3a6a5f054d61b79/cryptography-46.0.6-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:639301950939d844a9e1c4464d7e07f902fe9a7f6b215bb0d4f28584729935d8", size = 4270529, upload-time = "2026-03-25T23:34:15.019Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/05/e8d0e6eb4f0d83365b3cb0e00eb3c484f7348db0266652ccd84632a3d58d/cryptography-46.0.6-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:ed3775295fb91f70b4027aeba878d79b3e55c0b3e97eaa4de71f8f23a9f2eb77", size = 4414827, upload-time = "2026-03-25T23:34:16.604Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/97/daba0f5d2dc6d855e2dcb70733c812558a7977a55dd4a6722756628c44d1/cryptography-46.0.6-cp38-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:8927ccfbe967c7df312ade694f987e7e9e22b2425976ddbf28271d7e58845290", size = 4271265, upload-time = "2026-03-25T23:34:18.586Z" },
+    { url = "https://files.pythonhosted.org/packages/89/06/fe1fce39a37ac452e58d04b43b0855261dac320a2ebf8f5260dd55b201a9/cryptography-46.0.6-cp38-abi3-manylinux_2_28_ppc64le.whl", hash = "sha256:b12c6b1e1651e42ab5de8b1e00dc3b6354fdfd778e7fa60541ddacc27cd21410", size = 4916800, upload-time = "2026-03-25T23:34:20.561Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/8a/b14f3101fe9c3592603339eb5d94046c3ce5f7fc76d6512a2d40efd9724e/cryptography-46.0.6-cp38-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:063b67749f338ca9c5a0b7fe438a52c25f9526b851e24e6c9310e7195aad3b4d", size = 4448771, upload-time = "2026-03-25T23:34:22.406Z" },
+    { url = "https://files.pythonhosted.org/packages/01/b3/0796998056a66d1973fd52ee89dc1bb3b6581960a91ad4ac705f182d398f/cryptography-46.0.6-cp38-abi3-manylinux_2_31_armv7l.whl", hash = "sha256:02fad249cb0e090b574e30b276a3da6a149e04ee2f049725b1f69e7b8351ec70", size = 3978333, upload-time = "2026-03-25T23:34:24.281Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/3d/db200af5a4ffd08918cd55c08399dc6c9c50b0bc72c00a3246e099d3a849/cryptography-46.0.6-cp38-abi3-manylinux_2_34_aarch64.whl", hash = "sha256:7e6142674f2a9291463e5e150090b95a8519b2fb6e6aaec8917dd8d094ce750d", size = 4271069, upload-time = "2026-03-25T23:34:25.895Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/18/61acfd5b414309d74ee838be321c636fe71815436f53c9f0334bf19064fa/cryptography-46.0.6-cp38-abi3-manylinux_2_34_ppc64le.whl", hash = "sha256:456b3215172aeefb9284550b162801d62f5f264a081049a3e94307fe20792cfa", size = 4878358, upload-time = "2026-03-25T23:34:27.67Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/65/5bf43286d566f8171917cae23ac6add941654ccf085d739195a4eacf1674/cryptography-46.0.6-cp38-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:341359d6c9e68834e204ceaf25936dffeafea3829ab80e9503860dcc4f4dac58", size = 4448061, upload-time = "2026-03-25T23:34:29.375Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/25/7e49c0fa7205cf3597e525d156a6bce5b5c9de1fd7e8cb01120e459f205a/cryptography-46.0.6-cp38-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:9a9c42a2723999a710445bc0d974e345c32adfd8d2fac6d8a251fa829ad31cfb", size = 4399103, upload-time = "2026-03-25T23:34:32.036Z" },
+    { url = "https://files.pythonhosted.org/packages/44/46/466269e833f1c4718d6cd496ffe20c56c9c8d013486ff66b4f69c302a68d/cryptography-46.0.6-cp38-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:6617f67b1606dfd9fe4dbfa354a9508d4a6d37afe30306fe6c101b7ce3274b72", size = 4659255, upload-time = "2026-03-25T23:34:33.679Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/09/ddc5f630cc32287d2c953fc5d32705e63ec73e37308e5120955316f53827/cryptography-46.0.6-cp38-abi3-win32.whl", hash = "sha256:7f6690b6c55e9c5332c0b59b9c8a3fb232ebf059094c17f9019a51e9827df91c", size = 3010660, upload-time = "2026-03-25T23:34:35.418Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/82/ca4893968aeb2709aacfb57a30dec6fa2ab25b10fa9f064b8882ce33f599/cryptography-46.0.6-cp38-abi3-win_amd64.whl", hash = "sha256:79e865c642cfc5c0b3eb12af83c35c5aeff4fa5c672dc28c43721c2c9fdd2f0f", size = 3471160, upload-time = "2026-03-25T23:34:37.191Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/84/7ccff00ced5bac74b775ce0beb7d1be4e8637536b522b5df9b73ada42da2/cryptography-46.0.6-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:2ea0f37e9a9cf0df2952893ad145fd9627d326a59daec9b0802480fa3bcd2ead", size = 3475444, upload-time = "2026-03-25T23:34:38.944Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/1f/4c926f50df7749f000f20eede0c896769509895e2648db5da0ed55db711d/cryptography-46.0.6-pp311-pypy311_pp73-manylinux_2_28_aarch64.whl", hash = "sha256:a3e84d5ec9ba01f8fd03802b2147ba77f0c8f2617b2aff254cedd551844209c8", size = 4218227, upload-time = "2026-03-25T23:34:40.871Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/65/707be3ffbd5f786028665c3223e86e11c4cda86023adbc56bd72b1b6bab5/cryptography-46.0.6-pp311-pypy311_pp73-manylinux_2_28_x86_64.whl", hash = "sha256:12f0fa16cc247b13c43d56d7b35287ff1569b5b1f4c5e87e92cc4fcc00cd10c0", size = 4381399, upload-time = "2026-03-25T23:34:42.609Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/6d/73557ed0ef7d73d04d9aba745d2c8e95218213687ee5e76b7d236a5030fc/cryptography-46.0.6-pp311-pypy311_pp73-manylinux_2_34_aarch64.whl", hash = "sha256:50575a76e2951fe7dbd1f56d181f8c5ceeeb075e9ff88e7ad997d2f42af06e7b", size = 4217595, upload-time = "2026-03-25T23:34:44.205Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/c5/e1594c4eec66a567c3ac4400008108a415808be2ce13dcb9a9045c92f1a0/cryptography-46.0.6-pp311-pypy311_pp73-manylinux_2_34_x86_64.whl", hash = "sha256:90e5f0a7b3be5f40c3a0a0eafb32c681d8d2c181fc2a1bdabe9b3f611d9f6b1a", size = 4380912, upload-time = "2026-03-25T23:34:46.328Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/89/843b53614b47f97fe1abc13f9a86efa5ec9e275292c457af1d4a60dc80e0/cryptography-46.0.6-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:6728c49e3b2c180ef26f8e9f0a883a2c585638db64cf265b49c9ba10652d430e", size = 3409955, upload-time = "2026-03-25T23:34:48.465Z" },
 ]
 
 [[package]]
@@ -951,7 +961,7 @@ wheels = [
 [[package]]
 name = "f9columnar"
 version = "0.4.1"
-source = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=f3a503f67f1247e61bc559206b042b60f7e2595e#f3a503f67f1247e61bc559206b042b60f7e2595e" }
+source = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=6bcf47f1cf79a1e3872498ea3e36526dfd682f0e#6bcf47f1cf79a1e3872498ea3e36526dfd682f0e" }
 dependencies = [
     { name = "act-client" },
     { name = "aiohttp" },
@@ -986,7 +996,7 @@ dependencies = [
 
 [[package]]
 name = "fastapi"
-version = "0.135.1"
+version = "0.135.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -995,9 +1005,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/7b/f8e0211e9380f7195ba3f3d40c292594fd81ba8ec4629e3854c353aaca45/fastapi-0.135.1.tar.gz", hash = "sha256:d04115b508d936d254cea545b7312ecaa58a7b3a0f84952535b4c9afae7668cd", size = 394962, upload-time = "2026-03-01T18:18:29.369Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/73/5903c4b13beae98618d64eb9870c3fac4f605523dd0312ca5c80dadbd5b9/fastapi-0.135.2.tar.gz", hash = "sha256:88a832095359755527b7f63bb4c6bc9edb8329a026189eed83d6c1afcf419d56", size = 395833, upload-time = "2026-03-23T14:12:41.697Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/72/42e900510195b23a56bde950d26a51f8b723846bfcaa0286e90287f0422b/fastapi-0.135.1-py3-none-any.whl", hash = "sha256:46e2fc5745924b7c840f71ddd277382af29ce1cdb7d5eab5bf697e3fb9999c9e", size = 116999, upload-time = "2026-03-01T18:18:30.831Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/ea/18f6d0457f9efb2fc6fa594857f92810cadb03024975726db6546b3d6fcf/fastapi-0.135.2-py3-none-any.whl", hash = "sha256:0af0447d541867e8db2a6a25c23a8c4bd80e2394ac5529bd87501bbb9e240ca5", size = 117407, upload-time = "2026-03-23T14:12:43.284Z" },
 ]
 
 [[package]]
@@ -1133,11 +1143,11 @@ wheels = [
 
 [[package]]
 name = "fsspec"
-version = "2026.1.0"
+version = "2026.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d5/7d/5df2650c57d47c57232af5ef4b4fdbff182070421e405e0d62c6cdbfaa87/fsspec-2026.1.0.tar.gz", hash = "sha256:e987cb0496a0d81bba3a9d1cee62922fb395e7d4c3b575e57f547953334fe07b", size = 310496, upload-time = "2026-01-09T15:21:35.562Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/cf/b50ddf667c15276a9ab15a70ef5f257564de271957933ffea49d2cdbcdfb/fsspec-2026.3.0.tar.gz", hash = "sha256:1ee6a0e28677557f8c2f994e3eea77db6392b4de9cd1f5d7a9e87a0ae9d01b41", size = 313547, upload-time = "2026-03-27T19:11:14.892Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/c9/97cc5aae1648dcb851958a3ddf73ccd7dbe5650d95203ecb4d7720b4cdbf/fsspec-2026.1.0-py3-none-any.whl", hash = "sha256:cb76aa913c2285a3b49bdd5fc55b1d7c708d7208126b60f2eb8194fe1b4cbdcc", size = 201838, upload-time = "2026-01-09T15:21:34.041Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/1f/5f4a3cd9e4440e9d9bc78ad0a91a1c8d46b4d429d5239ebe6793c9fe5c41/fsspec-2026.3.0-py3-none-any.whl", hash = "sha256:d2ceafaad1b3457968ed14efa28798162f1638dbb5d2a6868a2db002a5ee39a4", size = 202595, upload-time = "2026-03-27T19:11:13.595Z" },
 ]
 
 [package.optional-dependencies]
@@ -1246,14 +1256,14 @@ wheels = [
 
 [[package]]
 name = "gunicorn"
-version = "25.1.0"
+version = "25.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/66/13/ef67f59f6a7896fdc2c1d62b5665c5219d6b0a9a1784938eb9a28e55e128/gunicorn-25.1.0.tar.gz", hash = "sha256:1426611d959fa77e7de89f8c0f32eed6aa03ee735f98c01efba3e281b1c47616", size = 594377, upload-time = "2026-02-13T11:09:58.989Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/f4/e78fa054248fab913e2eab0332c6c2cb07421fca1ce56d8fe43b6aef57a4/gunicorn-25.3.0.tar.gz", hash = "sha256:f74e1b2f9f76f6cd1ca01198968bd2dd65830edc24b6e8e4d78de8320e2fe889", size = 634883, upload-time = "2026-03-27T00:00:26.092Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/73/4ad5b1f6a2e21cf1e85afdaad2b7b1a933985e2f5d679147a1953aaa192c/gunicorn-25.1.0-py3-none-any.whl", hash = "sha256:d0b1236ccf27f72cfe14bce7caadf467186f19e865094ca84221424e839b8b8b", size = 197067, upload-time = "2026-02-13T11:09:57.146Z" },
+    { url = "https://files.pythonhosted.org/packages/43/c8/8aaf447698c4d59aa853fd318eed300b5c9e44459f242ab8ead6c9c09792/gunicorn-25.3.0-py3-none-any.whl", hash = "sha256:cacea387dab08cd6776501621c295a904fe8e3b7aae9a1a3cbb26f4e7ed54660", size = 208403, upload-time = "2026-03-27T00:00:27.386Z" },
 ]
 
 [[package]]
@@ -1460,7 +1470,7 @@ wheels = [
 
 [[package]]
 name = "ipython"
-version = "8.38.0"
+version = "8.39.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -1474,9 +1484,9 @@ dependencies = [
     { name = "traitlets" },
     { name = "typing-extensions", marker = "python_full_version < '3.12' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e5/61/1810830e8b93c72dcd3c0f150c80a00c3deb229562d9423807ec92c3a539/ipython-8.38.0.tar.gz", hash = "sha256:9cfea8c903ce0867cc2f23199ed8545eb741f3a69420bfcf3743ad1cec856d39", size = 5513996, upload-time = "2026-01-05T10:59:06.901Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/18/f8598d287006885e7136451fdea0755af4ebcbfe342836f24deefaed1164/ipython-8.39.0.tar.gz", hash = "sha256:4110ae96012c379b8b6db898a07e186c40a2a1ef5d57a7fa83166047d9da7624", size = 5513971, upload-time = "2026-03-27T10:02:13.94Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/df/db59624f4c71b39717c423409950ac3f2c8b2ce4b0aac843112c7fb3f721/ipython-8.38.0-py3-none-any.whl", hash = "sha256:750162629d800ac65bb3b543a14e7a74b0e88063eac9b92124d4b2aa3f6d8e86", size = 831813, upload-time = "2026-01-05T10:59:04.239Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/56/4cc7fc9e9e3f38fd324f24f8afe0ad8bb5fa41283f37f1aaf9de0612c968/ipython-8.39.0-py3-none-any.whl", hash = "sha256:bb3c51c4fa8148ab1dea07a79584d1c854e234ea44aa1283bcb37bc75054651f", size = 831849, upload-time = "2026-03-27T10:02:07.846Z" },
 ]
 
 [[package]]
@@ -1551,20 +1561,20 @@ wheels = [
 
 [[package]]
 name = "json5"
-version = "0.13.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/77/e8/a3f261a66e4663f22700bc8a17c08cb83e91fbf086726e7a228398968981/json5-0.13.0.tar.gz", hash = "sha256:b1edf8d487721c0bf64d83c28e91280781f6e21f4a797d3261c7c828d4c165bf", size = 52441, upload-time = "2026-01-01T19:42:14.99Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9c/4b/6f8906aaf67d501e259b0adab4d312945bb7211e8b8d4dcc77c92320edaa/json5-0.14.0.tar.gz", hash = "sha256:b3f492fad9f6cdbced8b7d40b28b9b1c9701c5f561bef0d33b81c2ff433fefcb", size = 52656, upload-time = "2026-03-27T22:50:48.108Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d7/9e/038522f50ceb7e74f1f991bf1b699f24b0c2bbe7c390dd36ad69f4582258/json5-0.13.0-py3-none-any.whl", hash = "sha256:9a08e1dd65f6a4d4c6fa82d216cf2477349ec2346a38fd70cc11d2557499fbcc", size = 36163, upload-time = "2026-01-01T19:42:13.962Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/42/cf027b4ac873b076189d935b135397675dac80cb29acb13e1ab86ad6c631/json5-0.14.0-py3-none-any.whl", hash = "sha256:56cf861bab076b1178eb8c92e1311d273a9b9acea2ccc82c276abf839ebaef3a", size = 36271, upload-time = "2026-03-27T22:50:47.073Z" },
 ]
 
 [[package]]
 name = "jsonpointer"
-version = "3.1.0"
+version = "3.1.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/48/bf/9ecc036fbc15cf4153ea6ed4dbeed31ef043f762cccc9d44a534be8319b0/jsonpointer-3.1.0.tar.gz", hash = "sha256:f9b39abd59ba8c1de8a4ff16141605d2a8dacc4dd6cf399672cf237bfe47c211", size = 9000, upload-time = "2026-03-20T21:47:09.982Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/c7/af399a2e7a67fd18d63c40c5e62d3af4e67b836a2107468b6a5ea24c4304/jsonpointer-3.1.1.tar.gz", hash = "sha256:0b801c7db33a904024f6004d526dcc53bbb8a4a0f4e32bfd10beadf60adf1900", size = 9068, upload-time = "2026-03-23T22:32:32.458Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/25/cebb241a435cbf4626b5ea096d8385c04416d7ca3082a15299b746e248fa/jsonpointer-3.1.0-py3-none-any.whl", hash = "sha256:f82aa0f745001f169b96473348370b43c3f581446889c41c807bab1db11c8e7b", size = 7651, upload-time = "2026-03-20T21:47:08.792Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/6a/a83720e953b1682d2d109d3c2dbb0bc9bf28cc1cbc205be4ef4be5da709d/jsonpointer-3.1.1-py3-none-any.whl", hash = "sha256:8ff8b95779d071ba472cf5bc913028df06031797532f08a7d5b602d8b2a488ca", size = 7659, upload-time = "2026-03-23T22:32:31.568Z" },
 ]
 
 [[package]]
@@ -1684,7 +1694,7 @@ dependencies = [
     { name = "overrides", marker = "python_full_version < '3.12' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "packaging" },
     { name = "prometheus-client" },
-    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-8-seesawml-torch-cpu') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and platform_machine == 's390x') or (os_name == 'nt' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu') or (os_name == 'nt' and sys_platform != 'darwin') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "pyzmq" },
     { name = "send2trash" },
     { name = "terminado" },
@@ -1702,7 +1712,7 @@ name = "jupyter-server-terminals"
 version = "0.5.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-8-seesawml-torch-cpu') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and platform_machine == 's390x') or (os_name == 'nt' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu') or (os_name == 'nt' and sys_platform != 'darwin') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "terminado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f4/a7/bcd0a9b0cbba88986fe944aaaf91bfda603e5a50bda8ed15123f381a3b2f/jupyter_server_terminals-0.5.4.tar.gz", hash = "sha256:bbda128ed41d0be9020349f9f1f2a4ab9952a73ed5f5ac9f1419794761fb87f5", size = 31770, upload-time = "2026-01-14T16:53:20.213Z" }
@@ -1870,9 +1880,9 @@ dependencies = [
     { name = "packaging" },
     { name = "pytorch-lightning" },
     { name = "pyyaml" },
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2520,8 +2530,10 @@ name = "nvidia-cublas-cu12"
 version = "12.6.4.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/af/eb/ff4b8c503fa1f1796679dce648854d58751982426e4e4b37d6fce49d259c/nvidia_cublas_cu12-12.6.4.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:08ed2686e9875d01b58e3cb379c6896df8e76c75e0d4a7f7dace3d7b6d9ef8eb", size = 393138322, upload-time = "2024-11-20T17:40:25.65Z" },
@@ -2534,8 +2546,10 @@ name = "nvidia-cublas-cu12"
 version = "12.8.4.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/29/99/db44d685f0e257ff0e213ade1964fc459b4a690a73293220e98feb3307cf/nvidia_cublas_cu12-12.8.4.1-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:b86f6dd8935884615a0683b663891d43781b819ac4f2ba2b0c9604676af346d0", size = 590537124, upload-time = "2025-03-07T01:43:53.556Z" },
@@ -2558,8 +2572,10 @@ name = "nvidia-cuda-cupti-cu12"
 version = "12.6.80"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e6/8b/2f6230cb715646c3a9425636e513227ce5c93c4d65823a734f4bb86d43c3/nvidia_cuda_cupti_cu12-12.6.80-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:166ee35a3ff1587f2490364f90eeeb8da06cd867bd5b701bf7f9a02b78bc63fc", size = 8236764, upload-time = "2024-11-20T17:35:41.03Z" },
@@ -2574,8 +2590,10 @@ name = "nvidia-cuda-cupti-cu12"
 version = "12.8.90"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/1f/b3bd73445e5cb342727fd24fe1f7b748f690b460acadc27ea22f904502c8/nvidia_cuda_cupti_cu12-12.8.90-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4412396548808ddfed3f17a467b104ba7751e6b58678a4b840675c56d21cf7ed", size = 9533318, upload-time = "2025-03-07T01:40:10.421Z" },
@@ -2598,8 +2616,10 @@ name = "nvidia-cuda-nvrtc-cu12"
 version = "12.6.77"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f4/2f/72df534873235983cc0a5371c3661bebef7c4682760c275590b972c7b0f9/nvidia_cuda_nvrtc_cu12-12.6.77-py3-none-manylinux2014_aarch64.whl", hash = "sha256:5847f1d6e5b757f1d2b3991a01082a44aad6f10ab3c5c0213fa3e25bddc25a13", size = 23162955, upload-time = "2024-10-01T16:59:50.922Z" },
@@ -2612,8 +2632,10 @@ name = "nvidia-cuda-nvrtc-cu12"
 version = "12.8.93"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/05/6b/32f747947df2da6994e999492ab306a903659555dddc0fbdeb9d71f75e52/nvidia_cuda_nvrtc_cu12-12.8.93-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:a7756528852ef889772a84c6cd89d41dfa74667e24cca16bb31f8f061e3e9994", size = 88040029, upload-time = "2025-03-07T01:42:13.562Z" },
@@ -2636,8 +2658,10 @@ name = "nvidia-cuda-runtime-cu12"
 version = "12.6.77"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/ea/590b2ac00d772a8abd1c387a92b46486d2679ca6622fd25c18ff76265663/nvidia_cuda_runtime_cu12-12.6.77-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6116fad3e049e04791c0256a9778c16237837c08b27ed8c8401e2e45de8d60cd", size = 908052, upload-time = "2024-11-20T17:35:19.905Z" },
@@ -2652,8 +2676,10 @@ name = "nvidia-cuda-runtime-cu12"
 version = "12.8.90"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7c/75/f865a3b236e4647605ea34cc450900854ba123834a5f1598e160b9530c3a/nvidia_cuda_runtime_cu12-12.8.90-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:52bf7bbee900262ffefe5e9d5a2a69a30d97e2bc5bb6cc866688caa976966e3d", size = 965265, upload-time = "2025-03-07T01:39:43.533Z" },
@@ -2706,8 +2732,10 @@ name = "nvidia-cufft-cu12"
 version = "11.3.0.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-nvjitlink-cu12", version = "12.6.85", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2725,8 +2753,10 @@ name = "nvidia-cufft-cu12"
 version = "11.3.3.83"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-nvjitlink-cu12", version = "12.8.93", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2751,8 +2781,10 @@ name = "nvidia-cufile-cu12"
 version = "1.11.1.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b2/66/cc9876340ac68ae71b15c743ddb13f8b30d5244af344ec8322b449e35426/nvidia_cufile_cu12-1.11.1.6-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:cc23469d1c7e52ce6c1d55253273d32c565dd22068647f3aa59b3c6b005bf159", size = 1142103, upload-time = "2024-11-20T17:42:11.83Z" },
@@ -2764,8 +2796,10 @@ name = "nvidia-cufile-cu12"
 version = "1.13.1.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/bb/fe/1bcba1dfbfb8d01be8d93f07bfc502c93fa23afa6fd5ab3fc7c1df71038a/nvidia_cufile_cu12-1.13.1.3-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1d069003be650e131b21c932ec3d8969c1715379251f8d23a1860554b1cb24fc", size = 1197834, upload-time = "2025-03-07T01:45:50.723Z" },
@@ -2787,8 +2821,10 @@ name = "nvidia-curand-cu12"
 version = "10.3.7.77"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/42/ac/36543605358a355632f1a6faa3e2d5dfb91eab1e4bc7d552040e0383c335/nvidia_curand_cu12-10.3.7.77-py3-none-manylinux2014_aarch64.whl", hash = "sha256:6e82df077060ea28e37f48a3ec442a8f47690c7499bff392a5938614b56c98d8", size = 56289881, upload-time = "2024-10-01T17:04:18.981Z" },
@@ -2803,8 +2839,10 @@ name = "nvidia-curand-cu12"
 version = "10.3.9.90"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/45/5e/92aa15eca622a388b80fbf8375d4760738df6285b1e92c43d37390a33a9a/nvidia_curand_cu12-10.3.9.90-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:dfab99248034673b779bc6decafdc3404a8a6f502462201f2f31f11354204acd", size = 63625754, upload-time = "2025-03-07T01:46:10.735Z" },
@@ -2832,8 +2870,10 @@ name = "nvidia-cusolver-cu12"
 version = "11.7.1.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-cublas-cu12", version = "12.6.4.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2853,8 +2893,10 @@ name = "nvidia-cusolver-cu12"
 version = "11.7.3.90"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-cublas-cu12", version = "12.8.4.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2885,8 +2927,10 @@ name = "nvidia-cusparse-cu12"
 version = "12.5.4.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-nvjitlink-cu12", version = "12.6.85", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2904,8 +2948,10 @@ name = "nvidia-cusparse-cu12"
 version = "12.5.8.93"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "nvidia-nvjitlink-cu12", version = "12.8.93", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -2969,8 +3015,10 @@ name = "nvidia-nvjitlink-cu12"
 version = "12.6.85"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9d/d7/c5383e47c7e9bf1c99d5bd2a8c935af2b6d705ad831a7ec5c97db4d82f4f/nvidia_nvjitlink_cu12-12.6.85-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:eedc36df9e88b682efe4309aa16b5b4e78c2407eac59e8c10a6a47535164369a", size = 19744971, upload-time = "2024-11-20T17:46:53.366Z" },
@@ -2983,8 +3031,10 @@ name = "nvidia-nvjitlink-cu12"
 version = "12.8.93"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f6/74/86a07f1d0f42998ca31312f998bd3b9a7eff7f52378f4f270c8679c77fb9/nvidia_nvjitlink_cu12-12.8.93-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:81ff63371a7ebd6e6451970684f916be2eab07321b73c9d244dc2b4da7f73b88", size = 39254836, upload-time = "2025-03-07T01:49:55.661Z" },
@@ -3025,8 +3075,10 @@ name = "nvidia-nvtx-cu12"
 version = "12.6.77"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/93/80f8a520375af9d7ee44571a6544653a176e53c2b8ccce85b97b83c2491b/nvidia_nvtx_cu12-12.6.77-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f44f8d86bb7d5629988d61c8d3ae61dddb2015dee142740536bc7481b022fe4b", size = 90549, upload-time = "2024-11-20T17:38:17.387Z" },
@@ -3041,8 +3093,10 @@ name = "nvidia-nvtx-cu12"
 version = "12.8.90"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/10/c0/1b303feea90d296f6176f32a2a70b5ef230f9bdeb3a72bddb0dc922dc137/nvidia_nvtx_cu12-12.8.90-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d7ad891da111ebafbf7e015d34879f7112832fc239ff0d7d776b6cb685274615", size = 91161, upload-time = "2025-03-07T01:42:23.922Z" },
@@ -3065,7 +3119,7 @@ wheels = [
 
 [[package]]
 name = "onnx"
-version = "1.20.1"
+version = "1.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ml-dtypes" },
@@ -3073,20 +3127,20 @@ dependencies = [
     { name = "protobuf" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3b/8a/335c03a8683a88a32f9a6bb98899ea6df241a41df64b37b9696772414794/onnx-1.20.1.tar.gz", hash = "sha256:ded16de1df563d51fbc1ad885f2a426f814039d8b5f4feb77febe09c0295ad67", size = 12048980, upload-time = "2026-01-10T01:40:03.043Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/93/942d2a0f6a70538eea042ce0445c8aefd46559ad153469986f29a743c01c/onnx-1.21.0.tar.gz", hash = "sha256:4d8b67d0aaec5864c87633188b91cc520877477ec0254eda122bef8be43cd764", size = 12074608, upload-time = "2026-03-27T21:33:36.118Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0c/38/1a0e74d586c08833404100f5c052f92732fb5be417c0b2d7cb0838443bfe/onnx-1.20.1-cp311-cp311-macosx_12_0_universal2.whl", hash = "sha256:53426e1b458641e7a537e9f176330012ff59d90206cac1c1a9d03cdd73ed3095", size = 17904965, upload-time = "2026-01-10T01:39:13.532Z" },
-    { url = "https://files.pythonhosted.org/packages/96/25/64b076e9684d17335f80b15b3bf502f7a8e1a89f08a6b208d4f2861b3011/onnx-1.20.1-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ca7281f8c576adf396c338cf43fff26faee8d4d2e2577b8e73738f37ceccf945", size = 17415179, upload-time = "2026-01-10T01:39:16.516Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/d5/6743b409421ced20ad5af1b3a7b4c4e568689ffaca86db431692fca409a6/onnx-1.20.1-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2297f428c51c7fc6d8fad0cf34384284dfeff3f86799f8e83ef905451348ade0", size = 17513672, upload-time = "2026-01-10T01:39:19.35Z" },
-    { url = "https://files.pythonhosted.org/packages/9a/6b/dae82e6fdb2043302f29adca37522312ea2be55b75907b59be06fbdffe87/onnx-1.20.1-cp311-cp311-win32.whl", hash = "sha256:63d9cbcab8c96841eadeb7c930e07bfab4dde8081eb76fb68e0dfb222706b81e", size = 16239336, upload-time = "2026-01-10T01:39:22.506Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/17/a0d7863390c1f2067d7c02dcc1477034965c32aaa1407bfcf775305ffee4/onnx-1.20.1-cp311-cp311-win_amd64.whl", hash = "sha256:d78cde72d7ca8356a2d99c5dc0dbf67264254828cae2c5780184486c0cd7b3bf", size = 16392120, upload-time = "2026-01-10T01:39:25.106Z" },
-    { url = "https://files.pythonhosted.org/packages/aa/72/9b879a46eb7a3322223791f36bf9c25d95da9ed93779eabb75a560f22e5b/onnx-1.20.1-cp311-cp311-win_arm64.whl", hash = "sha256:0104bb2d4394c179bcea3df7599a45a2932b80f4633840896fcf0d7d8daecea2", size = 16346923, upload-time = "2026-01-10T01:39:27.782Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/4c/4b17e82f91ab9aa07ff595771e935ca73547b035030dc5f5a76e63fbfea9/onnx-1.20.1-cp312-abi3-macosx_12_0_universal2.whl", hash = "sha256:1d923bb4f0ce1b24c6859222a7e6b2f123e7bfe7623683662805f2e7b9e95af2", size = 17903547, upload-time = "2026-01-10T01:39:31.015Z" },
-    { url = "https://files.pythonhosted.org/packages/64/5e/1bfa100a9cb3f2d3d5f2f05f52f7e60323b0e20bb0abace1ae64dbc88f25/onnx-1.20.1-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ddc0b7d8b5a94627dc86c533d5e415af94cbfd103019a582669dad1f56d30281", size = 17412021, upload-time = "2026-01-10T01:39:33.885Z" },
-    { url = "https://files.pythonhosted.org/packages/fb/71/d3fec0dcf9a7a99e7368112d9c765154e81da70fcba1e3121131a45c245b/onnx-1.20.1-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9336b6b8e6efcf5c490a845f6afd7e041c89a56199aeda384ed7d58fb953b080", size = 17510450, upload-time = "2026-01-10T01:39:36.589Z" },
-    { url = "https://files.pythonhosted.org/packages/74/a7/edce1403e05a46e59b502fae8e3350ceeac5841f8e8f1561e98562ed9b09/onnx-1.20.1-cp312-abi3-win32.whl", hash = "sha256:564c35a94811979808ab5800d9eb4f3f32c12daedba7e33ed0845f7c61ef2431", size = 16238216, upload-time = "2026-01-10T01:39:39.46Z" },
-    { url = "https://files.pythonhosted.org/packages/8b/c7/8690c81200ae652ac550c1df52f89d7795e6cc941f3cb38c9ef821419e80/onnx-1.20.1-cp312-abi3-win_amd64.whl", hash = "sha256:9fe7f9a633979d50984b94bda8ceb7807403f59a341d09d19342dc544d0ca1d5", size = 16389207, upload-time = "2026-01-10T01:39:41.955Z" },
-    { url = "https://files.pythonhosted.org/packages/01/a0/4fb0e6d36eaf079af366b2c1f68bafe92df6db963e2295da84388af64abc/onnx-1.20.1-cp312-abi3-win_arm64.whl", hash = "sha256:21d747348b1c8207406fa2f3e12b82f53e0d5bb3958bcd0288bd27d3cb6ebb00", size = 16344155, upload-time = "2026-01-10T01:39:45.536Z" },
+    { url = "https://files.pythonhosted.org/packages/45/48/32e383aa6bc40b72a9fd419937aaa647078190c9bfccdc97b316d2dee687/onnx-1.21.0-cp311-cp311-macosx_12_0_universal2.whl", hash = "sha256:2aca19949260875c14866fc77ea0bc37e4e809b24976108762843d328c92d3ce", size = 17968053, upload-time = "2026-03-27T21:32:29.558Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/26/5726e8df7d36e96bb3c679912d1a86af42f393d77aa17d6b98a97d4289ce/onnx-1.21.0-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:82aa6ab51144df07c58c4850cb78d4f1ae969d8c0bf657b28041796d49ba6974", size = 17534821, upload-time = "2026-03-27T21:32:32.351Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/2b/021dcd2dd50c3c71b7959d7368526da384a295c162fb4863f36057973f78/onnx-1.21.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:10c3185a232089335581fabb98fba4e86d3e8246b8140f2e406082438100ebda", size = 17616664, upload-time = "2026-03-27T21:32:34.921Z" },
+    { url = "https://files.pythonhosted.org/packages/12/00/afa32a46fa122a7ed42df1cfe8796922156a3725ba8fc581c4779c96e2fc/onnx-1.21.0-cp311-cp311-win32.whl", hash = "sha256:f53b3c15a3b539c16b99655c43c365622046d68c49b680c48eba4da2a4fb6f27", size = 16289035, upload-time = "2026-03-27T21:32:37.783Z" },
+    { url = "https://files.pythonhosted.org/packages/73/8d/483cc980a24d4c0131d0af06d0ff6a37fb08ae90a7848ece8cef645194f1/onnx-1.21.0-cp311-cp311-win_amd64.whl", hash = "sha256:5f78c411743db317a76e5d009f84f7e3d5380411a1567a868e82461a1e5c775d", size = 16443748, upload-time = "2026-03-27T21:32:40.337Z" },
+    { url = "https://files.pythonhosted.org/packages/38/78/9d06fd5aaaed1ec9cb8a3b70fbbf00c1bdc18db610771e96379f0ed58112/onnx-1.21.0-cp311-cp311-win_arm64.whl", hash = "sha256:ab6a488dabbb172eebc9f3b3e7ac68763f32b0c571626d4a5004608f866cc83d", size = 16406123, upload-time = "2026-03-27T21:32:45.159Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/ae/cb644ec84c25e63575d9d8790fdcc5d1a11d67d3f62f872edb35fa38d158/onnx-1.21.0-cp312-abi3-macosx_12_0_universal2.whl", hash = "sha256:fc2635400fe39ff37ebc4e75342cc54450eadadf39c540ff132c319bf4960095", size = 17965930, upload-time = "2026-03-27T21:32:48.089Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/b6/eeb5903586645ef8a49b4b7892580438741acc3df91d7a5bd0f3a59ea9cb/onnx-1.21.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9003d5206c01fa2ff4b46311566865d8e493e1a6998d4009ec6de39843f1b59b", size = 17531344, upload-time = "2026-03-27T21:32:50.837Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/00/4823f06357892d1e60d6f34e7299d2ba4ed2108c487cc394f7ce85a3ff14/onnx-1.21.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:a9261bd580fb8548c9c37b3c6750387eb8f21ea43c63880d37b2c622e1684285", size = 17613697, upload-time = "2026-03-27T21:32:54.222Z" },
+    { url = "https://files.pythonhosted.org/packages/23/1d/391f3c567ae068c8ac4f1d1316bae97c9eb45e702f05975fe0e17ad441f0/onnx-1.21.0-cp312-abi3-win32.whl", hash = "sha256:9ea4e824964082811938a9250451d89c4ec474fe42dd36c038bfa5df31993d1e", size = 16287200, upload-time = "2026-03-27T21:32:57.277Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/a6/5eefbe5b40ea96de95a766bd2e0e751f35bdea2d4b951991ec9afaa69531/onnx-1.21.0-cp312-abi3-win_amd64.whl", hash = "sha256:458d91948ad9a7729a347550553b49ab6939f9af2cddf334e2116e45467dc61f", size = 16441045, upload-time = "2026-03-27T21:33:00.081Z" },
+    { url = "https://files.pythonhosted.org/packages/63/c4/0ed8dc037a39113d2a4d66e0005e07751c299c46b993f1ad5c2c35664c20/onnx-1.21.0-cp312-abi3-win_arm64.whl", hash = "sha256:ca14bc4842fccc3187eb538f07eabeb25a779b39388b006db4356c07403a7bbb", size = 16403134, upload-time = "2026-03-27T21:33:03.987Z" },
 ]
 
 [[package]]
@@ -3773,15 +3827,15 @@ wheels = [
 
 [[package]]
 name = "python-discovery"
-version = "1.2.0"
+version = "1.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock" },
     { name = "platformdirs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9c/90/bcce6b46823c9bec1757c964dc37ed332579be512e17a30e9698095dcae4/python_discovery-1.2.0.tar.gz", hash = "sha256:7d33e350704818b09e3da2bd419d37e21e7c30db6e0977bb438916e06b41b5b1", size = 58055, upload-time = "2026-03-19T01:43:08.248Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b9/88/815e53084c5079a59df912825a279f41dd2e0df82281770eadc732f5352c/python_discovery-1.2.1.tar.gz", hash = "sha256:180c4d114bff1c32462537eac5d6a332b768242b76b69c0259c7d14b1b680c9e", size = 58457, upload-time = "2026-03-26T22:30:44.496Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/3c/2005227cb951df502412de2fa781f800663cccbef8d90ec6f1b371ac2c0d/python_discovery-1.2.0-py3-none-any.whl", hash = "sha256:1e108f1bbe2ed0ef089823d28805d5ad32be8e734b86a5f212bf89b71c266e4a", size = 31524, upload-time = "2026-03-19T01:43:07.045Z" },
+    { url = "https://files.pythonhosted.org/packages/67/0f/019d3949a40280f6193b62bc010177d4ce702d0fce424322286488569cd3/python_discovery-1.2.1-py3-none-any.whl", hash = "sha256:b6a957b24c1cd79252484d3566d1b49527581d46e789aaf43181005e56201502", size = 31674, upload-time = "2026-03-26T22:30:43.396Z" },
 ]
 
 [[package]]
@@ -3811,9 +3865,9 @@ dependencies = [
     { name = "lightning-utilities" },
     { name = "packaging" },
     { name = "pyyaml" },
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -3832,9 +3886,9 @@ version = "3.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -3957,7 +4011,7 @@ wheels = [
 
 [[package]]
 name = "requests"
-version = "2.32.5"
+version = "2.33.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -3965,9 +4019,9 @@ dependencies = [
     { name = "idna" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c9/74/b3ff8e6c8446842c3f5c837e9c3dfcfe2018ea6ecef224c710c85ef728f4/requests-2.32.5.tar.gz", hash = "sha256:dbba0bac56e100853db0ea71b82b4dfd5fe2bf6d3754a8893c3af500cec7d7cf", size = 134517, upload-time = "2025-08-18T20:46:02.573Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/34/64/8860370b167a9721e8956ae116825caff829224fbca0ca6e7bf8ddef8430/requests-2.33.0.tar.gz", hash = "sha256:c7ebc5e8b0f21837386ad0e1c8fe8b829fa5f544d8df3b2253bff14ef29d7652", size = 134232, upload-time = "2026-03-25T15:10:41.586Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1e/db/4254e3eabe8020b458f1a747140d32277ec7a271daf1d235b70dc0b4e6e3/requests-2.32.5-py3-none-any.whl", hash = "sha256:2462f94637a34fd532264295e186976db0f5d453d1cdd31473c85a6a161affb6", size = 64738, upload-time = "2025-08-18T20:46:00.542Z" },
+    { url = "https://files.pythonhosted.org/packages/56/5d/c814546c2333ceea4ba42262d8c4d55763003e767fa169adc693bd524478/requests-2.33.0-py3-none-any.whl", hash = "sha256:3324635456fa185245e24865e810cecec7b4caf933d7eb133dcde67d48cee69b", size = 65017, upload-time = "2026-03-25T15:10:40.382Z" },
 ]
 
 [[package]]
@@ -4184,9 +4238,9 @@ dependencies = [
     { name = "pytdigest" },
     { name = "pytorch-optimizer" },
     { name = "scikit-learn" },
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -4204,8 +4258,8 @@ jupyter = [
     { name = "jupyterlab" },
 ]
 torch-cpu = [
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
 ]
 torch-cu126 = [
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" } },
@@ -4231,7 +4285,7 @@ requires-dist = [
     { name = "atlasopenmagic", specifier = ">=1.3.0,<2" },
     { name = "comet-ml", specifier = ">=3.49.9,<4" },
     { name = "einops", specifier = ">=0.8.0,<1" },
-    { name = "f9columnar", marker = "extra == 'f9columnar'", git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=f3a503f67f1247e61bc559206b042b60f7e2595e" },
+    { name = "f9columnar", marker = "extra == 'f9columnar'", git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=6bcf47f1cf79a1e3872498ea3e36526dfd682f0e" },
     { name = "hydra-core", specifier = ">=1.3.2,<2" },
     { name = "imbalanced-learn", specifier = ">=0.14.0,<1" },
     { name = "ipython", marker = "extra == 'jupyter'", specifier = ">=8.21.0,<9" },
@@ -4288,15 +4342,15 @@ wheels = [
 
 [[package]]
 name = "sentry-sdk"
-version = "2.55.0"
+version = "2.56.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/b8/285293dc60fc198fffc3fcdbc7c6d4e646e0f74e61461c355d40faa64ceb/sentry_sdk-2.55.0.tar.gz", hash = "sha256:3774c4d8820720ca4101548131b9c162f4c9426eb7f4d24aca453012a7470f69", size = 424505, upload-time = "2026-03-17T14:15:51.707Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/df/5008954f5466085966468612a7d1638487596ee6d2fd7fb51783a85351bf/sentry_sdk-2.56.0.tar.gz", hash = "sha256:fdab72030b69625665b2eeb9738bdde748ad254e8073085a0ce95382678e8168", size = 426820, upload-time = "2026-03-24T09:56:36.575Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9a/66/20465097782d7e1e742d846407ea7262d338c6e876ddddad38ca8907b38f/sentry_sdk-2.55.0-py2.py3-none-any.whl", hash = "sha256:97026981cb15699394474a196b88503a393cbc58d182ece0d3abe12b9bd978d4", size = 449284, upload-time = "2026-03-17T14:15:49.604Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/1a/b3a3e9f6520493fed7997af4d2de7965d71549c62f994a8fd15f2ecd519e/sentry_sdk-2.56.0-py2.py3-none-any.whl", hash = "sha256:5afafb744ceb91d22f4cc650c6bd048ac6af5f7412dcc6c59305a2e36f4dbc02", size = 451568, upload-time = "2026-03-24T09:56:34.807Z" },
 ]
 
 [[package]]
@@ -4459,15 +4513,15 @@ wheels = [
 
 [[package]]
 name = "starlette"
-version = "0.52.1"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c4/68/79977123bb7be889ad680d79a40f339082c1978b5cfcf62c2d8d196873ac/starlette-0.52.1.tar.gz", hash = "sha256:834edd1b0a23167694292e94f597773bc3f89f362be6effee198165a35d62933", size = 2653702, upload-time = "2026-01-18T13:34:11.062Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/81/69/17425771797c36cded50b7fe44e850315d039f28b15901ab44839e70b593/starlette-1.0.0.tar.gz", hash = "sha256:6a4beaf1f81bb472fd19ea9b918b50dc3a77a6f2e190a12954b25e6ed5eea149", size = 2655289, upload-time = "2026-03-22T18:29:46.779Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/81/0d/13d1d239a25cbfb19e740db83143e95c772a1fe10202dda4b76792b114dd/starlette-0.52.1-py3-none-any.whl", hash = "sha256:0029d43eb3d273bc4f83a08720b4912ea4b071087a3b48db01b7c839f7954d74", size = 74272, upload-time = "2026-01-18T13:34:09.188Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/c9/584bc9651441b4ba60cc4d557d8a547b5aff901af35bda3a4ee30c819b82/starlette-1.0.0-py3-none-any.whl", hash = "sha256:d3ec55e0bb321692d275455ddfd3df75fff145d009685eb40dc91fc66b03d38b", size = 72651, upload-time = "2026-03-22T18:29:45.111Z" },
 ]
 
 [[package]]
@@ -4508,7 +4562,7 @@ version = "0.18.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ptyprocess", marker = "os_name != 'nt' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "pywinpty", marker = "(os_name == 'nt' and sys_platform != 'darwin') or (os_name == 'nt' and extra != 'extra-8-seesawml-torch-cpu') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "pywinpty", marker = "(os_name == 'nt' and platform_machine == 's390x') or (os_name == 'nt' and platform_machine != 's390x' and extra != 'extra-8-seesawml-torch-cpu') or (os_name == 'nt' and sys_platform != 'darwin') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (os_name != 'nt' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "tornado" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/8a/11/965c6fd8e5cc254f1fe142d547387da17a8ebfd75a3455f637c663fb38a0/terminado-0.18.1.tar.gz", hash = "sha256:de09f2c4b85de4765f7714688fff57d3e75bad1f909b589fde880460c753fd2e", size = 32701, upload-time = "2024-03-12T14:34:39.026Z" }
@@ -4539,29 +4593,29 @@ wheels = [
 
 [[package]]
 name = "tomli"
-version = "2.4.0"
+version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/82/30/31573e9457673ab10aa432461bee537ce6cef177667deca369efb79df071/tomli-2.4.0.tar.gz", hash = "sha256:aa89c3f6c277dd275d8e243ad24f3b5e701491a860d5121f2cdd399fbb31fc9c", size = 17477, upload-time = "2026-01-11T11:22:38.165Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/de/48c59722572767841493b26183a0d1cc411d54fd759c5607c4590b6563a6/tomli-2.4.1.tar.gz", hash = "sha256:7c7e1a961a0b2f2472c1ac5b69affa0ae1132c39adcb67aba98568702b9cc23f", size = 17543, upload-time = "2026-03-25T20:22:03.828Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/d9/3dc2289e1f3b32eb19b9785b6a006b28ee99acb37d1d47f78d4c10e28bf8/tomli-2.4.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:b5ef256a3fd497d4973c11bf142e9ed78b150d36f5773f1ca6088c230ffc5867", size = 153663, upload-time = "2026-01-11T11:21:45.27Z" },
-    { url = "https://files.pythonhosted.org/packages/51/32/ef9f6845e6b9ca392cd3f64f9ec185cc6f09f0a2df3db08cbe8809d1d435/tomli-2.4.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:5572e41282d5268eb09a697c89a7bee84fae66511f87533a6f88bd2f7b652da9", size = 148469, upload-time = "2026-01-11T11:21:46.873Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/c2/506e44cce89a8b1b1e047d64bd495c22c9f71f21e05f380f1a950dd9c217/tomli-2.4.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:551e321c6ba03b55676970b47cb1b73f14a0a4dce6a3e1a9458fd6d921d72e95", size = 236039, upload-time = "2026-01-11T11:21:48.503Z" },
-    { url = "https://files.pythonhosted.org/packages/b3/40/e1b65986dbc861b7e986e8ec394598187fa8aee85b1650b01dd925ca0be8/tomli-2.4.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5e3f639a7a8f10069d0e15408c0b96a2a828cfdec6fca05296ebcdcc28ca7c76", size = 243007, upload-time = "2026-01-11T11:21:49.456Z" },
-    { url = "https://files.pythonhosted.org/packages/9c/6f/6e39ce66b58a5b7ae572a0f4352ff40c71e8573633deda43f6a379d56b3e/tomli-2.4.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:1b168f2731796b045128c45982d3a4874057626da0e2ef1fdd722848b741361d", size = 240875, upload-time = "2026-01-11T11:21:50.755Z" },
-    { url = "https://files.pythonhosted.org/packages/aa/ad/cb089cb190487caa80204d503c7fd0f4d443f90b95cf4ef5cf5aa0f439b0/tomli-2.4.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:133e93646ec4300d651839d382d63edff11d8978be23da4cc106f5a18b7d0576", size = 246271, upload-time = "2026-01-11T11:21:51.81Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/63/69125220e47fd7a3a27fd0de0c6398c89432fec41bc739823bcc66506af6/tomli-2.4.0-cp311-cp311-win32.whl", hash = "sha256:b6c78bdf37764092d369722d9946cb65b8767bfa4110f902a1b2542d8d173c8a", size = 96770, upload-time = "2026-01-11T11:21:52.647Z" },
-    { url = "https://files.pythonhosted.org/packages/1e/0d/a22bb6c83f83386b0008425a6cd1fa1c14b5f3dd4bad05e98cf3dbbf4a64/tomli-2.4.0-cp311-cp311-win_amd64.whl", hash = "sha256:d3d1654e11d724760cdb37a3d7691f0be9db5fbdaef59c9f532aabf87006dbaa", size = 107626, upload-time = "2026-01-11T11:21:53.459Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/6d/77be674a3485e75cacbf2ddba2b146911477bd887dda9d8c9dfb2f15e871/tomli-2.4.0-cp311-cp311-win_arm64.whl", hash = "sha256:cae9c19ed12d4e8f3ebf46d1a75090e4c0dc16271c5bce1c833ac168f08fb614", size = 94842, upload-time = "2026-01-11T11:21:54.831Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/43/7389a1869f2f26dba52404e1ef13b4784b6b37dac93bac53457e3ff24ca3/tomli-2.4.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:920b1de295e72887bafa3ad9f7a792f811847d57ea6b1215154030cf131f16b1", size = 154894, upload-time = "2026-01-11T11:21:56.07Z" },
-    { url = "https://files.pythonhosted.org/packages/e9/05/2f9bf110b5294132b2edf13fe6ca6ae456204f3d749f623307cbb7a946f2/tomli-2.4.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:7d6d9a4aee98fac3eab4952ad1d73aee87359452d1c086b5ceb43ed02ddb16b8", size = 149053, upload-time = "2026-01-11T11:21:57.467Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/41/1eda3ca1abc6f6154a8db4d714a4d35c4ad90adc0bcf700657291593fbf3/tomli-2.4.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:36b9d05b51e65b254ea6c2585b59d2c4cb91c8a3d91d0ed0f17591a29aaea54a", size = 243481, upload-time = "2026-01-11T11:21:58.661Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/6d/02ff5ab6c8868b41e7d4b987ce2b5f6a51d3335a70aa144edd999e055a01/tomli-2.4.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1c8a885b370751837c029ef9bc014f27d80840e48bac415f3412e6593bbc18c1", size = 251720, upload-time = "2026-01-11T11:22:00.178Z" },
-    { url = "https://files.pythonhosted.org/packages/7b/57/0405c59a909c45d5b6f146107c6d997825aa87568b042042f7a9c0afed34/tomli-2.4.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:8768715ffc41f0008abe25d808c20c3d990f42b6e2e58305d5da280ae7d1fa3b", size = 247014, upload-time = "2026-01-11T11:22:01.238Z" },
-    { url = "https://files.pythonhosted.org/packages/2c/0e/2e37568edd944b4165735687cbaf2fe3648129e440c26d02223672ee0630/tomli-2.4.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:7b438885858efd5be02a9a133caf5812b8776ee0c969fea02c45e8e3f296ba51", size = 251820, upload-time = "2026-01-11T11:22:02.727Z" },
-    { url = "https://files.pythonhosted.org/packages/5a/1c/ee3b707fdac82aeeb92d1a113f803cf6d0f37bdca0849cb489553e1f417a/tomli-2.4.0-cp312-cp312-win32.whl", hash = "sha256:0408e3de5ec77cc7f81960c362543cbbd91ef883e3138e81b729fc3eea5b9729", size = 97712, upload-time = "2026-01-11T11:22:03.777Z" },
-    { url = "https://files.pythonhosted.org/packages/69/13/c07a9177d0b3bab7913299b9278845fc6eaaca14a02667c6be0b0a2270c8/tomli-2.4.0-cp312-cp312-win_amd64.whl", hash = "sha256:685306e2cc7da35be4ee914fd34ab801a6acacb061b6a7abca922aaf9ad368da", size = 108296, upload-time = "2026-01-11T11:22:04.86Z" },
-    { url = "https://files.pythonhosted.org/packages/18/27/e267a60bbeeee343bcc279bb9e8fbed0cbe224bc7b2a3dc2975f22809a09/tomli-2.4.0-cp312-cp312-win_arm64.whl", hash = "sha256:5aa48d7c2356055feef06a43611fc401a07337d5b006be13a30f6c58f869e3c3", size = 94553, upload-time = "2026-01-11T11:22:05.854Z" },
-    { url = "https://files.pythonhosted.org/packages/23/d1/136eb2cb77520a31e1f64cbae9d33ec6df0d78bdf4160398e86eec8a8754/tomli-2.4.0-py3-none-any.whl", hash = "sha256:1f776e7d669ebceb01dee46484485f43a4048746235e683bcdffacdf1fb4785a", size = 14477, upload-time = "2026-01-11T11:22:37.446Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/11/db3d5885d8528263d8adc260bb2d28ebf1270b96e98f0e0268d32b8d9900/tomli-2.4.1-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:f8f0fc26ec2cc2b965b7a3b87cd19c5c6b8c5e5f436b984e85f486d652285c30", size = 154704, upload-time = "2026-03-25T20:21:10.473Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/f7/675db52c7e46064a9aa928885a9b20f4124ecb9bc2e1ce74c9106648d202/tomli-2.4.1-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:4ab97e64ccda8756376892c53a72bd1f964e519c77236368527f758fbc36a53a", size = 149454, upload-time = "2026-03-25T20:21:12.036Z" },
+    { url = "https://files.pythonhosted.org/packages/61/71/81c50943cf953efa35bce7646caab3cf457a7d8c030b27cfb40d7235f9ee/tomli-2.4.1-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:96481a5786729fd470164b47cdb3e0e58062a496f455ee41b4403be77cb5a076", size = 237561, upload-time = "2026-03-25T20:21:13.098Z" },
+    { url = "https://files.pythonhosted.org/packages/48/c1/f41d9cb618acccca7df82aaf682f9b49013c9397212cb9f53219e3abac37/tomli-2.4.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5a881ab208c0baf688221f8cecc5401bd291d67e38a1ac884d6736cbcd8247e9", size = 243824, upload-time = "2026-03-25T20:21:14.569Z" },
+    { url = "https://files.pythonhosted.org/packages/22/e4/5a816ecdd1f8ca51fb756ef684b90f2780afc52fc67f987e3c61d800a46d/tomli-2.4.1-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:47149d5bd38761ac8be13a84864bf0b7b70bc051806bc3669ab1cbc56216b23c", size = 242227, upload-time = "2026-03-25T20:21:15.712Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/49/2b2a0ef529aa6eec245d25f0c703e020a73955ad7edf73e7f54ddc608aa5/tomli-2.4.1-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:ec9bfaf3ad2df51ace80688143a6a4ebc09a248f6ff781a9945e51937008fcbc", size = 247859, upload-time = "2026-03-25T20:21:17.001Z" },
+    { url = "https://files.pythonhosted.org/packages/83/bd/6c1a630eaca337e1e78c5903104f831bda934c426f9231429396ce3c3467/tomli-2.4.1-cp311-cp311-win32.whl", hash = "sha256:ff2983983d34813c1aeb0fa89091e76c3a22889ee83ab27c5eeb45100560c049", size = 97204, upload-time = "2026-03-25T20:21:18.079Z" },
+    { url = "https://files.pythonhosted.org/packages/42/59/71461df1a885647e10b6bb7802d0b8e66480c61f3f43079e0dcd315b3954/tomli-2.4.1-cp311-cp311-win_amd64.whl", hash = "sha256:5ee18d9ebdb417e384b58fe414e8d6af9f4e7a0ae761519fb50f721de398dd4e", size = 108084, upload-time = "2026-03-25T20:21:18.978Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/83/dceca96142499c069475b790e7913b1044c1a4337e700751f48ed723f883/tomli-2.4.1-cp311-cp311-win_arm64.whl", hash = "sha256:c2541745709bad0264b7d4705ad453b76ccd191e64aa6f0fc66b69a293a45ece", size = 95285, upload-time = "2026-03-25T20:21:20.309Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/ba/42f134a3fe2b370f555f44b1d72feebb94debcab01676bf918d0cb70e9aa/tomli-2.4.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:c742f741d58a28940ce01d58f0ab2ea3ced8b12402f162f4d534dfe18ba1cd6a", size = 155924, upload-time = "2026-03-25T20:21:21.626Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/c7/62d7a17c26487ade21c5422b646110f2162f1fcc95980ef7f63e73c68f14/tomli-2.4.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:7f86fd587c4ed9dd76f318225e7d9b29cfc5a9d43de44e5754db8d1128487085", size = 150018, upload-time = "2026-03-25T20:21:23.002Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/05/79d13d7c15f13bdef410bdd49a6485b1c37d28968314eabee452c22a7fda/tomli-2.4.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ff18e6a727ee0ab0388507b89d1bc6a22b138d1e2fa56d1ad494586d61d2eae9", size = 244948, upload-time = "2026-03-25T20:21:24.04Z" },
+    { url = "https://files.pythonhosted.org/packages/10/90/d62ce007a1c80d0b2c93e02cab211224756240884751b94ca72df8a875ca/tomli-2.4.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:136443dbd7e1dee43c68ac2694fde36b2849865fa258d39bf822c10e8068eac5", size = 253341, upload-time = "2026-03-25T20:21:25.177Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/7e/caf6496d60152ad4ed09282c1885cca4eea150bfd007da84aea07bcc0a3e/tomli-2.4.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:5e262d41726bc187e69af7825504c933b6794dc3fbd5945e41a79bb14c31f585", size = 248159, upload-time = "2026-03-25T20:21:26.364Z" },
+    { url = "https://files.pythonhosted.org/packages/99/e7/c6f69c3120de34bbd882c6fba7975f3d7a746e9218e56ab46a1bc4b42552/tomli-2.4.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:5cb41aa38891e073ee49d55fbc7839cfdb2bc0e600add13874d048c94aadddd1", size = 253290, upload-time = "2026-03-25T20:21:27.46Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/2f/4a3c322f22c5c66c4b836ec58211641a4067364f5dcdd7b974b4c5da300c/tomli-2.4.1-cp312-cp312-win32.whl", hash = "sha256:da25dc3563bff5965356133435b757a795a17b17d01dbc0f42fb32447ddfd917", size = 98141, upload-time = "2026-03-25T20:21:28.492Z" },
+    { url = "https://files.pythonhosted.org/packages/24/22/4daacd05391b92c55759d55eaee21e1dfaea86ce5c571f10083360adf534/tomli-2.4.1-cp312-cp312-win_amd64.whl", hash = "sha256:52c8ef851d9a240f11a88c003eacb03c31fc1c9c4ec64a99a0f922b93874fda9", size = 108847, upload-time = "2026-03-25T20:21:29.386Z" },
+    { url = "https://files.pythonhosted.org/packages/68/fd/70e768887666ddd9e9f5d85129e84910f2db2796f9096aa02b721a53098d/tomli-2.4.1-cp312-cp312-win_arm64.whl", hash = "sha256:f758f1b9299d059cc3f6546ae2af89670cb1c4d48ea29c3cacc4fe7de3058257", size = 95088, upload-time = "2026-03-25T20:21:30.677Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/61/cceae43728b7de99d9b847560c262873a1f6c98202171fd5ed62640b494b/tomli-2.4.1-py3-none-any.whl", hash = "sha256:0d85819802132122da43cb86656f8d1f8c6587d54ae7dcaf30e90533028b49fe", size = 14583, upload-time = "2026-03-25T20:22:03.012Z" },
 ]
 
 [[package]]
@@ -4569,17 +4623,17 @@ name = "torch"
 version = "2.9.1"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
-    "python_full_version >= '3.12' and sys_platform == 'darwin'",
-    "python_full_version < '3.12' and sys_platform == 'darwin'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and sys_platform == 'darwin'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and sys_platform == 'darwin'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "fsspec", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "jinja2", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "networkx", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "setuptools", marker = "(python_full_version >= '3.12' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "sympy", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "typing-extensions", marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "filelock", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "fsspec", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "jinja2", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "networkx", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "setuptools", marker = "(python_full_version >= '3.12' and platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "sympy", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "typing-extensions", marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
 ]
 wheels = [
     { url = "https://download.pytorch.org/whl/cpu/torch-2.9.1-cp311-none-macosx_11_0_arm64.whl", hash = "sha256:a52952a8c90a422c14627ea99b9826b7557203b46b4d0772d3ca5c7699692425" },
@@ -4591,8 +4645,10 @@ name = "torch"
 version = "2.9.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "filelock", marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
@@ -4619,17 +4675,19 @@ name = "torch"
 version = "2.9.1+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
-    "python_full_version >= '3.12' and sys_platform != 'darwin'",
-    "python_full_version < '3.12' and sys_platform != 'darwin'",
+    "python_full_version >= '3.12' and platform_machine != 's390x' and sys_platform != 'darwin'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x' and sys_platform != 'darwin'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
-    { name = "filelock", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "fsspec", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "jinja2", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "networkx", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "setuptools", marker = "(python_full_version >= '3.12' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "sympy", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
-    { name = "typing-extensions", marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "filelock", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "fsspec", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "jinja2", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "networkx", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "setuptools", marker = "(python_full_version >= '3.12' and platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (python_full_version >= '3.12' and sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (python_full_version < '3.12' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "sympy", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "typing-extensions", marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
 ]
 wheels = [
     { url = "https://download.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:0e611cfb16724e62252b67d31073bc5c490cb83e92ecdc1192762535e0e44487" },
@@ -4647,8 +4705,10 @@ name = "torch"
 version = "2.9.1+cu126"
 source = { registry = "https://download.pytorch.org/whl/cu126" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "filelock", marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -4689,8 +4749,10 @@ name = "torch"
 version = "2.9.1+cu128"
 source = { registry = "https://download.pytorch.org/whl/cu128" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "filelock", marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -4731,8 +4793,10 @@ name = "torch"
 version = "2.9.1+cu130"
 source = { registry = "https://download.pytorch.org/whl/cu130" }
 resolution-markers = [
-    "python_full_version >= '3.12'",
-    "python_full_version < '3.12'",
+    "python_full_version >= '3.12' and platform_machine != 's390x'",
+    "python_full_version >= '3.12' and platform_machine == 's390x'",
+    "python_full_version < '3.12' and platform_machine != 's390x'",
+    "python_full_version < '3.12' and platform_machine == 's390x'",
 ]
 dependencies = [
     { name = "filelock", marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -4788,9 +4852,9 @@ dependencies = [
     { name = "lightning-utilities" },
     { name = "numpy" },
     { name = "packaging" },
-    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 's390x' and sys_platform == 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra != 'extra-8-seesawml-torch-cu128' and extra != 'extra-8-seesawml-torch-cu130')" },
-    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 's390x' and extra == 'extra-8-seesawml-torch-cpu') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (platform_machine != 's390x' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cpu') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (sys_platform != 'darwin' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu126", source = { registry = "https://download.pytorch.org/whl/cu126" }, marker = "extra == 'extra-8-seesawml-torch-cu126' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "extra == 'extra-8-seesawml-torch-cu128' or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130') or (extra == 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130')" },
     { name = "torch", version = "2.9.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "(extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu126') or (extra == 'extra-8-seesawml-torch-cpu' and extra == 'extra-8-seesawml-torch-cu128') or (extra == 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu128') or (extra != 'extra-8-seesawml-torch-cu128' and extra == 'extra-8-seesawml-torch-cu130') or (extra != 'extra-8-seesawml-torch-cpu' and extra != 'extra-8-seesawml-torch-cu126' and extra == 'extra-8-seesawml-torch-cu130')" },
@@ -5038,14 +5102,14 @@ wheels = [
 
 [[package]]
 name = "werkzeug"
-version = "3.1.6"
+version = "3.1.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "markupsafe" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/61/f1/ee81806690a87dab5f5653c1f146c92bc066d7f4cebc603ef88eb9e13957/werkzeug-3.1.6.tar.gz", hash = "sha256:210c6bede5a420a913956b4791a7f4d6843a43b6fcee4dfa08a65e93007d0d25", size = 864736, upload-time = "2026-02-19T15:17:18.884Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b5/43/76ded108b296a49f52de6bac5192ca1c4be84e886f9b5c9ba8427d9694fd/werkzeug-3.1.7.tar.gz", hash = "sha256:fb8c01fe6ab13b9b7cdb46892b99b1d66754e1d7ab8e542e865ec13f526b5351", size = 875700, upload-time = "2026-03-24T01:08:07.687Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/ec/d58832f89ede95652fd01f4f24236af7d32b70cab2196dfcc2d2fd13c5c2/werkzeug-3.1.6-py3-none-any.whl", hash = "sha256:7ddf3357bb9564e407607f988f683d72038551200c704012bb9a4c523d42f131", size = 225166, upload-time = "2026-02-19T15:17:17.475Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/b2/0bba9bbb4596d2d2f285a16c2ab04118f6b957d8441566e1abb892e6a6b2/werkzeug-3.1.7-py3-none-any.whl", hash = "sha256:4b314d81163a3e1a169b6a0be2a000a0e204e8873c5de6586f453c55688d422f", size = 226295, upload-time = "2026-03-24T01:08:06.133Z" },
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ from typing import Any
 import numpy as np
 import torch
 from einops import rearrange
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -181,10 +182,12 @@ class FlatPreprocessor(nn.Module):
         post_embeddings_dct: dict[str, Any] | None = None,
         ple_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
         self.embedding_dim = embedding_dim
         self.disable_embeddings = disable_embeddings
+        self.nn_scaler = nn_scaler
 
         self.mean_reduction = embedding_reduction == "mean"
         self.reshape_reduction = embedding_reduction == "reshape"
@@ -290,6 +293,9 @@ class FlatPreprocessor(nn.Module):
         return self._output_dim
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.nn_scaler is not None:
+            x, _ = self.nn_scaler(x, None)
+
         if self.disable_embeddings:
             xs = []
             if self.has_numer:

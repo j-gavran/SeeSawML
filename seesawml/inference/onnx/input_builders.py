@@ -7,8 +7,7 @@ from typing import Any
 
 import torch
 
-from seesawml.inference.wrappers import TYPE_FIELD_INDEX, CategoricalScalerConfig
-from seesawml.inference.onnx.constants import DEFAULT_MAX_OBJECTS
+from seesawml.inference.onnx.constants import DEFAULT_MAX_OBJECTS, TYPE_FIELD_INDEX
 
 
 def get_collection_max_objects(
@@ -41,8 +40,6 @@ def create_collection_example_input(
     max_objects: int,
     coll_selection: dict[str, Any],
     valid_type_values: dict[str, list[float]],
-    categorical_config: CategoricalScalerConfig | None,
-    raw_model: bool,
 ) -> torch.Tensor:
     """Create example input tensor for a single collection.
 
@@ -56,21 +53,11 @@ def create_collection_example_input(
         Selection info for this collection.
     valid_type_values : dict[str, list[float]]
         Valid type values per collection.
-    categorical_config : CategoricalScalerConfig | None
-        Categorical config for scaling-embedded exports.
-    raw_model : bool
-        Whether this is a raw (no scaling) export.
 
     Returns
     -------
     torch.Tensor
         Example input of shape (1, max_objects, n_features).
-
-    Notes
-    -----
-    For scaling-embedded exports, categorical features are filled with known
-    raw values from the category mapping to ensure proper tracing.
-    For raw exports, categorical indices are kept at 0 (valid encoded category).
     """
     n_features = len(coll_selection.get("offset_used_columns", [])) + 1
     example_input = torch.zeros(1, max_objects, n_features, dtype=torch.float32)
@@ -79,20 +66,6 @@ def create_collection_example_input(
     numer_idx = list(coll_selection.get("offset_numer_columns_idx", []))
     if len(numer_idx) > 0:
         example_input[:, :, numer_idx] = torch.randn(1, max_objects, len(numer_idx))
-
-    # For scaling-embedded exports, drive categorical paths with known raw values
-    if not raw_model and categorical_config is not None:
-        categ_idx = list(coll_selection.get("offset_categ_columns_idx", []))
-        for feat_idx, col_idx in enumerate(categ_idx):
-            if feat_idx >= len(categorical_config.categories):
-                continue
-            cat_map = categorical_config.categories[feat_idx]
-            if not isinstance(cat_map, dict) or len(cat_map) == 0:
-                continue
-            raw_values = torch.tensor(list(cat_map.keys()), dtype=torch.float32)
-            repeats = (max_objects + len(raw_values) - 1) // len(raw_values)
-            tiled = raw_values.repeat(repeats)[:max_objects]
-            example_input[0, :, col_idx] = tiled
 
     # Set type field (last column) to valid type values
     valid_types = valid_type_values.get(coll_name)
@@ -113,8 +86,6 @@ def build_jagged_example_inputs(
     selection: dict[str, Any],
     object_slices: dict[str, slice],
     valid_type_values: dict[str, list[float]],
-    categorical_configs: dict[str, CategoricalScalerConfig] | None = None,
-    raw_model: bool = False,
 ) -> tuple[list[str], list[torch.Tensor], dict[str, dict[int, str]]]:
     """Build example inputs for jagged model export.
 
@@ -128,10 +99,6 @@ def build_jagged_example_inputs(
         Object slices from model.
     valid_type_values : dict[str, list[float]]
         Valid type values per collection.
-    categorical_configs : dict[str, CategoricalScalerConfig] | None
-        Categorical configs for scaling-embedded exports.
-    raw_model : bool
-        Whether this is a raw (no scaling) export.
 
     Returns
     -------
@@ -149,15 +116,12 @@ def build_jagged_example_inputs(
         logging.info(f"    max_objects: {max_objects}")
 
         coll_selection = selection.get(coll_name, {})
-        categorical_config = categorical_configs.get(coll_name) if categorical_configs else None
 
         example_input = create_collection_example_input(
             coll_name=coll_name,
             max_objects=max_objects,
             coll_selection=coll_selection,
             valid_type_values=valid_type_values,
-            categorical_config=categorical_config,
-            raw_model=raw_model,
         )
 
         input_name = f"X_{coll_name}"

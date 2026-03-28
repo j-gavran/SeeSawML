@@ -6,8 +6,8 @@ import re
 from typing import Any
 
 import numpy as np
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata, get_hdf5_shapes
-from f9columnar.ml.hdf5_dataloader import get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata, get_hdf5_shapes
 
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
@@ -30,7 +30,7 @@ def get_detailed_statistics(
     labels = metadata.get("labels", None)
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, _ = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, _ = get_hdf5_dataloader(
         "pile_statistics",
         piles_path_wildcard,
         [feature, "label_type"],

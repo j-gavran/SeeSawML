@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -230,6 +231,7 @@ class EnsembleNet(nn.Module):
         categories: np.ndarray | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
 
@@ -257,6 +259,7 @@ class EnsembleNet(nn.Module):
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=disable_embeddings,
+            nn_scaler=nn_scaler,
         )
 
         layers_dim[0] = self.flat_preprocessor.output_dim

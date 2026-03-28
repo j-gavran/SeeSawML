@@ -4,6 +4,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 
 from seesawml.models.activations import get_activation
 from seesawml.models.flat_preprocessor import FlatPreprocessor
@@ -27,6 +28,7 @@ class ResNet(nn.Module):
         categories: np.ndarray | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
         disable_embeddings: bool = False,
+        nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs: Any,
     ) -> None:
         """Implementation of ResNet model.
@@ -65,6 +67,8 @@ class ResNet(nn.Module):
             Configuration dictionary for embeddings, by default None.
         disable_embeddings : bool, optional
             If True, embeddings are disabled and raw features are used, by default False.
+        nn_scaler : NNDatasetScaler | None, optional
+            If provided, the scaler will be applied to the input features before processing.
         act_kwargs : Any, optional
             Additional arguments to pass to the activation function. Does not apply to the output layer.
 
@@ -100,6 +104,7 @@ class ResNet(nn.Module):
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=disable_embeddings,
+            nn_scaler=nn_scaler,
         )
 
         embedding_output_dim = self.flat_preprocessor.output_dim

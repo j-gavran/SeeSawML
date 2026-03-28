@@ -7,8 +7,8 @@ import hist
 import mplhep as hep
 import numpy as np
 import torch
-from f9columnar.ml.dataloader_helpers import DatasetColumn, column_selection_from_dict
-from f9columnar.ml.hdf5_dataloader import WeightedBatchType
+from f9columnar.hdf5_dataloader import WeightedBatchType
+from f9columnar.utils.hdf5_dataloader_helpers import DatasetColumn, column_selection_from_dict
 from f9columnar.utils.helpers import load_json
 from omegaconf import DictConfig
 

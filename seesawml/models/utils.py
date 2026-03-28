@@ -7,9 +7,10 @@ from typing import Any, Type
 import numpy as np
 import torch
 import torch.nn as nn
-from f9columnar.ml.dataloader_helpers import ColumnSelection, column_selection_from_dict
-from f9columnar.ml.hdf5_dataloader import get_column_selection
-from f9columnar.ml.scalers import CategoricalFeatureScaler
+from f9columnar.hdf5_dataloader import get_column_selection
+from f9columnar.ml.nn_scalers import NNDatasetScaler
+from f9columnar.ml.scalers import CategoricalFeatureScaler, NumerCategDatasetScaler
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, column_selection_from_dict
 from f9columnar.utils.helpers import load_json, load_pickle
 from omegaconf import DictConfig, ListConfig, open_dict
 
@@ -23,8 +24,7 @@ from seesawml.models.transformers.config import build_particle_attention_config
 from seesawml.models.transformers.event_transformer import EventTransformer
 from seesawml.models.transformers.particle_transformer import ParticleTransformer
 from seesawml.models.transformers.set_transformer import SetTransformer
-from seesawml.utils.constants import add_type_fields_to_features
-from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key
 
 
 def get_categories(
@@ -62,447 +62,8 @@ def get_categories(
     return np.array(num_categories), categ_scaler.categories
 
 
-def _build_events_network(
-    selection: ColumnSelection,
-    dataset_conf: DictConfig,
-    architecture_config: DictConfig,
-    override_model_name: str | None = None,
-) -> nn.Module:
-    events_selection = selection["events"]
-
-    model_name = architecture_config.model
-
-    if override_model_name is not None:
-        model_name = override_model_name
-
-    categ_columns = events_selection.categ_columns
-    numer_columns_idx = events_selection.offset_numer_columns_idx
-    categ_columns_idx = events_selection.offset_categ_columns_idx
-
-    categories, _ = get_categories(dataset_conf, categ_columns, postfix="events")
-
-    classes = dataset_conf.get("classes", None)
-    if classes is not None:
-        output_dim = len(classes)
-    else:
-        output_dim = 1
-
-    if output_dim == 2:
-        output_dim = 1
-
-    output_dim = architecture_config.get("output_dim", output_dim)
-
-    embedding_config = architecture_config.get("embeddings", None)
-    post_embeddings_config = architecture_config.get("post_embeddings", None)
-
-    if embedding_config is not None:
-        embedding_config = dict(embedding_config)
-    else:
-        embedding_config = {}
-
-    ple_config = get_ple_config(embedding_config, dataset_conf)
-    embedding_config.pop("ple", None)
-
-    embedding_config["ple_config"] = ple_config
-
-    if post_embeddings_config is not None:
-        embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
-
-    model: nn.Module
-
-    if model_name == "embeddings":
-        flat_embedding_config = architecture_config.get("flat_embeddings", {})
-        flat_ple_config = get_ple_config(flat_embedding_config, dataset_conf)
-
-        embedding_dim = flat_embedding_config.get("embedding_dim", None)
-        if embedding_dim is None:
-            embedding_dim = architecture_config.get("embedding_dim", 64)
-
-        reduction = flat_embedding_config.get("reduction", "mean")
-
-        flat_embeddings_fuse = architecture_config.get("flat_embeddings_fuse", {})
-        if flat_embeddings_fuse.get("mode", None) == "attn" or flat_embeddings_fuse.get("mode", None) == "res_attn":
-            logging.info("Setting embedding reduction to None for attention-based fusion.")
-            reduction = None
-
-        if flat_embeddings_fuse.get("mode", None) == "cat":
-            if embedding_dim % 2 != 0:
-                raise ValueError("Embedding dimension must be even when using 'cat' fusion for flat embeddings.")
-            embedding_dim = embedding_dim // 2
-
-        model = FlatPreprocessor(
-            embedding_dim=embedding_dim,
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            categories=categories,
-            embedding_reduction=reduction,
-            numer_feature_wise_linear=flat_embedding_config.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=architecture_config.get("post_flat_embeddings", None),
-            ple_dct=flat_ple_config,
-            disable_embeddings=False,
-        )
-    elif model_name == "MLP":
-        if architecture_config.get("layers_dim", None) is None:
-            layers_dim = None
-        else:
-            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
-
-        n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
-
-        model = MLP(
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            output_dim=output_dim,
-            n_layers=n_layers,
-            n_hidden=n_hidden,
-            layers_dim=layers_dim,
-            act=architecture_config["act"],
-            act_out=architecture_config.get("act_out", None),
-            use_batchnorm=architecture_config.get("batchnorm", False),
-            dropout=architecture_config.get("dropout", 0.0),
-            categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
-            **architecture_config.get("act_kwargs", {}),
-        )
-    elif model_name == "ResNet":
-        if architecture_config.get("res_layers", None) is None:
-            res_layers = None
-        else:
-            res_layers = architecture_config["res_layers"]
-
-        num_blocks = architecture_config.get("num_blocks", None)
-        n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
-        block_size = architecture_config.get("block_size", 2)
-
-        if num_blocks is None and n_layers is not None:
-            num_blocks = n_layers
-
-        model = ResNet(
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            output_dim=output_dim,
-            num_blocks=num_blocks,
-            n_hidden=n_hidden,
-            block_size=block_size,
-            res_layers=res_layers,
-            act=architecture_config["act"],
-            act_out=architecture_config.get("act_out", None),
-            use_batchnorm=architecture_config.get("batchnorm", True),
-            dropout=architecture_config.get("dropout", 0.1),
-            categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
-            **architecture_config.get("act_kwargs", {}),
-        )
-    elif model_name == "DeepSets":
-        encoder_layers = architecture_config.get("encoder_layers", 2)
-        decoder_layers = architecture_config.get("decoder_layers", 2)
-
-        if type(encoder_layers) is ListConfig:
-            encoder_layers = list(encoder_layers)
-
-        if type(decoder_layers) is ListConfig:
-            decoder_layers = list(decoder_layers)
-
-        model = FlatDeepSets(
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            output_dim=output_dim,
-            encoder_layers=encoder_layers,
-            decoder_layers=decoder_layers,
-            n_hidden=architecture_config["n_hidden"],
-            embedding_dim=architecture_config.get("embedding_dim", None),
-            act=architecture_config["act"],
-            act_out=architecture_config.get("act_out", None),
-            use_batchnorm=architecture_config.get("batchnorm", True),
-            dropout=architecture_config.get("dropout", 0.0),
-            categories=categories,
-            embedding_config_dct=embedding_config,
-            **architecture_config.get("act_kwargs", {}),
-        )
-    elif model_name == "EventTransformer":
-        model = EventTransformer(
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            embedding_dim=architecture_config.get("embedding_dim", 32),
-            transformer_depth=architecture_config.get("transformer_depth", 6),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            heads=architecture_config.get("heads", 8),
-            dim_head=architecture_config.get("dim_head", 16),
-            dim_out=output_dim,
-            attn_dropout=architecture_config.get("attn_dropout", 0.1),
-            ff_dropout=architecture_config.get("ff_dropout", 0.1),
-            act_out=architecture_config.get("act_out", None),
-            categories=categories,
-            sdp_backend=architecture_config.get("sdp_backend", None),
-            embedding_config_dct=embedding_config,
-            remove_first_attn_residual=architecture_config.get("remove_first_attn_residual", False),
-            remove_first_attn_layernorm=architecture_config.get("remove_first_attn_layernorm", True),
-            use_cls_token=architecture_config.get("use_cls_token", True),
-        )
-    elif model_name == "EnsembleNet":
-        if architecture_config.get("layers_dim", None) is None:
-            layers_dim = None
-        else:
-            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
-
-        n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
-
-        model = EnsembleNet(
-            numer_idx=numer_columns_idx,
-            categ_idx=categ_columns_idx,
-            output_dim=output_dim,
-            n_layers=n_layers,
-            n_hidden=n_hidden,
-            layers_dim=layers_dim,
-            act=architecture_config["act"],
-            act_out=architecture_config.get("act_out", None),
-            use_layernorm=architecture_config.get("layernorm", False),
-            residual=architecture_config.get("residual", False),
-            dropout=architecture_config.get("dropout", 0.0),
-            channels=architecture_config.get("channels", 1),
-            use_log_var=architecture_config.get("use_log_var", False),
-            categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
-        )
-    else:
-        raise NotImplementedError("The model set in the params is not yet implemented!")
-
-    return model
-
-
-def _get_valid_type_values(architecture_config: DictConfig) -> dict[str, list[int]]:
-    """Extract valid type values for mask derivation from config.
-
-    Parameters
-    ----------
-    architecture_config : DictConfig
-        Architecture config, may contain ``valid_type_values``.
-
-    Returns
-    -------
-    dict[str, list[int]]
-        Valid type values for each object type. Empty if not configured.
-    """
-    valid_type_values_config = architecture_config.get("valid_type_values", None)
-    if valid_type_values_config is None:
-        return {}
-    return {k: list(v) for k, v in valid_type_values_config.items()}
-
-
-def _build_jagged_network(
-    selection: ColumnSelection,
-    dataset_conf: DictConfig,
-    architecture_config: DictConfig,
-) -> nn.Module:
-    model_name = architecture_config.model
-
-    categ_columns_dct, numer_columns_idx_dct, categ_columns_idx_dct = {}, {}, {}
-
-    for dataset_name in selection.keys():
-        categ_columns_dct[dataset_name] = selection[dataset_name].categ_columns
-        numer_columns_idx_dct[dataset_name] = selection[dataset_name].offset_numer_columns_idx
-        categ_columns_idx_dct[dataset_name] = selection[dataset_name].offset_categ_columns_idx
-
-    numer_padding_tokens: dict[str, float | None] = {}
-    categ_padding_tokens: dict[str, int | None] = {}
-
-    for dataset_name in selection.keys():
-        if dataset_name == "events":
-            continue
-
-        numer_padding_tokens[dataset_name] = selection[dataset_name].pad_value
-        categ_padding_tokens[dataset_name] = selection[dataset_name].pad_value
-
-    categories_dct: dict[str, np.ndarray | None] = {}
-
-    for dataset_name in selection.keys():
-        categories_arr, _ = get_categories(dataset_conf, categ_columns_dct[dataset_name], dataset_name)
-        categories_dct[dataset_name] = categories_arr
-
-    object_dims = {}  # not used for now
-    for dataset_name in selection.keys():
-        if dataset_name == "events":
-            continue
-
-        object_dims[dataset_name] = selection[dataset_name].shape[1]
-
-    valid_type_values = _get_valid_type_values(architecture_config)
-
-    classes = dataset_conf.get("classes", None)
-    if classes is not None:
-        output_dim = len(classes)
-    else:
-        output_dim = 1
-
-    if output_dim == 2:
-        output_dim = 1
-
-    output_dim = architecture_config.get("output_dim", output_dim)
-
-    embedding_config = architecture_config.get("embeddings", None)
-    post_embeddings_config = architecture_config.get("post_embeddings", None)
-
-    if embedding_config is not None:
-        embedding_config = dict(embedding_config)
-    else:
-        embedding_config = {}
-
-    ple_config = get_ple_config(embedding_config, dataset_conf)
-    embedding_config.pop("ple", None)
-
-    embedding_config["ple_config"] = ple_config
-
-    if post_embeddings_config is not None:
-        embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
-
-    if architecture_config.get("flat_embeddings", None) is not None:
-        flat_embeddings = _build_events_network(
-            selection=selection,
-            dataset_conf=dataset_conf,
-            architecture_config=architecture_config,
-            override_model_name="embeddings",
-        )
-    else:
-        flat_embeddings = None
-
-    if architecture_config.get("flat_model_config", None) is not None:
-        flat_model_arhitecture = architecture_config.flat_model_config.architecture_config
-        events_model = _build_events_network(
-            selection=selection,
-            dataset_conf=dataset_conf,
-            architecture_config=flat_model_arhitecture,
-        )
-    else:
-        events_model = None
-
-    model: nn.Module
-
-    if model_name == "DeepSets":
-        encoder_layers = architecture_config.get("encoder_layers", 2)
-        decoder_layers = architecture_config.get("decoder_layers", 2)
-
-        if type(encoder_layers) is ListConfig:
-            encoder_layers = list(encoder_layers)
-
-        if type(decoder_layers) is ListConfig:
-            decoder_layers = list(decoder_layers)
-
-        model = JaggedDeepsets(
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            output_dim=output_dim,
-            object_dimensions=object_dims,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            encoder_layers=encoder_layers,
-            decoder_layers=decoder_layers,
-            n_hidden=architecture_config["n_hidden"],
-            embedding_dim=architecture_config.get("embedding_dim", None),
-            act=architecture_config["act"],
-            act_out=architecture_config.get("act_out", None),
-            use_batchnorm=architecture_config.get("batchnorm", True),
-            dropout=architecture_config.get("dropout", 0.0),
-            mean_pooling=architecture_config.get("mean_pooling", True),
-            embedding_config_dct=embedding_config,
-            add_particle_types=architecture_config.get("add_particle_types", False),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            valid_type_values=valid_type_values,
-            **architecture_config.get("act_kwargs", {}),
-        )
-    elif model_name == "SetTransformer":
-        model = SetTransformer(
-            embedding_dim=architecture_config.get("embedding_dim", 64),
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dims,
-            heads=architecture_config.get("heads", 8),
-            encoder_depth=architecture_config.get("encoder_depth", 2),
-            decoder_depth=architecture_config.get("decoder_depth", 2),
-            dim_head=architecture_config.get("dim_head", 16),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            dim_out=output_dim,
-            act_out=architecture_config.get("act_out", None),
-            attn_dropout=architecture_config.get("attn_dropout", 0.0),
-            ff_dropout=architecture_config.get("ff_dropout", 0.0),
-            seed_strategy=architecture_config.get("seed_strategy", "pooling"),
-            set_predictor_dct=dict(architecture_config.get("set_predictor", {})),
-            embedding_config_dct=embedding_config,
-            use_setnorm=architecture_config.get("use_setnorm", False),
-            add_particle_types=architecture_config.get("add_particle_types", False),
-            flat_embeddings=flat_embeddings,
-            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
-            sdp_backend=architecture_config.get("sdp_backend", None),
-            valid_type_values=valid_type_values,
-        )
-    elif model_name == "ParticleTransformer":
-        particle_attention_config = build_particle_attention_config(
-            selection,
-            architecture_config.get("particle_attention", None),
-            architecture_config.get("heads", 8),
-        )
-
-        has_numer_scaler = dataset_conf.feature_scaling.get("numer_scaler_type", None) is not None
-        has_ple = architecture_config.get("embeddings", {}).get("ple", None) not in {None, False}
-
-        if particle_attention_config is not None:
-            if not has_ple:
-                logging.info("ONNX export of particle attention requires PLE jagged embeddings.")
-
-            if architecture_config.get("flat_embeddings", None) is not None:
-                if architecture_config.flat_embeddings.get("ple", None) in {None, False}:
-                    logging.info("ONNX export of particle attention with flat embeddings requires PLE flat embeddings.")
-
-            if has_numer_scaler:
-                logging.info("ONNX export of particle attention is not compatible with numerical feature scaling.")
-
-        model = ParticleTransformer(
-            embedding_dim=architecture_config.get("embedding_dim", 64),
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dims,
-            heads=architecture_config.get("heads", 8),
-            dim_head=architecture_config.get("dim_head", 16),
-            particle_blocks=architecture_config.get("particle_blocks", 3),
-            class_blocks=architecture_config.get("class_blocks", 2),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            dim_out=output_dim,
-            attn_dropout=architecture_config.get("attn_dropout", 0.0),
-            ff_dropout=architecture_config.get("ff_dropout", 0.0),
-            embedding_config_dct=embedding_config,
-            add_particle_types=architecture_config.get("add_particle_types", False),
-            flat_embeddings=flat_embeddings,
-            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            particle_attention=particle_attention_config,
-            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
-            sdp_backend=architecture_config.get("sdp_backend", None),
-            valid_type_values=valid_type_values,
-        )
-    else:
-        raise NotImplementedError("The model set in the params is not yet implemented!")
-
-    return model
-
-
 def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> dict[str, Any] | None:
+    """Utility function to extract PLE config from embedding config and dataset config."""
     if embedding_config.get("ple", None) is not None:
         n_bins = dataset_conf.get("ple_bins", None)
 
@@ -536,6 +97,491 @@ def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> di
     return ple_config
 
 
+def get_nn_dataset_scaler(selection: ColumnSelection, dataset_conf: DictConfig) -> NNDatasetScaler | None:
+    feature_scaling_config = dataset_conf.get("feature_scaling", None)
+
+    numer_scaler_type = feature_scaling_config.get("numer_scaler_type", None)
+    categ_scaler_type = feature_scaling_config.get("categ_scaler_type", None)
+
+    if numer_scaler_type is None and categ_scaler_type is None:
+        return None
+
+    scaler_util = NumerCategDatasetScaler(
+        selection,
+        numer_scaler_type=numer_scaler_type,
+        categ_scaler_type=categ_scaler_type,
+        scaler_path=feature_scaling_config.get("save_path", None),
+        extra_hash=get_hash_key(dataset_conf),
+    )
+
+    numer_str = f"numer={numer_scaler_type}" if numer_scaler_type else "numer=disabled"
+    categ_str = f"categ={categ_scaler_type}" if categ_scaler_type else "categ=disabled"
+    logging.info(f"Loading NNDatasetScaler ({numer_str}, {categ_str}).")
+
+    return NNDatasetScaler(scaler_util, selection)
+
+
+def _build_events_network(
+    selection: ColumnSelection,
+    dataset_conf: DictConfig,
+    architecture_config: DictConfig,
+    override_model_name: str | None = None,  # ignore what is in config and use this model name instead
+) -> nn.Module:
+    # get selected columns for events dataset and model name
+    events_selection = selection["events"]
+    model_name = architecture_config.model
+
+    # setup embedding config for jagged models
+    if override_model_name is not None:
+        model_name = override_model_name
+
+    # setup numer and categ columns
+    categ_columns = events_selection.categ_columns
+    numer_columns_idx = events_selection.offset_numer_columns_idx
+    categ_columns_idx = events_selection.offset_categ_columns_idx
+
+    # setup categories for embedding layers
+    categories, _ = get_categories(dataset_conf, categ_columns, postfix="events")
+
+    # setup classes and output dimension
+    classes = dataset_conf.get("classes", None)
+    if classes is not None:
+        output_dim = len(classes)
+    else:
+        output_dim = 1
+
+    if output_dim == 2:
+        output_dim = 1
+
+    output_dim = architecture_config.get("output_dim", output_dim)
+
+    # setup embedding config
+    embedding_config = architecture_config.get("embeddings", None)
+    post_embeddings_config = architecture_config.get("post_embeddings", None)
+
+    if embedding_config is not None:
+        embedding_config = dict(embedding_config)
+    else:
+        embedding_config = {}
+
+    if post_embeddings_config is not None:
+        embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
+
+    # setup PLE config
+    ple_config = get_ple_config(embedding_config, dataset_conf)
+    embedding_config.pop("ple", None)
+
+    embedding_config["ple_config"] = ple_config
+
+    # build nn scaler
+    nn_scaler = get_nn_dataset_scaler(selection, dataset_conf)
+
+    if ple_config is not None and nn_scaler is not None and nn_scaler.numer_scaling_enabled:
+        raise ValueError("PLE scaling cannot be used together with numerical scaling!")
+
+    # build the model
+    model: nn.Module
+    if model_name == "embeddings":
+        flat_embedding_config = architecture_config.get("flat_embeddings", {})
+        flat_ple_config = get_ple_config(flat_embedding_config, dataset_conf)
+
+        embedding_dim = flat_embedding_config.get("embedding_dim", None)
+        if embedding_dim is None:
+            embedding_dim = architecture_config.get("embedding_dim", 64)
+
+        reduction = flat_embedding_config.get("reduction", "mean")
+
+        flat_embeddings_fuse = architecture_config.get("flat_embeddings_fuse", {})
+        if flat_embeddings_fuse.get("mode", None) == "attn" or flat_embeddings_fuse.get("mode", None) == "res_attn":
+            logging.info("Setting embedding reduction to None for attention-based fusion.")
+            reduction = None
+
+        if flat_embeddings_fuse.get("mode", None) == "cat":
+            if embedding_dim % 2 != 0:
+                raise ValueError("Embedding dimension must be even when using 'cat' fusion for flat embeddings.")
+            embedding_dim = embedding_dim // 2
+
+        model = FlatPreprocessor(
+            embedding_dim=embedding_dim,
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            categories=categories,
+            embedding_reduction=reduction,
+            numer_feature_wise_linear=flat_embedding_config.get("numer_feature_wise_linear", False),
+            post_embeddings_dct=architecture_config.get("post_flat_embeddings", None),
+            ple_dct=flat_ple_config,
+            disable_embeddings=False,
+            nn_scaler=nn_scaler,
+        )
+    elif model_name == "MLP":
+        if architecture_config.get("layers_dim", None) is None:
+            layers_dim = None
+        else:
+            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
+
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
+
+        model = MLP(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            n_layers=n_layers,
+            n_hidden=n_hidden,
+            layers_dim=layers_dim,
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", False),
+            dropout=architecture_config.get("dropout", 0.0),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            disable_embeddings=architecture_config.get("disable_embeddings", False),
+            nn_scaler=nn_scaler,
+            **architecture_config.get("act_kwargs", {}),
+        )
+    elif model_name == "ResNet":
+        if architecture_config.get("res_layers", None) is None:
+            res_layers = None
+        else:
+            res_layers = architecture_config["res_layers"]
+
+        num_blocks = architecture_config.get("num_blocks", None)
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
+        block_size = architecture_config.get("block_size", 2)
+
+        if num_blocks is None and n_layers is not None:
+            num_blocks = n_layers
+
+        model = ResNet(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            num_blocks=num_blocks,
+            n_hidden=n_hidden,
+            block_size=block_size,
+            res_layers=res_layers,
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", True),
+            dropout=architecture_config.get("dropout", 0.1),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            disable_embeddings=architecture_config.get("disable_embeddings", False),
+            nn_scaler=nn_scaler,
+            **architecture_config.get("act_kwargs", {}),
+        )
+    elif model_name == "DeepSets":
+        encoder_layers = architecture_config.get("encoder_layers", 2)
+        decoder_layers = architecture_config.get("decoder_layers", 2)
+
+        if type(encoder_layers) is ListConfig:
+            encoder_layers = list(encoder_layers)
+
+        if type(decoder_layers) is ListConfig:
+            decoder_layers = list(decoder_layers)
+
+        model = FlatDeepSets(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            encoder_layers=encoder_layers,
+            decoder_layers=decoder_layers,
+            n_hidden=architecture_config["n_hidden"],
+            embedding_dim=architecture_config.get("embedding_dim", None),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", True),
+            dropout=architecture_config.get("dropout", 0.0),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            nn_scaler=nn_scaler,
+            **architecture_config.get("act_kwargs", {}),
+        )
+    elif model_name == "EventTransformer":
+        model = EventTransformer(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            embedding_dim=architecture_config.get("embedding_dim", 32),
+            transformer_depth=architecture_config.get("transformer_depth", 6),
+            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            heads=architecture_config.get("heads", 8),
+            dim_head=architecture_config.get("dim_head", 16),
+            dim_out=output_dim,
+            attn_dropout=architecture_config.get("attn_dropout", 0.1),
+            ff_dropout=architecture_config.get("ff_dropout", 0.1),
+            act_out=architecture_config.get("act_out", None),
+            categories=categories,
+            sdp_backend=architecture_config.get("sdp_backend", None),
+            embedding_config_dct=embedding_config,
+            remove_first_attn_residual=architecture_config.get("remove_first_attn_residual", False),
+            remove_first_attn_layernorm=architecture_config.get("remove_first_attn_layernorm", True),
+            use_cls_token=architecture_config.get("use_cls_token", True),
+            nn_scaler=nn_scaler,
+        )
+    elif model_name == "EnsembleNet":
+        if architecture_config.get("layers_dim", None) is None:
+            layers_dim = None
+        else:
+            layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
+
+        n_layers = architecture_config.get("n_layers", None)
+        n_hidden = architecture_config.get("n_hidden", None)
+
+        model = EnsembleNet(
+            numer_idx=numer_columns_idx,
+            categ_idx=categ_columns_idx,
+            output_dim=output_dim,
+            n_layers=n_layers,
+            n_hidden=n_hidden,
+            layers_dim=layers_dim,
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_layernorm=architecture_config.get("layernorm", False),
+            residual=architecture_config.get("residual", False),
+            dropout=architecture_config.get("dropout", 0.0),
+            channels=architecture_config.get("channels", 1),
+            use_log_var=architecture_config.get("use_log_var", False),
+            categories=categories,
+            embedding_config_dct=embedding_config,
+            disable_embeddings=architecture_config.get("disable_embeddings", False),
+            nn_scaler=nn_scaler,
+        )
+    else:
+        raise NotImplementedError("The model set in the params is not yet implemented!")
+
+    return model
+
+
+def _get_valid_type_values(architecture_config: DictConfig) -> dict[str, list[int]]:
+    """Extract valid type values for mask derivation from config.
+
+    Parameters
+    ----------
+    architecture_config : DictConfig
+        Architecture config, may contain ``valid_type_values``.
+
+    Returns
+    -------
+    dict[str, list[int]]
+        Valid type values for each object type. Empty if not configured.
+    """
+    valid_type_values_config = architecture_config.get("valid_type_values", None)
+    if valid_type_values_config is None:
+        return {}
+    return {k: list(v) for k, v in valid_type_values_config.items()}
+
+
+def _build_jagged_network(
+    selection: ColumnSelection,
+    dataset_conf: DictConfig,
+    architecture_config: DictConfig,
+) -> nn.Module:
+    # get model name
+    model_name = architecture_config.model
+
+    # setup numer and categ columns
+    categ_columns_dct, numer_columns_idx_dct, categ_columns_idx_dct = {}, {}, {}
+
+    for dataset_name in selection.keys():
+        categ_columns_dct[dataset_name] = selection[dataset_name].categ_columns
+        numer_columns_idx_dct[dataset_name] = selection[dataset_name].offset_numer_columns_idx
+        categ_columns_idx_dct[dataset_name] = selection[dataset_name].offset_categ_columns_idx
+
+    # setup padding tokens
+    numer_padding_tokens: dict[str, float | None] = {}
+    categ_padding_tokens: dict[str, int | None] = {}
+
+    for dataset_name in selection.keys():
+        if dataset_name == "events":
+            continue
+
+        numer_padding_tokens[dataset_name] = selection[dataset_name].pad_value
+        categ_padding_tokens[dataset_name] = selection[dataset_name].pad_value
+
+    # setup categories for embedding layers
+    categories_dct: dict[str, np.ndarray | None] = {}
+
+    for dataset_name in selection.keys():
+        categories_arr, _ = get_categories(dataset_conf, categ_columns_dct[dataset_name], dataset_name)
+        categories_dct[dataset_name] = categories_arr
+
+    # get object dimensions
+    object_dims = {}
+    for dataset_name in selection.keys():
+        if dataset_name == "events":
+            continue
+
+        object_dims[dataset_name] = selection[dataset_name].shape[1]
+
+    # setup valid type values for mask derivation
+    valid_type_values = _get_valid_type_values(architecture_config)
+
+    # setup classes and output dimension
+    classes = dataset_conf.get("classes", None)
+    if classes is not None:
+        output_dim = len(classes)
+    else:
+        output_dim = 1
+
+    if output_dim == 2:
+        output_dim = 1
+
+    output_dim = architecture_config.get("output_dim", output_dim)
+
+    # setup embedding config
+    embedding_config = architecture_config.get("embeddings", None)
+    post_embeddings_config = architecture_config.get("post_embeddings", None)
+
+    if embedding_config is not None:
+        embedding_config = dict(embedding_config)
+    else:
+        embedding_config = {}
+
+    if post_embeddings_config is not None:
+        embedding_config["post_embeddings_dct"] = dict(post_embeddings_config)
+
+    # setup PLE config
+    ple_config = get_ple_config(embedding_config, dataset_conf)
+    embedding_config.pop("ple", None)
+
+    embedding_config["ple_config"] = ple_config
+
+    # setup flat embeddings if configured
+    if architecture_config.get("flat_embeddings", None) is not None:
+        flat_embeddings = _build_events_network(
+            selection=selection,
+            dataset_conf=dataset_conf,
+            architecture_config=architecture_config,
+            override_model_name="embeddings",
+        )
+    else:
+        flat_embeddings = None
+
+    # setup flat model if configured
+    if architecture_config.get("flat_model_config", None) is not None:
+        flat_model_arhitecture = architecture_config.flat_model_config.architecture_config
+        events_model = _build_events_network(
+            selection=selection,
+            dataset_conf=dataset_conf,
+            architecture_config=flat_model_arhitecture,
+        )
+    else:
+        events_model = None
+
+    # build nn scaler
+    nn_scaler = get_nn_dataset_scaler(selection, dataset_conf)
+
+    if ple_config is not None and nn_scaler is not None and nn_scaler.numer_scaling_enabled:
+        raise ValueError("PLE cannot be used together with numerical scaling!")
+
+    # build the model
+    model: nn.Module
+    if model_name == "DeepSets":
+        encoder_layers = architecture_config.get("encoder_layers", 2)
+        decoder_layers = architecture_config.get("decoder_layers", 2)
+
+        if type(encoder_layers) is ListConfig:
+            encoder_layers = list(encoder_layers)
+
+        if type(decoder_layers) is ListConfig:
+            decoder_layers = list(decoder_layers)
+
+        model = JaggedDeepsets(
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            output_dim=output_dim,
+            object_dimensions=object_dims,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            encoder_layers=encoder_layers,
+            decoder_layers=decoder_layers,
+            n_hidden=architecture_config["n_hidden"],
+            embedding_dim=architecture_config.get("embedding_dim", None),
+            act=architecture_config["act"],
+            act_out=architecture_config.get("act_out", None),
+            use_batchnorm=architecture_config.get("batchnorm", True),
+            dropout=architecture_config.get("dropout", 0.0),
+            mean_pooling=architecture_config.get("mean_pooling", True),
+            embedding_config_dct=embedding_config,
+            flat_model=events_model,
+            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+            valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
+            **architecture_config.get("act_kwargs", {}),
+        )
+    elif model_name == "SetTransformer":
+        model = SetTransformer(
+            embedding_dim=architecture_config.get("embedding_dim", 64),
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            object_dimensions=object_dims,
+            heads=architecture_config.get("heads", 8),
+            encoder_depth=architecture_config.get("encoder_depth", 2),
+            decoder_depth=architecture_config.get("decoder_depth", 2),
+            dim_head=architecture_config.get("dim_head", 16),
+            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            dim_out=output_dim,
+            act_out=architecture_config.get("act_out", None),
+            attn_dropout=architecture_config.get("attn_dropout", 0.0),
+            ff_dropout=architecture_config.get("ff_dropout", 0.0),
+            seed_strategy=architecture_config.get("seed_strategy", "pooling"),
+            set_predictor_dct=dict(architecture_config.get("set_predictor", {})),
+            embedding_config_dct=embedding_config,
+            use_setnorm=architecture_config.get("use_setnorm", False),
+            flat_embeddings=flat_embeddings,
+            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
+            flat_model=events_model,
+            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
+            sdp_backend=architecture_config.get("sdp_backend", None),
+            valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
+        )
+    elif model_name == "ParticleTransformer":
+        particle_attention_config = build_particle_attention_config(
+            selection,
+            architecture_config.get("particle_attention", None),
+            architecture_config.get("heads", 8),
+        )
+
+        model = ParticleTransformer(
+            embedding_dim=architecture_config.get("embedding_dim", 64),
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            object_dimensions=object_dims,
+            heads=architecture_config.get("heads", 8),
+            dim_head=architecture_config.get("dim_head", 16),
+            particle_blocks=architecture_config.get("particle_blocks", 3),
+            class_blocks=architecture_config.get("class_blocks", 2),
+            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            dim_out=output_dim,
+            attn_dropout=architecture_config.get("attn_dropout", 0.0),
+            ff_dropout=architecture_config.get("ff_dropout", 0.0),
+            embedding_config_dct=embedding_config,
+            flat_embeddings=flat_embeddings,
+            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
+            flat_model=events_model,
+            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+            particle_attention=particle_attention_config,
+            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
+            sdp_backend=architecture_config.get("sdp_backend", None),
+            valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
+        )
+    else:
+        raise NotImplementedError("The model set in the params is not yet implemented!")
+
+    return model
+
+
 def build_network(
     dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None
 ) -> tuple[nn.Module, str, ColumnSelection]:
@@ -544,10 +590,9 @@ def build_network(
 
     path_to_selection = os.path.join(model_conf.training_config.model_save_path, f"{run_name}_selection.json")
 
-    # Auto-add type fields if valid_type_values is configured
+    # add type fields if valid_type_values is configured
     features = list(dataset_conf.features)
-    valid_type_values = architecture_config.get("valid_type_values", None)
-    features = add_type_fields_to_features(features, valid_type_values)
+    features = add_type_fields_to_features(features, architecture_config.get("valid_type_values", None))
 
     if os.path.exists(path_to_selection):
         logging.info(f"Loading saved column selection from {path_to_selection}.")
@@ -555,6 +600,7 @@ def build_network(
         selection = column_selection_from_dict(selection_dct)
     else:
         selection = get_column_selection(dataset_conf.files, features)
+
     logging.info(f"Using selection {str(selection)}.")
 
     if run_name is not None:

@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 import torch
-from f9columnar.ml.dataloader_helpers import DatasetColumn, column_selection_from_dict
+from f9columnar.utils.hdf5_dataloader_helpers import DatasetColumn, column_selection_from_dict
 from f9columnar.utils.helpers import load_json
 from f9columnar.utils.loggers import get_progress
 from omegaconf import DictConfig, open_dict
@@ -133,6 +133,42 @@ def verify_num_workers(num_workers: int, stage_split_piles: dict[str, int | list
             raise ValueError(
                 f"Number of workers {num_workers} cannot be greater than the number of {key} samples {value}!"
             )
+
+
+def add_type_fields_to_features(features: list[str], valid_type_values: dict[str, list[int]] | None) -> list[str]:
+    """Auto-add type fields to features list if valid_type_values is configured.
+
+    Parameters
+    ----------
+    features : list[str]
+        List of feature names to potentially extend.
+    valid_type_values : dict[str, list[int]] | None
+        Mapping from object name (e.g., "jets") to valid type values.
+        If None or empty, returns features unchanged.
+
+    Returns
+    -------
+    list[str]
+        Features list with type fields added if needed.
+    """
+    if not valid_type_values:
+        return features
+
+    prefix_map = {"jets": "jet", "electrons": "el", "muons": "mu", "taus": "tau"}
+
+    added_fields = []
+    for obj_name in valid_type_values:
+        prefix = prefix_map.get(obj_name)
+        if prefix:
+            type_field = f"{prefix}_type"
+            if type_field not in features:
+                features.append(type_field)
+                added_fields.append(type_field)
+
+    if added_fields:
+        logging.info(f"[green]Auto-added type fields for masking: {added_fields}.[/green]")
+
+    return features
 
 
 def _copy_with_retry(src: str, dst: str, retries: int = 3, delay: float = 5.0) -> None:

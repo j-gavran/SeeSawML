@@ -3,8 +3,8 @@ import os
 
 import hydra
 import torch
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
-from f9columnar.ml.hdf5_dataloader import get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig
 
@@ -25,7 +25,7 @@ def calculate_weights(
 ) -> dict[int, float]:
     inverse_labels = {v: k for k, v in labels.items()}
 
-    hdf5_dataloader, _, _ = get_ml_hdf5_dataloader(
+    hdf5_dataloader, _, _ = get_hdf5_dataloader(
         name="classWeights",
         files=config.dataset_config.files,
         column_names=config.dataset_config.features,

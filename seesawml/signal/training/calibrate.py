@@ -4,8 +4,8 @@ import os
 import hydra
 import lightning as L
 import torch
-from f9columnar.ml.dataloader_helpers import get_hdf5_columns
-from f9columnar.ml.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
+from f9columnar.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_columns
 from f9columnar.utils.helpers import load_pickle
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, open_dict
@@ -282,7 +282,7 @@ def calibrate_model(config: DictConfig) -> None:
     dm = get_signal_data_module(
         dataset_conf=dataset_config,
         dataset_name=dataset_config.name,
-        model_name=model_name,
+        model_conf=model_config,
         events_only=events_only,
         is_calibration=True,
     )

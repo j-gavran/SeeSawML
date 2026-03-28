@@ -2,8 +2,8 @@ import logging
 import os
 
 import hydra
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
 from f9columnar.ml.dataset_scaling import DatasetScaler
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from f9columnar.utils.loggers import timeit
 from omegaconf import DictConfig
 

@@ -181,37 +181,3 @@ def get_trainer(
     root_logger.setLevel(saved_level)
 
     return trainer
-
-
-def get_T_0_from_scheduler_config(model_conf: DictConfig) -> int | None:
-    scheduler_config = model_conf.training_config.get("scheduler", None)
-
-    if scheduler_config is None:
-        return None
-
-    if scheduler_config.get("interval", "epoch") != "step":
-        return None
-
-    max_epochs = model_conf.training_config.max_epochs
-    scheduler_params = scheduler_config.get("scheduler_params", {})
-
-    if scheduler_config.scheduler_name == "CosineAnnealingLR" or scheduler_config.scheduler_name == "CosineWarmup":
-        T_max = scheduler_params.get("T_max", None)
-        if T_max is None:
-            T_max = max_epochs
-            logging.info(f"Setting T_max to {T_max} based on max_epochs.")
-            with open_dict(model_conf):
-                model_conf.training_config.scheduler.scheduler_params.T_max = T_max
-
-        T_0 = T_max
-    elif scheduler_config.scheduler_name == "CosineAnnealingWarmRestarts":
-        T_0 = scheduler_params.get("T_0", None)
-        if T_0 is None:
-            T_0 = max_epochs // 2
-            logging.info(f"Setting T_0 to {T_0} based on max_epochs.")
-            with open_dict(model_conf):
-                model_conf.training_config.scheduler.scheduler_params.T_0 = T_0
-    else:
-        return None
-
-    return T_0

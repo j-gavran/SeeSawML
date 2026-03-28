@@ -10,15 +10,15 @@ import numpy as np
 import pandas as pd
 import torch
 from f9columnar.analysis.plotting.labels import get_label
-from f9columnar.ml.dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
-from f9columnar.ml.hdf5_dataloader import (
-    MLHdf5Iterator,
+from f9columnar.hdf5_dataloader import (
+    Hdf5Iterator,
     StackedDatasets,
     WeightedBatch,
     WeightedDatasetBatch,
-    get_ml_hdf5_dataloader,
+    get_hdf5_dataloader,
     remap_labels_lookup,
 )
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
 from f9columnar.utils.loggers import get_progress
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig, ListConfig
@@ -33,7 +33,7 @@ from seesawml.utils.plot_piles import fill_hists, make_hists
 from seesawml.utils.plots_utils import atlas_label
 
 
-def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch:
+def plot_signal_setup_func(stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch:
     weighted_datase_batch = WeightedDatasetBatch()
 
     X: np.ndarray = stacked_datasets["events"].X.astype(np.float32)
@@ -451,7 +451,7 @@ def run_plot_signal(
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, _ = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, _ = get_hdf5_dataloader(
         name="signalPlotter",
         files=files,
         column_names=column_names,

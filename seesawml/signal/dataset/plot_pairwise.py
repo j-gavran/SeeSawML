@@ -22,8 +22,8 @@ import mplhep as hep
 import numpy as np
 import torch
 from einops import rearrange
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
-from f9columnar.ml.hdf5_dataloader import full_collate_fn, get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import full_collate_fn, get_hdf5_dataloader
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from matplotlib.lines import Line2D
 from omegaconf import DictConfig, open_dict
 from omegaconf import DictConfig as OmegaDictConfig
@@ -1205,11 +1205,10 @@ def run_plot_pairwise(
     dataloader_kwargs = dataloader_kwargs or {}
 
     logging.info("Initializing dataloader...")
-    dataloader, selection, num_entries = get_ml_hdf5_dataloader(
+    dataloader, selection, num_entries = get_hdf5_dataloader(
         name="pairwisePlotter",
         files=files,
         column_names=column_names,
-        shuffle=True,
         collate_fn=full_collate_fn,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
@@ -1358,11 +1357,10 @@ def _run_attention_gradient_analysis(
             )
 
         logging.info("Creating dataloader for gradient analysis...")
-        grad_dataloader, _, _ = get_ml_hdf5_dataloader(
+        grad_dataloader, _, _ = get_hdf5_dataloader(
             name="gradientAnalysis",
             files=files,
             column_names=column_names,
-            shuffle=True,
             collate_fn=full_collate_fn,
             dataset_kwargs=grad_kwargs,
             dataloader_kwargs=dataloader_kwargs or {},

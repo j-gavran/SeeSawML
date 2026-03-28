@@ -67,7 +67,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             List of quantities to compute. If None, computes all available quantities. Available quantities: "delta_r",
             "kt", "z", "m2". If specified, must be a subset of these, by default None. If None, all quantities are computed.
         onnx_compatible : bool, optional
-            If True, computes full N×N matrix using broadcasting (ONNX-compatible but slower).
+            If True, computes full NxN matrix using broadcasting (ONNX-compatible but slower).
             If False, computes only lower triangle and mirrors to upper triangle (faster), by default False.
 
         """

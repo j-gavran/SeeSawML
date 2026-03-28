@@ -2,7 +2,7 @@ from abc import abstractmethod
 from typing import Any
 
 import torch
-from f9columnar.ml.hdf5_dataloader import WeightedBatchType
+from f9columnar.hdf5_dataloader import WeightedBatchType
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy
 

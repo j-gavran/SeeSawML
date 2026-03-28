@@ -1,5 +1,8 @@
 """Shared constants for ONNX export."""
 
+# Type field is always the last column in jagged inputs
+TYPE_FIELD_INDEX = -1
+
 # Default max objects when object_slices not found
 DEFAULT_MAX_OBJECTS = 10
 
@@ -11,5 +14,5 @@ ONNX_RTOL = 1e-4
 ONNX_OPSET_VERSION = 17
 
 # Producer name for ONNX metadata
-ONNX_PRODUCER_NAME = "seesaw"
+ONNX_PRODUCER_NAME = "seesawml"
 ONNX_PRODUCER_VERSION = "1.0"

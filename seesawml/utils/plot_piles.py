@@ -4,8 +4,8 @@ import os
 
 import hist
 import matplotlib.pyplot as plt
+from f9columnar.hdf5_dataloader import WeightedDatasetBatch, get_hdf5_dataloader
 from f9columnar.ml.dataloader_helpers import ColumnSelection
-from f9columnar.ml.hdf5_dataloader import WeightedDatasetBatch, get_ml_hdf5_dataloader
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import plot_hist
 from tqdm import tqdm
@@ -140,7 +140,7 @@ def run_plot_piles(
     weighted: bool = False,
 ) -> None:
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, num_entries = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, num_entries = get_hdf5_dataloader(
         name="pilesPlotter",
         files=files,
         column_names=column_names,

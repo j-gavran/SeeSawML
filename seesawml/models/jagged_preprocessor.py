@@ -5,6 +5,7 @@ import numpy as np
 import torch
 from einops import rearrange
 from einops.layers.torch import Rearrange
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -158,8 +159,10 @@ class JaggedCatEmbeddingModel(nn.Module):
 
     def forward(self, x_cat: torch.Tensor) -> torch.Tensor:
         pad_mask = x_cat == self.pad_token
-        x_cat = (x_cat + 1).clamp(min=0)  # [0, N-1] -> [1, N], negatives -> 0 (padding_idx)
-        x_cat[pad_mask] = 0  # map pad tokens to padding_idx
+
+        # [0, N-1] -> [1, N], negatives -> 0 (padding_idx)
+        shifted = (x_cat + 1).clamp(min=0)
+        x_cat = torch.where(pad_mask, torch.zeros_like(shifted), shifted)
 
         embedded = [emb(x_cat[:, :, i]) for i, emb in enumerate(self.embeddings)]
 
@@ -305,8 +308,8 @@ class JaggedPreprocessor(nn.Module):
         conv1d_embedding: bool = False,
         post_embeddings_dct: dict[str, Any] | None = None,
         ple_dct: dict[str, Any] | None = None,
-        add_particle_types: bool = False,
         valid_type_values: dict[str, list[int]] | None = None,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
         if conv1d_embedding and ple_dct is not None:
@@ -318,10 +321,7 @@ class JaggedPreprocessor(nn.Module):
         # Setup type-based masking config
         self._setup_type_field_config(valid_type_values)
 
-        self.add_particle_types = add_particle_types
-
-        if add_particle_types:
-            embedding_dim = embedding_dim - 1  # reserve 1 dim for particle type embedding
+        self.nn_scaler = nn_scaler
 
         self.use_ple = True if ple_dct is not None else False
 
@@ -340,7 +340,6 @@ class JaggedPreprocessor(nn.Module):
         )
 
         self._setup_projections(embedding_dim, numer_idx, categ_idx, reduction)
-        self._setup_particle_types(add_particle_types, categories)
 
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
@@ -402,20 +401,20 @@ class JaggedPreprocessor(nn.Module):
                 f"[{obj_name}] Type-field masking active but valid_type_values are empty. "
                 "Provide at least one valid type value for this collection."
             )
-        is_valid: torch.Tensor = (type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
-        return ~is_valid
+
+        return ~(type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
 
     def _derive_mask_from_padding(self, x: torch.Tensor, obj_idx: int) -> torch.Tensor:
         """Fallback: derive mask where ALL numerical features equal padding token."""
         jagged_idx = self.numer_jagged_idx[obj_idx]
-        if len(jagged_idx) == 0:
-            # No numerical features - can't determine padding, assume all valid
+        if jagged_idx.numel() == 0:
+            # no numerical features - can't determine padding, assume all valid
             return torch.zeros(x.size(0), x.size(1), dtype=torch.bool, device=x.device)
 
         pad_token = self.numer_padding_tokens[obj_idx]
 
-        mask: torch.Tensor = (x[:, :, jagged_idx] == pad_token).all(dim=-1)
-        return mask
+        x_num = torch.index_select(x, dim=2, index=jagged_idx)
+        return (x_num == pad_token).all(dim=-1)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
         numer_jagged_idx: list[np.ndarray | None] = []
@@ -590,9 +589,6 @@ class JaggedPreprocessor(nn.Module):
     def _setup_projections(
         self, embedding_dim: int, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray], reduction: str
     ) -> None:
-        if self.add_particle_types:
-            embedding_dim = embedding_dim + 1
-
         projections: list[nn.Module] = []
 
         self.masked_mean = False
@@ -643,29 +639,14 @@ class JaggedPreprocessor(nn.Module):
 
         self.projections = nn.ModuleList(projections)
 
-    def _setup_particle_types(self, add_particle_types: bool, categories: dict[str, np.ndarray | None]) -> None:
-        if not add_particle_types:
-            return None
-
-        logging.info("Adding particle type tokens to jagged objects.")
-
-        if "events" in categories:
-            num_particle_types = len(categories) - 1
-        else:
-            num_particle_types = len(categories)
-
-        particle_type_tokens = []
-        for _ in range(num_particle_types):
-            token = nn.Parameter(torch.randn(1), requires_grad=True)
-            particle_type_tokens.append(token)
-
-        self.particle_type_tokens = nn.ParameterList(particle_type_tokens)
-
     def forward(
         self,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.nn_scaler is not None:
+            _, Xs = self.nn_scaler(None, Xs)
+
         numer_jagged_embeddings: list[torch.Tensor] = []
         numer_jagged_masks: list[torch.Tensor] = []
 
@@ -673,30 +654,28 @@ class JaggedPreprocessor(nn.Module):
             jagged_idx = self.numer_jagged_idx[i]
 
             x_full = Xs[i]
-            obj_name = self.object_names[i]
 
-            # Derive mask (type-based or padding-based)
+            # derive mask (type-based or padding-based)
             if self.use_type_field_masking and type_tensors is not None and type_tensors[i] is not None:
-                # Type tensors passed from dataloader
+                # type tensors passed from dataloader
                 mask_all = self._derive_mask_from_type(type_tensors[i], i)  # type: ignore[arg-type]
             else:
-                # Fallback to padding-based masking
+                # fallback to padding-based masking
                 if not self._logged_masking_stats and self.use_type_field_masking:
-                    logging.warning(
-                        f"[yellow][{obj_name}] Type masking enabled but no type_tensor provided, "
-                        f"falling back to padding-based masking[/yellow]"
-                    )
+                    logging.warning("Falling back to padding-based masking, no type_tensors provided!")
+
                 mask_all = self._derive_mask_from_padding(x_full, i)
 
-            x = x_full[:, :, jagged_idx]
-            x = torch.nan_to_num(x, nan=0.0)
+            if jagged_idx.numel() == 0:
+                x = x_full.new_zeros((x_full.shape[0], x_full.shape[1], 0))
+            else:
+                x = torch.index_select(x_full, dim=2, index=jagged_idx)
 
             if self.disable_embeddings:
                 embedded = x
             elif self.use_ple:
-                # PLE embeddings need padding token for special handling
-                padding_token = self.numer_padding_tokens[i]
-                embedded = self.numer_jagged_embeddings[i](x, padding_token)
+                # PLE embeddings need padding token for special handling, pass it in forward
+                embedded = self.numer_jagged_embeddings[i](x, self.numer_padding_tokens[i])
             else:
                 embedded = self.numer_jagged_embeddings[i](x)
 
@@ -707,9 +686,12 @@ class JaggedPreprocessor(nn.Module):
 
         for i in range(len(Xs)):
             jagged_idx = self.categ_jagged_idx[i]
-
             x = Xs[i]
-            x = x[:, :, jagged_idx].to(torch.int64)
+
+            if jagged_idx.numel() == 0:
+                x = torch.zeros((x.shape[0], x.shape[1], 0), dtype=torch.int64, device=x.device)
+            else:
+                x = torch.index_select(x, dim=2, index=jagged_idx).to(torch.int64)
 
             if self.disable_embeddings:
                 embedded = x
@@ -726,16 +708,6 @@ class JaggedPreprocessor(nn.Module):
             jagged_mask = numer_jagged_masks[i]
 
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
-
-            if self.add_particle_types:
-                particle_type_token = self.particle_type_tokens[i]
-                b, o, f, _ = jagged_cat.shape
-                particle_type_embedding = particle_type_token.expand(b, o, f, 1)
-
-                particle_type_mask = rearrange(jagged_mask, "b o -> b o 1 1")
-                particle_type_embedding = particle_type_embedding.masked_fill(particle_type_mask, 0.0)
-
-                jagged_cat = torch.cat((jagged_cat, particle_type_embedding), dim=-1)
 
             if self.masked_mean:
                 proj_jagged_mask = rearrange(jagged_mask, "b o -> b o 1 1") if not self.use_ple else None

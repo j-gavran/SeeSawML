@@ -3,6 +3,7 @@ from typing import Any
 import numpy as np
 import torch
 from einops import rearrange
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -43,7 +44,6 @@ class ParticleTransformer(nn.Module):
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
         embedding_config_dct: dict[str, Any] | None = None,
-        add_particle_types: bool = False,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
@@ -52,6 +52,7 @@ class ParticleTransformer(nn.Module):
         first_attn_no_residual: bool = False,
         sdp_backend: dict[str, bool] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
 
@@ -147,8 +148,8 @@ class ParticleTransformer(nn.Module):
             conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
-            add_particle_types=add_particle_types,
             valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
         )
 
         self.particle_blocks = nn.ModuleList(
@@ -227,11 +228,7 @@ class ParticleTransformer(nn.Module):
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
-        Xs_pairwise: list[torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        if Xs_pairwise is None:
-            Xs_pairwise = Xs
-
         x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
         particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
@@ -240,10 +237,7 @@ class ParticleTransformer(nn.Module):
 
         if self.particle_attention is not None:
             # Extract kinematics once for both pairwise and MET paths
-            if Xs_pairwise is None:
-                raise RuntimeError("Xs_pairwise required when particle_attention is enabled!")
-
-            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs_pairwise, x_jagged_valid)
+            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
 
             # Particle-particle pairwise features -> attention bias
             pairwise_raw, pairwise_mask = self._build_pairwise_features(pt, eta, phi, energy, sub_mask)

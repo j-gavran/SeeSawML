@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import lightning as L
 import pytest
 import torch
 from conftest import ttHcc2L
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
 from f9columnar.ml.dataset_scaling import DatasetScaler
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from omegaconf import DictConfig, OmegaConf
+from seesawml.inference.onnx.export import export_onnx_model, prepare_model_for_export
+from seesawml.inference.wrappers import RawFlatWrapper, RawJaggedWrapper
 from seesawml.signal.training.sig_bkg_trainer import build_sig_bkg_model, get_signal_data_module
 from seesawml.signal.utils import get_classifier_labels
 from seesawml.utils.helpers import get_hash_key
@@ -443,6 +446,14 @@ def train_cfg(request: pytest.FixtureRequest) -> type[TrainConfig]:
     return param
 
 
+def _get_test_onnx_dir(train_cfg: type[TrainConfig]) -> Path:
+    """Return a persistent directory for test artifacts."""
+    base_dir = Path(__file__).resolve().parent / "data"
+    artifacts_dir = base_dir / "onnx_conversion" / train_cfg.__name__
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    return artifacts_dir
+
+
 class TestSignalTrainingIntegration:
     def test_build_and_train(
         self,
@@ -467,9 +478,8 @@ class TestSignalTrainingIntegration:
         dm = get_signal_data_module(
             dataset_conf,
             dataset_name="ttHcc_2L",
-            model_name="sigBkgClassifier",
-            events_only=is_events_only,
             model_conf=model_conf,
+            events_only=is_events_only,
         )
 
         # build model
@@ -523,7 +533,7 @@ class TestSignalTrainingIntegration:
         dm.setup("validate")
         batch = next(iter(dm.val_dataloader()))
         with torch.no_grad():
-            loss, y_hat = loaded_model.get_loss(batch, stage="test")
+            loss, y_hat = loaded_model.get_loss(batch, stage="test")  # type: ignore[operator]
 
         # loss is finite
         assert loss is not None and torch.isfinite(loss)
@@ -540,4 +550,126 @@ class TestSignalTrainingIntegration:
         # loaded model weights match the trained model
         for (k1, v1), (k2, v2) in zip(model.state_dict().items(), loaded_model.state_dict().items()):
             assert k1 == k2, f"Key mismatch: {k1} != {k2}"
-            assert torch.equal(v1.cpu(), v2.cpu()), f"Weight mismatch for {k1}"
+            v1_c, v2_c = v1.cpu(), v2.cpu()
+            if v1_c.is_floating_point():
+                # NaN-aware comparison: category_keys uses NaN as padding
+                assert torch.allclose(v1_c, v2_c, equal_nan=True), f"Weight mismatch for {k1}"
+            else:
+                assert torch.equal(v1_c, v2_c), f"Weight mismatch for {k1}"
+
+    def test_onnx_conversion(
+        self,
+        train_cfg: type[TrainConfig],
+        tthcc_2l: ttHcc2L,
+        scaler_path: str,
+    ) -> None:
+
+        dataset_conf = train_cfg.dataset_config(tthcc_2l.hdf5_data_dir)
+        model_conf = train_cfg.model_config()
+        is_events_only = train_cfg.events_only()
+        artifacts_dir = _get_test_onnx_dir(train_cfg)
+
+        dataset_conf.feature_scaling.save_path = scaler_path
+
+        model_conf.training_config.model_save_path = str(artifacts_dir)
+
+        dm = get_signal_data_module(
+            dataset_conf,
+            dataset_name="ttHcc_2L",
+            model_conf=model_conf,
+            events_only=is_events_only,
+        )
+
+        model = build_sig_bkg_model(
+            model_conf,
+            dataset_conf,
+            run_name="test_onnx",
+            tracker=None,
+            events_only=is_events_only,
+        )
+
+        trainer = L.Trainer(
+            max_epochs=model_conf.training_config.max_epochs,
+            accelerator="gpu" if torch.cuda.is_available() else "cpu",
+            devices=1,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            logger=False,
+            default_root_dir=str(artifacts_dir),
+            fast_dev_run=1,
+        )
+        trainer.fit(model, dm)
+
+        export_model = prepare_model_for_export(model.model)
+
+        dm.setup("validate")
+        batch = next(iter(dm.val_dataloader()))
+
+        save_path = str(artifacts_dir / f"{train_cfg.__name__.split('Config')[0]}.onnx")
+
+        if is_events_only:
+            # flat model: batch = (X, y, w, sig_type, reports)
+            example_input = batch[0][:1].cpu().float()
+
+            wrapped = RawFlatWrapper(export_model, num_classes=len(_CLASSES))
+            wrapped.eval()
+
+            result = export_onnx_model(
+                wrapped,
+                example_input,
+                save_path,
+                input_names=["X"],
+                output_names=["probabilities"],
+                dynamic_axes={"X": {0: "batch_size"}, "probabilities": {0: "batch_size"}},
+            )
+        else:
+            # jagged model: batch[0] is dict with "events" and per-collection entries
+            # each batch[0][k] = (features, y, w, type_tensor)
+            collection_names = [k for k in batch[0].keys() if k != "events"]
+
+            # some jagged models (e.g. ParticleTransformer with flat_embeddings) also
+            # consume event-level features as a flat input alongside the collections
+            has_events_input = hasattr(export_model, "flat_embeddings") and export_model.flat_embeddings is not None
+
+            example_inputs: list[torch.Tensor] = []
+            if has_events_input:
+                X_ev = batch[0]["events"][0][:1].cpu().float()  # (1, F_events)
+                example_inputs.append(X_ev)
+
+            for k in collection_names:
+                X_coll = batch[0][k][0][:1].cpu().float()  # (1, N, F)
+                type_t = batch[0][k][3]
+
+                if type_t is not None:
+                    type_col = type_t[:1].cpu().float().unsqueeze(-1)  # (1, N, 1)
+                else:
+                    type_col = torch.zeros(1, X_coll.shape[1], 1)
+
+                example_inputs.append(torch.cat([X_coll, type_col], dim=-1))  # (1, N, F+1)
+
+            input_names: list[str] = []
+            if has_events_input:
+                input_names.append("X_events")
+
+            input_names += [f"X_{k}" for k in collection_names]
+            dynamic_axes: dict[str, dict[int, str]] = {name: {0: "batch_size"} for name in input_names}
+            dynamic_axes["probabilities"] = {0: "batch_size"}
+
+            wrapped_jagged = RawJaggedWrapper(
+                export_model,
+                collection_names=collection_names,
+                has_events_input=has_events_input,
+                num_classes=len(_CLASSES),
+            )
+            wrapped_jagged.eval()
+
+            result = export_onnx_model(
+                wrapped_jagged,
+                tuple(example_inputs),
+                save_path,
+                input_names=input_names,
+                output_names=["probabilities"],
+                dynamic_axes=dynamic_axes,
+            )
+
+        assert result.success, f"ONNX export failed for {train_cfg.__name__}: {result.error_message}"

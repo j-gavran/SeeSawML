@@ -1,11 +1,3 @@
-"""ONNX export for signal/background classifiers.
-
-Model type (flat/jagged) is auto-detected from the checkpoint.
-
-Usage:
-    python -m seesaw.signal.models.model_to_onnx onnx_config.checkpoint_path=/path/to/checkpoint.ckpt
-"""
-
 from __future__ import annotations
 
 import logging
@@ -15,27 +7,24 @@ from typing import Any
 
 import hydra
 import torch
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
-from seesawml.inference import (
-    FlatInferenceWrapper,
-    JaggedInferenceWrapper,
-    RawJaggedWrapper,
-)
-from seesawml.inference.onnx import (
+from seesawml.inference.onnx.export import (
     ExportResult,
-    build_collection_config,
-    build_jagged_example_inputs,
     export_onnx_model,
-    extract_categ_scaler_config,
-    extract_numer_scaler_config,
     extract_valid_type_values,
-    get_met_spec,
     has_met_injection,
     prepare_model_for_export,
-    save_metadata,
 )
+from seesawml.inference.onnx.input_builders import build_jagged_example_inputs
+from seesawml.inference.onnx.metadata import save_metadata
+from seesawml.inference.wrappers import (
+    RawFlatWrapper,
+    RawJaggedWrapper,
+)
+from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.utils import load_reports
+from seesawml.signal.training.sig_bkg_trainer import SigBkgEventsNNClassifier, SigBkgFullNNClassifier
 from seesawml.utils.loggers import setup_logger
 
 
@@ -44,7 +33,7 @@ def _save_metadata_if_success(
     checkpoint_path: str,
     model_save_name: str,
     onnx_dir: str,
-    in_model_scaling: bool,
+    output_probabilities: bool,
     collection_names: list[str] | None,
 ) -> None:
     """Save ONNX metadata only if export succeeded.
@@ -59,8 +48,8 @@ def _save_metadata_if_success(
         Name for saved model.
     onnx_dir : str
         Output directory.
-    in_model_scaling : bool
-        Whether scaling is embedded.
+    output_probabilities : bool
+        Whether the model outputs probabilities.
     collection_names : list[str] | None
         Collection names for jagged models, None for flat.
     """
@@ -69,7 +58,7 @@ def _save_metadata_if_success(
             checkpoint_path=checkpoint_path,
             model_save_name=model_save_name,
             onnx_dir=onnx_dir,
-            scaling_embedded=in_model_scaling,
+            output_probabilities=output_probabilities,
             collection_names=collection_names,
         )
 
@@ -131,9 +120,6 @@ def _load_model_from_checkpoint(
     tuple[torch.nn.Module, dict[str, Any]]
         Model and hyperparameters from checkpoint.
     """
-    from omegaconf import open_dict
-
-    from seesawml.models.nn_modules import BaseLightningModule
 
     logging.info(f"Loading model from checkpoint: {checkpoint_path}")
 
@@ -153,23 +139,13 @@ def _load_model_from_checkpoint(
                 hyper_params["model_conf"]["architecture_config"]["compile"] = False
 
     # Determine model class based on detected type
+    model: BaseLightningModule
     if jagged:
-        from seesawml.signal.training.sig_bkg_trainer import SigBkgFullNNClassifier
-
-        model_class = SigBkgFullNNClassifier
+        model = SigBkgFullNNClassifier(**hyper_params)
     else:
-        from seesawml.signal.training.sig_bkg_trainer import SigBkgEventsNNClassifier
+        model = SigBkgEventsNNClassifier(**hyper_params)
 
-        model_class = SigBkgEventsNNClassifier
-
-    # Fix typo in old checkpoints: qunatile_bins_param -> quantile_bins_param
-    fixed_state_dict = {}
-    for key, value in state_dict.items():
-        fixed_key = key.replace("qunatile_bins_param", "quantile_bins_param")
-        fixed_state_dict[fixed_key] = value
-
-    model: BaseLightningModule = model_class(**hyper_params)
-    model.load_state_dict(fixed_state_dict)
+    model.load_state_dict(state_dict)
     model.eval()
 
     return model.model, hyper_params
@@ -225,82 +201,6 @@ def _generate_model_name(
     return model_save_name
 
 
-def convert_from_checkpoint(
-    checkpoint_path: str,
-    onnx_dir: str,
-    timestamp: str | None = None,
-    name_suffix: str | None = None,
-    in_model_scaling: bool = True,
-) -> ExportResult:
-    """Export model to ONNX from checkpoint path.
-
-    Parameters
-    ----------
-    checkpoint_path : str
-        Path to the trained model checkpoint.
-    onnx_dir : str
-        Directory to save ONNX models.
-    timestamp : str | None
-        Timestamp for model naming.
-    name_suffix : str | None
-        Additional suffix for model name.
-    in_model_scaling : bool
-        If True, embed scaling in model (outputs probabilities).
-        If False, export raw model (outputs logits, requires external scaling).
-
-    Returns
-    -------
-    ExportResult
-        Result containing success status and save path.
-
-    Notes
-    -----
-    Model type (flat/jagged) is auto-detected from the checkpoint.
-    """
-    logging.info("Exporting model to ONNX format!")
-    logging.info(f"  Checkpoint: {checkpoint_path}")
-
-    # Auto-detect model type from checkpoint (also loads reports)
-    jagged, reports = _detect_model_type(checkpoint_path)
-
-    # Generate model save name
-    model_save_name = _generate_model_name(checkpoint_path, timestamp, name_suffix, jagged)
-
-    # Load model and hyperparameters
-    torch_model, hyper_params = _load_model_from_checkpoint(checkpoint_path, jagged=jagged)
-
-    # Prepare model for export (deep copy + disable incompatible features)
-    export_model = prepare_model_for_export(torch_model)
-
-    logging.info("Loading training reports...")
-
-    # Determine number of classes
-    class_labels = reports.get("class_labels", {})
-    num_classes = len(class_labels) if class_labels else 2
-    logging.info(f"  Number of classes: {num_classes}")
-
-    if jagged:
-        return _export_jagged_classifier(
-            export_model,
-            reports,
-            num_classes,
-            model_save_name,
-            onnx_dir,
-            checkpoint_path,
-            in_model_scaling,
-        )
-    else:
-        return _export_flat_classifier(
-            export_model,
-            reports,
-            num_classes,
-            model_save_name,
-            onnx_dir,
-            checkpoint_path,
-            in_model_scaling,
-        )
-
-
 def _export_flat_classifier(
     torch_model: torch.nn.Module,
     reports: dict[str, Any],
@@ -308,7 +208,7 @@ def _export_flat_classifier(
     model_save_name: str,
     onnx_dir: str,
     checkpoint_path: str,
-    in_model_scaling: bool,
+    output_probabilities: bool,
 ) -> ExportResult:
     """Export flat (events-only) classifier to ONNX.
 
@@ -326,15 +226,15 @@ def _export_flat_classifier(
         Output directory.
     checkpoint_path : str
         Path to checkpoint (for metadata).
-    in_model_scaling : bool
-        Whether to embed scaling in the ONNX model.
+    output_probabilities : bool
+        Whether to apply sigmoid/softmax and output probabilities (True) or raw logits (False).
 
     Returns
     -------
     ExportResult
         Result with success status and path.
     """
-    logging.info(f"Exporting flat classifier (in_model_scaling={in_model_scaling})...")
+    logging.info(f"Exporting flat classifier (output_probabilities={output_probabilities})...")
 
     # Log PLE usage for flat models
     preprocessor = getattr(torch_model, "preprocessor", None)
@@ -352,22 +252,12 @@ def _export_flat_classifier(
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 
-    if in_model_scaling:
-        logging.info("Exporting model with embedded scaling...")
-        logging.info("  Extracting scaler configurations...")
+    # Scaling is handled by NNDatasetScaler inside the model.
+    # output_probabilities controls whether to output probabilities or raw logits.
+    if output_probabilities:
+        logging.info("Exporting model with probability output (scaling handled by NNDatasetScaler)...")
 
-        numer_config = extract_numer_scaler_config(reports, "events")
-        categ_config = extract_categ_scaler_config(reports, "events")
-
-        logging.info(f"  Numerical scaler: {numer_config.scaler_type or 'none'}")
-        logging.info(f"  Categorical features: {len(categ_config.idx)}")
-
-        wrapped_model = FlatInferenceWrapper(
-            base_model=torch_model,
-            numer_config=numer_config,
-            categ_config=categ_config,
-            num_classes=num_classes,
-        )
+        wrapped_model = RawFlatWrapper(base_model=torch_model, num_classes=num_classes)
         wrapped_model.eval()
 
         dynamic_axes = {"X": {0: "batch_size"}, "probabilities": {0: "batch_size"}}
@@ -380,30 +270,22 @@ def _export_flat_classifier(
             dynamic_axes=dynamic_axes,
         )
     else:
-        logging.info("Exporting raw model (without scaling)...")
+        logging.info("Exporting model with logits output...")
 
-        with torch.no_grad():
-            test_output = torch_model(example_input)
+        wrapped_model = RawFlatWrapper(base_model=torch_model, num_classes=None)
+        wrapped_model.eval()
 
-        if isinstance(test_output, torch.Tensor):
-            output_names = ["logits"]
-            dynamic_axes = {"X": {0: "batch_size"}, "logits": {0: "batch_size"}}
-        else:
-            output_names = [f"logits_{i}" for i in range(len(test_output))]
-            dynamic_axes = {"X": {0: "batch_size"}}
-            for name in output_names:
-                dynamic_axes[name] = {0: "batch_size"}
-
+        dynamic_axes = {"X": {0: "batch_size"}, "logits": {0: "batch_size"}}
         result = export_onnx_model(
-            torch_model,
+            wrapped_model,
             example_input,
             save_path,
             input_names=["X"],
-            output_names=output_names,
+            output_names=["logits"],
             dynamic_axes=dynamic_axes,
         )
 
-    _save_metadata_if_success(result, checkpoint_path, model_save_name, onnx_dir, in_model_scaling, None)
+    _save_metadata_if_success(result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, None)
 
     logging.info("Flat classifier export complete!")
     logging.info("To check the graph upload the onnx file to https://netron.app/.")
@@ -418,7 +300,7 @@ def _export_jagged_classifier(
     model_save_name: str,
     onnx_dir: str,
     checkpoint_path: str,
-    in_model_scaling: bool,
+    output_probabilities: bool,
 ) -> ExportResult:
     """Export jagged (multi-collection) classifier to ONNX.
 
@@ -436,15 +318,15 @@ def _export_jagged_classifier(
         Output directory.
     checkpoint_path : str
         Path to checkpoint (for metadata).
-    in_model_scaling : bool
-        Whether to embed scaling in the ONNX model.
+    output_probabilities : bool
+        Whether to apply sigmoid/softmax and output probabilities (True) or raw logits (False).
 
     Returns
     -------
     ExportResult
         Result with success status and path.
     """
-    logging.info(f"Exporting jagged classifier (in_model_scaling={in_model_scaling})...")
+    logging.info(f"Exporting jagged classifier (output_probabilities={output_probabilities})...")
 
     selection = reports.get("selection", {})
     collection_names = [k for k in selection.keys() if k != "events"]
@@ -482,87 +364,131 @@ def _export_jagged_classifier(
         logging.info("  Building X_events input with 2 MET features: [met, metphi]")
         X_events_example = torch.zeros(1, 2, dtype=torch.float32)
 
-    if in_model_scaling:
-        logging.info("Exporting model with embedded scaling...")
+    # Scaling is handled by NNDatasetScaler inside the model.
+    # output_probabilities controls whether to output probabilities or raw logits.
+    output_name = "probabilities" if output_probabilities else "logits"
 
-        # Build collection configs
-        collection_configs = {coll_name: build_collection_config(reports, coll_name) for coll_name in collection_names}
-
-        # Build example inputs with known raw categorical values.
-        categorical_configs = {name: cfg.categorical for name, cfg in collection_configs.items()}
-        input_names, example_inputs, dynamic_axes = build_jagged_example_inputs(
-            collection_names,
-            selection,
-            object_slices,
-            valid_type_values,
-            categorical_configs=categorical_configs,
-            raw_model=False,
-        )
-
-        # Add X_events to inputs if MET injection is enabled
-        if X_events_example is not None:
-            input_names = ["X_events"] + input_names
-            example_inputs = [X_events_example] + example_inputs
-            dynamic_axes["X_events"] = {0: "batch_size"}
-
-        wrapped_model = JaggedInferenceWrapper(
-            base_model=torch_model,
-            collection_configs=collection_configs,
-            num_classes=num_classes,
-            has_events_input=model_has_met_injection,
-        )
-        wrapped_model.eval()
-
-        save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
-        dynamic_axes["probabilities"] = {0: "batch_size"}
-        result = export_onnx_model(
-            wrapped_model,
-            tuple(example_inputs),
-            save_path,
-            input_names=input_names,
-            output_names=["probabilities"],
-            dynamic_axes=dynamic_axes,
-        )
+    if output_probabilities:
+        logging.info("Exporting model with probability output (scaling handled by NNDatasetScaler)...")
     else:
-        logging.info("Exporting raw model (without scaling)...")
+        logging.info("Exporting model with logits output...")
 
-        # Build example inputs that keep categorical slots as valid encoded indices.
-        input_names, example_inputs, dynamic_axes = build_jagged_example_inputs(
-            collection_names,
-            selection,
-            object_slices,
-            valid_type_values,
-            categorical_configs=None,
-            raw_model=True,
-        )
+    # Build example inputs (raw features + type field as last column)
+    input_names, example_inputs, dynamic_axes = build_jagged_example_inputs(
+        collection_names,
+        selection,
+        object_slices,
+        valid_type_values,
+    )
 
-        # Add X_events to inputs if MET injection is enabled
-        if X_events_example is not None:
-            input_names = ["X_events"] + input_names
-            example_inputs = [X_events_example] + example_inputs
-            dynamic_axes["X_events"] = {0: "batch_size"}
+    # Add X_events to inputs if MET injection is enabled
+    if X_events_example is not None:
+        input_names = ["X_events"] + input_names
+        example_inputs = [X_events_example] + example_inputs
+        dynamic_axes["X_events"] = {0: "batch_size"}
 
-        raw_wrapper = RawJaggedWrapper(
-            base_model=torch_model, collection_names=collection_names, has_events_input=model_has_met_injection
-        )
-        raw_wrapper.eval()
+    wrapper = RawJaggedWrapper(
+        base_model=torch_model,
+        collection_names=collection_names,
+        has_events_input=model_has_met_injection,
+        num_classes=num_classes if output_probabilities else None,
+    )
+    wrapper.eval()
 
-        save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
-        dynamic_axes["logits"] = {0: "batch_size"}
-        result = export_onnx_model(
-            raw_wrapper,
-            tuple(example_inputs),
-            save_path,
-            input_names=input_names,
-            output_names=["logits"],
-            dynamic_axes=dynamic_axes,
-        )
+    save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
+    dynamic_axes[output_name] = {0: "batch_size"}
+    result = export_onnx_model(
+        wrapper,
+        tuple(example_inputs),
+        save_path,
+        input_names=input_names,
+        output_names=[output_name],
+        dynamic_axes=dynamic_axes,
+    )
 
-    _save_metadata_if_success(result, checkpoint_path, model_save_name, onnx_dir, in_model_scaling, collection_names)
+    _save_metadata_if_success(
+        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, collection_names
+    )
 
     logging.info("Jagged classifier export complete!")
 
     return result
+
+
+def convert_from_checkpoint(
+    checkpoint_path: str,
+    onnx_dir: str,
+    timestamp: str | None = None,
+    name_suffix: str | None = None,
+    output_probabilities: bool = True,
+) -> ExportResult:
+    """Export model to ONNX from checkpoint path.
+
+    Parameters
+    ----------
+    checkpoint_path : str
+        Path to the trained model checkpoint.
+    onnx_dir : str
+        Directory to save ONNX models.
+    timestamp : str | None
+        Timestamp for model naming.
+    name_suffix : str | None
+        Additional suffix for model name.
+    output_probabilities : bool
+        If True, apply sigmoid/softmax (outputs probabilities).
+        If False, output raw logits.
+
+    Returns
+    -------
+    ExportResult
+        Result containing success status and save path.
+
+    Notes
+    -----
+    Model type (flat/jagged) is auto-detected from the checkpoint.
+    """
+    logging.info("Exporting model to ONNX format!")
+    logging.info(f"  Checkpoint: {checkpoint_path}")
+
+    # Auto-detect model type from checkpoint (also loads reports)
+    jagged, reports = _detect_model_type(checkpoint_path)
+
+    # Generate model save name
+    model_save_name = _generate_model_name(checkpoint_path, timestamp, name_suffix, jagged)
+
+    # Load model and hyperparameters
+    torch_model, _ = _load_model_from_checkpoint(checkpoint_path, jagged=jagged)
+
+    # Prepare model for export (deep copy + disable incompatible features)
+    export_model = prepare_model_for_export(torch_model)
+
+    logging.info("Loading training reports...")
+
+    # Determine number of classes
+    class_labels = reports.get("class_labels", {})
+    num_classes = len(class_labels) if class_labels else 2
+    logging.info(f"  Number of classes: {num_classes}")
+
+    if jagged:
+        return _export_jagged_classifier(
+            export_model,
+            reports,
+            num_classes,
+            model_save_name,
+            onnx_dir,
+            checkpoint_path,
+            output_probabilities,
+        )
+    else:
+        return _export_flat_classifier(
+            export_model,
+            reports,
+            num_classes,
+            model_save_name,
+            onnx_dir,
+            checkpoint_path,
+            output_probabilities,
+        )
 
 
 @hydra.main(
@@ -581,7 +507,7 @@ def main(config: DictConfig) -> None:
         - output_dir: ONNX output directory (optional)
         - timestamp: Model name timestamp (optional)
         - name_suffix: Model name suffix (optional)
-        - in_model_scaling: Whether to embed scaling (default: True)
+        - output_probabilities: Whether to output probabilities (default: True)
 
     Raises
     ------
@@ -615,7 +541,7 @@ def main(config: DictConfig) -> None:
         onnx_dir=onnx_dir,
         timestamp=onnx_cfg.get("timestamp", None),
         name_suffix=onnx_cfg.get("name_suffix", None),
-        in_model_scaling=onnx_cfg.get("in_model_scaling", True),
+        output_probabilities=onnx_cfg.get("output_probabilities", True),
     )
 
     if not result.success:

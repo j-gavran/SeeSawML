@@ -4,9 +4,9 @@ from typing import Any
 
 import hydra
 import lightning as L
-from f9columnar.ml.dataloader_helpers import get_hdf5_columns, get_hdf5_metadata
-from f9columnar.ml.hdf5_dataloader import events_collate_fn, full_collate_fn
+from f9columnar.hdf5_dataloader import events_collate_fn, full_collate_fn
 from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_columns, get_hdf5_metadata
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, OmegaConf, open_dict
 
@@ -22,65 +22,26 @@ from seesawml.signal.training.trackers import (
     SigBkgMulticlassClassifierTracker,
 )
 from seesawml.signal.utils import get_classifier_labels, handle_events_signal_dataset, handle_full_signal_dataset
-from seesawml.utils.constants import add_type_fields_to_features
-from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs, verify_num_workers
+from seesawml.utils.helpers import add_type_fields_to_features, setup_analysis_dirs, verify_num_workers
 from seesawml.utils.loggers import log_hydra_config, setup_logger
-from seesawml.utils.trainer_utils import (
-    get_callbacks,
-    get_logger,
-    get_T_0_from_scheduler_config,
-    get_trainer,
-    set_run_name,
-)
+from seesawml.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 
 
 def get_signal_data_module(
     dataset_conf: DictConfig,
     dataset_name: str,
-    model_name: str,
+    model_conf: DictConfig,
     events_only: bool = True,
     is_calibration: bool = False,
-    model_conf: DictConfig | None = None,
 ) -> L.LightningDataModule:
-    # Auto-add type fields if valid_type_values is configured
-    features = list(dataset_conf.features)
-    original_count = len(features)
-    if model_conf is not None:
-        valid_type_values = model_conf.architecture_config.get("valid_type_values", None)
-        features = add_type_fields_to_features(features, valid_type_values)
-        if len(features) > original_count:
-            logging.info(f"[green]DataModule features expanded: {original_count} -> {len(features)} features[/green]")
+    # add type fields if valid_type_values is configured
+    features = add_type_fields_to_features(
+        list(dataset_conf.features), model_conf.architecture_config.get("valid_type_values", None)
+    )
 
-    feature_scaling_config = dataset_conf.get("feature_scaling", None)
+    dataset_kwargs = dict(dataset_conf["dataset_kwargs"])
 
-    if feature_scaling_config is not None:
-        feature_scaling_kwargs = {
-            "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
-            "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
-            "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": get_hash_key(dataset_conf),
-        }
-    else:
-        logging.warning("Feature scaling is disabled!")
-        feature_scaling_kwargs = {}
-
-    if model_conf is not None:
-        has_ple = model_conf.architecture_config.get("embeddings", {}).get("ple", None) not in {None, False}
-
-        if has_ple and feature_scaling_kwargs.get("numer_scaler_type", None) is not None:
-            raise ValueError(
-                "Numerical feature scaling cannot be used with PLE! Please disable numerical scaling or PLE."
-            )
-
-        if model_conf.architecture_config.get("particle_attention", None) is not None and not has_ple:
-            logging.info(
-                "Particle attention detected without PLE. "
-                "Enabling saving of unscaled jagged features for attention bias computation."
-            )
-            feature_scaling_kwargs["save_numer_unscaled_jagged_features"] = True
-
-    dataset_kwargs = dict(dataset_conf["dataset_kwargs"]) | feature_scaling_kwargs
-
+    # check for incompatible dataset kwargs
     if dataset_kwargs.get("imbalanced_sampler", None) is not None:
         if dataset_conf.get("use_class_weights", False):
             raise ValueError("Imbalanced sampling cannot be used with class weights!")
@@ -91,10 +52,12 @@ def get_signal_data_module(
     if dataset_kwargs.get("use_ess", False) and dataset_conf.get("use_class_weights", False):
         raise ValueError("Effective sample size (ESS) cannot be used with class weights!")
 
+    # resolve imbalanced_sampler_kwargs if present
     if dataset_kwargs.get("imbalanced_sampler_kwargs", None) is not None:
         imbalanced_sampler_kwargs = OmegaConf.to_container(dataset_kwargs["imbalanced_sampler_kwargs"], resolve=True)
         dataset_kwargs["imbalanced_sampler_kwargs"] = imbalanced_sampler_kwargs
 
+    # get labels and class info from metadata if available
     metadata = get_hdf5_metadata(dataset_conf.files, resolve_path=True)
     labels = metadata.get("labels", None)
 
@@ -106,35 +69,45 @@ def get_signal_data_module(
             dataset_kwargs["max_label"] = max(labels.values())
             dataset_kwargs["class_labels"] = class_labels
 
+    # setup and collate functions for events-only (flat) or full dataset (flat and jagged)
+    events_setup_func, full_setup_func = None, None
+    events_collate_func, full_collate_func = None, None
+
     if events_only:
         logging.info("[green]Using events-only (flat) dataset configuration.")
-        dataset_kwargs["setup_func"] = handle_events_signal_dataset
-        collate_func = events_collate_fn
+        events_setup_func, events_collate_func = handle_events_signal_dataset, events_collate_fn
     else:
-        logging.info("[green]Using full (flat + jagged) dataset configuration.")
-        dataset_kwargs["setup_func"] = handle_full_signal_dataset
-        collate_func = full_collate_fn
+        logging.info("[green]Using full dataset configuration.")
+        full_setup_func, full_collate_func = handle_full_signal_dataset, full_collate_fn
 
     dataset_kwargs["events_only"] = events_only
 
-    dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
-
-    dm_name = f"{dataset_name} - {model_name[0].upper() + model_name[1:]}"
-
+    # handle calibration split if specified in stage_split_piles
     stage_split_piles = dataset_conf.stage_split_piles
     if "calib" in stage_split_piles:
         logging.info("[yellow]Calibration split detected in stage_split_piles.")
         stage_split_piles = get_calibration_split(dict(stage_split_piles), add_calib_train=is_calibration)
 
+    # configure dataloader kwargs and verify num_workers
+    dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
+
     verify_num_workers(dataloader_kwargs.get("num_workers", -1), stage_split_piles)
+
+    step_size = dataloader_kwargs.pop("step_size", None)
+
+    # create for the data module
+    model_name = model_conf.name
+    dm_name = f"{dataset_name} - {model_name[0].upper() + model_name[1:]}"
 
     dm_iter = LightningHdf5DataModule(
         dm_name,
         dataset_conf.files,
         features,
         stage_split_piles=stage_split_piles,
+        step_size=step_size,
         shuffle=True,
-        collate_fn=collate_func,
+        setup_fn=events_setup_func if events_only else full_setup_func,
+        collate_fn=events_collate_func if events_only else full_collate_func,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
     )
@@ -364,12 +337,9 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         comet_project_name=experiment_config.get("comet_project_name", None),
     )
 
-    T_0 = get_T_0_from_scheduler_config(model_config)
-    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks, val_check_interval=T_0)
+    trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
-    dm = get_signal_data_module(
-        dataset_config, dataset_name, model_name, events_only=events_only, model_conf=model_config
-    )
+    dm = get_signal_data_module(dataset_config, dataset_name, model_config, events_only=events_only)
 
     if continue_train:
         logging.info("[yellow]Continuing training from the loaded model...")

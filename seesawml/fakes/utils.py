@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from f9columnar.ml.hdf5_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
+from f9columnar.hdf5_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
 
 from seesawml.fakes.models.loss import DensityRatio
 from seesawml.models.ensembles import _bernoulli_entropy

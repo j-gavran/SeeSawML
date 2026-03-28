@@ -7,7 +7,7 @@ from typing import Any, Callable, Type
 import lightning as L
 import psutil
 import torch
-from f9columnar.ml.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
+from f9columnar.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
 from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig

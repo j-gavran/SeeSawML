@@ -4,6 +4,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from einops import rearrange
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 
 from seesawml.models.activations import get_activation
 from seesawml.models.flat_preprocessor import FlatPreprocessor
@@ -114,6 +115,7 @@ class FlatDeepSets(nn.Module):
         dropout: float = 0.0,
         categories: np.ndarray | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
+        nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs: Any,
     ) -> None:
         super().__init__()
@@ -135,6 +137,7 @@ class FlatDeepSets(nn.Module):
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
             disable_embeddings=False,
+            nn_scaler=nn_scaler,
         )
 
         self.phi = _setup_encoder(encoder_layers_dim, act, use_batchnorm, dropout, **act_kwargs)
@@ -176,12 +179,12 @@ class JaggedDeepsets(nn.Module):
         dropout: float = 0.0,
         mean_pooling: bool = True,
         embedding_config_dct: dict[str, Any] | None = None,
-        add_particle_types: bool = False,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
+        nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs,
     ) -> None:
         super().__init__()
@@ -228,8 +231,8 @@ class JaggedDeepsets(nn.Module):
             conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
-            add_particle_types=add_particle_types,
             valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
         )
 
         self.phi = _setup_encoder(encoder_layers_dim, act, use_batchnorm, dropout, **act_kwargs)
@@ -282,12 +285,16 @@ class JaggedDeepsets(nn.Module):
         out = self.phi(x)  # (batch_size, embedding_dim, n_objects)
 
         object_idx = self.object_idx.repeat(x.shape[0], 1)
-        object_idx[x_jagged_valid] = self.max_object_idx
+        object_idx = torch.where(x_jagged_valid, torch.full_like(object_idx, self.max_object_idx), object_idx)
         object_idx = object_idx.unsqueeze(1).expand(-1, out.shape[1], -1)
 
         shapes = (out.shape[0], out.shape[1], self.max_object_idx + 1)
-        mean_out = torch.zeros(shapes, dtype=out.dtype, device=out.device)
-        out = torch.scatter_reduce(mean_out, dim=-1, index=object_idx, src=out, reduce="mean", include_self=False)
+        zeros = torch.zeros(shapes, dtype=out.dtype, device=out.device)
+
+        # scatter_reduce(mean) is not supported by ONNX - decompose into sum / count
+        sum_out = torch.scatter_add(zeros, -1, object_idx, out)
+        cnt_out = torch.scatter_add(zeros, -1, object_idx, torch.ones_like(out)).clamp(min=1)
+        out = sum_out / cnt_out
 
         out = out[:, :, :-1]
 

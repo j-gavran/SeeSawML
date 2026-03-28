@@ -1,4 +1,38 @@
-"""ONNX model metadata generation and serialization."""
+"""ONNX model metadata generation and serialization.
+
+Saves a ``_metadata.json`` alongside each exported ``.onnx`` file. This JSON
+is the contract between the Python training pipeline and C++ inference
+(TNAnalysis) — it contains everything needed to set up input buffers and
+interpret outputs without inspecting the ONNX graph.
+
+Metadata Fields
+---------------
+model_type : "flat" | "jagged"
+    Whether the model expects a single 2D input or multiple 3D collections.
+output : "probabilities" | "logits"
+    What the output tensor represents. ``"probabilities"`` means sigmoid/softmax
+    is already applied inside the ONNX graph; ``"logits"`` means raw model output.
+inputs : list[str]
+    Ordered ONNX input tensor names (e.g. ``["X_events", "X_electrons", "X_jets"]``).
+    C++ code creates one buffer per name.
+class_labels : dict[str, int]
+    Mapping from class name to output index (e.g. ``{"signal": 0, "background": 1}``).
+feature_names : dict[str, list[str]]
+    Column names per collection in the exact order the model expects them.
+    C++ fills input tensors by matching branch names to this list.
+    For jagged models the last entry is the type field (e.g. ``"el_type"``).
+max_objects : dict[str, int] | None
+    Padding dimension per collection (e.g. ``{"jets": 10, "electrons": 4}``).
+    Only present for jagged models.
+scaling : dict | None
+    When scaling is embedded via ``NNDatasetScaler`` this is ``null``.
+    C++ passes raw features directly.
+custom_groups : dict[str, list[str]] | None
+    Class groupings for computing aggregated scores (e.g. ``{"ttH": ["ttH_bb", "ttH_cc"]}``).
+met_indices : METIndices | None
+    Indices into ``X_events`` for MET pt and phi. Only present when the model
+    uses MET injection. C++ fills ``X_events[0] = met``, ``X_events[1] = metphi``.
+"""
 
 from __future__ import annotations
 
@@ -11,21 +45,6 @@ import torch
 from f9columnar.utils.helpers import dump_json
 
 from seesawml.models.utils import load_reports
-from seesawml.utils.constants import PARTICLE_PREFIX_MAP
-
-
-@dataclass
-class ScalingConfig:
-    """Scaling configuration for a single feature set."""
-
-    scaler_type: Literal["standard", "minmax"] = "standard"
-    numer_idx: list[int] = field(default_factory=list)
-    numer_mu: list[float] = field(default_factory=list)
-    numer_std: list[float] = field(default_factory=list)
-    numer_min: list[float] = field(default_factory=list)
-    numer_max: list[float] = field(default_factory=list)
-    categ_idx: list[int] = field(default_factory=list)
-    categories: list[dict[float, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -84,7 +103,7 @@ class ONNXMetadata:
 
 def build_metadata(
     checkpoint_path: str,
-    scaling_embedded: bool,
+    output_probabilities: bool,
     collection_names: list[str] | None = None,
 ) -> ONNXMetadata:
     """Build ONNX metadata from checkpoint.
@@ -93,8 +112,8 @@ def build_metadata(
     ----------
     checkpoint_path : str
         Path to the model checkpoint.
-    scaling_embedded : bool
-        Whether scaling is embedded in the ONNX model.
+    output_probabilities : bool
+        Whether the model outputs probabilities (True) or raw logits (False).
     collection_names : list[str] | None
         Collection names for jagged models. None for flat models.
 
@@ -120,7 +139,7 @@ def build_metadata(
         inputs = ["X"]
 
     # Output type
-    output: Literal["probabilities", "logits"] = "probabilities" if scaling_embedded else "logits"
+    output: Literal["probabilities", "logits"] = "probabilities" if output_probabilities else "logits"
 
     # Class labels
     class_labels: dict[str, int] = {}
@@ -130,6 +149,8 @@ def build_metadata(
             class_labels = {str(k): int(v) for k, v in raw_labels.items()}
         except Exception:
             logging.warning("Failed to parse class_labels from checkpoint.", exc_info=True)
+
+    particle_prefix_map = {"jets": "jet", "electrons": "el", "muons": "mu", "taus": "tau"}
 
     # Feature names (always populated - required for TNAnalysis dynamic ordering)
     feature_names: dict[str, list[str]] = {}
@@ -142,7 +163,7 @@ def build_metadata(
                     f"No feature columns found for collection '{coll_name}'. Ensure the checkpoint has selection info."
                 )
             # Append type field (always last column in ONNX model input)
-            prefix = PARTICLE_PREFIX_MAP.get(coll_name)
+            prefix = particle_prefix_map.get(coll_name)
             if prefix:
                 type_field = f"{prefix}_type"
                 cols = list(cols) + [type_field]  # Create new list, don't modify original
@@ -154,10 +175,8 @@ def build_metadata(
             raise ValueError("No feature columns found for 'events'. Ensure the checkpoint has selection info.")
         feature_names["events"] = cols
 
-    # Scaling config (only for raw models)
+    # Scaling is handled by NNDatasetScaler inside the model — no external config needed.
     scaling: dict[str, Any] | None = None
-    if not scaling_embedded:
-        scaling = _extract_scaling_config(selection, collection_names)
 
     # Max objects per collection (for jagged models)
     max_objects: dict[str, int] | None = None
@@ -197,7 +216,7 @@ def build_metadata(
                 logging.info(f"  Added X_events to inputs: {inputs}")
 
     except Exception:
-        logging.debug("Could not extract custom_groups/MET from checkpoint.", exc_info=True)
+        logging.warning("Could not extract custom_groups/MET from checkpoint.")
 
     return ONNXMetadata(
         model_type=model_type,
@@ -241,66 +260,15 @@ def _extract_met_indices(loaded: dict[str, Any]) -> tuple[METIndices | None, boo
         return METIndices(pt=0, phi=1), True
 
     except Exception:
-        logging.debug("Could not extract MET indices from checkpoint.", exc_info=True)
+        logging.warning("Could not extract MET indices from checkpoint.")
         return None, False
-
-
-def _extract_scaling_config(
-    selection: dict[str, Any],
-    collection_names: list[str] | None,
-) -> dict[str, Any]:
-    """Extract scaling configuration from selection info.
-
-    Parameters
-    ----------
-    selection : dict
-        Selection/preprocessing info from checkpoint.
-    collection_names : list[str] | None
-        Collection names for jagged, None for flat.
-
-    Returns
-    -------
-    dict
-        Scaling configuration.
-    """
-    if collection_names is not None:
-        # Jagged: per-collection scaling
-        collections = {}
-        for coll_name in collection_names:
-            coll_sel = selection.get(coll_name, {})
-            collections[coll_name] = {
-                "columns": coll_sel.get("offset_used_columns", []),
-                "scaler_type": coll_sel.get("scaler_type", "standard"),
-                "numer_idx": coll_sel.get("numer_idx", []),
-                "numer_mu": coll_sel.get("numer_mu", []),
-                "numer_std": coll_sel.get("numer_std", []),
-                "numer_min": coll_sel.get("numer_min", []),
-                "numer_max": coll_sel.get("numer_max", []),
-                "categ_idx": coll_sel.get("categ_idx", []),
-                "categories": coll_sel.get("categories", []),
-            }
-        return {"collections": collections}
-    else:
-        # Flat: single scaling config
-        events_sel = selection.get("events", {})
-        return {
-            "columns": events_sel.get("offset_used_columns", []),
-            "scaler_type": events_sel.get("scaler_type", "standard"),
-            "numer_idx": events_sel.get("numer_idx", []),
-            "numer_mu": events_sel.get("numer_mu", []),
-            "numer_std": events_sel.get("numer_std", []),
-            "numer_min": events_sel.get("numer_min", []),
-            "numer_max": events_sel.get("numer_max", []),
-            "categ_idx": events_sel.get("categ_idx", []),
-            "categories": events_sel.get("categories", []),
-        }
 
 
 def save_metadata(
     checkpoint_path: str,
     model_save_name: str,
     onnx_dir: str,
-    scaling_embedded: bool,
+    output_probabilities: bool,
     collection_names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build and save ONNX metadata to JSON file.
@@ -313,8 +281,8 @@ def save_metadata(
         Base name for the metadata file.
     onnx_dir : str
         Directory to save metadata.
-    scaling_embedded : bool
-        Whether scaling is embedded in the ONNX model.
+    output_probabilities : bool
+        Whether the model outputs probabilities (True) or raw logits (False).
     collection_names : list[str] | None
         Collection names for jagged models.
 
@@ -330,7 +298,7 @@ def save_metadata(
     """
     metadata = build_metadata(
         checkpoint_path=checkpoint_path,
-        scaling_embedded=scaling_embedded,
+        output_probabilities=output_probabilities,
         collection_names=collection_names,
     )
 

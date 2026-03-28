@@ -10,8 +10,7 @@ import h5py
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.ml.dataloader_helpers import get_hdf5_writer_branches
-from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor
+from f9columnar.hdf5_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
     CheckpointProcessor,
     Processor,
@@ -19,11 +18,11 @@ from f9columnar.processors import (
 )
 from f9columnar.processors_collection import ProcessorsCollection
 from f9columnar.run import ColumnarEventLoop
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_writer_branches
 from f9columnar.utils.helpers import open_root_file
 from f9columnar.utils.regex_helpers import extract_dataset_from_job
 from omegaconf import DictConfig
 
-from seesawml.utils.constants import PARTICLE_PREFIX_MAP
 from seesawml.utils.helpers import TmpStager
 from seesawml.utils.loggers import setup_logger
 
@@ -188,6 +187,8 @@ class TypeFieldProcessor(Processor):
         self.max_lengths = max_lengths
         self.type_field_config = type_field_config
 
+        self.prefix = {"jets": "jet", "electrons": "el", "muons": "mu", "taus": "tau"}
+
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         event_mask = None
 
@@ -212,7 +213,7 @@ class TypeFieldProcessor(Processor):
                 event_mask = has_valid if event_mask is None else (event_mask & has_valid)
 
                 # Step 2: Filter individual particles - apply mask to ALL fields with same prefix
-                prefix = PARTICLE_PREFIX_MAP.get(obj_name)
+                prefix = self.prefix.get(obj_name)
                 if prefix:
                     for field in arrays.fields:
                         if field.startswith(f"{prefix}_"):

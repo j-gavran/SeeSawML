@@ -4,10 +4,11 @@ import time
 
 import hydra
 import torch
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig
 
 from seesawml.fakes.training.fakes_trainer import load_ratio_model
-from seesawml.inference.onnx import save_metadata, test_onnx_export
+from seesawml.inference.onnx.metadata import save_metadata
+from seesawml.inference.onnx.utils import test_onnx_export
 from seesawml.utils.helpers import setup_analysis_dirs
 from seesawml.utils.loggers import setup_logger
 
@@ -50,7 +51,7 @@ def convert_ratio_model(
         checkpoint_path=checkpoint_path,
         model_save_name=model_save_name,
         onnx_dir=onnx_dir,
-        scaling_embedded=False,
+        output_probabilities=False,
         collection_names=None,
     )
     if extra_metadata:
@@ -93,27 +94,6 @@ def convert_ratio_model(
         logging.critical("[red]Model conversion failed!")
 
 
-def convert_pt_sliced_ratio_model(config: DictConfig, onnx_dir: str) -> None:
-    model_config = config.model_config
-
-    model_checkpoints = model_config.pt_sliced_model.checkpoints
-
-    if model_config.pt_sliced_model.get("model_save_path", None):
-        model_save_paths = [model_config.pt_sliced_model.model_save_path] * len(model_checkpoints)
-    else:
-        model_save_paths = model_config.pt_sliced_model.model_save_paths
-
-    timestamp = time.asctime(time.localtime())
-
-    for checkpoint, save_path in zip(model_checkpoints, model_save_paths):
-        with open_dict(config):
-            config.model_config.load_checkpoint = checkpoint
-            config.model_config.training_config.model_save_path = save_path
-            config.model_config.pt_sliced_model = None
-
-        convert_ratio_model(config, onnx_dir, timestamp=timestamp)
-
-
 @hydra.main(
     config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
     config_name="training_config",
@@ -128,8 +108,6 @@ def main(config: DictConfig) -> None:
 
     if config.model_config.get("load_checkpoint", None) is not None:
         convert_ratio_model(config, onnx_dir)
-    elif config.model_config.get("pt_sliced_model", None) is not None:
-        convert_pt_sliced_ratio_model(config, onnx_dir)
     else:
         raise ValueError("No model configuration found for ONNX conversion!")
 

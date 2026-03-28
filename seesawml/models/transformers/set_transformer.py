@@ -4,6 +4,7 @@ import numpy as np
 import torch
 from einops import rearrange, repeat
 from einops.layers.torch import Rearrange
+from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.jagged_preprocessor import JaggedPreprocessor
@@ -407,7 +408,6 @@ class SetTransformer(nn.Module):
         set_predictor_dct: dict[str, Any] | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
         use_setnorm: bool = False,
-        add_particle_types: bool = False,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
@@ -415,6 +415,7 @@ class SetTransformer(nn.Module):
         first_attn_no_residual: bool = False,
         sdp_backend: dict[str, bool] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
+        nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
 
@@ -458,8 +459,8 @@ class SetTransformer(nn.Module):
             conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
-            add_particle_types=add_particle_types,
             valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
         )
 
         self.set_jagged_transformer = SetTransformerModel(

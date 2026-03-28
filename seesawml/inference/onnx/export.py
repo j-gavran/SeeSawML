@@ -6,15 +6,22 @@ including validation, output comparison, and error handling.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import no_type_check
 
+import onnx
+import onnxruntime
 import torch
 
 from seesawml.inference.onnx.constants import ONNX_ATOL, ONNX_OPSET_VERSION, ONNX_RTOL
 from seesawml.inference.onnx.utils import test_onnx_export
+from seesawml.models.transformers.attention import Attend
+from seesawml.models.transformers.config import METConfig, METFeatureSpec
+from seesawml.models.transformers.met import METPairwiseBias
+from seesawml.models.transformers.pairwise_features import PairwiseFeaturesCalculator, PairwiseFeaturesEmbedder
 
 
 @dataclass
@@ -56,13 +63,20 @@ def to_tensor_list(x: torch.Tensor | list[torch.Tensor] | tuple[torch.Tensor, ..
     """
     if isinstance(x, torch.Tensor):
         return [x]
+
     if isinstance(x, (list, tuple)):
         return list(x)
+
     raise TypeError(f"Unsupported output type: {type(x)}")
 
 
 def validate_onnx_model(save_path: str) -> tuple[bool, str | None]:
-    """Validate ONNX model structure using onnx.checker.
+    """Validate ONNX model using onnx.checker, with ORT as a pragmatic fallback.
+
+    The strict ONNX checker may reject models that ORT can load and run correctly
+    (e.g. PyTorch 2.9 TorchScript exporter generates graphs with empty-string
+    node inputs that newer onnx checkers flag but ORT handles fine).  When the
+    strict checker fails we therefore attempt an ORT load as a second opinion.
 
     Parameters
     ----------
@@ -75,16 +89,19 @@ def validate_onnx_model(save_path: str) -> tuple[bool, str | None]:
         (is_valid, error_message) - True if valid, error message if not.
     """
     try:
-        import onnx
-
         onnx_model = onnx.load(save_path)
         onnx.checker.check_model(onnx_model)
         return True, None
-    except ImportError:
-        logging.warning("onnx package not installed, skipping structural validation")
-        return True, None
-    except Exception as e:
-        return False, f"ONNX validation failed: {e}"
+    except Exception as checker_error:
+        # Strict checker failed — try ORT as a pragmatic validator.
+        # If ORT can load the model it is runnable despite the structural warning.
+
+        try:
+            onnxruntime.InferenceSession(save_path, providers=["CPUExecutionProvider"])
+            logging.warning(f"ONNX strict checker failed but ORT loaded successfully (proceeding): {checker_error}")
+            return True, None
+        except Exception as ort_error:
+            return False, f"ONNX validation failed: checker={checker_error}; ORT={ort_error}"
 
 
 def export_onnx_model(
@@ -135,6 +152,7 @@ def export_onnx_model(
             torch_output = model(example_input)
 
     args = example_input if isinstance(example_input, tuple) else (example_input,)
+
     try:
         torch.onnx.export(
             model,
@@ -144,13 +162,20 @@ def export_onnx_model(
             output_names=output_names,
             dynamic_axes=dynamic_axes,
             opset_version=opset_version,
-            dynamo=False,
-            fallback=True,  # Allow fallback to TorchScript for unsupported ops
+            external_data=False,  # Keep weights embedded in the ONNX file
         )
-    except (RuntimeError, TypeError, ValueError) as e:
-        error_message = f"ONNX export failed: {type(e).__name__}: {e}"
-        logging.critical(error_message)
-        return ExportResult(success=False, save_path=save_path, error_message=error_message)
+    except RuntimeError:
+        # Fall back to the legacy TorchScript exporter.
+        torch.onnx.export(
+            model,
+            args=args,
+            f=save_path,
+            input_names=input_names,
+            output_names=output_names,
+            dynamic_axes=dynamic_axes,
+            opset_version=opset_version,
+            dynamo=False,
+        )
 
     logging.info(f"Model saved to {save_path}")
 
@@ -216,16 +241,15 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     - torch.compile wrapper (unwrapped)
     - SDP attention (uses manual attention with nan_to_num for 100% masking)
     - Pairwise attention features (switched to ONNX-compatible full-matrix mode)
-    """
-    import copy
 
+    """
     # Deep copy to avoid mutating the original
     model = copy.deepcopy(torch_model)
 
     # Unwrap torch.compile if present
     if hasattr(model, "_orig_mod") and model._orig_mod is not None:
         logging.info("Detected torch.compile wrapper; unwrapping for ONNX export.")
-        model = model._orig_mod
+        model = model._orig_mod  # type: ignore[assignment]
 
     model = model.eval().cpu()
 
@@ -238,8 +262,6 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     # Disable SDP attention for ONNX export - use manual attention with nan_to_num
     # to properly handle 100% masking (all -inf softmax inputs)
     try:
-        from seesawml.models.transformers.attention import Attend
-
         sdp_disabled_count = 0
         for module in model.modules():
             if isinstance(module, Attend) and module.use_sdp:
@@ -253,6 +275,7 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     return model
 
 
+@no_type_check
 def _update_met_spec_for_export(model: torch.nn.Module) -> None:
     """Update MET spec indices for ONNX export.
 
@@ -260,10 +283,6 @@ def _update_met_spec_for_export(model: torch.nn.Module) -> None:
     This updates the model's MET config spec to use indices 0, 1 instead of the
     original training indices.
     """
-    try:
-        from seesawml.models.transformers.config import METConfig, METFeatureSpec
-    except ImportError:
-        return
 
     for module in model.modules():
         if hasattr(module, "_met_config") and module._met_config is not None:
@@ -290,21 +309,13 @@ def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
     """Enable ONNX-compatible mode for pairwise feature modules.
 
     Sets onnx_compatible=True on PairwiseFeaturesCalculator and PairwiseFeaturesEmbedder,
-    switching from tril_indices (not ONNX-traceable) to full N×N matrix computation.
+    switching from tril_indices (not ONNX-traceable) to full NxN matrix computation.
 
     Parameters
     ----------
     model : torch.nn.Module
         Model to configure (modified in-place).
     """
-    try:
-        from seesawml.models.transformers.met import METPairwiseBias
-        from seesawml.models.transformers.pairwise_features import (
-            PairwiseFeaturesCalculator,
-            PairwiseFeaturesEmbedder,
-        )
-    except ImportError:
-        return  # Pairwise features not available
 
     calculator_count = 0
     embedder_count = 0
@@ -332,6 +343,7 @@ def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
         )
 
 
+@no_type_check
 def extract_valid_type_values(torch_model: torch.nn.Module) -> dict[str, list[float]]:
     """Extract valid type values from model's jagged preprocessor.
 
@@ -365,6 +377,7 @@ def extract_valid_type_values(torch_model: torch.nn.Module) -> dict[str, list[fl
     return valid_type_values
 
 
+@no_type_check
 def has_met_injection(model: torch.nn.Module) -> bool:
     """Check if model has MET injection enabled.
 
@@ -383,23 +396,3 @@ def has_met_injection(model: torch.nn.Module) -> bool:
     if hasattr(model, "base_model"):
         return has_met_injection(model.base_model)
     return False
-
-
-def get_met_spec(model: torch.nn.Module) -> Any:
-    """Get MET spec from model if present.
-
-    Parameters
-    ----------
-    model : torch.nn.Module
-        Model to check (may be wrapped).
-
-    Returns
-    -------
-    METFeatureSpec | None
-        The MET feature spec if present, None otherwise.
-    """
-    if hasattr(model, "_met_config"):
-        return model._met_config.spec if model._met_config is not None else None
-    if hasattr(model, "base_model"):
-        return get_met_spec(model.base_model)
-    return None

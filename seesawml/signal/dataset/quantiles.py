@@ -4,8 +4,8 @@ from typing import Any
 
 import hydra
 import numpy as np
-from f9columnar.ml.dataloader_helpers import get_hdf5_metadata
-from f9columnar.ml.hdf5_dataloader import get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
+from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from f9columnar.utils.helpers import dump_pickle
 from f9columnar.utils.loggers import timeit
 from omegaconf import DictConfig
@@ -58,7 +58,7 @@ def main(config: DictConfig) -> None:
             dataset_kwargs["max_label"] = max(labels.values())
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, _ = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, _ = get_hdf5_dataloader(
         "quantiles",
         config.dataset_config.files,
         config.dataset_config.features,

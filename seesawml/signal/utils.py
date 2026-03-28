@@ -1,7 +1,7 @@
 import numpy as np
 import torch
-from f9columnar.ml.hdf5_dataloader import (
-    MLHdf5Iterator,
+from f9columnar.hdf5_dataloader import (
+    Hdf5Iterator,
     StackedDatasets,
     WeightedBatch,
     WeightedDatasetBatch,
@@ -11,7 +11,7 @@ from omegaconf import DictConfig, ListConfig
 
 
 def handle_events_signal_dataset(
-    stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator
+    stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator
 ) -> WeightedDatasetBatch | None:
     weighted_datase_batch = WeightedDatasetBatch()
 
@@ -25,6 +25,8 @@ def handle_events_signal_dataset(
 
     imbalanced_sampler = ml_iterator.imbalanced_sampler
     remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
+
+    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
 
     if remap_labels is not None:
         max_label = ml_iterator.dataset_kwargs["max_label"]
@@ -45,7 +47,7 @@ def handle_events_signal_dataset(
         else:
             return None
 
-    if ml_iterator.shuffle:
+    if shuffle:
         shuffle_idx = np.random.permutation(len(y))
         X, y, w = X[shuffle_idx], y[shuffle_idx], w[shuffle_idx]
 
@@ -55,7 +57,7 @@ def handle_events_signal_dataset(
 
 
 def handle_full_signal_dataset(
-    stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator
+    stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator
 ) -> WeightedDatasetBatch | None:
     weighted_dataset_batch_dct = {}
 
@@ -67,6 +69,8 @@ def handle_full_signal_dataset(
     imbalanced_sampler = ml_iterator.imbalanced_sampler
 
     mask_unmapped: np.ndarray | None = None
+
+    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
 
     if remap_labels is not None:
         max_label = ml_iterator.dataset_kwargs["max_label"]
@@ -92,7 +96,7 @@ def handle_full_signal_dataset(
         else:
             return None
 
-    if ml_iterator.shuffle:
+    if shuffle:
         shuffle_idx = np.random.permutation(len(y))
         if X is not None:
             X = X[shuffle_idx]
@@ -111,10 +115,6 @@ def handle_full_signal_dataset(
         "jets": "jet_type",
         "muons": "mu_type",
     }
-    unscaled_extra: dict[str, np.ndarray | None] = {
-        "X_numer_unscaled": None,
-        "X_categ_unscaled": None,
-    }
 
     for ds_name, ds in stacked_datasets.items():
         if ds_name == "events":
@@ -130,9 +130,6 @@ def handle_full_signal_dataset(
             if type_tensor is not None:
                 type_tensor = type_tensor.astype(np.float32)
 
-        unscaled_extra["X_numer_unscaled"] = ds.get_extra("X_numer_unscaled")
-        unscaled_extra["X_categ_unscaled"] = ds.get_extra("X_categ_unscaled")
-
         if mask_unmapped is not None:
             if mask_unmapped.shape[0] != X_other.shape[0]:
                 raise RuntimeError(
@@ -142,22 +139,10 @@ def handle_full_signal_dataset(
             if type_tensor is not None:
                 type_tensor = type_tensor[mask_unmapped]
 
-            if unscaled_extra["X_numer_unscaled"] is not None:
-                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][mask_unmapped]
-
-            if unscaled_extra["X_categ_unscaled"] is not None:
-                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][mask_unmapped]
-
         if imbalanced_sampler is not None:
             X_other = X_other[resampled_indices]
             if type_tensor is not None:
                 type_tensor = type_tensor[resampled_indices]
-
-            if unscaled_extra["X_numer_unscaled"] is not None:
-                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][resampled_indices]
-
-            if unscaled_extra["X_categ_unscaled"] is not None:
-                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][resampled_indices]
 
         if shuffle_idx is not None:
             if shuffle_idx.shape[0] != X_other.shape[0]:
@@ -168,20 +153,7 @@ def handle_full_signal_dataset(
             if type_tensor is not None:
                 type_tensor = type_tensor[shuffle_idx]
 
-            if unscaled_extra["X_numer_unscaled"] is not None:
-                unscaled_extra["X_numer_unscaled"] = unscaled_extra["X_numer_unscaled"][shuffle_idx]
-
-            if unscaled_extra["X_categ_unscaled"] is not None:
-                unscaled_extra["X_categ_unscaled"] = unscaled_extra["X_categ_unscaled"][shuffle_idx]
-
-        weighted_dataset_batch_dct[ds_name] = WeightedBatch(
-            X=X_other,
-            y=None,
-            w=None,
-            y_aux=type_tensor,
-            X_numer_unscaled=unscaled_extra["X_numer_unscaled"],
-            X_categ_unscaled=unscaled_extra["X_categ_unscaled"],
-        )
+        weighted_dataset_batch_dct[ds_name] = WeightedBatch(X=X_other, y=None, w=None, y_aux=type_tensor)
 
     weighted_dataset_batch = WeightedDatasetBatch()
 
