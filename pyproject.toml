@@ -4,17 +4,19 @@ version = "1.4.0"
 description = "Machine learning for the SeeSaw analysis"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.15"
 keywords = ["physics", "hep", "machine-learning", "analysis", "atlas", "cern"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.9.0,<2.10.0",
+    "torch>=2.11.0,<2.12.0",
     "lightning>=2.5.3,<3",
     "mlflow>=3.6.0,<4",
     "comet_ml>=3.49.9,<4",
@@ -67,10 +69,10 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.9.0,<2.10.0"]
-torch-cu126 = ["torch>=2.9.0,<2.10.0"]
-torch-cu128 = ["torch>=2.9.0,<2.10.0"]
-torch-cu130 = ["torch>=2.9.0,<2.10.0"]
+torch-cpu = ["torch>=2.11.0,<2.12.0"]
+torch-cu126 = ["torch>=2.11.0,<2.12.0"]
+torch-cu128 = ["torch>=2.11.0,<2.12.0"]
+torch-cu130 = ["torch>=2.11.0,<2.12.0"]
 f9columnar = ["f9columnar"]
 jupyter = [
     "ipython>=8.21.0,<9",
@@ -104,7 +106,7 @@ torch = [
     { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "6bcf47f1cf79a1e3872498ea3e36526dfd682f0e" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "ff0ee23fb4db3c01a5fca5fc91d39074c7006954" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -112,7 +114,7 @@ pythonpath = ["tests"]
 
 [tool.ruff]
 src = ["seesawml"]
-target-version = "py312"
+target-version = "py314"
 line-length = 120
 
 [tool.ruff.format]
