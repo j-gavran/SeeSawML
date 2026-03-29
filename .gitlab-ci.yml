@@ -12,11 +12,11 @@ stages:
   - setup
   - test
   - coverage
-  - sync
+  - docs
 
 include:
   - .gitlab/.ci-pre-commit.yaml
   - .gitlab/.ci-build.yaml
   - .gitlab/.ci-setup.yaml
   - .gitlab/.ci-test.yaml
-  # - .gitlab/.ci-github-sync.yaml
+  - .gitlab/.ci-docs.yaml

@@ -2,6 +2,9 @@
 download-test-data:
   stage: setup
   image: $SEESAWML_IMAGE
+  needs:
+    - job: build-image
+      optional: true
   script:
     - python -c "from tests.conftest import ttHcc2L; ds = ttHcc2L(); ds.download()"
   artifacts:

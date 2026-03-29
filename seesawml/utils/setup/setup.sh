@@ -38,13 +38,13 @@ else
 
     # ANALYSIS_COLUMNAR_DEV: path to a local F9Columnar clone for editable development
     if [ -n "$ANALYSIS_COLUMNAR_DEV" ]; then
-        uv sync --python "$PYTHON_VERSION" --group dev --extra "$TORCH_EXTRA" --inexact --project "$SEESAWML_DIR"
+        uv sync --python "$PYTHON_VERSION" --group dev --group docs --extra "$TORCH_EXTRA" --inexact --project "$SEESAWML_DIR"
         source "$VENV_PATH/bin/activate"
 
         echo "Installing F9Columnar in editable mode from ${ANALYSIS_COLUMNAR_DEV}"
         uv pip install -e "$ANALYSIS_COLUMNAR_DEV"
     else
-        uv sync --python "$PYTHON_VERSION" --group dev --extra "$TORCH_EXTRA" --extra f9columnar --project "$SEESAWML_DIR"
+        uv sync --python "$PYTHON_VERSION" --group dev --group docs --extra "$TORCH_EXTRA" --extra f9columnar --project "$SEESAWML_DIR"
         source "$VENV_PATH/bin/activate"
     fi
 fi

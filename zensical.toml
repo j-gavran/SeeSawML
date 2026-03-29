@@ -1,0 +1,174 @@
+[project]
+
+site_name = "SeeSawML Documentation"
+site_url = "https://seesawml.docs.cern.ch/"
+site_dir = "public"
+site_description = "Documentation for the SeeSawML package"
+
+repo_url = "https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML"
+
+extra_javascript = ["https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js"]
+
+nav = [
+  { Home = "index.md" },
+  { "Getting Started" = [
+    { Installation = "start/install.md" },
+    { "Running the Code" = "start/run.md" },
+    { "YAML Configuration" = "start/config_yaml.md" },
+    { lxplus = "start/lxplus.md" },
+    { "Documentation Guide" = "start/docs.md" },
+  ] },
+  { "Data Pipeline" = [
+    { "HDF5 Conversion" = "data_pipeline/hdf5_conversion.md" },
+    { "Type-Based Masking" = "data_pipeline/type_masking.md" },
+    { Datasets = "data_pipeline/dataset.md" },
+  ] },
+  { Training = [
+    { Training = "training/training.md" },
+  ] },
+  { Models = [
+    { General = "models/models.md" },
+    { Embeddings = "models/embeddings.md" },
+    { "Feedforward Neural Networks" = "models/mlp.md" },
+    { "Deep Sets" = "models/deep_sets.md" },
+    { Transformers = "models/transformers.md" },
+  ] },
+  { Evaluation = [
+    { Plotting = "evaluation/plotting.md" },
+    { Significance = "evaluation/significance.md" },
+    { "Exporting to ONNX" = "evaluation/onnx.md" },
+  ] },
+  { Examples = [
+    { "Model Configuration Examples" = "examples/model_configs.md" },
+    { "TNAnalysis Jobs" = "examples/tnanalysis.md" },
+  ] },
+  { "API Reference" = [
+    { Models = [
+      { Training = "api/models/training.md" },
+      { Preprocessing = "api/models/preprocessing.md" },
+      { "Linear Layers" = "api/models/linear_models.md" },
+      { "Deep Sets" = "api/models/deep_sets.md" },
+      { Transformers = [
+        { Attention = "api/models/transformers/attention.md" },
+        { Models = "api/models/transformers/transformer_models.md" },
+      ] },
+    ] },
+    { Classification = [
+      { Preparation = "api/signal/preperation.md" },
+      { Plotting = "api/signal/plotting.md" },
+      { Models = "api/signal/models.md" },
+      { Training = "api/signal/training.md" },
+    ] },
+    { "Fake Estimation" = [
+      { Preparation = "api/fakes/preparation.md" },
+      { Models = "api/fakes/models.md" },
+      { Training = "api/fakes/training.md" },
+      { "Fake Factor Analysis" = "api/fakes/analysis.md" },
+      { "Fake Toys" = "api/fakes/toys.md" },
+    ] },
+    { Utilities = [
+      { "lxplus Condor" = "api/utils/lxplus_condor.md" },
+      { Plotting = "api/utils/plotting.md" },
+      { Helpers = "api/utils/helpers.md" },
+      { Other = "api/utils/other.md" },
+    ] },
+    { Inference = [
+      { "ONNX Export" = "api/inference/onnx.md" },
+    ] },
+  ] },
+]
+
+[project.theme]
+
+variant = "modern"
+
+features = [
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.instant.progress",
+  "navigation.tracking",
+  "navigation.path",
+  "navigation.prune",
+  "navigation.indexes",
+  "toc.integrate",
+  "toc.follow",
+  "search.suggest",
+  "search.highlight",
+  "content.tabs.link",
+  "content.code.annotate",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "header.autohide",
+]
+
+language = "en"
+
+font.text = "Inter"
+font.code = "JetBrains Mono"
+
+icon.repo = "fontawesome/brands/gitlab"
+
+# Palette toggle for light mode
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "indigo"
+accent = "cyan"
+toggle.icon = "material/weather-night"
+toggle.name = "Switch to dark mode"
+
+# Palette toggle for dark mode
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "indigo"
+accent = "cyan"
+toggle.icon = "material/weather-sunny"
+toggle.name = "Switch to light mode"
+
+# Markdown extensions
+[project.markdown_extensions.pymdownx.highlight]
+anchor_linenums = true
+
+[project.markdown_extensions.pymdownx.inlinehilite]
+[project.markdown_extensions.pymdownx.snippets]
+[project.markdown_extensions.pymdownx.blocks.caption]
+[project.markdown_extensions.admonition]
+
+[project.markdown_extensions.pymdownx.arithmatex]
+generic = true
+
+[project.markdown_extensions.footnotes]
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.mark]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.toc]
+
+permalink = true
+
+# Plugins
+[project.plugins.search]
+[project.plugins.autorefs]
+[project.plugins.glightbox]
+
+[project.plugins.mkdocstrings]
+default_handler = "python"
+
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["."]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "numpy"
+docstring_section_style = "table"
+merge_init_into_class = true
+show_if_no_docstring = false
+show_source = true
+heading_level = 2

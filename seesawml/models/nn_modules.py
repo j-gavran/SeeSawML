@@ -31,8 +31,6 @@ class BaseLightningModule(ABC, L.LightningModule):
         ----------
         dataset_conf : dict
             Dataset configuration.
-        training_conf : dict
-            Training configuration.
         run_name : str, optional
             Run name for logging and model saving. If None, a name will be generated based
             on the model configuration and current time.

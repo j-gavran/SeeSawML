@@ -24,7 +24,7 @@ build-image:
         - Dockerfile
         - pyproject.toml
         - uv.lock
-    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_COMMIT_BRANCH'
       changes:
         - Dockerfile
         - pyproject.toml

@@ -35,7 +35,7 @@ COPY pyproject.toml .
 COPY uv.lock .
 
 # Install dependencies system-wide with CUDA 12.8 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu128 --extra f9columnar --group dev
+RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu128 --extra f9columnar --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

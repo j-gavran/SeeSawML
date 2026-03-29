@@ -88,6 +88,11 @@ dev = [
     "pytest-cov>=6.0.0,<7",
     "yamlfix>=1.17.0,<2",
 ]
+docs = [
+    "mkdocs-glightbox>=0.5.2,<1",
+    "mkdocstrings[python]>=0.28.0,<1",
+    "zensical==0.0.29",
+]
 
 [tool.uv]
 conflicts = [
