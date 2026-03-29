@@ -1,7 +1,7 @@
 pre-commit:
   stage: pre-commit
   needs: []
-  image: registry.cern.ch/docker.io/python:3.12
+  image: registry.cern.ch/docker.io/python:3.14
   script:
     - pip install pre-commit
     - pre-commit install

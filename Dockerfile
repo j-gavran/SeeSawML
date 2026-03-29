@@ -7,22 +7,28 @@ WORKDIR /app
 # Avoid interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install Python and system dependencies
+# Python version
+ENV PYTHON_VERSION=3.14.3
+
+# Install system dependencies
 RUN apt-get update && apt-get install -y \
-    python3.12 \
-    python3.12-dev \
     build-essential \
     git \
     rsync \
     xrootd-client \
     && rm -rf /var/lib/apt/lists/*
 
-# Make python3.12 the default python
-RUN update-alternatives --install /usr/bin/python python /usr/bin/python3.12 1 && \
-    update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 1
-
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Install Python via uv to a fixed location
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN uv python install $PYTHON_VERSION && \
+    PYTHON_BIN=$(dirname $(uv python find $PYTHON_VERSION)) && \
+    ln -s $PYTHON_BIN/python /usr/local/bin/python && \
+    ln -s $PYTHON_BIN/python3 /usr/local/bin/python3 && \
+    ln -sf $PYTHON_BIN /opt/python/bin
+ENV PATH="/opt/python/bin:$PATH"
 
 # Copy project files for dependency installation
 COPY pyproject.toml .
