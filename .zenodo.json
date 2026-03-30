@@ -1,0 +1,39 @@
+{
+  "metadata": {
+    "title": "SeeSawML",
+    "description": "SeeSawML is a PyTorch Lightning-based machine learning toolkit for high-energy physics analyses. It provides an end-to-end ML pipeline covering ROOT-to-HDF5 data conversion, preprocessing, model training, hyperparameter optimisation, and ONNX export for production deployment.",
+    "access_right": "open",
+    "creators": [
+      {
+        "person_or_org": {
+          "given_name": "Jan",
+          "family_name": "Gavranovic",
+          "type": "personal"
+        }
+      }
+    ],
+    "language": "eng",
+    "custom": {
+      "code:codeRepository": "https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML",
+      "code:programmingLanguage": [
+        {
+          "id": "python",
+          "title": {
+            "en": "Python"
+          }
+        }
+      ],
+      "code:developmentStatus": {
+        "id": "active",
+        "title": {
+          "en": "Active"
+        }
+      }
+    },
+    "license": "mit",
+    "publisher": "Zenodo",
+    "resource_type": {
+      "id": "software"
+    }
+  }
+}

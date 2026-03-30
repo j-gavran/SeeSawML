@@ -176,7 +176,6 @@ cython_debug/
 *.root
 *.tar.gz
 *.tar
-*.json
 
 # docs
 public/

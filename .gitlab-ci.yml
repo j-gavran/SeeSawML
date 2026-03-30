@@ -5,6 +5,7 @@ workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
 
 stages:
   - pre-commit
@@ -13,6 +14,7 @@ stages:
   - test
   - coverage
   - docs
+  - zenodo
 
 include:
   - .gitlab/.ci-pre-commit.yaml
@@ -20,3 +22,4 @@ include:
   - .gitlab/.ci-setup.yaml
   - .gitlab/.ci-test.yaml
   - .gitlab/.ci-docs.yaml
+  - .gitlab/.ci-zenodo.yaml
