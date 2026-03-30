@@ -4,11 +4,11 @@ FROM registry.cern.ch/docker.io/nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 # Set working directory
 WORKDIR /app
 
-# Avoid interactive prompts during package installation
-ENV DEBIAN_FRONTEND=noninteractive
-
 # Python version
 ENV PYTHON_VERSION=3.14.3
+
+# Avoid interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \

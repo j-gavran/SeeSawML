@@ -112,4 +112,4 @@ Model, training dataset, plotting and tuning configuration are imported from `mo
     As depicted above, each main folder contains its respective configuration files and subdirectories for different configuration aspects.
 
 !!! Warning "Hyperparameter Tuning Support"
-    Hyperparameter tuning with [Optuna](https://optuna.org/) is currently only supported for fakes analyses and not for signal vs background classification. See issue [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/work_items/1).
+    Hyperparameter tuning with [Optuna](https://optuna.org/) is currently only supported for fakes analyses and not for signal vs background classification. See issue [here](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/work_items/1).

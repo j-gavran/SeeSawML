@@ -3,7 +3,7 @@ The workflow typically involves creating (or changing) configuration files in YA
 
 ## List of Available Commands
 
-SeeSawML provides several command-line tools to facilitate different tasks. They are defined in the [`pyproject.toml`](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/pyproject.toml?ref_type=heads) file under the `[project.scripts]` section. A comprehensive list of available commands is listed below split into different categories.
+SeeSawML provides several command-line tools to facilitate different tasks. They are defined in the [`pyproject.toml`](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/pyproject.toml?ref_type=heads) file under the `[project.scripts]` section. A comprehensive list of available commands is listed below split into different categories.
 
 ### Setup and Submission
 

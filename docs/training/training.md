@@ -75,7 +75,7 @@ Common configuration options that apply to all models are specified at the top l
     - `MulticlassFocalLoss`: Focal loss for multi-class classification tasks.
     - All the losses from `pytorch_optimizer` package listed [here](https://pytorch-optimizers.readthedocs.io/en/latest/loss/).
 
-    Supported loss functions for fakes estimation include different options, see [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/models/loss.py?ref_type=heads#L3).
+    Supported loss functions for fakes estimation include different options, see [here](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/seesaw/fakes/models/loss.py?ref_type=heads#L3).
 
 ### Optimizer
 

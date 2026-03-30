@@ -42,7 +42,7 @@ def print_motd() -> None:
 
     console.print()
     console.print("[bold]Documentation:[/bold] https://seesawml.docs.cern.ch/")
-    console.print("[bold]Repository:[/bold] https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML")
+    console.print("[bold]Repository:[/bold] https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML")
     console.print()
 
 

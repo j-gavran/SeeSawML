@@ -10,7 +10,7 @@ The package is aimed to be used as a submodule in other projects.
 To include it as a submodule, run the following command in your project directory:
 
 ```shell
-git submodule add ssh://git@gitlab.cern.ch:7999/atlas-dch-seesaw-analyses/SeeSawML.git modules/SeeSawML
+git submodule add ssh://git@gitlab.cern.ch:7999/ijs-f9-ljubljana/SeeSawML.git modules/SeeSawML
 git submodule update --init --recursive
 ```
 
@@ -25,7 +25,7 @@ a setup script in every terminal session before using the package:
 source <name_of_your_setup>.sh
 ```
 
-An example is provided in the [`config.sh`](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/config.sh?ref_type=heads) file in the root of the repository. You can modify it to fit your needs.
+An example is provided in the [`config.sh`](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/config.sh?ref_type=heads) file in the root of the repository. You can modify it to fit your needs.
 
 It should set the following environment variables:
 
@@ -79,7 +79,7 @@ Setting up ML environment with uv (Python 3.12, torch-cu128)
 |_____/   \___|  \___| |_____/   \__,_|   \_/\_/   |_|  |_| |______|
 
 Documentation: https://seesawml.docs.cern.ch/
-Repository: https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML
+Repository: https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML
 
  Variable                  Description                Path / Status
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

@@ -4,7 +4,7 @@ HDF5 conversion configuration options are defined in the `convert_config.yaml` f
     HDF5 converter is designed to work with TNAnalysis preselection ROOT files. Ensure that the input files are in the correct format before using the converter. If your files come from a different source, you may need to preprocess them to match the expected structure.
 
 !!! Tip "Creating Custom HDF5 Datasets"
-    Custom HDF5 dataset can be easily created using the [`F9Columnar`](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) library. This allows anyone to create custom HDF5 datasets from any ROOT files by writing some Python code. An example for ATLAS Open Data can be found [here](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/blob/main/seesaw/fakes/dataset/hdf5_opendata_converter.py?ref_type=heads). For more details, refer to the F9Columnar README.
+    Custom HDF5 dataset can be easily created using the [`F9Columnar`](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) library. This allows anyone to create custom HDF5 datasets from any ROOT files by writing some Python code. An example for ATLAS Open Data can be found [here](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/seesaw/fakes/dataset/hdf5_opendata_converter.py?ref_type=heads). For more details, refer to the F9Columnar README.
 
 
 ## Dataset Configuration

@@ -23,7 +23,7 @@ library, while model architectures and training logic are implemented in SeeSawM
 
 ## Contributing
 
-All contributions are welcome! If you find a bug or have a feature request, please open an issue on the [GitLab repository](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML/-/issues/). If you would like to contribute code, please fork the repository and submit a merge request with your changes. Please make sure to follow the existing code style and run pre-commit hooks before submitting your changes. If you add new features, please also update the documentation accordingly on [this](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/seesaw-ml-docs) site.
+All contributions are welcome! If you find a bug or have a feature request, please open an issue on the [GitLab repository](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/issues/). If you would like to contribute code, please fork the repository and submit a merge request with your changes. Please make sure to follow the existing code style and run pre-commit hooks before submitting your changes. If you add new features, please also update the documentation accordingly on [this](https://gitlab.cern.ch/ijs-f9-ljubljana/seesaw-ml-docs) site.
 
 ## Releases
 
