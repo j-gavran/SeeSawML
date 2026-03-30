@@ -12,10 +12,4 @@ pages:
     - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      changes:
-        - docs/**/*
-        - zensical.toml
     - if: '$CI_COMMIT_BRANCH'
-      changes:
-        - docs/**/*
-        - zensical.toml
