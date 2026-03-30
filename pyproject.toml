@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawML"
+Repository = "https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML"
 
 [build-system]
 requires = ["hatchling"]
