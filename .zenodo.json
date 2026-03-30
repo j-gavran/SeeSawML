@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "title": "SeeSawML: A Machine Learning Toolkit for HEP Analyses",
+    "title": "SeeSawML: A Machine Learning Toolkit for High Energy Physics Analyses",
     "description": "SeeSawML is a PyTorch Lightning-based machine learning toolkit for high-energy physics analyses. It provides an end-to-end ML pipeline covering ROOT-to-HDF5 data conversion, preprocessing, model training, hyperparameter optimisation, and ONNX export for production deployment.",
     "access_right": "open",
     "creators": [

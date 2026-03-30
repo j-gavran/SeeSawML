@@ -14,7 +14,7 @@ You can find an example bibtex entry below.
 ```
 @software{SeeSawML,
   author       = {Gavranovic, Jan},
-  title        = {SeeSawML: A Machine Learning Toolkit for HEP Analyses},
+  title        = {SeeSawML: A Machine Learning Toolkit for High Energy Physics Analyses},
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.19329083},
   url          = {https://doi.org/10.5281/zenodo.19329083},
