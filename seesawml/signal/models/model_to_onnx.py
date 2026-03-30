@@ -241,9 +241,9 @@ def _export_flat_classifier(
     if preprocessor is not None:
         use_ple = getattr(preprocessor, "use_ple", False)
         if use_ple:
-            logging.info("  PLE ENABLED (piecewise linear encoding for numerical features)")
+            logging.info("  PLE ENABLED")
         else:
-            logging.info("  PLE DISABLED (standard numerical embeddings)")
+            logging.info("  PLE DISABLED)")
 
     # Get column names from selection to determine input size
     selection = reports.get("selection", {})
@@ -337,9 +337,9 @@ def _export_jagged_classifier(
     if jagged_preprocessor is not None:
         use_ple = getattr(jagged_preprocessor, "use_ple", False)
         if use_ple:
-            logging.info("  PLE ENABLED (piecewise linear encoding for numerical features)")
+            logging.info("  PLE ENABLED")
         else:
-            logging.info("  PLE DISABLED (standard numerical embeddings)")
+            logging.info("  PLE DISABLED")
 
     # Log pairwise attention
     particle_attention = getattr(torch_model, "particle_attention", None)
@@ -493,17 +493,19 @@ def convert_from_checkpoint(
 
 @hydra.main(
     config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
-    config_name="onnx_export_config",
+    config_name="training_config",
     version_base=None,
 )
 def main(config: DictConfig) -> None:
     """Hydra entry point for ONNX export.
 
+    Reads ONNX export settings from model_config.onnx_export_config.
+
     Parameters
     ----------
     config : DictConfig
-        Hydra configuration with onnx_config section containing:
-        - checkpoint_path: Path to model checkpoint (required)
+        Hydra configuration with model_config.onnx_export_config containing:
+        - checkpoint_path: Path to model checkpoint (optional, falls back to model_config.load_checkpoint)
         - output_dir: ONNX output directory (optional)
         - timestamp: Model name timestamp (optional)
         - name_suffix: Model name suffix (optional)
@@ -512,7 +514,7 @@ def main(config: DictConfig) -> None:
     Raises
     ------
     ValueError
-        If checkpoint_path is not provided.
+        If no checkpoint path can be resolved.
     FileNotFoundError
         If checkpoint file does not exist.
     RuntimeError
@@ -520,18 +522,28 @@ def main(config: DictConfig) -> None:
     """
     setup_logger(config.min_logging_level)
 
-    onnx_cfg = config.onnx_config
+    onnx_cfg = config.model_config.get("onnx_export_config", {})
 
-    # Validate checkpoint path
-    checkpoint_path = onnx_cfg.checkpoint_path
+    # Resolve checkpoint path: explicit onnx_export_config.checkpoint_path takes priority,
+    # then fall back to model_config.load_checkpoint in the default checkpoint directory
+    checkpoint_path = onnx_cfg.get("checkpoint_path", None)
     if checkpoint_path is None:
-        raise ValueError("onnx_config.checkpoint_path is required!")
+        load_checkpoint = config.model_config.get("load_checkpoint", None)
+        if load_checkpoint is None:
+            raise ValueError(
+                "No checkpoint path found. Set model_config.onnx_export_config.checkpoint_path "
+                "or model_config.load_checkpoint."
+            )
+        model_save_path = config.model_config.training_config.get("model_save_path", None)
+        if model_save_path is None:
+            model_save_path = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints")
+        checkpoint_path = os.path.join(model_save_path, load_checkpoint)
 
     if not os.path.exists(checkpoint_path):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     # Set output directory
-    onnx_dir = onnx_cfg.output_dir
+    onnx_dir = onnx_cfg.get("output_dir", None)
     if onnx_dir is None:
         onnx_dir = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], "onnx_export")
     os.makedirs(onnx_dir, exist_ok=True)

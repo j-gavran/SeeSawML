@@ -7,7 +7,7 @@ import awkward as ak
 import hydra
 import numpy as np
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.ml.hdf5_parallel_writer import Hdf5WriterProcessor
+from f9columnar.hdf5_writer import Hdf5WriterProcessor
 from f9columnar.processors import (
     CheckpointProcessor,
     Processor,

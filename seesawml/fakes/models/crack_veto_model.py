@@ -1,7 +1,7 @@
 import numpy as np
 import torch
-from f9columnar.ml.dataloader_helpers import ColumnSelection
 from f9columnar.ml.scalers import NumericalFeatureScaler
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from omegaconf import DictConfig
 from torch import nn
 

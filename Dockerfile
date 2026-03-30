@@ -13,6 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
     build-essential \
+    default-jre-headless \
     git \
     rsync \
     xrootd-client \
@@ -34,8 +35,12 @@ ENV PATH="/opt/python/bin:$PATH"
 COPY pyproject.toml .
 COPY uv.lock .
 
+# Install setuptools first (needed to build hydra-core from source)
+# This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
+RUN uv pip install --system --break-system-packages --no-cache-dir "setuptools<81"
+
 # Install dependencies system-wide with CUDA 12.8 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu128 --extra f9columnar --group dev --group docs
+RUN uv pip install --system --break-system-packages --no-cache-dir --no-build-isolation-package hydra-core -r pyproject.toml --extra torch-cu128 --extra f9columnar --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

@@ -124,7 +124,7 @@ class ToyDistributions:
 
     def fill_hist(self, name: str, bins: list[float]) -> hist.Hist:
         """Fill histogram with the sampled distribution."""
-        h = hist.Hist(hist.axis.Variable(bins, name=name))
+        h: hist.Hist = hist.Hist(hist.axis.Variable(bins, name=name))
         h.fill(self.sampled_dist)
         return h
 

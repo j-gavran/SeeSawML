@@ -4,7 +4,7 @@
     options:
         show_root_heading: true
 
-::: seesawml.utils.hydra_initalize
+::: seesawml.utils.hydra_initialize
     options:
         show_root_heading: true
 

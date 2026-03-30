@@ -38,7 +38,7 @@ from seesawml.models.transformers.particle_transformer import ParticleTransforme
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
-from seesawml.utils.hydra_initalize import get_hydra_config
+from seesawml.utils.hydra_initialize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import save_plot
 

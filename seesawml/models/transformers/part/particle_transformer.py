@@ -10,14 +10,14 @@ from seesawml.models.activations import get_activation
 from seesawml.models.jagged_preprocessor import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 from seesawml.models.transformers.attention import AttentionBlock, build_adjacency_attention_mask
-from seesawml.models.transformers.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
-from seesawml.models.transformers.met import (
+from seesawml.models.transformers.part.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
+from seesawml.models.transformers.part.met import (
     METFeatureEmbedder,
     METInjector,
     METPairwiseBias,
     METParticleFeatureCalculator,
 )
-from seesawml.models.transformers.pairwise_features import (
+from seesawml.models.transformers.part.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
     derive_energy_from_mass,

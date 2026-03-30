@@ -5,7 +5,7 @@ import os
 import hist
 import matplotlib.pyplot as plt
 import numpy as np
-from f9columnar.hdf5_dataloader import get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import create_comparison_figure, plot_data_model_comparison
 from tqdm import tqdm
@@ -13,7 +13,7 @@ from tqdm import tqdm
 from seesawml.fakes.utils import handle_fakes_dataset
 from seesawml.utils.features import get_feature
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
-from seesawml.utils.hydra_initalize import get_hydra_config
+from seesawml.utils.hydra_initialize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plot_piles import fill_hists, make_hists
 from seesawml.utils.plots_utils import atlas_label
@@ -114,7 +114,7 @@ def run_plot_fakes(
     dataset_kwargs.update({"use_loose": True, "use_tight": True, "use_data": True, "use_mc": True})
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    hdf5_dataloader, selection, num_entries = get_ml_hdf5_dataloader(
+    hdf5_dataloader, selection, num_entries = get_hdf5_dataloader(
         name="fakesPlotter",
         files=files,
         column_names=column_names,

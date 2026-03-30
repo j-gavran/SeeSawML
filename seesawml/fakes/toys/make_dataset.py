@@ -1,13 +1,122 @@
+import json
 import logging
 import os
+from typing import Any
 
+import h5py
 import hydra
 import numpy as np
-from f9columnar.ml.hdf5_writer import ArraysHdf5Writer
 from f9columnar.utils.loggers import get_progress, setup_logger
 from omegaconf import DictConfig
 
 from seesawml.fakes.toys.distributions import WeightedToyDistributions
+
+
+class ArraysHdf5Writer:
+    def __init__(self, file_path: str) -> None:
+        super().__init__()
+        self.file_path = file_path
+
+        self._write_handle: h5py.File | None = None
+
+    def create_datasets(
+        self,
+        dataset_names: str | list[str],
+        mode: str = "w",
+        shape: tuple | None = None,
+        chunks: bool = False,
+        maxshape: tuple | None = None,
+        dtype: str | np.dtype = "float32",
+        compression: str | None = "lzf",
+        compression_opts: int | None = None,
+    ) -> None:
+        if maxshape is not None and shape is None:
+            raise RuntimeError("Shape must be provided if maxshape is provided!")
+
+        if type(dataset_names) is str:
+            dataset_names = [dataset_names]
+
+        if maxshape is not None or compression is not None:
+            chunks = True
+
+        with h5py.File(self.file_path, mode) as f:
+            for dataset_name in dataset_names:
+                dataset_name_split = dataset_name.split("/")
+
+                f_obj = f
+                for i, group in enumerate(dataset_name_split):
+                    if i == len(dataset_name_split) - 1:
+                        f_obj.create_dataset(
+                            group,
+                            shape=shape,
+                            chunks=chunks,
+                            maxshape=maxshape,
+                            dtype=dtype,
+                            compression=compression,
+                            compression_opts=compression_opts,
+                        )
+                    elif i == 0:
+                        if group not in f_obj:
+                            g = f.create_group(group)
+                            f_obj = g
+                        else:
+                            f_obj = f_obj[group]
+                    else:
+                        g = g.create_group(group)
+                        f_obj = g
+
+    def add_data(
+        self,
+        data_dct: dict[str, np.ndarray],
+        dataset_name: str,
+        idx: tuple[int, int],
+        resize: tuple | None = None,
+    ) -> None:
+        if self._write_handle is None:
+            self._write_handle = h5py.File(self.file_path, "a")
+
+        dataset = self._write_handle[dataset_name]
+
+        if resize:
+            dataset.resize(resize)
+
+        start, end = idx
+        for column_name, column_data in data_dct.items():
+            dataset[column_name, start:end] = column_data
+
+    def add_metadata(self, metadata_dct: dict[str, Any], group_name: str | None = None) -> None:
+        with h5py.File(self.file_path, "a") as f:
+            if group_name is not None:
+                group = f[group_name]
+            else:
+                group = f
+
+            group.create_dataset("metadata", data=json.dumps(metadata_dct))
+
+    def get_metadata(self, group_name: str | None = None) -> dict[str, Any]:
+        if group_name is None:
+            group_name = "metadata"
+        else:
+            group_name = f"{group_name}/metadata"
+
+        with h5py.File(self.file_path, "r") as f:
+            metadata = json.loads(f[group_name][()])
+
+        return metadata
+
+    def get_keys(self) -> list[str]:
+        with h5py.File(self.file_path, "r") as f:
+            keys = list(f.keys())
+
+        return keys
+
+    def close_write_handle(self) -> bool:
+        if self._write_handle is not None:
+            self._write_handle.close()
+            self._write_handle = None
+            return True
+        else:
+            return False
 
 
 def make_dataset(

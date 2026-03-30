@@ -5,14 +5,14 @@ import os
 import hist
 import matplotlib.pyplot as plt
 from f9columnar.hdf5_dataloader import WeightedDatasetBatch, get_hdf5_dataloader
-from f9columnar.ml.dataloader_helpers import ColumnSelection
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from matplotlib.backends.backend_pdf import PdfPages
 from plothist import plot_hist
 from tqdm import tqdm
 
 from seesawml.utils.features import PhysicsFeature, get_feature
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
-from seesawml.utils.hydra_initalize import get_hydra_config
+from seesawml.utils.hydra_initialize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import atlas_label
 

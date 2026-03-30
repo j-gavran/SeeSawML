@@ -8,7 +8,7 @@ import numpy as np
 from omegaconf import DictConfig, open_dict
 
 from seesawml.fakes.training.fakes_trainer import fakes_trainer
-from seesawml.utils.hydra_initalize import get_hydra_config
+from seesawml.utils.hydra_initialize import get_hydra_config
 from seesawml.utils.loggers import setup_logger
 
 

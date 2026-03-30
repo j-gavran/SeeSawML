@@ -146,6 +146,10 @@ def filter_lightning_warnings() -> None:
         category=UserWarning,
         module="lightning.pytorch.callbacks.model_checkpoint",
     )
+    warnings.filterwarnings(
+        "ignore",
+        message=r"`isinstance\(treespec, LeafSpec\)` is deprecated",
+    )
 
 
 def setup_logger(

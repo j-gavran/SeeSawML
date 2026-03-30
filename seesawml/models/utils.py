@@ -20,9 +20,9 @@ from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
-from seesawml.models.transformers.config import build_particle_attention_config
 from seesawml.models.transformers.event_transformer import EventTransformer
-from seesawml.models.transformers.particle_transformer import ParticleTransformer
+from seesawml.models.transformers.part.config import build_particle_attention_config
+from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
 from seesawml.models.transformers.set_transformer import SetTransformer
 from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key
 

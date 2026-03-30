@@ -3,7 +3,10 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from seesawml.models.transformers.pairwise_features import PairwiseFeaturesEmbeddingModule, ParticleFeatureCalculator
+from seesawml.models.transformers.part.pairwise_features import (
+    PairwiseFeaturesEmbeddingModule,
+    ParticleFeatureCalculator,
+)
 
 
 class METParticleFeatureCalculator(ParticleFeatureCalculator):
@@ -328,7 +331,7 @@ class METInjector(nn.Module):
                 nn.Sigmoid(),
             )
             if gate_init_bias != 0.0:
-                nn.init.constant_(self.gate_mlp[2].bias, gate_init_bias)
+                nn.init.constant_(self.gate_mlp[2].bias, gate_init_bias)  # type: ignore[arg-type]
 
     def forward(self, x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         """Inject MET embeddings into particle embeddings.

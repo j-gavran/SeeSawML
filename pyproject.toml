@@ -27,7 +27,6 @@ dependencies = [
     "onnxscript>=0.3.2,<1",
     "torchmetrics>=1.7.1,<2",
     "torcheval>=0.0.7,<1",
-    "hydra-core>=1.3.2,<2",
     "optuna>=4.1.0,<5",
     "optuna-integration>=4.1.0,<5",
     "optuna-dashboard>=0.17.0,<1",
@@ -36,6 +35,7 @@ dependencies = [
     "atlasopenmagic>=1.3.0,<2",
     "pytorch-optimizer>=3.7.0,<4",
     "pytdigest>=0.1.4,<1",
+    "hydra-core>=1.3.2",
 ]
 
 [project.urls]
@@ -95,6 +95,7 @@ docs = [
 ]
 
 [tool.uv]
+no-build-isolation-package = ["hydra-core"]
 conflicts = [
     [
         { extra = "torch-cpu" },
@@ -111,7 +112,10 @@ torch = [
     { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "ff0ee23fb4db3c01a5fca5fc91d39074c7006954" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "1544c75cf5f0d712852080526265b95bf2119dc5" }
+
+# This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
+hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

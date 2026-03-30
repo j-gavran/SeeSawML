@@ -8,18 +8,18 @@
     options:
         show_root_heading: true
 
-::: seesawml.models.transformers.pairwise_features
+::: seesawml.models.transformers.part.pairwise_features
     options:
         show_root_heading: true
 
-::: seesawml.models.transformers.particle_transformer
+::: seesawml.models.transformers.part.particle_transformer
     options:
         show_root_heading: true
 
-::: seesawml.models.transformers.config
+::: seesawml.models.transformers.part.config
     options:
         show_root_heading: true
 
-::: seesawml.models.transformers.met
+::: seesawml.models.transformers.part.met
     options:
         show_root_heading: true

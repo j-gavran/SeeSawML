@@ -19,9 +19,9 @@ import torch
 from seesawml.inference.onnx.constants import ONNX_ATOL, ONNX_OPSET_VERSION, ONNX_RTOL
 from seesawml.inference.onnx.utils import test_onnx_export
 from seesawml.models.transformers.attention import Attend
-from seesawml.models.transformers.config import METConfig, METFeatureSpec
-from seesawml.models.transformers.met import METPairwiseBias
-from seesawml.models.transformers.pairwise_features import PairwiseFeaturesCalculator, PairwiseFeaturesEmbedder
+from seesawml.models.transformers.part.config import METConfig, METFeatureSpec
+from seesawml.models.transformers.part.met import METPairwiseBias
+from seesawml.models.transformers.part.pairwise_features import PairwiseFeaturesCalculator, PairwiseFeaturesEmbedder
 
 
 @dataclass

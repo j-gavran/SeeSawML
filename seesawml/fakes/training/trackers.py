@@ -211,15 +211,6 @@ class NumDenTracker(Tracker):
         # handle NaN values
         w_nn_data_np, w_nn_mc_np = np.nan_to_num(w_nn_data_np), np.nan_to_num(w_nn_mc_np)
 
-        # inverse transform features for plotting if scaler is provided
-        feature_scaler = reports["numer_scaler"]
-        if feature_scaler is not None:
-            if X_data_np.shape[0] >= 1:
-                X_data_np = feature_scaler.inverse_transform(X_data_np)
-
-            if X_mc_np.shape[0] >= 1:
-                X_mc_np = feature_scaler.inverse_transform(X_mc_np)
-
         # precompute reweighted weight arrays
         w_data_reweighted = w_data_np * w_nn_data_np
         w_mc_reweighted = w_mc_np * w_nn_mc_np
@@ -330,15 +321,6 @@ class NumDenTracker(Tracker):
         w_nn_mc_med_np = np.nan_to_num(w_nn_mc_med_np)
         w_nn_mc_lo_np = np.nan_to_num(w_nn_mc_lo_np)
         w_nn_mc_hi_np = np.nan_to_num(w_nn_mc_hi_np)
-
-        # inverse transform features for plotting if scaler is provided
-        feature_scaler = reports["numer_scaler"]
-        if feature_scaler is not None:
-            if X_data_np.shape[0] >= 1:
-                X_data_np = feature_scaler.inverse_transform(X_data_np)
-
-            if X_mc_np.shape[0] >= 1:
-                X_mc_np = feature_scaler.inverse_transform(X_mc_np)
 
         # precompute reweighted weight arrays using median and percentile bands
         w_data_reweighted = w_data_np * w_nn_data_med_np
