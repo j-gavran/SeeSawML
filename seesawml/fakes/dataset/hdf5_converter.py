@@ -39,12 +39,13 @@ class BranchesProcessor(Processor):
 class WeightProcessor(Processor):
     def __init__(self) -> None:
         super().__init__(name="weightProcessor")
-        self.data_weights = ["correctionWeight"]
+
+        self.data_weights = ["weight_correction"]
         self.mc_weights = [
-            "correctionWeight",
-            "generatorWeight",
-            "pileupWeight",
-            "luminosityWeight",
+            "weight_correction",
+            "weight_mc",
+            "weight_pileup",
+            "weight_luminosity",
             "weight_beamspot",
         ]
 
@@ -112,9 +113,9 @@ class NJetsProcessor(Processor):
             logging.info(f"Number of jets cut set to {self.njets_cut}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        arrays["njets"] = ak.num(arrays["jet_selected"])
+        arrays["njets"] = ak.count_nonzero(arrays["jet_type"] == 2, axis=1)
 
-        arrays = ak.without_field(arrays, "jet_selected")
+        arrays = ak.without_field(arrays, "jet_type")
 
         if self.njets_cut is not None:
             mask = (arrays["njets"] >= self.njets_cut[0]) & (arrays["njets"] <= self.njets_cut[1])
@@ -309,7 +310,7 @@ def build_hdf_writer_analysis(
     return analysis_collection, analysis_graph
 
 
-def get_branches(root_file: str, key: str) -> list[str]:
+def get_branches(root_file: str, key: str) -> Any:
     f_data = open_root_file(root_file, to_arrays=False, key=key)
     return f_data.keys()
 
@@ -331,10 +332,6 @@ def convert_to_hdf5(
     apply_crack_veto: bool,
     output_files_path: str,
 ) -> None:
-    particle_type = contents_config.particle_type
-
-    if particle_type not in ["el", "mu"]:
-        raise ValueError("Invalid particle type!")
 
     data_datasets, mc_datasets = build_datasets(ntuples_dir, max_files, "ROOTDataset")
 
