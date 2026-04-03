@@ -109,8 +109,6 @@ def run_plot_fakes(
     if dataset_kwargs is None:
         dataset_kwargs = {}
 
-    dataset_kwargs["setup_func"] = handle_fakes_dataset
-
     dataset_kwargs.update({"use_loose": True, "use_tight": True, "use_data": True, "use_mc": True})
 
     logging.info("[green]Initializing dataloaders...[/green]")
@@ -120,6 +118,7 @@ def run_plot_fakes(
         column_names=column_names,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
+        setup_fn=handle_fakes_dataset,
     )
 
     options = np.array([[1, 0], [1, 1], [0, 0], [0, 1]])  # data/loose, data/tight, mc/loose, mc/tight

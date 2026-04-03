@@ -4,13 +4,13 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from f9columnar.hdf5_dataloader import MLHdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
+from f9columnar.hdf5_dataloader import Hdf5Iterator, StackedDatasets, WeightedBatch, WeightedDatasetBatch
 
 from seesawml.fakes.models.loss import DensityRatio
 from seesawml.models.ensembles import _bernoulli_entropy
 
 
-def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5Iterator) -> WeightedDatasetBatch | None:
+def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator) -> WeightedDatasetBatch | None:
     weighted_datase_batch = WeightedDatasetBatch()
 
     events_ds = stacked_datasets["events"]
@@ -25,6 +25,8 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
         y_lt = events_ds.get_extra("el_type")  # type: ignore[assignment]
     elif "mu_type" in particle_types:
         y_lt = events_ds.get_extra("mu_type")  # type: ignore[assignment]
+    elif "tau_type" in particle_types:
+        y_lt = events_ds.get_extra("tau_type")  # type: ignore[assignment]
     elif "toy_type" in particle_types:
         y_lt = events_ds.get_extra("toy_type")  # type: ignore[assignment]
     else:
@@ -75,7 +77,7 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: MLHdf5I
     else:
         raise RuntimeError("Need one or both of loose or tight!")
 
-    if ml_iterator.shuffle:
+    if ml_iterator.dataset_kwargs.get("shuffle", False):
         shuffle_idx = np.random.permutation(len(y))
         X, y = X[shuffle_idx], y[shuffle_idx]
         w, y_lt = w[shuffle_idx], y_lt[shuffle_idx]

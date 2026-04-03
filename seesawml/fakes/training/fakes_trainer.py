@@ -72,7 +72,6 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
         feature_scaling_kwargs = {}
 
     dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
-    dataset_kwargs["setup_func"] = handle_fakes_dataset
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
@@ -86,6 +85,7 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
         stage_split_piles=dataset_conf.stage_split_piles,
         shuffle=True,
         collate_fn=events_collate_fn,
+        setup_fn=handle_fakes_dataset,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
     )

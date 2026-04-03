@@ -55,7 +55,7 @@ class WeightProcessor(Processor):
         else:
             weight_names = self.mc_weights
 
-        weight_prod = ak.ones_like(arrays[self.data_weights[0]])
+        weight_prod = ak.ones_like(arrays[weight_names[0]])
         for weight_name in weight_names:
             weight_prod = weight_prod * arrays[weight_name]
 
