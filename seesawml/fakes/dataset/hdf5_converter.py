@@ -296,6 +296,7 @@ def build_hdf_writer_analysis(
         pile_assignment=pile_assignment,
         enforce_dtypes=enforced_types_dct,
         max_workers=num_workers,
+        append=True,
     )
     analysis_collection += hdf5_writer
 
@@ -417,6 +418,9 @@ def main(config: DictConfig) -> None:
 
     if not os.path.exists(output_dir):
         raise FileNotFoundError(f"Output directory {output_dir} does not exist!")
+
+    for entry in os.scandir(output_dir):
+        os.remove(entry.path)
 
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
