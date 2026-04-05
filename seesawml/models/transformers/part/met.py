@@ -208,7 +208,6 @@ class METPairwiseBias(nn.Module):
         self.input_dim = input_dim
         self.num_heads = num_heads
         self.symmetric = symmetric
-        self.onnx_compatible = False
 
         self.embed = PairwiseFeaturesEmbeddingModule(
             input_dim=2 * input_dim,
@@ -232,7 +231,7 @@ class METPairwiseBias(nn.Module):
         torch.Tensor
             Pairwise bias, shape (B, H, N, N).
         """
-        if self.symmetric and not self.onnx_compatible:
+        if self.symmetric and not torch.onnx.is_in_onnx_export():
             return self._forward_triangular(features, mask)
         else:
             return self._forward_full_matrix(features, mask)

@@ -145,9 +145,26 @@ Dataset configurations are imported from the `hdf5_config/` directory into the `
 - `chunk_shape: int`: Number of events to be saved to each pile in one write operation.
 - `multiprocessing_context: str`: Multiprocessing context to use. Options are `fork`, `spawn`, or `forkserver`. Default is `fork`. See [Python multiprocessing docs](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods) for more details.
 - `pile_assignment: str`: Method to assign events to piles. Options are `random` (random assignment) or `deque` (round-robin assignment).
+- `use_varlen: bool`: If set to `true`, jagged arrays are stored in variable-length (packed) format instead of the default padded format. Default is `false`.
 
 !!! Info "What is a Pile?"
     Pile is a small HDF5 file that contains a subset of the entire dataset. Multiple piles are created to allow for efficient data loading and parallel processing during training. Each pile contains a shuffled portion of events from the original ROOT files.
+
+### Variable-Length Storage
+
+The `use_varlen` option controls how jagged (variable-length) arrays such as jet or lepton collections are stored in HDF5 files. There are two storage modes:
+
+**Padded mode** (`use_varlen: false`, default): Jagged arrays are padded to a fixed `max_length` and stored as 2D arrays with shape `(n_events, max_length)`. Shorter sequences are filled with the configured `pad_value`. This is the standard format and is compatible with all downstream training pipelines.
+
+**Variable-length mode** (`use_varlen: true`): Jagged arrays are flattened into a 1D packed array, with an additional cumulative-lengths dataset (`<name>_culens`) that stores offsets for reconstructing each event's sequence. For example, a jets object produces two datasets:
+
+- `jets`: shape `(total_elements,)` &mdash; all jet features concatenated across events.
+- `jets_culens`: shape `(n_events + 1,)` &mdash; cumulative offsets where event `i` spans `jets[culens[i]:culens[i+1]]`.
+
+This format avoids wasting storage on padding and preserves the true sequence lengths, which can be beneficial for transformer-based models that use attention masking.
+
+!!! Note "When to Use Variable-Length Storage"
+    Variable-length storage is most useful when the number of objects per event varies significantly and the `max_length` would otherwise cause substantial padding overhead. If object counts are relatively uniform, padded storage is simpler and equally efficient. Another advantage of variable-length inputs is that it allows the use of varlen attention.
 
 ### Signal Specific Settings
 

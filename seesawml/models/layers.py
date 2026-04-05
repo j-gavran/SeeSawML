@@ -148,6 +148,10 @@ class MeanPoolingLayer(nn.Module):
 
         return x.squeeze(self.dim) if not self.keepdim else x
 
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward for varlen (no padding, no batch dim). Reduces dim-1 vs padded dim."""
+        return torch.mean(x, dim=self.dim - 1, keepdim=self.keepdim)
+
 
 class FlatJaggedModelFuser(nn.Module):
     _VALID_MODES = {"add", "cat", "learn", "gate", "attn"}
@@ -327,3 +331,32 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
             fused = fused.masked_fill(mask, 0.0)
 
         return fused
+
+
+class VarlenCLS(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.cls_token = nn.Parameter(torch.randn(1, dim))
+        nn.init.trunc_normal_(self.cls_token, std=0.02)
+
+    def forward(self, x: torch.Tensor, cu_seqlens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        num_seqs = len(cu_seqlens) - 1
+        total_new = x.shape[0] + num_seqs
+
+        # new cu_seqlens: each seq grows by 1
+        new_cu_seqlens = cu_seqlens + torch.arange(num_seqs + 1, device=x.device, dtype=cu_seqlens.dtype)
+
+        # CLS positions: start of each new sequence
+        cls_indices = new_cu_seqlens[:-1]  # (num_seqs,)
+
+        # event positions: everything else
+        mask = torch.ones(total_new, dtype=torch.bool, device=x.device)
+        mask[cls_indices] = False
+        event_indices = mask.nonzero(as_tuple=True)[0]
+
+        # scatter into output
+        out = x.new_zeros(total_new, x.size(-1))
+        out[cls_indices] = self.cls_token.expand(num_seqs, -1)
+        out[event_indices] = x  # [CLS, p1, p2, ..., CLS, p1, ...]
+
+        return out, new_cu_seqlens

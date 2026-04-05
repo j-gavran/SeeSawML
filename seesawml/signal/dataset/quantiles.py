@@ -57,11 +57,14 @@ def main(config: DictConfig) -> None:
             dataset_kwargs["remap_labels"] = remap_labels
             dataset_kwargs["max_label"] = max(labels.values())
 
+    step_size = dataloader_kwargs.pop("step_size", None)
+
     logging.info("[green]Initializing dataloaders...[/green]")
     hdf5_dataloader, selection, _ = get_hdf5_dataloader(
         "quantiles",
         config.dataset_config.files,
         config.dataset_config.features,
+        step_size=step_size,
         stage_split_piles=None,
         stage=None,
         dataset_kwargs=dataset_kwargs,

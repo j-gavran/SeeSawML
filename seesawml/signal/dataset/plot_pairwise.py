@@ -32,9 +32,9 @@ from tqdm import tqdm
 
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.transformers.attention import build_adjacency_attention_mask
-from seesawml.models.transformers.config import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
-from seesawml.models.transformers.pairwise_features import PairwiseFeaturesCalculator, derive_energy_from_mass
-from seesawml.models.transformers.particle_transformer import ParticleTransformer
+from seesawml.models.transformers.part.config import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
+from seesawml.models.transformers.part.pairwise_features import PairwiseFeaturesCalculator, derive_energy_from_mass
+from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import get_classifier_labels
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
@@ -1209,6 +1209,7 @@ def run_plot_pairwise(
         name="pairwisePlotter",
         files=files,
         column_names=column_names,
+        step_size=dataloader_kwargs.pop("step_size", None),
         collate_fn=full_collate_fn,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,

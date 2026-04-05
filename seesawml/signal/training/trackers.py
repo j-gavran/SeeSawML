@@ -133,7 +133,7 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_events >= self._max_events:
             return False
 
-        X, y_true, mc_weights, _, reports = batch  # type: ignore[misc]
+        batch_dict, reports = batch
 
         if "signal" not in reports["class_labels"] or "background" not in reports["class_labels"]:
             logging.warning("Expected 'signal' and 'background' labels in class_labels, but they are missing.")
@@ -141,6 +141,11 @@ class SigBkgClassifierTracker(Tracker):
 
         self.sig_label = reports["class_labels"]["signal"]
         self.bkg_label = reports["class_labels"]["background"]
+
+        X, y_true, mc_weights = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+
+        if X is None or y_true is None or mc_weights is None:
+            raise ValueError("X, y, or w is None!")
 
         y_pred_logits = self.module(X).detach().squeeze()
         y_pred = torch.sigmoid(y_pred_logits)
@@ -434,8 +439,10 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
+        batch_dict, reports = batch
+
         if (self.current_epoch == 0 and self.current_events == 0) or self.stage == "test" or self._class_labels is None:
-            self._set_class_labels(batch[-1])
+            self._set_class_labels(reports)
 
         if not self.validate_compute():
             return False
@@ -443,7 +450,11 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         if self.current_events >= self._max_events:
             return False
 
-        X, y_true, mc_weights, _, _ = batch  # type: ignore[misc]
+        X, y_true, mc_weights = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+
+        if X is None or y_true is None or mc_weights is None:
+            raise ValueError("X, y, or w is None!")
+
         y_true = y_true.cpu()
         mc_weights = mc_weights.cpu()
 
@@ -728,14 +739,9 @@ class JaggedSigBkgClassifierTracker(Tracker):
             return False
 
         reports = batch[-1]
-        Xs: list[torch.Tensor] = []
 
-        for k in batch[0].keys():
-            if k != "events":
-                Xs.append(batch[0][k][0])  # type: ignore[arg-type]
-
-        X_events = batch[0]["events"][0]
-        y_true, mc_weights = batch[0]["events"][1], batch[0]["events"][2]
+        X_events, Xs, type_tensors, culens, culens_perm = self.module.prepare_batch_inputs(batch)  # type: ignore[operator]
+        y_true, mc_weights = batch[0]["events"]["y"], batch[0]["events"]["w"]
 
         if y_true is None or mc_weights is None:
             raise ValueError("y or w is None!")
@@ -747,7 +753,11 @@ class JaggedSigBkgClassifierTracker(Tracker):
         self.sig_label = reports["class_labels"]["signal"]
         self.bkg_label = reports["class_labels"]["background"]
 
-        y_pred_logits = self.module(X_events, Xs).detach().squeeze()
+        y_pred_logits = (
+            self.module(X_events, Xs, culens=culens, culens_perm=culens_perm, type_tensors=type_tensors)
+            .detach()
+            .squeeze()
+        )
         y_pred = torch.sigmoid(y_pred_logits)
 
         y_true = y_true.long()
@@ -894,29 +904,17 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         if self._class_labels is None:
             self._set_class_labels(reports)
 
-        Xs: list[torch.Tensor] = []
+        X_events, Xs, type_tensors, culens, culens_perm = self.module.prepare_batch_inputs(batch)  # type: ignore[operator]
 
-        type_tensors: list[torch.Tensor | None] = []
-        has_any_type_tensor = False
-
-        for k in batch[0].keys():
-            if k != "events":
-                Xs.append(batch[0][k][0])  # type: ignore[arg-type]
-
-                type_tensor = batch[0][k][3]
-                type_tensors.append(type_tensor)
-
-                if type_tensor is not None:
-                    has_any_type_tensor = True
-
-        X, y_true, mc_weights = batch[0]["events"][0], batch[0]["events"][1], batch[0]["events"][2]
+        X = X_events
+        y_true, mc_weights = batch[0]["events"]["y"], batch[0]["events"]["w"]
         if y_true is None:
             return False
 
         y_true = y_true.cpu()
         mc_weights = mc_weights.cpu() if mc_weights is not None else torch.ones_like(y_true, dtype=torch.float32)
 
-        y_pred_logits = self.module(X, Xs, type_tensors=type_tensors if has_any_type_tensor else None).detach()
+        y_pred_logits = self.module(X, Xs, type_tensors=type_tensors, culens=culens, culens_perm=culens_perm).detach()
         y_pred = torch.softmax(y_pred_logits, dim=1).cpu()
 
         if self.current_events == 0:
@@ -957,6 +955,8 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         accumulated_true = torch.cat(self.accumulated_true)
         accumulated_pred = torch.cat(self.accumulated_pred)
         np_accumulated_logits = self.to_float32_numpy(torch.cat(self.accumulated_logits))
+
+        np_accumulated_mc_weights = self.to_float32_numpy(torch.cat(self.accumulated_mc_weights))
 
         if not self.plotting_conf.get("disable_projections", True):
             tsne_pca_X = self.to_float32_numpy(torch.cat(self.tsne_pca_X))
@@ -1073,7 +1073,6 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
                 )
 
         # Log significance to MLflow with plots
-        np_accumulated_mc_weights = self.to_float32_numpy(torch.cat(self.accumulated_mc_weights))
         self._log_significance(np_accumulated_pred, np_accumulated_true, np_accumulated_mc_weights, stage, save_postfix)
 
         self.log_artifacts()

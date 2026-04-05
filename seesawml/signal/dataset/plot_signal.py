@@ -16,9 +16,13 @@ from f9columnar.hdf5_dataloader import (
     WeightedBatch,
     WeightedDatasetBatch,
     get_hdf5_dataloader,
+)
+from f9columnar.utils.hdf5_dataloader_helpers import (
+    ColumnSelection,
+    column_selection_from_dict,
+    get_hdf5_metadata,
     remap_labels_lookup,
 )
-from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection, column_selection_from_dict, get_hdf5_metadata
 from f9columnar.utils.loggers import get_progress
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig, ListConfig
@@ -450,11 +454,17 @@ def run_plot_signal(
 
     dataset_kwargs["setup_func"] = plot_signal_setup_func
 
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
+
+    step_size = dataloader_kwargs.pop("step_size", None)
+
     logging.info("[green]Initializing dataloaders...[/green]")
     hdf5_dataloader, selection, _ = get_hdf5_dataloader(
         name="signalPlotter",
         files=files,
         column_names=column_names,
+        step_size=step_size,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
     )

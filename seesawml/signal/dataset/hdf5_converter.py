@@ -378,6 +378,7 @@ def build_hdf_writer_analysis(
     same_sign_leptons: bool = False,
     scale_wzjets: bool = False,
     num_workers: int = 1,
+    use_varlen: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -461,6 +462,7 @@ def build_hdf_writer_analysis(
         enforce_dtypes=enforced_types_dct,
         max_workers=num_workers,
         append=True,
+        varlen=use_varlen,
     )
     analysis_collection += hdf5_writer
 
@@ -493,6 +495,7 @@ def convert_to_hdf5(
     disable_other_label: bool = False,
     filter_file_name: str | None = None,
     ml_mass_config: DictConfig | None = None,
+    use_varlen: bool = False,
     output_files_path: str,
 ) -> bool:
     filter_labels = None if len(labels) == 0 else labels
@@ -540,6 +543,7 @@ def convert_to_hdf5(
         same_sign_leptons=same_sign_leptons,
         scale_wzjets=scale_wzjets,
         num_workers=dataloader_config["num_workers"],
+        use_varlen=use_varlen,
     )
 
     dataloader_config["filter_name"] = analysis_collection.get_branch_name_filter()
@@ -572,13 +576,13 @@ def convert_to_hdf5(
     )
     event_loop.run(data_only=has_data and not has_mc, mc_only=has_mc and not has_data)
 
+    analysis_graph.processors["hdf5WriterProcessor"].close()  # type: ignore[attr-defined]
+
     pile_files = glob.glob(os.path.join(output_files_path, "p*.hdf5"))
     total_written = 0
     for pile_file in pile_files:
         with h5py.File(pile_file, "r") as f:
-            first_dataset = next(iter(k for k in f.keys() if k != "metadata"), None)
-            if first_dataset is not None:
-                total_written += f[first_dataset].shape[0]
+            total_written += f["events"].shape[0]
 
     if total_written != num_entries:
         logging.info(f"Events written: {total_written}, events total: {num_entries}.")
@@ -629,7 +633,7 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
-        "multiprocessing_context": convert_config.multiprocessing_context,
+        "multiprocessing_context": convert_config.get("multiprocessing_context", "forkserver"),
     }
 
     signal_label = config.hdf5_config.get("signal_label", None)
@@ -681,6 +685,7 @@ def main(config: DictConfig) -> None:
         ml_mass_config=config.hdf5_config.get("ml_mass_config", None),
         disable_other_label=convert_config.get("disable_other_label", False),
         filter_file_name=convert_config.get("filter_file_name", None),
+        use_varlen=convert_config.get("use_varlen", False),
         output_files_path=output_dir,
     )
 

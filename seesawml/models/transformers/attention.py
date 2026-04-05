@@ -6,13 +6,14 @@ import torch.nn.functional as F
 from einops import rearrange
 from torch import nn
 from torch.nn.attention import SDPBackend
+from torch.nn.attention.varlen import varlen_attn
 
-from seesawml.models.transformers.ff_blocks import GeGLUNet
+from seesawml.models.transformers.ff_blocks import select_ff_block
 
 
 class Attend(nn.Module):
     def __init__(self, heads: int = 8, dropout_p: float = 0.1, sdp_backend: dict[str, bool] | None = None) -> None:
-        """Base attention module supporting both standard and scaled dot-product attention (SDPA).
+        """Batched attention supporting standard and scaled dot-product attention (SDPA).
 
         Parameters
         ----------
@@ -47,7 +48,7 @@ class Attend(nn.Module):
 
         self.softmax = nn.Softmax(dim=-1)
 
-        if self.dropout_p > 0.0:
+        if self.dropout_p > 0.0 and not self.use_sdp:
             self.dropout = nn.Dropout(dropout_p)
 
     def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
@@ -71,13 +72,14 @@ class Attend(nn.Module):
                 used_sdp_backend[k] = False
 
         if not any(used_sdp_backend.values()):
-            raise ValueError("At least one SDP backend must be enabled in sdp_backend!")
+            self.use_sdp = False
+            return None
 
         sdpa_backends = [str_to_backend[enable_str] for enable_str, enable in used_sdp_backend.items() if enable]
 
         self.sdp_context_manager = partial(torch.nn.attention.sdpa_kernel, backends=sdpa_backends)
 
-    def sdp_attention(
+    def _sdp_attention(
         self,
         q: torch.Tensor,
         k: torch.Tensor,
@@ -100,12 +102,11 @@ class Attend(nn.Module):
         with self.sdp_context_manager():
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=additive_mask, dropout_p=dropout_p, scale=scale)
 
-        # Match the manual attention path: all-masked rows produce NaN from softmax, replace with 0
         out = torch.nan_to_num(out)
 
         return out
 
-    def attention(
+    def _manual_attention(
         self,
         q: torch.Tensor,
         k: torch.Tensor,
@@ -143,14 +144,47 @@ class Attend(nn.Module):
         q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
 
         if self.use_sdp:
-            out = self.sdp_attention(q, k, v, scale, mask, bias)
-        else:
-            out = self.attention(q, k, v, scale, mask, bias)
+            return self._sdp_attention(q, k, v, scale, mask, bias)
 
-        return out
+        return self._manual_attention(q, k, v, scale, mask, bias)
 
 
-class Attention(nn.Module):
+class VarlenAttend(nn.Module):
+    def __init__(self, heads: int = 8, **kwargs: Any) -> None:
+        super().__init__()
+        self.heads = heads
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        culens_q: torch.Tensor,
+        max_len_q: int,
+        culens_k: torch.Tensor | None = None,
+        max_len_k: int | None = None,
+    ) -> torch.Tensor:
+        q, k, v = map(lambda t: rearrange(t, "n (h d) -> n h d", h=self.heads), (q, k, v))
+
+        # uses Flash Attention internally
+        return varlen_attn(  # type: ignore[return-value]
+            q,
+            k,
+            v,
+            cu_seq_q=culens_q,
+            cu_seq_k=culens_k if culens_k is not None else culens_q,
+            max_q=max_len_q,
+            max_k=max_len_k if max_len_k is not None else max_len_q,
+            scale=scale,
+        )
+
+
+class _AttentionBase(nn.Module):
+    """Shared init for batched and varlen attention modules."""
+
+    _attend_cls: type[nn.Module]
+
     def __init__(
         self,
         dim: int,
@@ -174,9 +208,15 @@ class Attention(nn.Module):
         self.to_q = nn.Linear(dim, inner_dim, bias=False)
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
 
-        self.attend = Attend(heads, dropout, sdp_backend)
+        self.attend = self._attend_cls(heads, dropout_p=dropout, sdp_backend=sdp_backend)
 
         self.to_out = nn.Linear(inner_dim, dim, bias=False)
+
+
+class Attention(_AttentionBase):
+    """Batched self-attention."""
+
+    _attend_cls: type[nn.Module] = Attend
 
     def forward(
         self,
@@ -197,11 +237,102 @@ class Attention(nn.Module):
         attn = self.attend(q, k, v, self.scale, mask, bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
+        return self.to_out(out)
 
+
+class VarlenAttention(_AttentionBase):
+    """Variable-length self-attention."""
+
+    _attend_cls: type[nn.Module] = VarlenAttend
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        culens: torch.Tensor,
+        max_len: int,
+    ) -> torch.Tensor:
+        if self.pre_norm:
+            x = self.norm(x)
+
+        q = self.to_q(x)
+        k, v = self.to_kv(x).chunk(2, dim=-1)
+
+        attn = self.attend(q, k, v, self.scale, culens, max_len)
+
+        out = rearrange(attn, "n h d -> n (h d)")
+        return self.to_out(out)
+
+
+class ClassAttention(_AttentionBase):
+    """Batched class attention (CLS queries attend to all tokens)."""
+
+    _attend_cls: type[nn.Module] = Attend
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.pre_norm:
+            x = self.norm(x)
+
+        if context is not None:
+            context = torch.cat((x, context), dim=1)
+        else:
+            context = x
+
+        q = self.to_q(x)
+        k, v = self.to_kv(context).chunk(2, dim=-1)
+
+        attn = self.attend(q, k, v, self.scale, mask, bias)
+
+        out = rearrange(attn, "b h n d -> b n (h d)")
+        return self.to_out(out)
+
+
+class VarlenClassAttention(_AttentionBase):
+    """Variable-length class attention.
+
+    `x` contains CLS tokens (one per sequence), `context` is the combined
+    jagged tensor (CLS + particles) structured according to `culens_k`.
+
+    Queries come only from CLS - keys/values come from the full context with
+    normed CLS tokens swapped in to match the batched `ClassAttention` path.
+
+    """
+
+    _attend_cls: type[nn.Module] = VarlenAttend
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor,
+        culens_q: torch.Tensor,
+        max_len_q: int,
+        culens_k: torch.Tensor,
+        max_len_k: int,
+    ) -> torch.Tensor:
+        if self.pre_norm:
+            x = self.norm(x)
+
+        # replace CLS positions in context with normed x to match batched behavior
+        context = context.clone()
+        context[culens_k[:-1]] = x
+
+        q = self.to_q(x)
+        k, v = self.to_kv(context).chunk(2, dim=-1)
+
+        attn = self.attend(q, k, v, self.scale, culens_q, max_len_q, culens_k, max_len_k)
+
+        out = rearrange(attn, "n h d -> n (h d)")
         return self.to_out(out)
 
 
 class CrossAttention(nn.Module):
+    """Batched cross-attention with separate norms for query and context."""
+
     def __init__(
         self,
         dim: int,
@@ -250,40 +381,15 @@ class CrossAttention(nn.Module):
         attn = self.attend(q, k, v, self.scale, mask, bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
-
         return self.to_out(out)
 
 
-class ClassAttention(Attention):
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+class _AttentionBlockBase(nn.Module):
+    """Shared init for batched and varlen attention blocks."""
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        context: torch.Tensor | None = None,
-        mask: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if self.pre_norm:
-            x = self.norm(x)
+    _attention_cls: type[_AttentionBase]
+    _class_attention_cls: type[_AttentionBase]
 
-        if context is not None:
-            context = torch.cat((x, context), dim=1)
-        else:
-            context = x
-
-        q = self.to_q(x)
-        k, v = self.to_kv(context).chunk(2, dim=-1)
-
-        attn = self.attend(q, k, v, self.scale, mask, bias)
-
-        out = rearrange(attn, "b h n d -> b n (h d)")
-
-        return self.to_out(out)
-
-
-class AttentionBlock(nn.Module):
     def __init__(
         self,
         dim: int,
@@ -292,6 +398,7 @@ class AttentionBlock(nn.Module):
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
+        ff_block_variant: str = "GeGLU",
         class_attention: bool = False,
         attention_residual: bool = True,
         pre_norm: bool = True,
@@ -300,28 +407,30 @@ class AttentionBlock(nn.Module):
         super().__init__()
         self.attention_residual = attention_residual
 
-        self.attn: nn.Module
+        attn_cls = self._class_attention_cls if class_attention else self._attention_cls
+        self.attn = attn_cls(
+            dim,
+            heads=heads,
+            dim_head=dim_head,
+            dropout=attn_dropout,
+            pre_norm=pre_norm,
+            sdp_backend=sdp_backend,
+        )
 
-        if class_attention:
-            self.attn = ClassAttention(
-                dim,
-                heads=heads,
-                dim_head=dim_head,
-                dropout=attn_dropout,
-                pre_norm=pre_norm,
-                sdp_backend=sdp_backend,
-            )
-        else:
-            self.attn = Attention(
-                dim,
-                heads=heads,
-                dim_head=dim_head,
-                dropout=attn_dropout,
-                pre_norm=pre_norm,
-                sdp_backend=sdp_backend,
-            )
+        self.ff = select_ff_block(
+            ff_block_variant,
+            dim,
+            mult=mlp_dim // dim,
+            dropout=ff_dropout,
+            output_dropout=False,
+        )
 
-        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, output_dropout=False)
+
+class AttentionBlock(_AttentionBlockBase):
+    """Batched attention + residual + feed-forward block."""
+
+    _attention_cls: type[_AttentionBase] = Attention
+    _class_attention_cls: type[_AttentionBase] = ClassAttention
 
     def forward(
         self,
@@ -339,6 +448,35 @@ class AttentionBlock(nn.Module):
         return x
 
 
+class VarlenAttentionBlock(_AttentionBlockBase):
+    """Variable-length attention + residual + feed-forward block."""
+
+    _attention_cls: type[_AttentionBase] = VarlenAttention
+    _class_attention_cls: type[_AttentionBase] = VarlenClassAttention
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        culens_q: torch.Tensor,
+        max_len_q: int,
+        context: torch.Tensor | None = None,
+        culens_k: torch.Tensor | None = None,
+        max_len_k: int | None = None,
+    ) -> torch.Tensor:
+        if context is not None:
+            attn_out = self.attn(x, context, culens_q, max_len_q, culens_k, max_len_k)
+        else:
+            attn_out = self.attn(x, culens_q, max_len_q)
+
+        if self.attention_residual:
+            x = x + attn_out
+        else:
+            x = attn_out
+
+        x = x + self.ff(x)
+        return x
+
+
 class AttentionEncoder(nn.Module):
     def __init__(
         self,
@@ -349,6 +487,7 @@ class AttentionEncoder(nn.Module):
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
+        ff_block_variant: str = "GeGLU",
         class_attention: bool = False,
         first_attn_no_residual: bool = False,
         first_attn_no_layernorm: bool = False,
@@ -376,6 +515,7 @@ class AttentionEncoder(nn.Module):
                     mlp_dim,
                     attn_dropout,
                     ff_dropout,
+                    ff_block_variant=ff_block_variant,
                     class_attention=class_attention,
                     attention_residual=attention_residual,
                     pre_norm=pre_norm,

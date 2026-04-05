@@ -6,6 +6,7 @@ import torch
 from einops import rearrange
 from einops.layers.torch import Rearrange
 from f9columnar.ml.nn_scalers import NNDatasetScaler
+from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 from torch import nn
 
 from seesawml.models.activations import get_activation
@@ -50,12 +51,42 @@ class JaggedNumEmbeddingModel(nn.Module):
             nn.init.zeros_(self.biases)
 
     def forward(self, x_num: torch.Tensor) -> torch.Tensor:
+        """Forward for padded input.
+
+        Input: (batch_size, n_objects, features)
+        Output: (batch_size, n_objects, features, embed_dim).
+
+        """
         x: torch.Tensor
 
         if self.per_feature:
             x = self.features_linear(x_num)
         else:
             x = rearrange(x_num, "b o f -> b o f 1")
+
+            if self.bias:
+                x = x * self.weights + self.biases
+            else:
+                x = x * self.weights
+
+        if self.use_layernorm:
+            x = self.norm(x)
+
+        return x
+
+    def varlen_forward(self, x_num: torch.Tensor) -> torch.Tensor:
+        """Forward for varlen (no padding).
+
+        Input: (n_tokens, features)
+        Output: (n_tokens, features, embed_dim)
+
+        """
+        x: torch.Tensor
+
+        if self.per_feature:
+            x = self.features_linear(x_num)
+        else:
+            x = x_num.unsqueeze(-1)  # (n_tokens, f, 1)
 
             if self.bias:
                 x = x * self.weights + self.biases
@@ -141,10 +172,26 @@ class JaggedPLENumEmbeddingModel(nn.Module):
 
         return x
 
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        embeddings = []
+        for i in range(x.shape[1]):
+            emb = self.ple[i](x[:, i])  # (n_tokens,) -> (n_tokens, embed_dim), no pad_value
+            embeddings.append(emb)
+
+        x = torch.stack(embeddings, dim=1)  # (n_tokens, features, embed_dim)
+
+        if self.use_layernorm:
+            x = self.norm(x)
+
+        if self.use_dropout:
+            x = self.dropout(x)
+
+        return x
+
 
 class JaggedCatEmbeddingModel(nn.Module):
     def __init__(
-        self, num_categories: np.ndarray, embedding_dim: int, pad_token: int, use_layernorm: bool = False
+        self, num_categories: np.ndarray, embedding_dim: int, pad_token: int | None = None, use_layernorm: bool = False
     ) -> None:
         super().__init__()
         self.pad_token = pad_token
@@ -158,15 +205,30 @@ class JaggedCatEmbeddingModel(nn.Module):
             self.norm = nn.LayerNorm(embedding_dim)
 
     def forward(self, x_cat: torch.Tensor) -> torch.Tensor:
-        pad_mask = x_cat == self.pad_token
-
         # [0, N-1] -> [1, N], negatives -> 0 (padding_idx)
         shifted = (x_cat + 1).clamp(min=0)
-        x_cat = torch.where(pad_mask, torch.zeros_like(shifted), shifted)
+
+        if self.pad_token is not None:
+            pad_mask = x_cat == self.pad_token
+            x_cat = torch.where(pad_mask, torch.zeros_like(shifted), shifted)
+        else:
+            x_cat = shifted
 
         embedded = [emb(x_cat[:, :, i]) for i, emb in enumerate(self.embeddings)]
 
         x = torch.stack(embedded, dim=2)
+
+        if self.use_layernorm:
+            x = self.norm(x)
+
+        return x
+
+    def varlen_forward(self, x_cat: torch.Tensor) -> torch.Tensor:
+        shifted = (x_cat + 1).clamp(min=0)
+
+        embedded = [emb(shifted[:, i]) for i, emb in enumerate(self.embeddings)]
+
+        x = torch.stack(embedded, dim=1)  # (n_tokens, features, embed_dim)
 
         if self.use_layernorm:
             x = self.norm(x)
@@ -181,6 +243,9 @@ class IdentityEmbedder(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return rearrange(x, "b o f -> b o f 1").expand(-1, -1, -1, self.embedding_dim)
+
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x.unsqueeze(-1).expand(-1, -1, self.embedding_dim)
 
 
 class MaskedSequential(nn.Module):
@@ -223,6 +288,9 @@ class MaskedSequential(nn.Module):
 
         return x
 
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.seq(x.unsqueeze(0)).squeeze(0)
+
 
 class Attention2DPoolingReduction(nn.Module):
     def __init__(self, embedding_dim: int, simple: bool = False) -> None:
@@ -263,6 +331,9 @@ class Attention2DPoolingReduction(nn.Module):
 
         return y
 
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.forward(x.unsqueeze(0), object_mask=None).squeeze(0)
+
 
 class MaskedBatchNorm1dJaggedEmbedding(nn.Module):
     def __init__(self, input_dim: int, output_dim: int) -> None:
@@ -277,21 +348,25 @@ class MaskedBatchNorm1dJaggedEmbedding(nn.Module):
             nn.GELU(),
         )
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        x_mask = rearrange(mask, "b o -> b o 1")
-
-        bn_mask = ~rearrange(mask, "b o -> b 1 o")
-        bn_mask = bn_mask.to(dtype=x.dtype)
-
-        x = x.masked_fill(x_mask, 0.0)
-
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         x = self.input_rearrange(x)
-        x = self.batchnorm(x, bn_mask)
-        x = self.seq(x)
 
-        x = x.masked_fill(x_mask, 0.0)
+        if mask is not None:
+            x_mask = rearrange(mask, "b o -> b o 1")
+            bn_mask = (~rearrange(mask, "b o -> b 1 o")).to(dtype=x.dtype)
+
+            x = x.masked_fill(rearrange(mask, "b o -> b 1 o"), 0.0)
+            x = self.batchnorm(x, bn_mask)
+            x = self.seq(x)
+            x = x.masked_fill(x_mask, 0.0)
+        else:
+            x = self.batchnorm(x, None)
+            x = self.seq(x)
 
         return x
+
+    def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.forward(x.unsqueeze(0), mask=None).squeeze(0)
 
 
 class JaggedPreprocessor(nn.Module):
@@ -343,15 +418,12 @@ class JaggedPreprocessor(nn.Module):
 
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
-    def _setup_type_field_config(
-        self,
-        valid_type_values: dict[str, list[int]] | None,
-    ) -> None:
+    def _setup_type_field_config(self, valid_type_values: dict[str, list[int]] | None) -> None:
         if not valid_type_values:
             self.use_type_field_masking = False
             self._valid_type_tensors = nn.ParameterList()
             self._logged_masking_stats = False
-            return
+            return None
 
         missing_or_empty = [name for name in self.object_names if len(valid_type_values.get(name, [])) == 0]
         if len(missing_or_empty) > 0:
@@ -378,43 +450,6 @@ class JaggedPreprocessor(nn.Module):
             vals = valid_type_values.get(name, [])
             if vals:
                 logging.info(f"  {name}: valid_values={vals}")
-
-    def _derive_mask_from_type(self, type_tensor: torch.Tensor, obj_idx: int) -> torch.Tensor:
-        """Derive validity mask from type tensor. Returns True for invalid/masked.
-
-        Parameters
-        ----------
-        type_tensor : torch.Tensor
-            Type values tensor of shape (batch, max_objects) containing particle type values.
-        obj_idx : int
-            Index of the object type in self.object_names.
-
-        Returns
-        -------
-        torch.Tensor
-            Boolean mask where True = invalid/masked, False = valid.
-        """
-        valid_types = self._valid_type_tensors[obj_idx]
-        if valid_types.numel() == 0:
-            obj_name = self.object_names[obj_idx] if obj_idx < len(self.object_names) else f"object_{obj_idx}"
-            raise RuntimeError(
-                f"[{obj_name}] Type-field masking active but valid_type_values are empty. "
-                "Provide at least one valid type value for this collection."
-            )
-
-        return ~(type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
-
-    def _derive_mask_from_padding(self, x: torch.Tensor, obj_idx: int) -> torch.Tensor:
-        """Fallback: derive mask where ALL numerical features equal padding token."""
-        jagged_idx = self.numer_jagged_idx[obj_idx]
-        if jagged_idx.numel() == 0:
-            # no numerical features - can't determine padding, assume all valid
-            return torch.zeros(x.size(0), x.size(1), dtype=torch.bool, device=x.device)
-
-        pad_token = self.numer_padding_tokens[obj_idx]
-
-        x_num = torch.index_select(x, dim=2, index=jagged_idx)
-        return (x_num == pad_token).all(dim=-1)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
         numer_jagged_idx: list[np.ndarray | None] = []
@@ -466,7 +501,7 @@ class JaggedPreprocessor(nn.Module):
         self.numer_padding_tokens = nn.ParameterList()
         for t_num in numer_padding_tokens.values():
             if t_num is None:
-                raise ValueError("Numerical padding token cannot be None!")
+                numer_param_token = np.nan
             else:
                 numer_param_token = t_num
 
@@ -476,7 +511,7 @@ class JaggedPreprocessor(nn.Module):
         self.categ_padding_tokens = nn.ParameterList()
         for t_cat in categ_padding_tokens.values():
             if t_cat is None:
-                raise ValueError("Categorical padding token cannot be None!")
+                categ_param_token = INVALID_CATEG_TOKEN
             else:
                 categ_param_token = t_cat
 
@@ -540,7 +575,7 @@ class JaggedPreprocessor(nn.Module):
             pad_token = categ_padding_tokens[obj_name]
 
             if pad_token is None:
-                raise ValueError("Categorical padding token cannot be None!")
+                pad_token = INVALID_CATEG_TOKEN
 
             categ_embedder = JaggedCatEmbeddingModel(categ_arr, embedding_dim, pad_token=pad_token)
             categ_embeddings_lst.append(categ_embedder)
@@ -639,7 +674,59 @@ class JaggedPreprocessor(nn.Module):
 
         self.projections = nn.ModuleList(projections)
 
-    def forward(
+    def _derive_mask_from_type(self, type_tensor: torch.Tensor, obj_idx: int) -> torch.Tensor:
+        """Derive validity mask from type tensor. Returns True for invalid/masked.
+
+        Parameters
+        ----------
+        type_tensor : torch.Tensor
+            Type values tensor of shape (batch, max_objects) containing particle type values.
+        obj_idx : int
+            Index of the object type in self.object_names.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask where True = invalid/masked, False = valid.
+        """
+        valid_types = self._valid_type_tensors[obj_idx]
+
+        if valid_types.numel() == 0:
+            obj_name = self.object_names[obj_idx] if obj_idx < len(self.object_names) else f"object_{obj_idx}"
+            raise RuntimeError(
+                f"[{obj_name}] Type-field masking active but valid_type_values are empty. "
+                "Provide at least one valid type value for this collection."
+            )
+
+        return ~(type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
+
+    def _derive_mask_from_padding(self, x: torch.Tensor, obj_idx: int) -> torch.Tensor:
+        """Default: derive mask where ALL numerical features equal padding token.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor of shape (batch, max_objects, features).
+        obj_idx : int
+            Index of the object type in self.object_names.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask where True = invalid/masked, False = valid.
+
+        """
+        jagged_idx = self.numer_jagged_idx[obj_idx]
+        if jagged_idx.numel() == 0:
+            # no numerical features - can't determine padding, assume all valid
+            return torch.zeros(x.size(0), x.size(1), dtype=torch.bool, device=x.device)
+
+        pad_token = self.numer_padding_tokens[obj_idx]
+
+        x = torch.index_select(x, dim=2, index=jagged_idx)
+        return (x == pad_token).all(dim=-1)
+
+    def _padding_forward(
         self,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
@@ -647,24 +734,26 @@ class JaggedPreprocessor(nn.Module):
         if self.nn_scaler is not None:
             _, Xs = self.nn_scaler(None, Xs)
 
-        numer_jagged_embeddings: list[torch.Tensor] = []
-        numer_jagged_masks: list[torch.Tensor] = []
+        jagged_inputs: list[torch.Tensor] = []
+        jagged_masks: list[torch.Tensor] = []
 
-        for i in range(len(Xs)):
-            jagged_idx = self.numer_jagged_idx[i]
-
-            x_full = Xs[i]
+        for t in range(len(Xs)):
+            x_full = Xs[t]  # per object tensor of shape (batch_size, max_objects, features)
 
             # derive mask (type-based or padding-based)
-            if self.use_type_field_masking and type_tensors is not None and type_tensors[i] is not None:
+            if self.use_type_field_masking and type_tensors is not None and type_tensors[t] is not None:
                 # type tensors passed from dataloader
-                mask_all = self._derive_mask_from_type(type_tensors[i], i)  # type: ignore[arg-type]
+                jagged_mask = self._derive_mask_from_type(type_tensors[t], t)  # type: ignore[arg-type]
             else:
                 # fallback to padding-based masking
                 if not self._logged_masking_stats and self.use_type_field_masking:
                     logging.warning("Falling back to padding-based masking, no type_tensors provided!")
+                    self._logged_masking_stats = True
 
-                mask_all = self._derive_mask_from_padding(x_full, i)
+                jagged_mask = self._derive_mask_from_padding(x_full, t)
+
+            # numerical embeddings
+            jagged_idx = self.numer_jagged_idx[t]
 
             if jagged_idx.numel() == 0:
                 x = x_full.new_zeros((x_full.shape[0], x_full.shape[1], 0))
@@ -672,57 +761,107 @@ class JaggedPreprocessor(nn.Module):
                 x = torch.index_select(x_full, dim=2, index=jagged_idx)
 
             if self.disable_embeddings:
-                embedded = x
+                numer_embed = x
             elif self.use_ple:
                 # PLE embeddings need padding token for special handling, pass it in forward
-                embedded = self.numer_jagged_embeddings[i](x, self.numer_padding_tokens[i])
+                numer_embed = self.numer_jagged_embeddings[t](x, self.numer_padding_tokens[t])
             else:
-                embedded = self.numer_jagged_embeddings[i](x)
+                numer_embed = self.numer_jagged_embeddings[t](x)
 
-            numer_jagged_masks.append(mask_all)
-            numer_jagged_embeddings.append(embedded)
-
-        categ_jagged_embeddings: list[torch.Tensor] = []
-
-        for i in range(len(Xs)):
-            jagged_idx = self.categ_jagged_idx[i]
-            x = Xs[i]
+            # categorical embeddings
+            jagged_idx = self.categ_jagged_idx[t]
 
             if jagged_idx.numel() == 0:
-                x = torch.zeros((x.shape[0], x.shape[1], 0), dtype=torch.int64, device=x.device)
+                x = torch.zeros((x_full.shape[0], x_full.shape[1], 0), dtype=torch.int64, device=x_full.device)
             else:
-                x = torch.index_select(x, dim=2, index=jagged_idx).to(torch.int64)
+                x = torch.index_select(x_full, dim=2, index=jagged_idx).to(torch.int64)
 
             if self.disable_embeddings:
-                embedded = x
+                categ_embed = x
             else:
-                embedded = self.categ_jagged_embeddings[i](x)
+                categ_embed = self.categ_jagged_embeddings[t](x)
 
-            categ_jagged_embeddings.append(embedded)
-
-        jagged_inputs: list[torch.Tensor] = []
-        jagged_masks: list[torch.Tensor] = []
-
-        for i in range(len(Xs)):
-            numer_embed, categ_embed = numer_jagged_embeddings[i], categ_jagged_embeddings[i]
-            jagged_mask = numer_jagged_masks[i]
-
+            # project to embedding dim
             jagged_cat = torch.cat((numer_embed, categ_embed), dim=2)
 
             if self.masked_mean:
                 proj_jagged_mask = rearrange(jagged_mask, "b o -> b o 1 1") if not self.use_ple else None
-                jagged_cat_proj = self.projections[i](jagged_cat, proj_jagged_mask)
+                jagged_cat_proj = self.projections[t](jagged_cat, proj_jagged_mask)
             else:
-                jagged_cat_proj = self.projections[i](jagged_cat, jagged_mask if not self.use_ple else None)
+                jagged_cat_proj = self.projections[t](jagged_cat, jagged_mask if not self.use_ple else None)
 
+            # append results for this object
             jagged_inputs.append(jagged_cat_proj)
             jagged_masks.append(jagged_mask)
 
+        # concatenate all objects and masks
         x_jagged = torch.cat(jagged_inputs, dim=1)
-
         x_jagged_masks = torch.cat(jagged_masks, dim=1)  # padded: True, valid: False
 
         if self.post_embeddings is not None:
             x_jagged = self.post_embeddings(x_jagged)
 
         return x_jagged, x_jagged_masks
+
+    def _varlen_forward(self, Xs: list[torch.Tensor], culens_perm: torch.Tensor) -> torch.Tensor:
+        if self.nn_scaler is not None:
+            _, Xs = self.nn_scaler(None, Xs)
+
+        x_jagged_embed_proj: list[torch.Tensor] = []
+
+        for t in range(len(Xs)):
+            x_full = Xs[t]
+
+            # numeric features
+            jagged_idx = self.numer_jagged_idx[t]
+            if jagged_idx.numel() == 0:
+                x = x_full.new_zeros((x_full.shape[0], 0))
+            else:
+                x = torch.index_select(x_full, dim=1, index=jagged_idx)
+
+            if self.disable_embeddings:
+                numer_embed = x
+            else:
+                numer_embed = self.numer_jagged_embeddings[t].varlen_forward(x)  # type: ignore[operator]
+
+            # categorical features
+            jagged_idx = self.categ_jagged_idx[t]
+            if jagged_idx.numel() == 0:
+                x = torch.zeros((x_full.shape[0], 0), dtype=torch.int64, device=x_full.device)
+            else:
+                x = torch.index_select(x_full, dim=1, index=jagged_idx).to(torch.int64)
+
+            if self.disable_embeddings:
+                categ_embed = x
+            else:
+                categ_embed = self.categ_jagged_embeddings[t].varlen_forward(x)  # type: ignore[operator]
+
+            # project to embedding dim
+            jagged_cat = torch.cat((numer_embed, categ_embed), dim=1)
+            projected = self.projections[t].varlen_forward(jagged_cat)  # type: ignore[operator]
+
+            x_jagged_embed_proj.append(projected)
+
+        x_jagged = torch.cat(x_jagged_embed_proj, dim=0)
+
+        # reorder rows so each batch element's rows are contiguous across all tensor types
+        # before: [all_t0_rows | all_t1_rows | ... ]  (grouped by tensor type)
+        # after:  [batch0_t0 batch0_t1 ... | batch1_t0 batch1_t1 ... | ...]  (grouped by batch element)
+        x_jagged = x_jagged[culens_perm]
+
+        if self.post_embeddings is not None:
+            x_jagged = self.post_embeddings(x_jagged)
+
+        return x_jagged
+
+    def forward(
+        self,
+        Xs: list[torch.Tensor],
+        type_tensors: list[torch.Tensor | None] | None = None,
+        culens_perm: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+
+        if culens_perm is not None:
+            return self._varlen_forward(Xs, culens_perm), culens_perm
+
+        return self._padding_forward(Xs, type_tensors)

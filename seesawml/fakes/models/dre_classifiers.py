@@ -85,7 +85,7 @@ class FakesNNClassifier(BaseEventsLightningModule):
         self.binary_acc = BinaryAccuracy()
 
     def get_batch_size(self, batch):
-        return batch[0].size()[0]
+        return batch[0]["X"].size()[0]
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
@@ -171,10 +171,11 @@ class NumDenClassifier(FakesNNClassifier):
         if self.has_ensemble:
             y_hat = y_hat.mean(dim=0).squeeze(-1)  # (channels, batch, 1) -> (batch,)
 
-        return self.binary_acc(y_hat, batch[1])  # type: ignore[misc]
+        return self.binary_acc(y_hat, batch[0]["y"])
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        X, y, w, _, reports = batch  # type: ignore[misc]
+        batch_dict, reports = batch
+        X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
 
         if reports["use_data"] is False or reports["use_mc"] is False:
             raise RuntimeError("Invalid data/mc configuration!")
@@ -254,10 +255,11 @@ class RatioClassifier(FakesNNClassifier):
         return {k: v for k, v in super().state_dict().items() if k.startswith("model.")}
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        return self.binary_acc(y_hat, batch[3])  # type: ignore[misc]
+        return self.binary_acc(y_hat, batch[0]["y_aux"])
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        X, _, w, y_lt, reports = batch  # type: ignore[misc]
+        batch_dict, reports = batch
+        X, w, y_lt = batch_dict["X"], batch_dict["w"], batch_dict["y_aux"]
 
         if reports["use_loose"] is False or reports["use_tight"] is False:
             raise RuntimeError("Invalid loose/tight configuration!")

@@ -21,7 +21,7 @@ from seesawml.signal.training.trackers import (
     SigBkgClassifierTracker,
     SigBkgMulticlassClassifierTracker,
 )
-from seesawml.signal.utils import get_classifier_labels, handle_events_signal_dataset, handle_full_signal_dataset
+from seesawml.signal.utils import FullSignalSetupFn, get_classifier_labels, handle_events_signal_dataset
 from seesawml.utils.helpers import add_type_fields_to_features, setup_analysis_dirs, verify_num_workers
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
@@ -78,9 +78,20 @@ def get_signal_data_module(
         events_setup_func, events_collate_func = handle_events_signal_dataset, events_collate_fn
     else:
         logging.info("[green]Using full dataset configuration.")
-        full_setup_func, full_collate_func = handle_full_signal_dataset, full_collate_fn
+        full_setup_func, full_collate_func = FullSignalSetupFn(), full_collate_fn
 
     dataset_kwargs["events_only"] = events_only
+
+    # construct infor for varlen handling
+    if metadata.get("varlen", False):
+        varlen_to_padded = dataset_conf.get("varlen_to_padded", False)
+        dataset_kwargs["varlen_to_padded"] = varlen_to_padded
+
+        if not varlen_to_padded:
+            logging.info("[green]Enabled varlen data input.")
+            dataset_kwargs["combine_varlen_objects"] = True
+        else:
+            logging.info("[yellow]Enabled padding of varlen objects.")
 
     # handle calibration split if specified in stage_split_piles
     stage_split_piles = dataset_conf.stage_split_piles

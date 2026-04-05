@@ -111,11 +111,17 @@ def run_plot_fakes(
 
     dataset_kwargs.update({"use_loose": True, "use_tight": True, "use_data": True, "use_mc": True})
 
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
+
+    step_size = dataloader_kwargs.pop("step_size", None)
+
     logging.info("[green]Initializing dataloaders...[/green]")
     hdf5_dataloader, selection, num_entries = get_hdf5_dataloader(
         name="fakesPlotter",
         files=files,
         column_names=column_names,
+        step_size=step_size,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
         setup_fn=handle_fakes_dataset,

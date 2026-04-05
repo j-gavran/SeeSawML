@@ -25,10 +25,13 @@ def calculate_weights(
 ) -> dict[int, float]:
     inverse_labels = {v: k for k, v in labels.items()}
 
+    step_size = dataloader_kwargs.pop("step_size", None)
+
     hdf5_dataloader, _, _ = get_hdf5_dataloader(
         name="classWeights",
         files=config.dataset_config.files,
         column_names=config.dataset_config.features,
+        step_size=step_size,
         stage_split_piles=config.dataset_config.stage_split_piles,
         stage=stage,
         dataset_kwargs=dataset_kwargs,

@@ -267,11 +267,12 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         return self.model(X)
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
-        X, y, w, _, reports = batch  # type: ignore[misc]
+        batch_dict, reports = batch
+        X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
 
         y_hat = self(X)
 
-        loss = self.get_classifier_loss(X, y, w, y_hat, reports, stage)
+        loss = self.get_classifier_loss(X, y, w, y_hat, reports, stage)  # type: ignore[arg-type]
 
         if self.use_disco:
             if stage == "val":
@@ -283,9 +284,9 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), batch[1])  # type: ignore[misc]
+            return self.binary_acc(y_hat.squeeze(1), batch[0]["y"])
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, batch[1])  # type: ignore[misc]
+            return self.multi_acc(y_hat, batch[0]["y"])
         else:
             raise RuntimeError("No accuracy metric defined for this model!")
 
@@ -324,34 +325,72 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
+        culens: torch.Tensor | None = None,
+        culens_perm: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        return self.model(X_events, Xs, type_tensors=type_tensors)
+        return self.model(
+            X_events,
+            Xs,
+            type_tensors=type_tensors,
+            culens=culens,
+            culens_perm=culens_perm,
+        )
+
+    def prepare_batch_inputs(
+        self, batch: FullWeightedBatchType
+    ) -> tuple[
+        torch.Tensor | None,
+        list[torch.Tensor],
+        list[torch.Tensor | None] | None,
+        torch.Tensor | None,
+        torch.Tensor | None,
+    ]:
+        Xs: list[torch.Tensor] = []
+        type_tensors: list[torch.Tensor | None] = []
+
+        for k, ds_batch in batch[0].items():
+            if k == "events":
+                continue
+
+            X = ds_batch["X"]
+
+            type_tensor = ds_batch.get("y_aux", None)
+            if type_tensor is not None:
+                type_tensors.append(type_tensor)
+
+            Xs.append(X)  # type: ignore[arg-type]
+
+        events = batch[0]["events"]
+        combine_varlen_objects = batch[1]["combine_varlen_objects"]
+
+        if batch[1]["is_varlen"] and not combine_varlen_objects:
+            raise RuntimeError("Varlen objects must be combined by the dataloader!")
+
+        return (
+            events["X"],
+            Xs,
+            type_tensors if len(type_tensors) > 0 else None,
+            events["varlen_combined_culens"] if combine_varlen_objects else None,
+            events["varlen_combined_perm"] if combine_varlen_objects else None,
+        )
 
     def get_loss(
         self, batch: FullWeightedBatchType, stage: str | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        Xs: list[torch.Tensor] = []
+        X_events, Xs, type_tensors, culens, culens_perm = self.prepare_batch_inputs(batch)
 
-        type_tensors: list[torch.Tensor | None] = []
-        has_any_type_tensor = False
-
-        for k in batch[0].keys():
-            if k != "events":
-                Xs.append(batch[0][k][0])  # type: ignore[arg-type]
-
-                type_tensor = batch[0][k][3]
-                type_tensors.append(type_tensor)
-
-                if type_tensor is not None:
-                    has_any_type_tensor = True
-
-        X_events = batch[0]["events"][0]
-        y, w = batch[0]["events"][1], batch[0]["events"][2]
+        y, w = batch[0]["events"]["y"], batch[0]["events"]["w"]
 
         if y is None or w is None:
             raise ValueError("y, or w is None, cannot compute loss!")
 
-        y_hat = self(X_events, Xs, type_tensors=type_tensors if has_any_type_tensor else None)
+        y_hat = self(
+            X_events,
+            Xs,
+            type_tensors=type_tensors,
+            culens=culens,
+            culens_perm=culens_perm,
+        )
 
         loss = self.get_classifier_loss(X_events, y, w, y_hat, batch[1], stage)  # type: ignore[arg-type]
 
@@ -365,8 +404,8 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: FullWeightedBatchType) -> torch.Tensor:
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), batch[0]["events"][1])
+            return self.binary_acc(y_hat.squeeze(1), batch[0]["events"]["y"])
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, batch[0]["events"][1])
+            return self.multi_acc(y_hat, batch[0]["events"]["y"])
         else:
             raise RuntimeError("No accuracy metric defined for this model!")

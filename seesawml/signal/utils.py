@@ -1,12 +1,14 @@
 import numpy as np
 import torch
 from f9columnar.hdf5_dataloader import (
+    DefaultSetupFn,
     Hdf5Iterator,
+    StackedDataset,
     StackedDatasets,
     WeightedBatch,
     WeightedDatasetBatch,
-    remap_labels_lookup,
 )
+from f9columnar.utils.hdf5_dataloader_helpers import remap_labels_lookup
 from omegaconf import DictConfig, ListConfig
 
 
@@ -56,111 +58,32 @@ def handle_events_signal_dataset(
     return weighted_datase_batch
 
 
-def handle_full_signal_dataset(
-    stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator
-) -> WeightedDatasetBatch | None:
-    weighted_dataset_batch_dct = {}
+class FullSignalSetupFn(DefaultSetupFn):
+    """Pile-level transform for signal/background datasets with imbalanced sampling and type fields."""
 
-    X: np.ndarray | None = stacked_datasets["events"].X if not stacked_datasets["events"].is_empty else None
-    y: np.ndarray = stacked_datasets["events"].get_extra("label_type")  # type: ignore[assignment]
-    w: np.ndarray = stacked_datasets["events"].get_extra("weights")  # type: ignore[assignment]
-
-    remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
-    imbalanced_sampler = ml_iterator.imbalanced_sampler
-
-    mask_unmapped: np.ndarray | None = None
-
-    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
-
-    if remap_labels is not None:
-        max_label = ml_iterator.dataset_kwargs["max_label"]
-        y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
-        if X is not None:
-            X = X[mask_unmapped]
-        w = w[mask_unmapped]
-
-    y = y.astype(np.int64)
-
-    if imbalanced_sampler is not None:
-        if len(np.unique(y)) >= 2:
-            if X is not None:
-                X = np.concatenate([X, w[:, None]], axis=1)
-                X, y = imbalanced_sampler.fit(X, y)
-                X, w = X[:, :-1], X[:, -1]
-            else:
-                dummy = w[:, None]
-                dummy, y = imbalanced_sampler.fit(dummy, y)
-                w = dummy[:, 0]
-
-            resampled_indices = imbalanced_sampler.sampler.sample_indices_
-        else:
-            return None
-
-    if shuffle:
-        shuffle_idx = np.random.permutation(len(y))
-        if X is not None:
-            X = X[shuffle_idx]
-        y, w = y[shuffle_idx], w[shuffle_idx]
-    else:
-        shuffle_idx = None
-
-    if X is None:
-        X = np.empty((y.shape[0], 0), dtype=np.float32)
-
-    weighted_dataset_batch_dct["events"] = WeightedBatch(X, y, w, None)
-
-    # Map dataset names to type field names
-    type_field_map = {
+    TYPE_FIELD_MAP: dict[str, str] = {
         "electrons": "el_type",
-        "jets": "jet_type",
         "muons": "mu_type",
+        "taus": "tau_type",
+        "jets": "jet_type",
     }
 
-    for ds_name, ds in stacked_datasets.items():
-        if ds_name == "events":
-            continue
+    def _remap_labels(self, y: np.ndarray | None) -> np.ndarray | None:
+        y = super()._remap_labels(y)
+        if y is not None:
+            y = y.astype(np.int64)
+        return y
 
-        X_other = ds.X.astype(np.float32)
+    def _extract_y_aux(self, ds_name: str, ds: StackedDataset) -> np.ndarray | None:
+        type_field_name = self.TYPE_FIELD_MAP.get(ds_name)
+        if type_field_name is None:
+            return None
 
-        # Extract type field for masking (stored in extra by f9columnar)
-        type_field_name = type_field_map.get(ds_name)
-        type_tensor = None
-        if type_field_name is not None:
-            type_tensor = ds.get_extra(type_field_name)
-            if type_tensor is not None:
-                type_tensor = type_tensor.astype(np.float32)
+        type_tensor = ds.get_extra(type_field_name)
+        if type_tensor is not None:
+            type_tensor = type_tensor.astype(np.float32)
 
-        if mask_unmapped is not None:
-            if mask_unmapped.shape[0] != X_other.shape[0]:
-                raise RuntimeError(
-                    f"Length mismatch: {ds_name} has {X_other.shape[0]}, events mask has {mask_unmapped.shape[0]}"
-                )
-            X_other = X_other[mask_unmapped]
-            if type_tensor is not None:
-                type_tensor = type_tensor[mask_unmapped]
-
-        if imbalanced_sampler is not None:
-            X_other = X_other[resampled_indices]
-            if type_tensor is not None:
-                type_tensor = type_tensor[resampled_indices]
-
-        if shuffle_idx is not None:
-            if shuffle_idx.shape[0] != X_other.shape[0]:
-                raise RuntimeError(
-                    f"Shuffle mismatch: {ds_name} length {X_other.shape[0]} vs events {shuffle_idx.shape[0]}"
-                )
-            X_other = X_other[shuffle_idx]
-            if type_tensor is not None:
-                type_tensor = type_tensor[shuffle_idx]
-
-        weighted_dataset_batch_dct[ds_name] = WeightedBatch(X=X_other, y=None, w=None, y_aux=type_tensor)
-
-    weighted_dataset_batch = WeightedDatasetBatch()
-
-    for k in stacked_datasets.keys():
-        weighted_dataset_batch[k] = weighted_dataset_batch_dct[k]
-
-    return weighted_dataset_batch
+        return type_tensor
 
 
 def get_classifier_labels(

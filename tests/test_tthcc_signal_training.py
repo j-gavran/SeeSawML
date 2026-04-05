@@ -10,7 +10,7 @@ from conftest import ttHcc2L
 from f9columnar.ml.dataset_scaling import DatasetScaler
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
 from omegaconf import DictConfig, OmegaConf
-from seesawml.inference.onnx.export import export_onnx_model, prepare_model_for_export
+from seesawml.inference.onnx.export import export_onnx_model
 from seesawml.inference.wrappers import RawFlatWrapper, RawJaggedWrapper
 from seesawml.signal.training.sig_bkg_trainer import build_sig_bkg_model, get_signal_data_module
 from seesawml.signal.utils import get_classifier_labels
@@ -382,6 +382,14 @@ class ParticleTransformerConfig(TrainConfig):
         )
 
 
+class ParticleTransformerSDPConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.sdp_backend = {"enable_math": True}
+        return cfg
+
+
 def _run_scaling(files: str, features: list[str], save_path: str) -> None:
     """Run feature scaling for a given feature set and save scalers."""
     dataset_conf = OmegaConf.create(
@@ -438,6 +446,7 @@ def scaler_path(tthcc_2l: ttHcc2L, tmp_path_factory: pytest.TempPathFactory) -> 
         ResNetConfig,
         EventTransformerConfig,
         ParticleTransformerConfig,
+        ParticleTransformerSDPConfig,
     ],
     ids=lambda c: c.__name__,
 )
@@ -600,7 +609,7 @@ class TestSignalTrainingIntegration:
         )
         trainer.fit(model, dm)
 
-        export_model = prepare_model_for_export(model.model)
+        export_model = model.model
 
         dm.setup("validate")
         batch = next(iter(dm.val_dataloader()))
@@ -608,8 +617,8 @@ class TestSignalTrainingIntegration:
         save_path = str(artifacts_dir / f"{train_cfg.__name__.split('Config')[0]}.onnx")
 
         if is_events_only:
-            # flat model: batch = (X, y, w, sig_type, reports)
-            example_input = batch[0][:1].cpu().float()
+            # flat model: batch = (batch_dict, reports)
+            example_input = batch[0]["X"][:1].cpu().float()
 
             wrapped = RawFlatWrapper(export_model, num_classes=len(_CLASSES))
             wrapped.eval()
@@ -624,7 +633,7 @@ class TestSignalTrainingIntegration:
             )
         else:
             # jagged model: batch[0] is dict with "events" and per-collection entries
-            # each batch[0][k] = (features, y, w, type_tensor)
+            # each batch[0][k] = {"X": features, "y": ..., "w": ..., "y_aux": type_tensor, ...}
             collection_names = [k for k in batch[0].keys() if k != "events"]
 
             # some jagged models (e.g. ParticleTransformer with flat_embeddings) also
@@ -633,12 +642,12 @@ class TestSignalTrainingIntegration:
 
             example_inputs: list[torch.Tensor] = []
             if has_events_input:
-                X_ev = batch[0]["events"][0][:1].cpu().float()  # (1, F_events)
+                X_ev = batch[0]["events"]["X"][:1].cpu().float()  # (1, F_events)
                 example_inputs.append(X_ev)
 
             for k in collection_names:
-                X_coll = batch[0][k][0][:1].cpu().float()  # (1, N, F)
-                type_t = batch[0][k][3]
+                X_coll = batch[0][k]["X"][:1].cpu().float()  # (1, N, F)
+                type_t = batch[0][k].get("y_aux")
 
                 if type_t is not None:
                     type_col = type_t[:1].cpu().float().unsqueeze(-1)  # (1, N, 1)

@@ -372,6 +372,8 @@ def convert_to_hdf5(
     )
     event_loop.run()
 
+    analysis_graph.processors["hdf5WriterProcessor"].close()  # type: ignore[attr-defined]
+
 
 @hydra.main(
     config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "fakes"),
@@ -388,7 +390,7 @@ def main(config: DictConfig) -> None:
         "step_size": convert_config.step_size,
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
-        "multiprocessing_context": convert_config.multiprocessing_context,
+        "multiprocessing_context": convert_config.get("multiprocessing_context", "forkserver"),
     }
 
     ntuples_dir = convert_config.ntuples_dir

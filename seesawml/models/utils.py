@@ -412,7 +412,17 @@ def _build_jagged_network(
         if dataset_name == "events":
             continue
 
-        object_dims[dataset_name] = selection[dataset_name].shape[1]
+        col = selection[dataset_name]
+        if len(col.shape) == 2:
+            # varlen data: HDF5 shape is (total_entries, n_features), use max_length as object dim
+            object_dims[dataset_name] = col.max_length
+        else:
+            object_dims[dataset_name] = col.shape[1]
+
+        if object_dims[dataset_name] is None:
+            logging.warning(
+                f"Object dimension for dataset {dataset_name} is None. This may cause issues with some models if not handled properly."
+            )
 
     # setup valid type values for mask derivation
     valid_type_values = _get_valid_type_values(architecture_config)
@@ -474,6 +484,9 @@ def _build_jagged_network(
 
     if ple_config is not None and nn_scaler is not None and nn_scaler.numer_scaling_enabled:
         raise ValueError("PLE cannot be used together with numerical scaling!")
+
+    # check if model should use varlen inputs
+    use_varlen = selection.is_varlen() and not dataset_conf.get("varlen_to_padded", False)
 
     # build the model
     model: nn.Module
@@ -562,6 +575,7 @@ def _build_jagged_network(
             particle_blocks=architecture_config.get("particle_blocks", 3),
             class_blocks=architecture_config.get("class_blocks", 2),
             ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
+            ff_block_variant=architecture_config.get("ff_block_variant", "GeGLU"),
             dim_out=output_dim,
             attn_dropout=architecture_config.get("attn_dropout", 0.0),
             ff_dropout=architecture_config.get("ff_dropout", 0.0),
@@ -575,6 +589,7 @@ def _build_jagged_network(
             sdp_backend=architecture_config.get("sdp_backend", None),
             valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
+            use_varlen=use_varlen,
         )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")

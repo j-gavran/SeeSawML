@@ -14,7 +14,6 @@ from seesawml.inference.onnx.export import (
     export_onnx_model,
     extract_valid_type_values,
     has_met_injection,
-    prepare_model_for_export,
 )
 from seesawml.inference.onnx.input_builders import build_jagged_example_inputs
 from seesawml.inference.onnx.metadata import save_metadata
@@ -241,9 +240,9 @@ def _export_flat_classifier(
     if preprocessor is not None:
         use_ple = getattr(preprocessor, "use_ple", False)
         if use_ple:
-            logging.info("  PLE ENABLED")
+            logging.info("[green]  PLE enabled")
         else:
-            logging.info("  PLE DISABLED)")
+            logging.info("  PLE disabled")
 
     # Get column names from selection to determine input size
     selection = reports.get("selection", {})
@@ -337,21 +336,21 @@ def _export_jagged_classifier(
     if jagged_preprocessor is not None:
         use_ple = getattr(jagged_preprocessor, "use_ple", False)
         if use_ple:
-            logging.info("  PLE ENABLED")
+            logging.info("[green]  PLE enabled")
         else:
-            logging.info("  PLE DISABLED")
+            logging.info("  PLE disabled")
 
     # Log pairwise attention
     particle_attention = getattr(torch_model, "particle_attention", None)
     if particle_attention is not None:
-        logging.info("  PAIRWISE ATTENTION ENABLED")
+        logging.info("[green]  Pairwise attention enabled")
     else:
-        logging.info("  PAIRWISE ATTENTION DISABLED")
+        logging.info("  Pairwise attention disabled")
 
     # Check for MET injection
     model_has_met_injection = has_met_injection(torch_model)
     if model_has_met_injection:
-        logging.info("  MET INJECTION ENABLED")
+        logging.info("[green]  MET injection enabled")
 
     # Get object slices and valid type values
     object_slices = getattr(torch_model, "object_slices", {})
@@ -459,9 +458,6 @@ def convert_from_checkpoint(
     # Load model and hyperparameters
     torch_model, _ = _load_model_from_checkpoint(checkpoint_path, jagged=jagged)
 
-    # Prepare model for export (deep copy + disable incompatible features)
-    export_model = prepare_model_for_export(torch_model)
-
     logging.info("Loading training reports...")
 
     # Determine number of classes
@@ -471,7 +467,7 @@ def convert_from_checkpoint(
 
     if jagged:
         return _export_jagged_classifier(
-            export_model,
+            torch_model,
             reports,
             num_classes,
             model_save_name,
@@ -481,7 +477,7 @@ def convert_from_checkpoint(
         )
     else:
         return _export_flat_classifier(
-            export_model,
+            torch_model,
             reports,
             num_classes,
             model_save_name,

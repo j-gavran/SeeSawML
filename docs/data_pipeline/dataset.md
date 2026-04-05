@@ -57,6 +57,7 @@ Settings for the [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#t
     - `batch_size: int`: Number of samples per batch to load.
     - `prefetch_factor: int`: Number of batches to prefetch.
     - `num_workers: int`: Number of subprocesses to use for data loading. Set to -1 to use all available CPU cores.
+    - `step_size: int | None`: Number of entries to load into memory at once from each HDF5 file. Batches of `batch_size` are then yielded from each loaded step. If `null`, all entries assigned to a worker (all events in a pile) are loaded at once. Use this to limit memory usage when working with large files.
 
 ## Feature Scaling
 
@@ -117,6 +118,7 @@ Settings for the [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#t
 - `use_ess: bool`: Whether to use effective sample size (ESS) weights in the loss function during training. ESS weights are calculated as $w_\mathrm{ess} = \frac{(\sum w_i)^2}{\sum w_i^2}$, where $w_i$ are the original weights of the MC samples.
 - `max_class_weight_ratio: float | None`: Maximum allowed ratio between class weights to prevent excessively large weights for minority classes. If set to `null`, no clipping is applied.
 - `classes: list[str] | dict[str, list[str]]`: Class names for classification tasks. A dictionary mapping each label to its possible classes can be provided. For binary classification, a list of two class names is sufficient. Labels should match those defined in the HDF5 metadata.
+- `varlen_to_padded: bool`: Whether to convert variable-length (jagged) tensors to fixed-length padded tensors at the dataloader level. When set to `true`, jagged tensors are unpacked into padded tensors using the `pad_value` and `max_length` defined in the HDF5 metadata for each object. Both `pad_value` and `max_length` must be set for all non-event objects when this option is enabled (this has to be done in the HDF5 conversion stage). When `false` (default), variable-length objects are combined into a single packed varlen representation with cumulative sequence lengths (`combine_varlen_objects`).
 
 !!! Tip "Obtaining Class Weights and Quantile Bins"
     Scalers can be obtained by running `scale_signal` before training. Class weights can be calculated by running `calculate_class_weights` before training. Qauntile bins can be calculated by running `calculate_quantiles` before training.

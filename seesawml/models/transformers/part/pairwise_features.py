@@ -48,13 +48,7 @@ class ParticleFeatureCalculator(nn.Module):
 
 
 class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
-    def __init__(
-        self,
-        epsilon: float = 1e-6,
-        use_log: bool = True,
-        quantities: list[str] | None = None,
-        onnx_compatible: bool = False,
-    ) -> None:
+    def __init__(self, epsilon: float = 1e-6, use_log: bool = True, quantities: list[str] | None = None) -> None:
         """Pairwise features calculator.
 
         Parameters
@@ -66,14 +60,10 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         quantities : list[str] | None, optional
             List of quantities to compute. If None, computes all available quantities. Available quantities: "delta_r",
             "kt", "z", "m2". If specified, must be a subset of these, by default None. If None, all quantities are computed.
-        onnx_compatible : bool, optional
-            If True, computes full NxN matrix using broadcasting (ONNX-compatible but slower).
-            If False, computes only lower triangle and mirrors to upper triangle (faster), by default False.
 
         """
         super().__init__(epsilon=epsilon)
         self.use_log = use_log
-        self.onnx_compatible = onnx_compatible
 
         available_quantities = {
             "delta_r": False,
@@ -232,14 +222,15 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         """Return ParT-style pairwise features with shape (B, N, N, C).
 
         Uses rapidity (computed from E and pz) instead of pseudorapidity for angular features.
-        If onnx_compatible=True, computes full NxN matrix using broadcasting.
+        If torch.onnx.is_in_onnx_export() is True, computes full NxN matrix using broadcasting.
         Otherwise, computes only lower triangle + diagonal and mirrors to upper triangle (faster).
         Diagonal contains self-interaction features (e.g., z~0.5, m^2=4m^2).
 
         Note: MET-particle features are computed separately via METParticleFeatureCalculator.
         This calculator only handles particle-particle pairs.
+
         """
-        if self.onnx_compatible:
+        if torch.onnx.is_in_onnx_export():
             return self._forward_full_matrix(pt, eta, phi, energy, mask)
         else:
             return self._forward_triangular(pt, eta, phi, energy, mask)
@@ -456,12 +447,7 @@ class PairwiseFeaturesEmbeddingModule(nn.Module):
 
 class PairwiseFeaturesEmbedder(nn.Module):
     def __init__(
-        self,
-        input_dim: int,
-        embed_dims: tuple[int, ...],
-        activation: str = "GELU",
-        post_ln: bool = False,
-        onnx_compatible: bool = False,
+        self, input_dim: int, embed_dims: tuple[int, ...], activation: str = "GELU", post_ln: bool = False
     ) -> None:
         """CNN-based embedding for pairwise features.
 
@@ -475,9 +461,6 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Activation function to use between layers, by default "GELU".
         post_ln : bool, optional
             Whether to apply LayerNorm after the final embedding layer, by default False.
-        onnx_compatible : bool, optional
-            If True, processes full NxN matrix (ONNX-compatible but slower).
-            If False, processes only lower triangle and mirrors to upper triangle (faster), by default False.
 
         Note
         ----
@@ -492,8 +475,6 @@ class PairwiseFeaturesEmbedder(nn.Module):
         self.embed = PairwiseFeaturesEmbeddingModule(input_dim, embed_dims, activation)
 
         self.output_dim = embed_dims[-1]
-        self.onnx_compatible = onnx_compatible
-
         self.post_ln: nn.LayerNorm | None
 
         if post_ln:
@@ -516,7 +497,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         torch.Tensor
             Embedded features of shape (B, output_dim, N, N).
         """
-        if self.onnx_compatible:
+        if torch.onnx.is_in_onnx_export():
             return self._forward_full_matrix(pairwise_features, pairwise_mask)
         else:
             return self._forward_triangular(pairwise_features, pairwise_mask)

@@ -18,7 +18,16 @@ import torch
 
 from seesawml.inference.onnx.constants import ONNX_ATOL, ONNX_OPSET_VERSION, ONNX_RTOL
 from seesawml.inference.onnx.utils import test_onnx_export
-from seesawml.models.transformers.attention import Attend
+from seesawml.models.transformers.attention import (
+    Attend,
+    Attention,
+    AttentionBlock,
+    ClassAttention,
+    VarlenAttend,
+    VarlenAttention,
+    VarlenAttentionBlock,
+    VarlenClassAttention,
+)
 from seesawml.models.transformers.part.config import METConfig, METFeatureSpec
 from seesawml.models.transformers.part.met import METPairwiseBias
 from seesawml.models.transformers.part.pairwise_features import PairwiseFeaturesCalculator, PairwiseFeaturesEmbedder
@@ -145,6 +154,8 @@ def export_onnx_model(
     """
     logging.info(f"Exporting to {save_path}")
 
+    model = prepare_model_for_export(model)
+
     with torch.no_grad():
         if isinstance(example_input, tuple):
             torch_output = model(*example_input)
@@ -223,7 +234,7 @@ def export_onnx_model(
 
 
 def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
-    """Prepare model for ONNX export by deep copying and configuring for ONNX compatibility.
+    """Prepare model by deep copying and configuring for ONNX compatibility.
 
     Parameters
     ----------
@@ -239,7 +250,6 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     -----
     Configures:
     - torch.compile wrapper (unwrapped)
-    - SDP attention (uses manual attention with nan_to_num for 100% masking)
     - Pairwise attention features (switched to ONNX-compatible full-matrix mode)
 
     """
@@ -248,36 +258,26 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
 
     # Unwrap torch.compile if present
     if hasattr(model, "_orig_mod") and model._orig_mod is not None:
-        logging.info("Detected torch.compile wrapper; unwrapping for ONNX export.")
+        logging.info("Detected torch.compile wrapper; unwrapping.")
         model = model._orig_mod  # type: ignore[assignment]
 
     model = model.eval().cpu()
 
-    # Enable ONNX-compatible mode for pairwise features (full N×N matrix instead of tril_indices)
-    _enable_pairwise_onnx_mode(model)
+    # Convert varlen attention modules to batched equivalents
+    _convert_varlen_to_batched(model)
 
-    # Update MET spec indices for ONNX export (X_events has only 2 features: met, metphi)
+    # Force all Attend modules to MATH-only SDP backend (flash/mem_efficient are not ONNX-traceable)
+    _force_math_sdp_backend(model)
+
+    # Update MET spec indices (X_events has only 2 features: met, metphi)
     _update_met_spec_for_export(model)
-
-    # Disable SDP attention for ONNX export - use manual attention with nan_to_num
-    # to properly handle 100% masking (all -inf softmax inputs)
-    try:
-        sdp_disabled_count = 0
-        for module in model.modules():
-            if isinstance(module, Attend) and module.use_sdp:
-                module.use_sdp = False
-                sdp_disabled_count += 1
-        if sdp_disabled_count > 0:
-            logging.info(f"  Disabled SDP attention in {sdp_disabled_count} modules for ONNX export")
-    except ImportError:
-        pass  # Attend class not available (e.g., for simpler models)
 
     return model
 
 
 @no_type_check
 def _update_met_spec_for_export(model: torch.nn.Module) -> None:
-    """Update MET spec indices for ONNX export.
+    """Update MET spec indices.
 
     ONNX export uses a simplified X_events with only 2 features: [met, metphi].
     This updates the model's MET config spec to use indices 0, 1 instead of the
@@ -302,45 +302,97 @@ def _update_met_spec_for_export(model: torch.nn.Module) -> None:
                 pairwise_dim=old_config.pairwise_dim,
                 pairwise_symmetric=old_config.pairwise_symmetric,
             )
-            logging.info("  Updated MET config spec for ONNX export: indices=[0, 1]")
+            logging.info("  Updated MET config spec: indices=[0, 1]")
 
 
-def _enable_pairwise_onnx_mode(model: torch.nn.Module) -> None:
-    """Enable ONNX-compatible mode for pairwise feature modules.
+def _split_module_path(path: str) -> tuple[str, str]:
+    """Split 'a.b.c' into ('a.b', 'c'). For top-level 'c', returns ('', 'c')."""
+    parts = path.rsplit(".", 1)
+    if len(parts) == 1:
+        return "", parts[0]
 
-    Sets onnx_compatible=True on PairwiseFeaturesCalculator and PairwiseFeaturesEmbedder,
-    switching from tril_indices (not ONNX-traceable) to full NxN matrix computation.
+    return parts[0], parts[1]
+
+
+def _convert_varlen_to_batched(model: torch.nn.Module) -> None:
+    """Convert varlen attention modules to batched equivalents.
+
+    Varlen attention (`varlen_attn`) is not supported by ONNX.  The varlen and
+    batched attention classes share identical learnable parameters via
+    `_AttentionBase`, so we can swap module classes in-place.  The `Attend`
+    module that replaces `VarlenAttend` already falls back to
+    `_manual_attention` when `torch.onnx.is_in_onnx_export()` is True.
+
+    For varlen models, the CLS token from `VarlenCLS.cls_token` (shape `(1, D)`)
+    is transferred to a batched `cls_token` parameter (shape `(1, 1, D)`).
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Model to convert (modified in-place).
+    """
+    logging.info("Converting varlen attention modules to batched equivalents for ONNX export.")
+
+    converted = 0
+    for name, module in model.named_modules():
+        # Swap VarlenAttend -> Attend (no learnable params)
+        if isinstance(module, VarlenAttend):
+            parent_name, attr_name = _split_module_path(name)
+            parent = model.get_submodule(parent_name) if parent_name else model
+            new_attend = Attend(heads=module.heads, dropout_p=0.0, sdp_backend={"enable_math": True})
+            setattr(parent, attr_name, new_attend)
+            converted += 1
+
+        # Swap higher-level module classes (same state dict layout)
+        elif isinstance(module, VarlenAttention):
+            module.__class__ = Attention
+
+        elif isinstance(module, VarlenClassAttention):
+            module.__class__ = ClassAttention
+
+        elif isinstance(module, VarlenAttentionBlock):
+            module.__class__ = AttentionBlock
+
+    # Convert varlen CLS handling on any module that supports it
+    cls_converted = 0
+    for module in model.modules():
+        try:
+            module.convert_varlen_cls_to_batched()
+            cls_converted += 1
+        except AttributeError:
+            pass
+
+    if converted > 0:
+        logging.info(f"  Converted {converted} VarlenAttend module(s) to Attend.")
+
+    if cls_converted > 0:
+        logging.info(f"  Converted varlen CLS tokens to batched format in {cls_converted} module(s).")
+
+
+def _force_math_sdp_backend(model: torch.nn.Module) -> None:
+    """Force all Attend modules to use the MATH SDP backend.
+
+    Flash and mem-efficient backends are CUDA-specific custom kernels that are
+    not ONNX-traceable. The MATH backend decomposes into standard ops that ONNX
+    can represent.
 
     Parameters
     ----------
     model : torch.nn.Module
         Model to configure (modified in-place).
     """
+    logging.info("Forcing MATH-only SDP backend on Attend modules for ONNX export.")
 
-    calculator_count = 0
-    embedder_count = 0
-    met_pairwise_count = 0
+    _onnx_sdp_backend = {"enable_math": True}
+    count = 0
 
     for module in model.modules():
-        if isinstance(module, PairwiseFeaturesCalculator):
-            if not module.onnx_compatible:
-                module.onnx_compatible = True
-                calculator_count += 1
-        elif isinstance(module, PairwiseFeaturesEmbedder):
-            if not module.onnx_compatible:
-                module.onnx_compatible = True
-                embedder_count += 1
-        elif isinstance(module, METPairwiseBias):
-            if not module.onnx_compatible:
-                module.onnx_compatible = True
-                met_pairwise_count += 1
+        if isinstance(module, Attend) and module.use_sdp:
+            module._setup_sdp_attention(_onnx_sdp_backend)
+            count += 1
 
-    if calculator_count > 0 or embedder_count > 0 or met_pairwise_count > 0:
-        logging.info(
-            f"  Enabled ONNX-compatible pairwise features: "
-            f"{calculator_count} calculator(s), {embedder_count} embedder(s), "
-            f"{met_pairwise_count} MET pairwise bias(es)"
-        )
+    if count > 0:
+        logging.info(f"  Forced MATH-only SDP backend on {count} Attend module(s).")
 
 
 @no_type_check

@@ -19,7 +19,8 @@ from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
 def _get_flat_batch(batch: WeightedBatchType, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-    X, y, _, _, _ = batch
+    batch_dict, _ = batch
+    X, y = batch_dict["X"], batch_dict["y"]
 
     X, y = X.to(device), y.to(device)
 
@@ -31,11 +32,11 @@ def _get_jagged_batch(
 ) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor]:
     Xs: list[torch.Tensor] = []
 
-    for k in batch[0].keys():
+    for k, ds_batch in batch[0].items():
         if k != "events":
-            Xs.append(batch[0][k][0])
+            Xs.append(ds_batch["X"])
 
-    X_events, y = batch[0]["events"][0], batch[0]["events"][1]
+    X_events, y = batch[0]["events"]["X"], batch[0]["events"]["y"]
 
     if y is None:
         raise RuntimeError("Labels are None in the provided batch!")

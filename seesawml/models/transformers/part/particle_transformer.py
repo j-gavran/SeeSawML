@@ -8,8 +8,12 @@ from torch import nn
 
 from seesawml.models.activations import get_activation
 from seesawml.models.jagged_preprocessor import JaggedPreprocessor
-from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
-from seesawml.models.transformers.attention import AttentionBlock, build_adjacency_attention_mask
+from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser, VarlenCLS
+from seesawml.models.transformers.attention import (
+    AttentionBlock,
+    VarlenAttentionBlock,
+    build_adjacency_attention_mask,
+)
 from seesawml.models.transformers.part.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
 from seesawml.models.transformers.part.met import (
     METFeatureEmbedder,
@@ -40,6 +44,7 @@ class ParticleTransformer(nn.Module):
         particle_blocks: int = 3,
         class_blocks: int = 2,
         ff_hidden_mult: int = 4,
+        ff_block_variant: str = "GeGLU",
         dim_out: int = 1,
         attn_dropout: float = 0.0,
         ff_dropout: float = 0.0,
@@ -53,6 +58,7 @@ class ParticleTransformer(nn.Module):
         sdp_backend: dict[str, bool] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
+        use_varlen: bool = False,
     ) -> None:
         super().__init__()
 
@@ -76,65 +82,16 @@ class ParticleTransformer(nn.Module):
             self.object_slices[name] = slice(start_idx, start_idx + length)
             start_idx += length
 
+        self.use_varlen = use_varlen
+        self.total_max_length = sum(object_dimensions.values())
+
         # Pairwise attention setup
         self.particle_attention = particle_attention
         self._particle_attention_specs: list[ParticleFeatureSpec] = []
         self._met_config: METConfig | None = None
         self.pairwise_feature_dim: int | None = None
 
-        if self.particle_attention is not None:
-            spec_by_name = self.particle_attention.as_dict()
-
-            # Particle-particle pairwise features (no MET here)
-            self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=self.particle_attention.quantities)
-
-            # Only include specs for participating objects, preserving sequence order
-            self._particle_attention_specs = [spec_by_name[name] for name in self.object_names if name in spec_by_name]
-
-            # Precompute indices of participating positions in full sequence
-            participating_idx: list[int] = []
-            for spec in self._particle_attention_specs:
-                s = self.object_slices[spec.object_name]
-                participating_idx.extend(range(s.start, s.stop))
-            self.register_buffer(
-                "_participating_idx",
-                torch.tensor(participating_idx, dtype=torch.long),
-                persistent=False,
-            )
-            self._partial_participation = len(self._particle_attention_specs) < len(self.object_names)
-
-            self._met_config = self.particle_attention.met_config
-            self.pairwise_embedder = PairwiseFeaturesEmbedder(
-                input_dim=len(self.particle_attention.quantities),
-                embed_dims=self.particle_attention.embed_dims,
-            )
-            self.pairwise_feature_dim = self.pairwise_embedder.output_dim
-
-            # MET-particle features: separate pathway with dedicated MLP
-            if self._met_config is not None:
-                self.met_calculator = METParticleFeatureCalculator(
-                    quantities=self._met_config.quantities,
-                )
-                self.met_embedder = METFeatureEmbedder(
-                    input_dim=self.met_calculator.feature_dim,
-                    embed_dims=(self._met_config.embedding_dim, self._met_config.embedding_dim),
-                    output_dim=embedding_dim,
-                )
-                self.met_injector = METInjector(
-                    mode=self._met_config.injection_mode,
-                    embed_dim=embedding_dim,
-                    gate_init_bias=self._met_config.gate_init_bias,
-                )
-
-                # Optional MET pairwise attention bias
-                self.met_pairwise: METPairwiseBias | None = None
-                if self._met_config.pairwise_bias:
-                    self.met_pairwise = METPairwiseBias(
-                        input_dim=self.met_calculator.feature_dim,
-                        num_heads=heads,
-                        hidden_dim=self._met_config.pairwise_dim,
-                        symmetric=self._met_config.pairwise_symmetric,
-                    )
+        self._setup_particle_attention(embedding_dim, heads)
 
         self.jagged_preprocessor = JaggedPreprocessor(
             embedding_dim=embedding_dim,
@@ -152,15 +109,18 @@ class ParticleTransformer(nn.Module):
             nn_scaler=nn_scaler,
         )
 
+        attn_block = VarlenAttentionBlock if self.use_varlen else AttentionBlock
+
         self.particle_blocks = nn.ModuleList(
             [
-                AttentionBlock(
+                attn_block(
                     dim=embedding_dim,
                     heads=heads,
                     dim_head=dim_head,
                     mlp_dim=ff_hidden_mult * embedding_dim,
                     attn_dropout=attn_dropout,
                     ff_dropout=ff_dropout,
+                    ff_block_variant=ff_block_variant,
                     class_attention=False,
                     attention_residual=False if first_attn_no_residual and i == 0 else True,
                     sdp_backend=sdp_backend,
@@ -171,18 +131,22 @@ class ParticleTransformer(nn.Module):
 
         self.final_particle_ln = nn.LayerNorm(embedding_dim)
 
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, embedding_dim))
-        nn.init.trunc_normal_(self.cls_token, std=0.02)
+        if self.use_varlen:
+            self.varlen_cls_token = VarlenCLS(embedding_dim)
+        else:
+            self.cls_token = nn.Parameter(torch.zeros(1, 1, embedding_dim))
+            nn.init.trunc_normal_(self.cls_token, std=0.02)
 
         self.class_blocks = nn.ModuleList(
             [
-                AttentionBlock(
+                attn_block(
                     dim=embedding_dim,
                     heads=heads,
                     dim_head=dim_head,
                     mlp_dim=ff_hidden_mult * embedding_dim,
-                    attn_dropout=attn_dropout,
+                    attn_dropout=0.0,
                     ff_dropout=ff_dropout,
+                    ff_block_variant=ff_block_variant,
                     class_attention=True,
                     sdp_backend=sdp_backend,
                 )
@@ -223,21 +187,112 @@ class ParticleTransformer(nn.Module):
                 fuse_kwargs=flat_model_fuse.get("fuse_kwargs", None),
             )
 
+    def _setup_particle_attention(self, embedding_dim: int, heads: int) -> None:
+        if self.particle_attention is None:
+            return None
+
+        if self.use_varlen:
+            self.particle_attention = None
+            return None
+
+        spec_by_name = self.particle_attention.as_dict()
+
+        # Particle-particle pairwise features (no MET here)
+        self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=self.particle_attention.quantities)
+
+        # Only include specs for participating objects, preserving sequence order
+        self._particle_attention_specs = [spec_by_name[name] for name in self.object_names if name in spec_by_name]
+
+        # Precompute indices of participating positions in full sequence
+        participating_idx: list[int] = []
+        for spec in self._particle_attention_specs:
+            s = self.object_slices[spec.object_name]
+            participating_idx.extend(range(s.start, s.stop))
+
+        self.register_buffer(
+            "_participating_idx",
+            torch.tensor(participating_idx, dtype=torch.long),
+            persistent=False,
+        )
+        self._partial_participation = len(self._particle_attention_specs) < len(self.object_names)
+
+        self.pairwise_embedder = PairwiseFeaturesEmbedder(
+            input_dim=len(self.particle_attention.quantities),
+            embed_dims=self.particle_attention.embed_dims,
+        )
+        self.pairwise_feature_dim = self.pairwise_embedder.output_dim
+
+        # MET-particle features: separate pathway with dedicated MLP
+        self._met_config = self.particle_attention.met_config
+        self._setup_met(embedding_dim=embedding_dim, heads=heads)
+
+    def _setup_met(self, embedding_dim: int, heads: int) -> None:
+        if self._met_config is None:
+            return None
+
+        self.met_calculator = METParticleFeatureCalculator(
+            quantities=self._met_config.quantities,
+        )
+        self.met_embedder = METFeatureEmbedder(
+            input_dim=self.met_calculator.feature_dim,
+            embed_dims=(self._met_config.embedding_dim, self._met_config.embedding_dim),
+            output_dim=embedding_dim,
+        )
+        self.met_injector = METInjector(
+            mode=self._met_config.injection_mode,
+            embed_dim=embedding_dim,
+            gate_init_bias=self._met_config.gate_init_bias,
+        )
+
+        # Optional MET pairwise attention bias
+        self.met_pairwise: METPairwiseBias | None = None
+        if self._met_config.pairwise_bias:
+            self.met_pairwise = METPairwiseBias(
+                input_dim=self.met_calculator.feature_dim,
+                num_heads=heads,
+                hidden_dim=self._met_config.pairwise_dim,
+                symmetric=self._met_config.pairwise_symmetric,
+            )
+
+    def convert_varlen_cls_to_batched(self) -> None:
+        """Convert VarlenCLS token to a batched cls_token parameter."""
+        if not self.use_varlen:
+            return
+
+        varlen_cls_weight = self.varlen_cls_token.cls_token.data  # (1, D)
+        self.cls_token = nn.Parameter(varlen_cls_weight.unsqueeze(0))  # (1, 1, D)
+
+        del self.varlen_cls_token
+        self.use_varlen = False
+
     def forward(
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
+        culens: torch.Tensor | None = None,
+        culens_perm: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
-        particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
+        if culens is not None and self.particle_attention is not None:
+            raise RuntimeError("Variable-length input (culens) is not supported with particle attention!")
+
+        x_jagged_valid: torch.Tensor | None = None
+        particle_adjacency_mask: torch.Tensor | None = None
+
+        if culens is None or torch.onnx.is_in_onnx_export():
+            x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
+        else:
+            x_jagged, _ = self.jagged_preprocessor(Xs, culens_perm=culens_perm)
+
+        if x_jagged_valid is not None:
+            particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
         pairwise_bias: torch.Tensor | None = None
         met_bias: torch.Tensor | None = None
 
         if self.particle_attention is not None:
             # Extract kinematics once for both pairwise and MET paths
-            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
+            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)  # type: ignore[arg-type]
 
             # Particle-particle pairwise features -> attention bias
             pairwise_raw, pairwise_mask = self._build_pairwise_features(pt, eta, phi, energy, sub_mask)
@@ -275,21 +330,47 @@ class ParticleTransformer(nn.Module):
                 x_flat, x_jagged, mask=None if self.disable_flat_embeddings_mask else x_jagged_valid
             )
 
-        for block in self.particle_blocks:
-            x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
+        if culens is not None:
+            for block in self.particle_blocks:
+                x_jagged = block(x_jagged, culens_q=culens, max_len_q=self.total_max_length)
 
-        x_jagged = self.final_particle_ln(x_jagged)
+            x_jagged = self.final_particle_ln(x_jagged)
 
-        cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
+            x_combined, cls_culens = self.varlen_cls_token(x_jagged, culens)
 
-        cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=x_jagged.device)
-        cls_mask = torch.cat([cls_mask, x_jagged_valid], dim=1)
-        cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
+            cls_indices = cls_culens[:-1]
+            num_seqs = len(culens) - 1
+            cu_seq_q = torch.arange(num_seqs + 1, device=x_combined.device, dtype=cls_culens.dtype)
 
-        for block in self.class_blocks:
-            cls_token = block(cls_token, x_jagged, mask=cls_mask)
+            cls_tokens = x_combined[cls_indices]
 
-        logits = self.to_logits(cls_token.squeeze(1))
+            for block in self.class_blocks:
+                cls_tokens = block(
+                    cls_tokens,
+                    culens_q=cu_seq_q,
+                    max_len_q=1,
+                    context=x_combined,
+                    culens_k=cls_culens,
+                    max_len_k=self.total_max_length + 1,
+                )
+
+            logits = self.to_logits(cls_tokens)
+        else:
+            for block in self.particle_blocks:
+                x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
+
+            x_jagged = self.final_particle_ln(x_jagged)
+
+            cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
+
+            cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=x_jagged.device)
+            cls_mask = torch.cat([cls_mask, x_jagged_valid], dim=1)  # type: ignore[list-item]
+            cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
+
+            for block in self.class_blocks:
+                cls_token = block(cls_token, x_jagged, mask=cls_mask)
+
+            logits = self.to_logits(cls_token.squeeze(1))
 
         if self.flat_model is not None:
             flat_out = self.flat_model(X_events)

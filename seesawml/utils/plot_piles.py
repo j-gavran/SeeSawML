@@ -139,11 +139,17 @@ def run_plot_piles(
     scale: bool = False,
     weighted: bool = False,
 ) -> None:
+    if dataloader_kwargs is None:
+        dataloader_kwargs = {}
+
+    step_size = dataloader_kwargs.pop("step_size", None)
+
     logging.info("[green]Initializing dataloaders...[/green]")
     hdf5_dataloader, selection, num_entries = get_hdf5_dataloader(
         name="pilesPlotter",
         files=files,
         column_names=column_names,
+        step_size=step_size,
         stage_split_piles=stage_split_piles,  # type: ignore
         stage="plot",
         dataset_kwargs=dataset_kwargs,

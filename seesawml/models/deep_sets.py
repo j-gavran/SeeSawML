@@ -270,7 +270,12 @@ class JaggedDeepsets(nn.Module):
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
+        culens: torch.Tensor | None = None,
+        culens_perm: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if culens is not None or culens_perm is not None:
+            raise NotImplementedError("culens input is not currently supported in JaggedDeepsets forward pass!")
+
         # N x (batch_size, n_objects, features) -> (batch_size, n_objects, embedding_dim)
         x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
 
