@@ -510,7 +510,7 @@ class _AttentionBlockBase(nn.Module):
         self.ff = select_ff_block(
             ff_block_variant,
             embedding_dim,
-            mult=mlp_dim // embedding_dim,
+            mult=mlp_dim / embedding_dim,
             dropout=ff_dropout,
             output_dropout=False,
         )

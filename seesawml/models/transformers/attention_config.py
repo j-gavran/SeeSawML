@@ -54,7 +54,7 @@ class AttentionBlockConfig:
 
     @property
     def mlp_dim(self) -> int:
-        return self.embedding_dim * self.ff_hidden_mult
+        return int(self.embedding_dim * self.ff_hidden_mult)
 
 
 @dataclass
