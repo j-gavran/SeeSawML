@@ -20,6 +20,7 @@ from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
+from seesawml.models.transformers.attention_config import build_attention_config
 from seesawml.models.transformers.event_transformer import EventTransformer
 from seesawml.models.transformers.part.config import build_particle_attention_config
 from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
@@ -299,23 +300,19 @@ def _build_events_network(
             **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "EventTransformer":
+        attn_config = build_attention_config(
+            architecture_config,
+            depth=architecture_config.get("transformer_depth", 6),
+        )
+
         model = EventTransformer(
+            attn_config=attn_config,
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
-            embedding_dim=architecture_config.get("embedding_dim", 32),
-            transformer_depth=architecture_config.get("transformer_depth", 6),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            heads=architecture_config.get("heads", 8),
-            dim_head=architecture_config.get("dim_head", 16),
             dim_out=output_dim,
-            attn_dropout=architecture_config.get("attn_dropout", 0.1),
-            ff_dropout=architecture_config.get("ff_dropout", 0.1),
             act_out=architecture_config.get("act_out", None),
             categories=categories,
-            sdp_backend=architecture_config.get("sdp_backend", None),
             embedding_config_dct=embedding_config,
-            remove_first_attn_residual=architecture_config.get("remove_first_attn_residual", False),
-            remove_first_attn_layernorm=architecture_config.get("remove_first_attn_layernorm", True),
             use_cls_token=architecture_config.get("use_cls_token", True),
             nn_scaler=nn_scaler,
         )
@@ -525,23 +522,22 @@ def _build_jagged_network(
             **architecture_config.get("act_kwargs", {}),
         )
     elif model_name == "SetTransformer":
+        attn_config = build_attention_config(
+            architecture_config,
+            depth=architecture_config.get("encoder_depth", 2),
+        )
+
         model = SetTransformer(
-            embedding_dim=architecture_config.get("embedding_dim", 64),
+            attn_config=attn_config,
             numer_idx=numer_columns_idx_dct,
             categ_idx=categ_columns_idx_dct,
             categories=categories_dct,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             object_dimensions=object_dims,
-            heads=architecture_config.get("heads", 8),
-            encoder_depth=architecture_config.get("encoder_depth", 2),
             decoder_depth=architecture_config.get("decoder_depth", 2),
-            dim_head=architecture_config.get("dim_head", 16),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
             dim_out=output_dim,
             act_out=architecture_config.get("act_out", None),
-            attn_dropout=architecture_config.get("attn_dropout", 0.0),
-            ff_dropout=architecture_config.get("ff_dropout", 0.0),
             seed_strategy=architecture_config.get("seed_strategy", "pooling"),
             set_predictor_dct=dict(architecture_config.get("set_predictor", {})),
             embedding_config_dct=embedding_config,
@@ -550,43 +546,37 @@ def _build_jagged_network(
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
-            sdp_backend=architecture_config.get("sdp_backend", None),
             valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
         )
     elif model_name == "ParticleTransformer":
+        particle_blocks = architecture_config.get("particle_blocks", 3)
+
+        attn_config = build_attention_config(architecture_config, depth=particle_blocks)
+
         particle_attention_config = build_particle_attention_config(
             selection,
             architecture_config.get("particle_attention", None),
-            architecture_config.get("heads", 8),
+            attn_config.block.heads,
         )
 
         model = ParticleTransformer(
-            embedding_dim=architecture_config.get("embedding_dim", 64),
+            attn_config=attn_config,
             numer_idx=numer_columns_idx_dct,
             categ_idx=categ_columns_idx_dct,
             categories=categories_dct,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             object_dimensions=object_dims,
-            heads=architecture_config.get("heads", 8),
-            dim_head=architecture_config.get("dim_head", 16),
-            particle_blocks=architecture_config.get("particle_blocks", 3),
+            particle_blocks=particle_blocks,
             class_blocks=architecture_config.get("class_blocks", 2),
-            ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
-            ff_block_variant=architecture_config.get("ff_block_variant", "GeGLU"),
             dim_out=output_dim,
-            attn_dropout=architecture_config.get("attn_dropout", 0.0),
-            ff_dropout=architecture_config.get("ff_dropout", 0.0),
             embedding_config_dct=embedding_config,
             flat_embeddings=flat_embeddings,
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
             particle_attention=particle_attention_config,
-            first_attn_no_residual=architecture_config.get("first_attn_no_residual", False),
-            sdp_backend=architecture_config.get("sdp_backend", None),
             valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=use_varlen,

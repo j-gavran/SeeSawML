@@ -9,27 +9,19 @@ from torch import nn
 from seesawml.models.activations import get_activation
 from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.transformers.attention import AttentionEncoder
+from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 
 
 class EventTransformer(nn.Module):
     def __init__(
         self,
+        attn_config: AttentionEncoderConfig,
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
-        embedding_dim: int = 32,
-        transformer_depth: int = 6,
-        ff_hidden_mult: int = 4,
-        heads: int = 8,
-        dim_head: int = 16,
         dim_out: int = 1,
-        attn_dropout: float = 0.0,
-        ff_dropout: float = 0.0,
         act_out: str | None = None,
         categories: np.ndarray | None = None,
-        sdp_backend: dict[str, bool] | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
-        remove_first_attn_residual: bool = False,
-        remove_first_attn_layernorm: bool = True,
         use_cls_token: bool = True,
         nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
@@ -37,38 +29,20 @@ class EventTransformer(nn.Module):
 
         Parameters
         ----------
+        attn_config : AttentionEncoderConfig
+            Configuration for the attention encoder.
         numer_idx : np.ndarray
             Indices of numerical features.
         categ_idx : np.ndarray
             Indices of categorical features.
-        embedding_dim : int
-            Embedding dimension, paper set at 32.
-        transformer_depth : int
-            Number of transformer blocks, paper recommended 6.
-        ff_hidden_mult : int
-            Feed forward hidden layer dimension multiplier, by default 4.
-        heads : int
-            Attention heads, paper recommends 8.
-        dim_head : int, optional
-            Dimension of the head, by default 16.
         dim_out : int, optional
             Binary prediction, but could be anything, by default 1.
-        attn_dropout : float, optional
-            Post-attention dropout, by default 0.0.
-        ff_dropout : float, optional
-            Feed forward dropout, by default 0.0.
         act_out : str, optional
             Activation function for the output layer, by default None. If None, Identity is applied.
         categories : np.ndarray, optional
             Array of categories, by default None. If None, no categorical embeddings are used.
-        sdp_backend : dict[str, bool] | None, optional
-            Configuration dictionary for scaled dot-product attention backend, by default None.
         embedding_config_dct : dict[str, Any] | None, optional
             Configuration dictionary for embeddings, by default None.
-        remove_first_attn_residual : bool, optional
-            Whether to remove the residual connection in the first attention block, by default False.
-        remove_first_attn_layernorm : bool, optional
-            Whether to remove the layernorm in the first attention block, by default True.
         use_cls_token : bool, optional
             Whether to use a classification token, by default True.
         nn_scaler : NNDatasetScaler | None, optional
@@ -81,6 +55,9 @@ class EventTransformer(nn.Module):
 
         """
         super().__init__()
+
+        block_config = attn_config.block
+        embedding_dim = block_config.embedding_dim
 
         if embedding_config_dct is None:
             embedding_config_dct = {}
@@ -99,16 +76,20 @@ class EventTransformer(nn.Module):
         )
 
         self.encoder = AttentionEncoder(
-            dim=embedding_dim,
-            depth=transformer_depth,
-            heads=heads,
-            dim_head=dim_head,
-            mlp_dim=ff_hidden_mult * embedding_dim,
-            attn_dropout=attn_dropout,
-            ff_dropout=ff_dropout,
-            first_attn_no_residual=remove_first_attn_residual,
-            first_attn_no_layernorm=remove_first_attn_layernorm,
-            sdp_backend=sdp_backend,
+            embedding_dim=embedding_dim,
+            depth=attn_config.depth,
+            heads=block_config.heads,
+            dim_head=block_config.dim_head,
+            mlp_dim=block_config.mlp_dim,
+            attn_dropout=block_config.attn_dropout,
+            ff_dropout=block_config.ff_dropout,
+            ff_block_variant=block_config.ff_block_variant,
+            first_attn_no_residual=attn_config.first_attn_no_residual,
+            first_attn_no_layernorm=attn_config.first_attn_no_layernorm,
+            qk_norm=block_config.qk_norm,
+            talking_heads=block_config.talking_heads,
+            drop_path_rates=attn_config.drop_path_rates,
+            sdp_backend=block_config.sdp_backend,
         )
 
         self.use_cls_token = use_cls_token

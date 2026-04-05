@@ -14,6 +14,7 @@ from seesawml.models.transformers.attention import (
     VarlenAttentionBlock,
     build_adjacency_attention_mask,
 )
+from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 from seesawml.models.transformers.part.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
 from seesawml.models.transformers.part.met import (
     METFeatureEmbedder,
@@ -31,7 +32,7 @@ from seesawml.models.transformers.part.pairwise_features import (
 class ParticleTransformer(nn.Module):
     def __init__(
         self,
-        embedding_dim: int,
+        attn_config: AttentionEncoderConfig,
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray | None],
@@ -39,28 +40,23 @@ class ParticleTransformer(nn.Module):
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
         act_out: str | None = None,
-        heads: int = 8,
-        dim_head: int = 32,
         particle_blocks: int = 3,
         class_blocks: int = 2,
-        ff_hidden_mult: int = 4,
-        ff_block_variant: str = "GeGLU",
         dim_out: int = 1,
-        attn_dropout: float = 0.0,
-        ff_dropout: float = 0.0,
         embedding_config_dct: dict[str, Any] | None = None,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
         particle_attention: ParticleAttentionConfig | None = None,
-        first_attn_no_residual: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
         use_varlen: bool = False,
     ) -> None:
         super().__init__()
+
+        block_config = attn_config.block
+        embedding_dim = block_config.embedding_dim
 
         if embedding_config_dct is None:
             embedding_config_dct = {}
@@ -91,7 +87,7 @@ class ParticleTransformer(nn.Module):
         self._met_config: METConfig | None = None
         self.pairwise_feature_dim: int | None = None
 
-        self._setup_particle_attention(embedding_dim, heads)
+        self._setup_particle_attention(embedding_dim, block_config.heads)
 
         self.jagged_preprocessor = JaggedPreprocessor(
             embedding_dim=embedding_dim,
@@ -111,23 +107,26 @@ class ParticleTransformer(nn.Module):
 
         attn_block = VarlenAttentionBlock if self.use_varlen else AttentionBlock
 
-        self.particle_blocks = nn.ModuleList(
-            [
+        self.particle_blocks = nn.ModuleList()
+        for i in range(particle_blocks):
+            self.particle_blocks.append(
                 attn_block(
-                    dim=embedding_dim,
-                    heads=heads,
-                    dim_head=dim_head,
-                    mlp_dim=ff_hidden_mult * embedding_dim,
-                    attn_dropout=attn_dropout,
-                    ff_dropout=ff_dropout,
-                    ff_block_variant=ff_block_variant,
+                    embedding_dim=embedding_dim,
+                    heads=block_config.heads,
+                    dim_head=block_config.dim_head,
+                    mlp_dim=block_config.mlp_dim,
+                    attn_dropout=block_config.attn_dropout,
+                    ff_dropout=block_config.ff_dropout,
+                    ff_block_variant=block_config.ff_block_variant,
                     class_attention=False,
-                    attention_residual=False if first_attn_no_residual and i == 0 else True,
-                    sdp_backend=sdp_backend,
+                    residual=not (attn_config.first_attn_no_residual and i == 0),
+                    pre_norm=not (attn_config.first_attn_no_layernorm and i == 0) and block_config.pre_norm,
+                    qk_norm=block_config.qk_norm,
+                    talking_heads=block_config.talking_heads,
+                    drop_path_rate=attn_config.drop_path_rates[i] if attn_config.drop_path_rates is not None else 0.0,
+                    sdp_backend=block_config.sdp_backend,
                 )
-                for i in range(particle_blocks)
-            ]
-        )
+            )
 
         self.final_particle_ln = nn.LayerNorm(embedding_dim)
 
@@ -140,27 +139,30 @@ class ParticleTransformer(nn.Module):
         self.class_blocks = nn.ModuleList(
             [
                 attn_block(
-                    dim=embedding_dim,
-                    heads=heads,
-                    dim_head=dim_head,
-                    mlp_dim=ff_hidden_mult * embedding_dim,
+                    embedding_dim=embedding_dim,
+                    heads=block_config.heads,
+                    dim_head=block_config.dim_head,
+                    mlp_dim=block_config.mlp_dim,
                     attn_dropout=0.0,
-                    ff_dropout=ff_dropout,
-                    ff_block_variant=ff_block_variant,
+                    ff_dropout=block_config.ff_dropout,
+                    ff_block_variant=block_config.ff_block_variant,
                     class_attention=True,
-                    sdp_backend=sdp_backend,
+                    pre_norm=block_config.pre_norm,
+                    qk_norm=block_config.qk_norm,
+                    talking_heads=False,
+                    drop_path_rate=0.0,
+                    sdp_backend=block_config.sdp_backend,
                 )
                 for _ in range(class_blocks)
             ]
         )
 
-        hidden = embedding_dim * ff_hidden_mult
         self.to_logits = nn.Sequential(
             nn.LayerNorm(embedding_dim),
-            nn.Linear(embedding_dim, hidden),
+            nn.Linear(embedding_dim, block_config.mlp_dim),
             nn.GELU(),
-            nn.Dropout(ff_dropout),
-            nn.Linear(hidden, dim_out),
+            nn.Dropout(block_config.ff_dropout),
+            nn.Linear(block_config.mlp_dim, dim_out),
             get_activation(act_out),
         )
 

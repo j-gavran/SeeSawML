@@ -207,6 +207,9 @@ architecture_config:
   heads: 8
   dim_head: 16
   attn_dropout: 0.1
+  qk_norm: true
+  talking_heads: false
+  drop_path_rates: [0.0, 0.02, 0.04, 0.06, 0.08, 0.1]
 
   remove_first_attn_residual: false
   remove_first_attn_layernorm: true
@@ -393,6 +396,9 @@ architecture_config:
   heads: 8
   dim_head: 16
   attn_dropout: 0.1
+  qk_norm: true
+  talking_heads: false # applied in particle self-attention blocks
+  drop_path_rates: [0.0, 0.03, 0.06, 0.1] # stage-1 particle blocks only; length must match particle_blocks
   ff_hidden_mult: 4
   ff_dropout: 0.1
 

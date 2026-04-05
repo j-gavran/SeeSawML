@@ -1,5 +1,5 @@
 from functools import partial
-from typing import Any
+from typing import Any, Sequence
 
 import torch
 import torch.nn.functional as F
@@ -11,23 +11,65 @@ from torch.nn.attention.varlen import varlen_attn
 from seesawml.models.transformers.ff_blocks import select_ff_block
 
 
+class DropPath(nn.Module):
+    """Stochastic depth: drop entire residual branch per sample during training.
+
+    Implements 'Deep Networks with Stochastic Depth' (https://arxiv.org/abs/1603.09382).
+    During training, each sample in the batch independently has its residual
+    contribution dropped with probability `drop_prob`, with rescaling to
+    maintain expected values.
+
+    """
+
+    def __init__(self, drop_prob: float = 0.0) -> None:
+        super().__init__()
+        self.drop_prob = drop_prob
+
+    def extra_repr(self) -> str:
+        return f"drop_prob={self.drop_prob:.4f}"
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.training or self.drop_prob == 0.0:
+            return x
+
+        keep_prob = 1.0 - self.drop_prob
+        shape = (x.shape[0],) + (1,) * (x.ndim - 1)
+        mask = torch.bernoulli(torch.full(shape, keep_prob, device=x.device, dtype=x.dtype))
+
+        return x * mask / keep_prob
+
+
 class Attend(nn.Module):
-    def __init__(self, heads: int = 8, dropout_p: float = 0.1, sdp_backend: dict[str, bool] | None = None) -> None:
+    def __init__(
+        self,
+        heads: int,
+        dim_head: int,
+        dropout_p: float = 0.1,
+        qk_norm: bool = False,
+        talking_heads: bool = False,
+        sdp_backend: dict[str, bool] | None = None,
+    ) -> None:
         """Batched attention supporting standard and scaled dot-product attention (SDPA).
 
         Parameters
         ----------
-        heads : int, optional
-            Number of attention heads, by default 8.
+        heads : int
+            Number of attention heads.
+        dim_head : int
+            Dimension of each attention head.
         dropout_p : float, optional
             Dropout probability for attention weights, by default 0.1.
+        qk_norm : bool, optional
+            Whether to apply layer normalization (https://arxiv.org/abs/2302.05442) to queries and keys before
+            attention, by default False.
+        talking_heads : bool, optional
+            Enable talking heads (https://arxiv.org/abs/2003.02436): learned `Linear(H, H)` projections
+            on attention logits (pre-softmax) and weights (post-softmax). Incompatible with SDPA
+            backends (fused softmax prevents head mixing).
         sdp_backend : dict[str, bool] | None, optional
             Dictionary specifying which SDP backends to enable. If None, standard attention is used, by default None.
-            Valid keys are:
-                - "enable_math"
-                - "enable_flash"
-                - "enable_mem_efficient"
-                - "enable_cudnn"
+            Valid keys are: `enable_math`, `enable_flash`, `enable_mem_efficient`, `enable_cudnn`. If multiple
+            backends are enabled, the most efficient available will be used at runtime.
 
         Note
         ----
@@ -37,8 +79,14 @@ class Attend(nn.Module):
 
         """
         super().__init__()
+        if talking_heads and sdp_backend is not None:
+            raise ValueError("Talking heads requires the manual attention path but sdp_backend was specified")
+
         self.heads = heads
+        self.dim_head = dim_head
         self.dropout_p = dropout_p
+        self.qk_norm = qk_norm
+        self.talking_heads = talking_heads
 
         if sdp_backend is not None:
             self.use_sdp = True
@@ -50,6 +98,16 @@ class Attend(nn.Module):
 
         if self.dropout_p > 0.0 and not self.use_sdp:
             self.dropout = nn.Dropout(dropout_p)
+
+        if qk_norm:
+            self.q_norm = nn.LayerNorm(dim_head)
+            self.k_norm = nn.LayerNorm(dim_head)
+
+        if talking_heads:
+            self.talking_pre = nn.Linear(heads, heads, bias=False)
+            self.talking_post = nn.Linear(heads, heads, bias=False)
+
+        self._mask_value = -1e9 if talking_heads else float("-inf")
 
     def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
         str_to_backend = {
@@ -94,7 +152,7 @@ class Attend(nn.Module):
 
         if mask is not None:
             additive_mask = torch.zeros_like(mask, dtype=q.dtype)
-            additive_mask = additive_mask.masked_fill(mask, float("-inf"))
+            additive_mask = additive_mask.masked_fill(mask, self._mask_value)
 
         if bias is not None:
             additive_mask = bias if additive_mask is None else additive_mask + bias
@@ -118,12 +176,21 @@ class Attend(nn.Module):
         dots = torch.einsum("b h i d, b h j d -> b h i j", q, k) * scale
 
         if mask is not None:
-            dots = dots.masked_fill(mask, float("-inf"))
+            dots = dots.masked_fill(mask, self._mask_value)
 
         if bias is not None:
             dots = dots + bias
 
+        if self.talking_heads:
+            dots = torch.einsum("b h i j, g h -> b g i j", dots, self.talking_pre.weight)
+            # re-apply mask after head mixing to prevent leakage from masked positions
+            if mask is not None:
+                dots = dots.masked_fill(mask, self._mask_value)
+
         attn = torch.nan_to_num(self.softmax(dots))
+
+        if self.talking_heads:
+            attn = torch.einsum("b h i j, g h -> b g i j", attn, self.talking_post.weight)
 
         if self.dropout_p > 0.0:
             attn = self.dropout(attn)
@@ -143,6 +210,9 @@ class Attend(nn.Module):
     ) -> torch.Tensor:
         q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
 
+        if self.qk_norm:
+            q, k = self.q_norm(q).to(v.dtype), self.k_norm(k).to(v.dtype)
+
         if self.use_sdp:
             return self._sdp_attention(q, k, v, scale, mask, bias)
 
@@ -150,9 +220,15 @@ class Attend(nn.Module):
 
 
 class VarlenAttend(nn.Module):
-    def __init__(self, heads: int = 8, **kwargs: Any) -> None:
+    def __init__(self, heads: int, dim_head: int, qk_norm: bool = False, **kwargs: Any) -> None:
         super().__init__()
         self.heads = heads
+        self.dim_head = dim_head
+        self.qk_norm = qk_norm
+
+        if qk_norm:
+            self.q_norm = nn.LayerNorm(dim_head)
+            self.k_norm = nn.LayerNorm(dim_head)
 
     def forward(
         self,
@@ -166,6 +242,9 @@ class VarlenAttend(nn.Module):
         max_len_k: int | None = None,
     ) -> torch.Tensor:
         q, k, v = map(lambda t: rearrange(t, "n (h d) -> n h d", h=self.heads), (q, k, v))
+
+        if self.qk_norm:
+            q, k = self.q_norm(q).to(v.dtype), self.k_norm(k).to(v.dtype)
 
         # uses Flash Attention internally
         return varlen_attn(  # type: ignore[return-value]
@@ -192,11 +271,15 @@ class _AttentionBase(nn.Module):
         dim_head: int = 64,
         dropout: float = 0.1,
         pre_norm: bool = True,
+        qk_norm: bool = False,
+        talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
     ) -> None:
         super().__init__()
         self.heads = heads
+        self.dim_head = dim_head
         self.pre_norm = pre_norm
+        self.qk_norm = qk_norm
 
         self.scale = dim_head**-0.5
 
@@ -208,7 +291,9 @@ class _AttentionBase(nn.Module):
         self.to_q = nn.Linear(dim, inner_dim, bias=False)
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
 
-        self.attend = self._attend_cls(heads, dropout_p=dropout, sdp_backend=sdp_backend)
+        self.attend = self._attend_cls(
+            heads, dim_head, dropout_p=dropout, qk_norm=qk_norm, talking_heads=talking_heads, sdp_backend=sdp_backend
+        )
 
         self.to_out = nn.Linear(inner_dim, dim, bias=False)
 
@@ -234,7 +319,7 @@ class Attention(_AttentionBase):
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
-        attn = self.attend(q, k, v, self.scale, mask, bias)
+        attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
         return self.to_out(out)
@@ -286,7 +371,7 @@ class ClassAttention(_AttentionBase):
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
-        attn = self.attend(q, k, v, self.scale, mask, bias)
+        attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
         return self.to_out(out)
@@ -324,7 +409,7 @@ class VarlenClassAttention(_AttentionBase):
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
-        attn = self.attend(q, k, v, self.scale, culens_q, max_len_q, culens_k, max_len_k)
+        attn = self.attend(q, k, v, self.scale, culens_q, max_len_q, culens_k=culens_k, max_len_k=max_len_k)
 
         out = rearrange(attn, "n h d -> n (h d)")
         return self.to_out(out)
@@ -359,7 +444,7 @@ class CrossAttention(nn.Module):
         self.to_q = nn.Linear(dim, inner_dim, bias=False)
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
 
-        self.attend = Attend(heads, attn_dropout, sdp_backend)
+        self.attend = Attend(heads, dim_head, dropout_p=attn_dropout, sdp_backend=sdp_backend)
 
         self.to_out = nn.Linear(inner_dim, dim if dim_out is None else dim_out, bias=False)
 
@@ -378,7 +463,7 @@ class CrossAttention(nn.Module):
         q = self.to_q(x)
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
-        attn = self.attend(q, k, v, self.scale, mask, bias)
+        attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
         return self.to_out(out)
@@ -392,38 +477,46 @@ class _AttentionBlockBase(nn.Module):
 
     def __init__(
         self,
-        dim: int,
+        embedding_dim: int,
         heads: int,
         dim_head: int,
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
-        ff_block_variant: str = "GeGLU",
+        ff_block_variant: str = "SwiGLU",
         class_attention: bool = False,
-        attention_residual: bool = True,
+        residual: bool = True,
         pre_norm: bool = True,
+        qk_norm: bool = False,
+        talking_heads: bool = False,
+        drop_path_rate: float = 0.0,
         sdp_backend: dict[str, bool] | None = None,
     ) -> None:
         super().__init__()
-        self.attention_residual = attention_residual
+        self.residual = residual
 
         attn_cls = self._class_attention_cls if class_attention else self._attention_cls
         self.attn = attn_cls(
-            dim,
+            embedding_dim,
             heads=heads,
             dim_head=dim_head,
             dropout=attn_dropout,
             pre_norm=pre_norm,
+            qk_norm=qk_norm,
+            talking_heads=talking_heads,
             sdp_backend=sdp_backend,
         )
 
         self.ff = select_ff_block(
             ff_block_variant,
-            dim,
-            mult=mlp_dim // dim,
+            embedding_dim,
+            mult=mlp_dim // embedding_dim,
             dropout=ff_dropout,
             output_dropout=False,
         )
+
+        self.drop_path_attn = DropPath(drop_path_rate) if drop_path_rate > 0.0 else nn.Identity()
+        self.drop_path_ff = DropPath(drop_path_rate) if drop_path_rate > 0.0 else nn.Identity()
 
 
 class AttentionBlock(_AttentionBlockBase):
@@ -439,12 +532,12 @@ class AttentionBlock(_AttentionBlockBase):
         mask: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        if self.attention_residual:
-            x = x + self.attn(x, context, mask, bias)
+        if self.residual:
+            x = x + self.drop_path_attn(self.attn(x, context, mask=mask, bias=bias))
         else:
-            x = self.attn(x, context, mask, bias)
+            x = self.attn(x, context, mask=mask, bias=bias)
 
-        x = x + self.ff(x)
+        x = x + self.drop_path_ff(self.ff(x))
         return x
 
 
@@ -464,43 +557,47 @@ class VarlenAttentionBlock(_AttentionBlockBase):
         max_len_k: int | None = None,
     ) -> torch.Tensor:
         if context is not None:
-            attn_out = self.attn(x, context, culens_q, max_len_q, culens_k, max_len_k)
+            attn_out = self.attn(x, context, culens_q, max_len_q, culens_k=culens_k, max_len_k=max_len_k)
         else:
             attn_out = self.attn(x, culens_q, max_len_q)
 
-        if self.attention_residual:
-            x = x + attn_out
+        if self.residual:
+            x = x + self.drop_path_attn(attn_out)
         else:
             x = attn_out
 
-        x = x + self.ff(x)
+        x = x + self.drop_path_ff(self.ff(x))
         return x
 
 
 class AttentionEncoder(nn.Module):
     def __init__(
         self,
-        dim: int,
+        embedding_dim: int,
         depth: int,
         heads: int,
         dim_head: int,
         mlp_dim: int,
         attn_dropout: float = 0.1,
         ff_dropout: float = 0.1,
-        ff_block_variant: str = "GeGLU",
+        ff_block_variant: str = "SwiGLU",
         class_attention: bool = False,
         first_attn_no_residual: bool = False,
         first_attn_no_layernorm: bool = False,
+        qk_norm: bool = False,
+        talking_heads: bool = False,
+        drop_path_rates: Sequence[float] | None = None,
         sdp_backend: dict[str, bool] | None = None,
     ) -> None:
         super().__init__()
+
         attn_blocks = []
 
         for i in range(depth):
             if first_attn_no_residual is True and i == 0:
-                attention_residual = False
+                residual = False
             else:
-                attention_residual = True
+                residual = True
 
             if first_attn_no_layernorm is True and i == 0:
                 pre_norm = False
@@ -509,7 +606,7 @@ class AttentionEncoder(nn.Module):
 
             attn_blocks.append(
                 AttentionBlock(
-                    dim,
+                    embedding_dim,
                     heads,
                     dim_head,
                     mlp_dim,
@@ -517,8 +614,11 @@ class AttentionEncoder(nn.Module):
                     ff_dropout,
                     ff_block_variant=ff_block_variant,
                     class_attention=class_attention,
-                    attention_residual=attention_residual,
+                    residual=residual,
                     pre_norm=pre_norm,
+                    qk_norm=qk_norm,
+                    talking_heads=talking_heads,
+                    drop_path_rate=drop_path_rates[i] if drop_path_rates is not None else 0.0,
                     sdp_backend=sdp_backend,
                 )
             )
@@ -533,7 +633,7 @@ class AttentionEncoder(nn.Module):
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         for layer in self.layers:
-            x = layer(x, context, mask, bias)
+            x = layer(x, context, mask=mask, bias=bias)
         return x
 
 
@@ -553,6 +653,7 @@ def build_adjacency_attention_mask(invalid: torch.Tensor) -> torch.Tensor:
     -------
     torch.Tensor
         Adjacency attention mask of shape (b, 1, i, j).
+
     """
     mask = invalid[:, :, None] | invalid[:, None, :]
     return rearrange(mask, "b i j -> b 1 i j")

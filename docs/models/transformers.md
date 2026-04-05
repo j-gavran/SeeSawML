@@ -16,6 +16,9 @@ Implementation of [https://arxiv.org/abs/2106.11959](https://arxiv.org/abs/2106.
 - `heads: int`: Number of attention heads, by default `8`.
 - `dim_head: int`: Dimension of each attention head, by default `16`.
 - `attn_dropout: float`: Dropout rate for attention weights, by default `0.1`.
+- `qk_norm: bool`: Whether to apply per-head LayerNorm to queries and keys before attention, by default `true`.
+- `talking_heads: bool`: Enables talking-head projections across attention heads (pre/post softmax), by default `false`.
+- `drop_path_rates: list[float] | null`: Per-layer stochastic depth rates for attention/FF residual branches. Length must match transformer depth. By default `null` (all zeros).
 - `remove_first_attn_residual: bool`: Whether to remove the residual connection from the first attention layer, by default `false`.
 - `remove_first_attn_layernorm: bool`: Whether to remove the layer normalization from the first attention layer, by default `false`.
 - `ff_hidden_mult: int`: Multiplier for the hidden dimension of the feedforward layers, by default `4`.
@@ -133,6 +136,11 @@ where $B_{\mathrm{pair}} \in \mathbb{R}^{N \times N \times H}$ contains the lear
 - `heads: int`: Number of attention heads, by default `8`.
 - `dim_head: int`: Dimension of each attention head, by default `16`.
 - `attn_dropout: float`: Dropout rate for attention weights, by default `0.0`.
+- `qk_norm: bool`: Whether to apply per-head LayerNorm to queries and keys before attention, by default `true`.
+- `talking_heads: bool`: Enables talking-head projections for particle self-attention blocks, by default `false`.
+- `drop_path_rates: list[float] | null`: Per-layer stochastic depth rates for particle attention blocks. Length must match `particle_blocks`. By default `null` (all zeros).
+- `talking_heads` is applied only in stage-1 particle self-attention blocks (not class-attention blocks).
+- `drop_path_rates` is also applied only to stage-1 particle blocks; class-attention blocks use `0.0`.
 - `ff_dropout: float`: Dropout rate for feedforward layers, by default `0.0`.
 - `ff_hidden_mult: int`: Multiplier for the hidden dimension of the feedforward layers, by default `4`.
 - `particle_blocks: int`: Number of particle transformer blocks (stage 1), by default `3`.
@@ -236,3 +244,6 @@ SDP can be configured in any transformer model configurations under the `archite
     - `enable_cudnn: bool`: Whether to enable cuDNN attention, by default `false`.
 
 See [PyTorch documentation](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) for more details.
+
+!!! Note "Talking Heads and SDPA"
+    `talking_heads: true` is not compatible with `sdp_backend` kernels. Talking heads requires the manual attention path.

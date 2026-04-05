@@ -280,7 +280,7 @@ class EventTransformerConfig(TrainConfig):
                     "embedding_dim": 16,
                     "transformer_depth": 2,
                     "heads": 4,
-                    "dim_head": 8,
+                    "dim_head": 4,
                     "attn_dropout": 0.1,
                     "sdp_backend": None,
                     "remove_first_attn_residual": False,

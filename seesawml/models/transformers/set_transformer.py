@@ -11,6 +11,7 @@ from seesawml.models.jagged_preprocessor import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 from seesawml.models.mlp import FeedForwardLayer
 from seesawml.models.transformers.attention import Attend
+from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 from seesawml.models.transformers.ff_blocks import GeGLUNet
 
 
@@ -89,7 +90,7 @@ class SetAttention(nn.Module):
         self.to_q = nn.Linear(dim, inner_dim, bias=False)
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
 
-        self.attend = Attend(heads, attn_dropout, sdp_backend)
+        self.attend = Attend(heads, dim_head, attn_dropout, sdp_backend=sdp_backend)
 
         self.to_out = nn.Linear(inner_dim, dim, bias=False)
 
@@ -130,11 +131,11 @@ class SetAttentionBlock(nn.Module):
         ff_dropout: float = 0.1,
         normalize_q: bool = True,
         use_setnorm: bool = True,
-        attention_residual: bool = True,
+        residual: bool = True,
         sdp_backend: dict[str, bool] | None = None,
     ) -> None:
         super().__init__()
-        self.attention_residual = attention_residual
+        self.residual = residual
 
         self.attn = SetAttention(
             dim,
@@ -159,7 +160,7 @@ class SetAttentionBlock(nn.Module):
     ) -> torch.Tensor:
         h = self.attn(x, context=context, attn_mask=attn_mask, set_q_mask=set_q_mask, set_kv_mask=set_kv_mask)
 
-        if self.attention_residual:
+        if self.residual:
             h = x + h
 
         h_norm = self.norm(h, mask=set_q_mask)
@@ -304,7 +305,7 @@ class SetTransformerModel(nn.Module):
                     attn_dropout=attn_dropout,
                     ff_dropout=ff_dropout,
                     use_setnorm=use_setnorm,
-                    attention_residual=False if first_attn_no_residual and i == 0 else True,
+                    residual=False if first_attn_no_residual and i == 0 else True,
                     sdp_backend=sdp_backend,
                 )
             )
@@ -388,22 +389,16 @@ class SetTransformerModel(nn.Module):
 class SetTransformer(nn.Module):
     def __init__(
         self,
-        embedding_dim: int,
+        attn_config: AttentionEncoderConfig,
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray | None],
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
-        heads: int = 8,
-        encoder_depth: int = 2,
         decoder_depth: int | None = None,
-        dim_head: int = 8,
-        ff_hidden_mult: int = 4,
         dim_out: int = 1,
         act_out: str | None = None,
-        attn_dropout: float = 0.0,
-        ff_dropout: float = 0.0,
         seed_strategy: str = "pooling",
         set_predictor_dct: dict[str, Any] | None = None,
         embedding_config_dct: dict[str, Any] | None = None,
@@ -412,12 +407,13 @@ class SetTransformer(nn.Module):
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
-        first_attn_no_residual: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
+
+        block_config = attn_config.block
+        embedding_dim = block_config.embedding_dim
 
         if set_predictor_dct is None:
             set_predictor_dct = {}
@@ -465,23 +461,23 @@ class SetTransformer(nn.Module):
 
         self.set_jagged_transformer = SetTransformerModel(
             dim=embedding_dim,
-            encoder_depth=encoder_depth,
+            encoder_depth=attn_config.depth,
             decoder_depth=decoder_depth,
-            heads=heads,
-            dim_head=dim_head,
-            mlp_dim=2 * ff_hidden_mult * embedding_dim,
+            heads=block_config.heads,
+            dim_head=block_config.dim_head,
+            mlp_dim=2 * block_config.mlp_dim,
             num_seeds=self.num_seeds,
             dim_out=dim_out,
             act_out=act_out,
-            attn_dropout=attn_dropout,
-            ff_dropout=ff_dropout,
+            attn_dropout=block_config.attn_dropout,
+            ff_dropout=block_config.ff_dropout,
             act_predict=set_predictor_dct.get("act", "ReLU"),
             depth_predict=set_predictor_dct.get("depth", 1),
             pool_predict=set_predictor_dct.get("mean_pooling", False),
             use_predict=True,
             use_setnorm=use_setnorm,
-            first_attn_no_residual=first_attn_no_residual,
-            sdp_backend=sdp_backend,
+            first_attn_no_residual=attn_config.first_attn_no_residual,
+            sdp_backend=block_config.sdp_backend,
         )
 
         self.flat_embeddings = flat_embeddings

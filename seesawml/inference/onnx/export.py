@@ -29,8 +29,6 @@ from seesawml.models.transformers.attention import (
     VarlenClassAttention,
 )
 from seesawml.models.transformers.part.config import METConfig, METFeatureSpec
-from seesawml.models.transformers.part.met import METPairwiseBias
-from seesawml.models.transformers.part.pairwise_features import PairwiseFeaturesCalculator, PairwiseFeaturesEmbedder
 
 
 @dataclass
@@ -339,19 +337,25 @@ def _convert_varlen_to_batched(model: torch.nn.Module) -> None:
         if isinstance(module, VarlenAttend):
             parent_name, attr_name = _split_module_path(name)
             parent = model.get_submodule(parent_name) if parent_name else model
-            new_attend = Attend(heads=module.heads, dropout_p=0.0, sdp_backend={"enable_math": True})
+            new_attend = Attend(
+                heads=module.heads,
+                dim_head=module.dim_head,
+                qk_norm=module.qk_norm,
+                dropout_p=0.0,
+                sdp_backend={"enable_math": True},
+            )
             setattr(parent, attr_name, new_attend)
             converted += 1
 
         # Swap higher-level module classes (same state dict layout)
         elif isinstance(module, VarlenAttention):
-            module.__class__ = Attention
+            module.__class__ = Attention  # type: ignore[assignment]
 
         elif isinstance(module, VarlenClassAttention):
-            module.__class__ = ClassAttention
+            module.__class__ = ClassAttention  # type: ignore[assignment]
 
         elif isinstance(module, VarlenAttentionBlock):
-            module.__class__ = AttentionBlock
+            module.__class__ = AttentionBlock  # type: ignore[assignment]
 
     # Convert varlen CLS handling on any module that supports it
     cls_converted = 0
