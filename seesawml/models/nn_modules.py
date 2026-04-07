@@ -11,10 +11,62 @@ from f9columnar.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
 from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
+from torch import nn
 
 from seesawml.models.lr_schedulers import select_nn_lr_scheduler
 from seesawml.models.optimizers import select_nn_optimizer
 from seesawml.models.tracker import Tracker
+from seesawml.utils.trainer_utils import _is_schedule_free_optimizer_name
+
+
+def _standardize_weight(weight: torch.Tensor) -> torch.Tensor:
+    """Standardize weight over fan-in dimensions (zero mean, unit variance per output neuron)."""
+    fan_in_dims = tuple(range(1, weight.dim()))
+    mean = weight.mean(dim=fan_in_dims, keepdim=True)
+    var = weight.var(dim=fan_in_dims, keepdim=True, correction=0)
+    return (weight - mean) / (var.sqrt() + 1e-5)
+
+
+class WSLinear(nn.Linear):
+    """``nn.Linear`` with weight standardization applied functionally in ``forward``.
+
+    Unlike ``parametrize``-based WS, this is safe under ``torch.compile``
+    because the standardization is expressed as standard tensor ops in the
+    forward graph — no descriptors or ``ParametrizationList`` magic.
+
+    Gradients flow through the standardization correctly (Jacobian is
+    computed by autograd), matching the ``parametrize`` semantics exactly.
+    """
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return torch.nn.functional.linear(input, _standardize_weight(self.weight), self.bias)
+
+
+def apply_weight_standardization(model: nn.Module) -> int:
+    """Replace all ``nn.Linear`` modules with :class:`WSLinear` (compile-safe WS).
+
+    The raw weight parameter is *shared* (not copied), so optimizer state
+    built before this call remains valid.
+
+    Returns the number of layers replaced.
+    """
+    replacements: list[tuple[nn.Module, str, WSLinear]] = []
+
+    for name, module in model.named_modules():
+        if type(module) is nn.Linear:  # exact type — don't touch subclasses
+            ws = WSLinear(module.in_features, module.out_features, bias=module.bias is not None)
+            ws.weight = module.weight  # share parameter, no copy
+            if module.bias is not None:
+                ws.bias = module.bias
+
+            parts = name.rsplit(".", 1)
+            parent = model.get_submodule(parts[0]) if len(parts) > 1 else model
+            replacements.append((parent, parts[-1], ws))
+
+    for parent, attr, ws in replacements:
+        setattr(parent, attr, ws)
+
+    return len(replacements)
 
 
 class BaseLightningModule(ABC, L.LightningModule):
@@ -44,6 +96,7 @@ class BaseLightningModule(ABC, L.LightningModule):
         self.run_name = run_name
 
         self._log_train_memory = self.training_conf.get("log_train_memory", False)
+        self._use_gradient_centralization = self.training_conf.get("gradient_centralization", False)
 
         self._train_loss_sum, self._train_loss_weight = 0.0, 0
         self._val_loss_sum, self._val_loss_weight = 0.0, 0
@@ -75,6 +128,26 @@ class BaseLightningModule(ABC, L.LightningModule):
             self.parameters(),
             self.training_conf.optimizer.get("optimizer_params", None),
         )
+
+        # Detect schedule-free optimizers via canonical name-based check (consistent
+        # with trainer_utils.py). Duck-typing on .eval() is fragile — other wrappers
+        # may expose .eval() for unrelated purposes.
+        self._is_schedule_free = _is_schedule_free_optimizer_name(self.training_conf.optimizer.optimizer_name)
+
+        if self._is_schedule_free:
+            optimizer_name = type(optimizer).__name__
+            scheduler_config = self.training_conf.get("scheduler", None)
+            if scheduler_config is not None:
+                raise ValueError(
+                    f"Schedule-free optimizer '{optimizer_name}' manages its own learning rate "
+                    f"schedule internally. Remove the 'scheduler' config block."
+                )
+            reduce_lr = self.training_conf.get("reduce_lr_on_epoch", None)
+            if reduce_lr is not None and reduce_lr != 1.0:
+                logging.warning(
+                    f"Schedule-free optimizer '{optimizer_name}' ignores reduce_lr_on_epoch={reduce_lr}. "
+                    f"Set reduce_lr_on_epoch to 1.0 or remove it."
+                )
 
         scheduler_config = self.training_conf.get("scheduler", None)
 
@@ -137,6 +210,14 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         return text
 
+    def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
+        if not self._use_gradient_centralization:
+            return
+        for group in optimizer.param_groups:
+            for p in group["params"]:
+                if p.grad is not None and p.grad.dim() > 1:
+                    p.grad.sub_(p.grad.mean(dim=tuple(range(1, p.grad.dim())), keepdim=True))
+
     def on_train_start(self) -> None:
         try:
             self.logger.experiment.log_text(self.logger.run_id, self._clean_model_str(str(self)), "model_str.txt")  # type: ignore[union-attr]
@@ -150,6 +231,10 @@ class BaseLightningModule(ABC, L.LightningModule):
             pass
 
     def on_train_epoch_end(self) -> None:
+        # Schedule-free optimizers manage LR internally; skip all external LR manipulation.
+        if getattr(self, "_is_schedule_free", False):
+            return
+
         if self.training_conf.get("scheduler", False):
             reduce_lr_on_epoch = self.training_conf["scheduler"].get("reduce_lr_on_epoch", None)
             if reduce_lr_on_epoch is not None:

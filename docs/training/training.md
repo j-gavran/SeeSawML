@@ -126,16 +126,25 @@ If `optimizer.optimizer_name` starts with `ScheduleFree`, SeeSawML automatically
 - `scheduler: dict[str | Any] | None`: Learning rate scheduler to adjust the learning rate during training.
     - `scheduler_name: str`: The name of the scheduler.
     - `interval: str`: Interval for scheduler step (`epoch` or `step`).
+    - `monitor: str`: Metric to monitor for schedulers that require it, by default `val_loss`.
     - `scheduler_params: dict[str | Any]`: Parameters specific to the chosen scheduler.
-- `reduce_lr_on_epoch: float | None`: If set, reduces the learning rate by a factor every epoch. Can be used as an alternative to schedulers, by default `null`.
+- `reduce_lr_on_epoch: float | None`: If set, reduces the learning rate by a factor every epoch. This is supported both as a top-level `training_config` option and inside the `scheduler` block, by default `null`.
 
 !!! Info "Supported Schedulers"
-    Supported schedulers include all schedulers from PyTorch listed [here](https://docs.pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate) as well as those from `pytorch_optimizer` package listed [here](https://pytorch-optimizers.readthedocs.io/en/latest/lr_scheduler/). Additionally, the following custom schedulers are available:
+    Supported schedulers include all schedulers from PyTorch listed [here](https://docs.pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate) as well as those from `pytorch_optimizer` package listed [here](https://pytorch-optimizers.readthedocs.io/en/latest/lr_scheduler/). Additionally, the following custom schedulers are available in `seesawml.models.lr_schedulers`:
 
-    - `AttentionWarmup`: Linear warmup followed by a decay.
-    - `SqrtExpWarmup`: Combines square root decay with exponential warmup.
-    - `CosineWarmup`: Cosine annealing with linear warmup.
-    - `LinearWarmup`: Linear warmup followed by a constant learning rate.
+    - `AttentionWarmup`: Transformer-style inverse-square-root schedule with warmup. Parameters: `d_model`, `n_warmup_steps`, optional `lr_mul`, `min_lr`, `freeze_step`.
+    - `SqrtExpWarmup`: Uses `a * sqrt(step * c) * exp(-step * c)`. Parameters: `a`, `c`, optional `lr_mul`, `min_lr`, `freeze_step`.
+    - `CosineWarmup`: Linear warmup followed by a single cosine decay. Parameters: `n_warmup_steps`, `T_max`, optional `max_lr`, `min_lr`, `freeze_step`.
+    - `LinearWarmup`: Linear warmup from `min_lr` to `max_lr`, then constant. Parameters: `n_warmup_steps`, optional `min_lr`, `max_lr`.
+    - `FlatDecay`: Keeps the base learning rate flat for most of training, then exponentially decays it over the last `decay_fraction` of epochs. Parameters: `num_epochs`, optional `decay_fraction`, `total_decay`.
+    - `WarmupFlatLinearDecay`: Three-phase schedule with linear warmup, flat plateau, and final linear decay. Parameters: `num_epochs`, optional `warmup_epochs`, `decay_fraction`, `total_decay`.
+    - `WarmupFlatCosineDecay`: Three-phase schedule with linear warmup, flat plateau, and final cosine decay. Parameters: `num_epochs`, optional `warmup_epochs`, `flat_epochs`, `min_lr`.
+
+    The first four schedulers follow the configured scheduler step frequency, so with `interval: step` their warmup is counted in optimizer steps and with `interval: epoch` it is counted in epochs. The three `*Decay` schedules are epoch-based and should normally be used with `interval: epoch`.
+
+!!! Note "Schedule-Free Optimizers"
+    If the optimizer name starts with `ScheduleFree`, do not also configure an external scheduler. These optimizers manage their own learning-rate schedule internally, and `reduce_lr_on_epoch` is ignored.
 
 ### Other Training Options
 
@@ -145,8 +154,23 @@ If `optimizer.optimizer_name` starts with `ScheduleFree`, SeeSawML automatically
 - `monitor_mode: str`: Mode for monitoring the metric (`min` or `max`), by default `min`.
 - `save_top_k: int`: Number of best models to save based on the monitored metric, by default `1`.
 - `gradient_clip_val: float | None`: Maximum norm for gradient clipping, by default `null` (disabled).
+- `gradient_centralization: bool`: Whether to centralize multi-dimensional gradients before each optimizer step, by default `false`.
+- `weight_standardization: bool`: Config flag associated with the weight-standardization utility for linear layers, by default `false`.
 - `log_train_memory: bool`: Whether to log memory usage during training, by default `false`. Used for debugging memory issues.
 - `model_save_path: str | None`: Path where to save the model checkpoints. If `null`, defaults to `ANALYSIS_ML_MODELS_DIR/checkpoints`.
+
+!!! Info "Gradient Centralization and Weight Standardization"
+    The training utilities branch adds two normalization-related options:
+
+    - `gradient_centralization: true` activates gradient centralization in the Lightning module before the optimizer step. For each parameter with `grad.dim() > 1`, the mean over dimensions `1..N-1` is subtracted from the gradient.
+    - `weight_standardization` refers to the compile-safe `WSLinear` / `apply_weight_standardization()` utility implemented in `seesawml.models.nn_modules`, which standardizes linear weights over their fan-in dimensions while preserving the original parameter objects.
+
+    A `weight_standardization` flag appears in some model configs, but there is currently no separate `weight_centralization` hook in the Lightning training loop. If you see "weight centralization" mentioned informally, the implemented weight-side utility on this branch is weight standardization.
+
+    Background references:
+
+    - Gradient Centralization: [Gradient Centralization: A New Optimization Technique for Deep Neural Networks](https://arxiv.org/abs/2004.01461)
+    - Weight Standardization: [Micro-Batch Training with Batch-Channel Normalization and Weight Standardization](https://arxiv.org/abs/1903.10520)
 
 !!! Info "Fakes Model Regularization Options"
     Fakes models additionally support the following training configuration options:

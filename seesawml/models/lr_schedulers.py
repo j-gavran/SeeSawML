@@ -262,6 +262,152 @@ class LinearWarmupScheduler(LRScheduler):
             param_group["lr"] = lr
 
 
+class FlatDecayScheduler(LRScheduler):
+    """Flat LR for first (1-decay_fraction) of epochs, then exponential decay.
+
+    This is the default scheduler in the weaver framework used by the ParT paper:
+    flat for 70% of training, then decay by `total_decay` over the remaining 30%
+    via per-epoch multiplicative gamma.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+    num_epochs : int
+        Total number of training epochs.
+    decay_fraction : float
+        Fraction of epochs spent decaying (default 0.3 = last 30%).
+    total_decay : float
+        Total multiplicative decay factor over the decay phase (default 0.01).
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        num_epochs: int,
+        decay_fraction: float = 0.3,
+        total_decay: float = 0.01,
+        last_epoch: int = -1,
+    ) -> None:
+        self.num_epochs = num_epochs
+        num_decay_epochs = max(1, int(num_epochs * decay_fraction))
+        self.decay_start = num_epochs - num_decay_epochs
+        self.gamma = total_decay ** (1.0 / num_decay_epochs)
+        super().__init__(optimizer, last_epoch)
+
+    def get_lr(self) -> list[float]:
+        if self.last_epoch < self.decay_start:
+            return list(self.base_lrs)
+        steps_in_decay = self.last_epoch - self.decay_start
+        factor = self.gamma**steps_in_decay
+        return [lr * factor for lr in self.base_lrs]
+
+
+class WarmupFlatLinearDecayScheduler(LRScheduler):
+    """Three-phase LR: linear warmup → flat → linear decay.
+
+    Phase 1 (warmup):  0 → base_lr over ``warmup_epochs`` epochs.
+    Phase 2 (flat):    base_lr until ``(1 - decay_fraction) * num_epochs``.
+    Phase 3 (decay):   base_lr → ``total_decay * base_lr`` linearly.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+    num_epochs : int
+        Total number of training epochs.
+    warmup_epochs : int
+        Number of epochs for the linear warmup phase (default 3).
+    decay_fraction : float
+        Fraction of total epochs spent in the decay phase (default 0.3).
+    total_decay : float
+        Final LR as a fraction of base LR (default 0.01).
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        num_epochs: int,
+        warmup_epochs: int = 3,
+        decay_fraction: float = 0.3,
+        total_decay: float = 0.01,
+        last_epoch: int = -1,
+    ) -> None:
+        self.num_epochs = num_epochs
+        self.warmup_epochs = warmup_epochs
+        num_decay_epochs = max(1, int(num_epochs * decay_fraction))
+        self.decay_start = num_epochs - num_decay_epochs
+        self.num_decay_epochs = num_decay_epochs
+        self.total_decay = total_decay
+        super().__init__(optimizer, last_epoch)
+
+    def get_lr(self) -> list[float]:
+        epoch = self.last_epoch
+        if epoch < self.warmup_epochs:
+            # Linear warmup: base_lr/W at epoch 0 → base_lr at epoch W-1
+            factor = (epoch + 1) / self.warmup_epochs
+        elif epoch < self.decay_start:
+            # Flat
+            factor = 1.0
+        else:
+            # Linear decay: base_lr → total_decay * base_lr
+            # Use (num_decay_epochs - 1) so the last *training* epoch
+            # (last_epoch = num_epochs - 1) reaches exactly total_decay.
+            progress = (epoch - self.decay_start) / max(1, self.num_decay_epochs - 1)
+            factor = 1.0 - (1.0 - self.total_decay) * min(progress, 1.0)
+        return [lr * factor for lr in self.base_lrs]
+
+
+class WarmupFlatCosineDecayScheduler(LRScheduler):
+    """Three-phase LR: linear warmup → flat → cosine decay.
+
+    Phase 1 (warmup):  0 → base_lr over ``warmup_epochs`` epochs.
+    Phase 2 (flat):    base_lr for ``flat_epochs`` epochs.
+    Phase 3 (cosine):  base_lr → ``min_lr`` via half-cosine over remaining epochs.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+    num_epochs : int
+        Total number of training epochs.
+    warmup_epochs : int
+        Number of epochs for the linear warmup phase (default 3).
+    flat_epochs : int
+        Number of epochs at peak lr after warmup (default 10).
+    min_lr : float
+        Floor learning rate at the end of cosine decay (default 1e-6).
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        num_epochs: int,
+        warmup_epochs: int = 3,
+        flat_epochs: int = 10,
+        min_lr: float = 1e-6,
+        last_epoch: int = -1,
+    ) -> None:
+        self.num_epochs = num_epochs
+        self.warmup_epochs = warmup_epochs
+        self.flat_epochs = flat_epochs
+        self.cosine_start = warmup_epochs + flat_epochs
+        self.cosine_epochs = max(1, num_epochs - self.cosine_start)
+        self.min_lr = min_lr
+        super().__init__(optimizer, last_epoch)
+
+    def get_lr(self) -> list[float]:
+        epoch = self.last_epoch
+        if epoch < self.warmup_epochs:
+            factor = (epoch + 1) / self.warmup_epochs
+            return [lr * factor for lr in self.base_lrs]
+        elif epoch < self.cosine_start:
+            return list(self.base_lrs)
+        else:
+            t = epoch - self.cosine_start
+            # Clamp so the last training epoch (num_epochs - 1) reaches min_lr
+            progress = min(t / max(1, self.cosine_epochs - 1), 1.0)
+            cosine_factor = 0.5 * (1.0 + math.cos(math.pi * progress))
+            return [self.min_lr + (lr - self.min_lr) * cosine_factor for lr in self.base_lrs]
+
+
 def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRScheduler]:
     if scheduler_name == "AttentionWarmup":
         return AttentionWarmupScheduler
@@ -274,6 +420,15 @@ def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRS
 
     if scheduler_name == "LinearWarmup":
         return LinearWarmupScheduler
+
+    if scheduler_name == "FlatDecay":
+        return FlatDecayScheduler
+
+    if scheduler_name == "WarmupFlatLinearDecay":
+        return WarmupFlatLinearDecayScheduler
+
+    if scheduler_name == "WarmupFlatCosineDecay":
+        return WarmupFlatCosineDecayScheduler
 
     try:
         torch_scheduler = getattr(torch.optim.lr_scheduler, scheduler_name)
