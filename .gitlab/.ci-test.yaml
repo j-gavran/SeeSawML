@@ -15,6 +15,7 @@ test:
         - tests/test_focal_calibration.py
         - tests/test_tthcc_signal_converter.py
         - tests/test_tthcc_signal_training.py
+        - tests/test_pairwise_features.py
   artifacts:
     when: always
     reports:

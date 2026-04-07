@@ -101,33 +101,52 @@ The Particle Transformer consists of two main stages:
 
 ### Pairwise Interaction Features
 
-For each pair of particles $i$ and $j$ with 4-momenta $p_i$ and $p_j$, the following physics-inspired pairwise features are computed:
+For each pair of particles $i$ and $j$ with 4-momenta $p_i$ and $p_j$, SeeSawML computes a compact set of physics-motivated observables and embeds them into the attention bias. Following the original [Particle Transformer paper](https://arxiv.org/abs/2202.03772), these features let attention see more than just learned token embeddings. In the implementation, angular distances are built from rapidity $y$ derived from $(E, p_z)$ rather than directly from pseudorapidity $\eta$.
 
-- **$\Delta R$**: Angular separation in the $(\eta, \phi)$ plane:
+- **$\Delta R$**: Angular separation in the $(y, \phi)$ plane:
 $$
-\Delta R = \sqrt{(\eta_i - \eta_j)^2 + (\phi_i - \phi_j)^2}
+\Delta R = \sqrt{(y_i - y_j)^2 + (\phi_i - \phi_j)^2}
 $$
 
-- **$k_T$**: Relative transverse momentum (used in jet clustering algorithms):
+- **$k_T$**: Relative transverse momentum, commonly used in sequential jet clustering:
 $$
 k_T = \min(p_{\mathrm{T},i}, p_{\mathrm{T},j}) \cdot \Delta R
 $$
 
-- **$z$**: Energy sharing fraction:
+- **$z$**: Momentum-sharing fraction:
 $$
 z = \frac{\min(p_{\mathrm{T},i}, p_{\mathrm{T},j})}{p_{\mathrm{T},i} + p_{\mathrm{T},j}}
 $$
 
 - **$m^2$**: Squared invariant mass of the pair:
 $$
-m^2 =(E_i + E_j)^2 - ||\vec{p}_i + \vec{p}_j||^2
+m^2 = (E_i + E_j)^2 - ||\vec{p}_i + \vec{p}_j||^2
 $$
 
-These features are computed for all particle pairs and capture the relative kinematics between particles. Instead of using raw values, the **logarithms** of these features (with appropriate handling of negative/zero values) are passed through a small embedding network to produce pairwise bias terms that are added to the attention scores:
+- **$m_T^2$**: Squared transverse mass, which isolates azimuthal recoil in the transverse plane:
+$$
+m_T^2 = 2 p_{\mathrm{T},i} p_{\mathrm{T},j} (1 - \cos \Delta \phi_{ij})
+$$
+
+- **Fox-Wolfram kernels**: Energy-weighted Legendre kernels for $l=1,\ldots,4$:
+$$
+\mathrm{FW}_l(i, j) = |\vec{p}_i| |\vec{p}_j| P_l(\cos \theta_{ij})
+$$
+
+The first five observables summarize local two-body kinematics: opening angle, soft-vs-hard scale, momentum sharing, invariant mass, and transverse recoil. The Fox-Wolfram kernels add low-order event-shape structure, helping the model distinguish pencil-like, back-to-back, and more isotropic momentum flow. This is the main motivation for including them: they provide a compact basis for global topology without hard-coding a single event-shape scalar.
+
+Before the embedding network, positive-definite observables are transformed with `log1p` for numerical stability and dynamic-range compression. The signed Fox-Wolfram kernels use a signed logarithm, $\operatorname{sign}(x)\log(1 + |x|)$, so the odd/even Legendre structure remains visible to the network.
+
+These features are computed for all particle pairs and then passed through a small embedding network to produce pairwise bias terms that are added to the attention scores:
 
 $$\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_k}} + B_{\mathrm{pair}}\right)V$$
 
 where $B_{\mathrm{pair}} \in \mathbb{R}^{N \times N \times H}$ contains the learned pairwise biases for each attention head $H$.
+
+References and motivation:
+
+- [Huilin Qu, Congqiao Li, Sitian Qian, "Particle Transformer for Jet Tagging"](https://arxiv.org/abs/2202.03772), which motivates injecting pairwise physics observables directly into the attention bias.
+- [G. C. Fox and S. Wolfram, "Observables for the Analysis of Event Shapes in $e^+e^-$ Annihilation and Other Processes"](https://doi.org/10.1103/PhysRevLett.41.1581), the original Fox-Wolfram event-shape construction.
 
 ### Configuration Options
 
@@ -151,10 +170,12 @@ where $B_{\mathrm{pair}} \in \mathbb{R}^{N \times N \times H}$ contains the lear
     - `embedding_layers: int | list[int]`: Number of hidden layers in the pairwise embedding network. If a list is provided, it specifies the number of units per layer. By default `2`.
     - `embedding_dim: int | None`: Number of hidden units per layer if `embedding_layers` is specified as an integer. If `null`, must provide a list. By default `48`.
     - `objects: list[str] | None`: List of object names to compute pairwise interactions for. If `null`, uses all objects. By default `null`. Possible object names are those defined in the dataset configuration (e.g., `jets`, `electrons`, `muons`).
-    - `quantities: list[str] | None`: List of pairwise quantities to compute. If `null`, uses all four quantities (`delta_r`, `kt`, `z`, `m2`). By default `null`.
+    - `quantities: list[str] | None`: List of pairwise quantities to compute. If `null`, uses all available quantities (`delta_r`, `kt`, `z`, `m2`, `m_t`, `fw_l1`, `fw_l2`, `fw_l3`, `fw_l4`). By default `null`.
 
 !!! Note "Computational Considerations"
     Pairwise feature computation scales as $O(N^2)$ where $N$ is the total number of particles per event. For events with many objects (e.g., 20+ jets), this can be memory-intensive.
+
+    During ONNX export, pairwise modules automatically switch from the faster triangular implementation to an ONNX-compatible full $N \times N$ broadcast path. This avoids `tril_indices` in the exported graph while preserving the same pairwise tensors.
 
 !!! Note
     For pairwise features if numerical feature scaling is enabled the dataloader will provide the forward method an additional unscaled tensor of the original numerical jagged features. The model will then compute pairwise features using the unscaled features and pass them through the embedding network. This is to prevent issues with scaling of pairwise features.

@@ -46,6 +46,11 @@ class ParticleFeatureCalculator(nn.Module):
         """Wrap phi into [-pi, pi]."""
         return (delta_phi + torch.pi) % (2 * torch.pi) - torch.pi
 
+    @staticmethod
+    def _signed_log1p(x: torch.Tensor) -> torch.Tensor:
+        """Signed log: ``sign(x) * ln(1 + |x|)``.  Handles negative values."""
+        return torch.sign(x) * torch.log1p(torch.abs(x))
+
 
 class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
     def __init__(self, epsilon: float = 1e-6, use_log: bool = True, quantities: list[str] | None = None) -> None:
@@ -71,10 +76,14 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             "z": False,
             "m2": False,
             "m_t": False,
+            "fw_l1": False,
+            "fw_l2": False,
+            "fw_l3": False,
+            "fw_l4": False,
         }
 
         if quantities is None:
-            for key in available_quantities.keys():
+            for key in available_quantities:
                 available_quantities[key] = True
         else:
             for key in quantities:
@@ -84,6 +93,10 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         for q, v in available_quantities.items():
             setattr(self, f"use_{q}", v)
+
+        self._need_fw = any(getattr(self, f"use_fw_l{l}") for l in range(1, 5))
+
+        self._force_is_in_onnx_export = False  # for testing ONNX export path without actually exporting
 
     def _calculate_pz(self, pt: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
         # Use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
@@ -115,7 +128,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         delta_rap = rap_i - rap_j
         delta_phi = self._wrap_delta_phi(phi_i - phi_j)
 
-        delta_r = torch.sqrt(delta_rap.square() + delta_phi.square())
+        delta_r = (delta_rap.square() + delta_phi.square()).clamp(min=self.epsilon).sqrt()
 
         return delta_r
 
@@ -210,6 +223,50 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         return m_t_sq
 
+    def _calculate_fox_wolfram_ij(
+        self,
+        pt: torch.Tensor,
+        phi: torch.Tensor,
+        pz: torch.Tensor,
+        i: torch.Tensor,
+        j: torch.Tensor,
+    ) -> list[torch.Tensor]:
+        """Energy-weighted Legendre kernels |p_i||p_j| P_l(cos theta_ij) for l=1..4.
+
+        Returns a list of tensors (one per enabled fw_l*), in order l=1,2,3,4.
+        """
+        px = pt * torch.cos(phi)
+        py = pt * torch.sin(phi)
+
+        px_i, px_j = px[:, i], px[:, j]
+        py_i, py_j = py[:, i], py[:, j]
+        pz_i, pz_j = pz[:, i], pz[:, j]
+
+        p_mag_i = (px_i.square() + py_i.square() + pz_i.square()).clamp(min=self.epsilon).sqrt()
+        p_mag_j = (px_j.square() + py_j.square() + pz_j.square()).clamp(min=self.epsilon).sqrt()
+
+        dot = px_i * px_j + py_i * py_j + pz_i * pz_j
+        x = (dot / (p_mag_i * p_mag_j + self.epsilon)).clamp(-1.0, 1.0)
+        weight = p_mag_i * p_mag_j
+
+        x2 = x * x
+        results: list[torch.Tensor] = []
+
+        if self.use_fw_l1:
+            val = weight * x
+            results.append(self._signed_log1p(val) if self.use_log else val)
+        if self.use_fw_l2:
+            val = weight * (1.5 * x2 - 0.5)
+            results.append(self._signed_log1p(val) if self.use_log else val)
+        if self.use_fw_l3:
+            val = weight * (2.5 * x2 * x - 1.5 * x)
+            results.append(self._signed_log1p(val) if self.use_log else val)
+        if self.use_fw_l4:
+            val = weight * (4.375 * x2 * x2 - 3.75 * x2 + 0.375)
+            results.append(self._signed_log1p(val) if self.use_log else val)
+
+        return results
+
     @torch.no_grad()
     def forward(
         self,
@@ -230,10 +287,9 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         This calculator only handles particle-particle pairs.
 
         """
-        if torch.onnx.is_in_onnx_export():
+        if torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export:
             return self._forward_full_matrix(pt, eta, phi, energy, mask)
-        else:
-            return self._forward_triangular(pt, eta, phi, energy, mask)
+        return self._forward_triangular(pt, eta, phi, energy, mask)
 
     def _forward_full_matrix(
         self,
@@ -266,7 +322,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             delta_phi = self._wrap_delta_phi(phi.unsqueeze(2) - phi.unsqueeze(1))
 
             # Delta R: (B, N, N)
-            delta_r = torch.sqrt(delta_rap.square() + delta_phi.square())
+            delta_r = (delta_rap.square() + delta_phi.square()).clamp(min=self.epsilon).sqrt()
 
             if self.use_delta_r:
                 delta_r_out = self._log1p_clamp(delta_r) if self.use_log else delta_r
@@ -335,6 +391,37 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
             calculated.append(m_t_sq)
 
+        if self._need_fw:
+            # Compute 3-momentum components (reuse px/py if already computed for m2)
+            if not self.use_m2:
+                px = pt * torch.cos(phi)
+                py = pt * torch.sin(phi)
+
+            # 3-momentum magnitudes: (B, N)
+            p_mag = (px.square() + py.square() + pz.square()).clamp(min=self.epsilon).sqrt()  # type: ignore[possibly-undefined]
+
+            # cos(theta_ij) via broadcasting: (B, N, N)
+            dot = (
+                px.unsqueeze(2) * px.unsqueeze(1)  # type: ignore[possibly-undefined]
+                + py.unsqueeze(2) * py.unsqueeze(1)  # type: ignore[possibly-undefined]
+                + pz.unsqueeze(2) * pz.unsqueeze(1)
+            )
+            x = (dot / (p_mag.unsqueeze(2) * p_mag.unsqueeze(1) + self.epsilon)).clamp(-1.0, 1.0)
+            weight = p_mag.unsqueeze(2) * p_mag.unsqueeze(1)
+
+            x2 = x * x
+            for use_flag, poly_val in [
+                (self.use_fw_l1, x),
+                (self.use_fw_l2, 1.5 * x2 - 0.5),
+                (self.use_fw_l3, 2.5 * x2 * x - 1.5 * x),
+                (self.use_fw_l4, 4.375 * x2 * x2 - 3.75 * x2 + 0.375),
+            ]:
+                if use_flag:
+                    val = weight * poly_val
+                    if self.use_log:
+                        val = self._signed_log1p(val)
+                    calculated.append(val)
+
         # Stack features: (B, N, N, C)
         features = torch.stack(calculated, dim=-1)
 
@@ -391,6 +478,11 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             m_t_sq_ij = self._calculate_transverse_mass_sq_ij(pt, phi, i, j)
             calculated.append(m_t_sq_ij)
 
+        if self._need_fw:
+            if pz is None:
+                pz = self._calculate_pz(pt, eta)
+            calculated.extend(self._calculate_fox_wolfram_ij(pt, phi, pz, i, j))
+
         pair_features = torch.stack(calculated, dim=-1)  # (B, num_pairs, C)
 
         pair_mask = mask_i | mask_j  # True if padded and should be masked
@@ -409,7 +501,11 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
 class PairwiseFeaturesEmbeddingModule(nn.Module):
     def __init__(
-        self, input_dim: int, embed_dims: tuple[int, ...], activation: str = "GELU", input_bn: bool = True
+        self,
+        input_dim: int,
+        embed_dims: tuple[int, ...],
+        activation: str = "GELU",
+        input_bn: bool = True,
     ) -> None:
         super().__init__()
 
@@ -482,6 +578,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
         else:
             self.post_ln = None
 
+        self._force_is_in_onnx_export = False
+
     def forward(self, pairwise_features: torch.Tensor, pairwise_mask: torch.Tensor | None = None) -> torch.Tensor:
         """Embed pairwise features using Conv1d layers.
 
@@ -496,19 +594,21 @@ class PairwiseFeaturesEmbedder(nn.Module):
         -------
         torch.Tensor
             Embedded features of shape (B, output_dim, N, N).
+
         """
-        if torch.onnx.is_in_onnx_export():
+        if torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export:
             return self._forward_full_matrix(pairwise_features, pairwise_mask)
-        else:
-            return self._forward_triangular(pairwise_features, pairwise_mask)
+        return self._forward_triangular(pairwise_features, pairwise_mask)
 
     def _forward_full_matrix(
-        self, pairwise_features: torch.Tensor, pairwise_mask: torch.Tensor | None = None
+        self,
+        pairwise_features: torch.Tensor,
+        pairwise_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Full NxN matrix processing (ONNX-compatible)."""
         b, n, _, c = pairwise_features.shape
 
-        # Flatten N×N to single dimension: (B, N, N, C) -> (B, N*N, C) -> (B, C, N*N)
+        # Flatten N x N to single dimension: (B, N, N, C) -> (B, N*N, C) -> (B, C, N*N)
         x = pairwise_features.reshape(b, n * n, c).permute(0, 2, 1)
 
         # Flatten mask if provided: (B, N, N) or (B, 1, N, N) -> (B, N*N)
@@ -535,7 +635,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
         return output
 
     def _forward_triangular(
-        self, pairwise_features: torch.Tensor, pairwise_mask: torch.Tensor | None = None
+        self,
+        pairwise_features: torch.Tensor,
+        pairwise_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Lower triangle + diagonal processing with mirroring (faster, not ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape

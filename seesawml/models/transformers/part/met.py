@@ -216,6 +216,8 @@ class METPairwiseBias(nn.Module):
             input_bn=True,
         )
 
+        self._force_is_in_onnx_export = False
+
     def forward(self, features: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Compute MET pairwise attention bias.
 
@@ -231,7 +233,7 @@ class METPairwiseBias(nn.Module):
         torch.Tensor
             Pairwise bias, shape (B, H, N, N).
         """
-        if self.symmetric and not torch.onnx.is_in_onnx_export():
+        if self.symmetric and not (torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export):
             return self._forward_triangular(features, mask)
         else:
             return self._forward_full_matrix(features, mask)

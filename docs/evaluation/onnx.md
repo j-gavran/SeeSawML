@@ -25,6 +25,10 @@ The model type (flat or jagged) is auto-detected from the checkpoint. The export
 
 To inspect the exported model graph, upload the `.onnx` file to [Netron](https://netron.app/).
 
+!!! Note "Particle Transformer Pairwise Export"
+
+    For Particle Transformer models, ONNX export automatically enables an ONNX-compatible pairwise path for the pairwise calculator and embedder. This switches the implementation from triangular indexing to full `N x N` broadcasting so the graph is traceable by ONNX, while keeping the numerics matched to the default eager-mode path.
+
 ## Metadata
 
 Alongside the `.onnx` file, a `_metadata.json` is saved automatically. This JSON is the contract between the Python training pipeline and C++ inference (made for TNAnalysis) - it contains everything needed to set up input buffers and interpret outputs without inspecting the ONNX graph.
