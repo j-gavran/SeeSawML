@@ -10,6 +10,7 @@ from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
 from omegaconf import DictConfig, open_dict
 
+from seesawml.models.ema import EMACallback, ScheduleFreeCallback
 from seesawml.utils.loggers import CustomRichProgressBar
 
 
@@ -34,6 +35,11 @@ def set_run_name(experiment_conf: DictConfig, model_config: DictConfig) -> DictC
     return experiment_conf
 
 
+def _is_schedule_free_optimizer_name(optimizer_name: str) -> bool:
+    """Check if an optimizer name corresponds to a schedule-free optimizer."""
+    return optimizer_name.lower().replace("_", "").startswith("schedulefree")
+
+
 def get_callbacks(
     training_conf: DictConfig,
     run_name: str,
@@ -49,7 +55,38 @@ def get_callbacks(
 
     os.makedirs(model_save_path, exist_ok=True)
 
-    callbacks = [
+    # --- EMA and Schedule-Free callbacks ---
+    extra_callbacks: list[L.Callback] = []
+
+    ema_config = training_conf.get("ema", None)
+    use_ema = ema_config is not None and ema_config.get("enabled", False)
+
+    optimizer_name = training_conf.optimizer.optimizer_name
+    use_schedule_free = _is_schedule_free_optimizer_name(optimizer_name)
+
+    if use_ema and use_schedule_free:
+        raise ValueError(
+            f"EMA and schedule-free optimizer '{optimizer_name}' cannot be used together. "
+            "Schedule-free already performs internal weight averaging via its eval() mode."
+        )
+
+    if use_ema:
+        ema_decay = ema_config.get("decay", 0.9999)
+        extra_callbacks.append(EMACallback(decay=ema_decay))
+        logging.info(f"EMA callback enabled (decay={ema_decay}).")
+
+    if use_schedule_free:
+        extra_callbacks.append(ScheduleFreeCallback())
+        logging.info(f"Schedule-free callback enabled for '{optimizer_name}'.")
+
+    # NOTE on callback ordering: Lightning reorders callbacks internally,
+    # placing Checkpoint subclasses (ModelCheckpoint) last. EMA/ScheduleFree
+    # callbacks handle this via on_save_checkpoint: they replace the captured
+    # state_dict with averaged weights regardless of hook firing order.
+    # save_weights_only must be False when EMA/ScheduleFree is active so that
+    # on_save_checkpoint fires and callback state is persisted.
+    needs_callback_state = use_ema or use_schedule_free
+    callbacks: list[L.Callback] = [
         LearningRateMonitor(logging_interval="step"),
         EarlyStopping(
             monitor=monitor,
@@ -63,13 +100,14 @@ def get_callbacks(
         ModelCheckpoint(
             dirpath=model_save_path,
             filename=file_name,
-            save_weights_only=True,
+            save_weights_only=not needs_callback_state,
             mode=monitor_mode,
             monitor=monitor,
             save_top_k=training_conf.get("save_top_k", 3),
             save_last=True,
         ),
         CustomRichProgressBar(refresh_rate=refresh_rate),
+        *extra_callbacks,
     ]
     return callbacks
 

@@ -86,6 +86,41 @@ Common configuration options that apply to all models are specified at the top l
 !!! Info "Supported Optimizers"
     Supported optimizers include all optimizers from PyTorch listed [here](https://docs.pytorch.org/docs/stable/optim.html#algorithms) as well as those from `pytorch_optimizer` package listed [here](https://pytorch-optimizers.readthedocs.io/en/latest/optimizer/). A good default choice is `Adam` or `AdamW` with a learning rate of `3e-4`.
 
+### EMA and Schedule-Free
+
+- `ema: dict[str | Any] | None`: Optional exponential moving average of trainable weights.
+    - `enabled: bool`: Enables the EMA callback, by default `false`.
+    - `decay: float`: EMA decay, by default `0.9999`.
+
+EMA keeps a shadow copy of the model weights and updates it after each training step. Validation, testing and saved checkpoints use the averaged weights, while the optimizer still trains the normal weights. For background on weight-averaged models, see [Mean teachers are better role models: Weight-averaged consistency targets improve semi-supervised deep learning results](https://proceedings.neurips.cc/paper/2017/hash/68053af2923e00204c3ca7c6a3150cf7-Abstract.html) and [Adam with model exponential moving average is effective for nonconvex optimization](https://proceedings.neurips.cc/paper_files/paper/2024/hash/ac8ec9b4d94c03f0af8c4fe3d5fad4fd-Abstract-Conference.html).
+
+If `optimizer.optimizer_name` starts with `ScheduleFree`, SeeSawML automatically enables the schedule-free callback. During training the optimizer stays in train mode, and during validation/testing/checkpointing it switches to eval mode so metrics and checkpoints use the optimizer's averaged weights, following [The Road Less Scheduled](https://openreview.net/forum?id=0XeNkkENuI).
+
+!!! Warning "Do not combine EMA and schedule-free"
+    EMA and schedule-free optimizers are mutually exclusive. Both provide weight averaging, so enabling `ema` together with a `ScheduleFree...` optimizer raises an error.
+
+!!! Example "Enable EMA"
+    ```yaml
+    training_config:
+      optimizer:
+        optimizer_name: AdamW
+        optimizer_params:
+          lr: 3.0e-4
+
+      ema:
+        enabled: true
+        decay: 0.9999
+    ```
+
+!!! Example "Use a schedule-free optimizer"
+    ```yaml
+    training_config:
+      optimizer:
+        optimizer_name: ScheduleFreeAdamW
+        optimizer_params:
+          lr: 3.0e-4
+    ```
+
 ### Scheduler
 
 - `scheduler: dict[str | Any] | None`: Learning rate scheduler to adjust the learning rate during training.
