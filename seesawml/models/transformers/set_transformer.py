@@ -13,45 +13,7 @@ from seesawml.models.mlp import FeedForwardLayer
 from seesawml.models.transformers.attention import Attend
 from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 from seesawml.models.transformers.ff_blocks import GeGLUNet
-
-
-class SetNorm(nn.Module):
-    def __init__(self, feature_dim: int, eps: float = 1e-5) -> None:
-        """Equivariant layer normalization for sets.
-
-        References
-        ----------
-        [1] - https://arxiv.org/abs/2206.11925
-        [2] - https://github.com/rajesh-lab/deep_permutation_invariant
-
-        """
-        super().__init__()
-        self.eps = eps
-
-        self.weights = nn.Parameter(torch.empty(feature_dim))
-        torch.nn.init.constant_(self.weights, 1.0)
-
-        self.biases = nn.Parameter(torch.empty(feature_dim))
-        torch.nn.init.constant_(self.biases, 0.0)
-
-    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        b, n, f = x.shape
-
-        if mask is None:
-            mask = torch.ones((b, n), dtype=torch.bool, device=x.device)
-
-        num_valid = torch.clamp(mask.sum(dim=1) * f, min=1.0)
-
-        means = (x * mask.unsqueeze(-1)).sum(dim=[1, 2]) / num_valid
-        means = means.reshape(b, 1, 1)
-
-        std = torch.sqrt(((x - means).square() * mask.unsqueeze(-1)).sum(dim=[1, 2]) / num_valid + self.eps)
-        std = std.reshape(b, 1, 1)
-
-        out = (x - means) / std
-        out = out * self.weights + self.biases
-
-        return out
+from seesawml.models.transformers.norms import SetNorm
 
 
 class MaskedLayerNorm(nn.LayerNorm):
@@ -146,7 +108,7 @@ class SetAttentionBlock(nn.Module):
             use_setnorm=use_setnorm,
             sdp_backend=sdp_backend,
         )
-        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, use_layernorm=False, output_dropout=False)
+        self.ff = GeGLUNet(dim, mult=mlp_dim // dim, dropout=ff_dropout, norm_type=None, output_dropout=False)
 
         self.norm = SetNorm(dim) if use_setnorm else MaskedLayerNorm(dim)
 
@@ -504,7 +466,12 @@ class SetTransformer(nn.Module):
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
+        culens: torch.Tensor | None = None,
+        culens_perm: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if culens is not None or culens_perm is not None:
+            raise NotImplementedError("varlen input is not currently supported in JaggedDeepsets forward pass!")
+
         x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
         x_jagged_object_mask = rearrange(x_jagged_valid, "b i -> b 1 1 i")
 

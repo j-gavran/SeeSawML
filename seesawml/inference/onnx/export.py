@@ -340,8 +340,8 @@ def _convert_varlen_to_batched(model: torch.nn.Module) -> None:
             new_attend = Attend(
                 heads=module.heads,
                 dim_head=module.dim_head,
-                qk_norm=module.qk_norm,
                 dropout_p=0.0,
+                qk_norm_type=module.qk_norm_type,
                 sdp_backend={"enable_math": True},
             )
             setattr(parent, attr_name, new_attend)

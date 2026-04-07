@@ -1089,7 +1089,7 @@ def compute_attention_gradients(
         for block in part_model.particle_blocks:
             x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
 
-        x_jagged = part_model.final_particle_ln(x_jagged)
+        x_jagged = part_model.final_particle_norm(x_jagged)
 
         cls_token = part_model.cls_token.expand(x_jagged.shape[0], -1, -1)
         cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=device)

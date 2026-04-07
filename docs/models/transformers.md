@@ -16,7 +16,8 @@ Implementation of [https://arxiv.org/abs/2106.11959](https://arxiv.org/abs/2106.
 - `heads: int`: Number of attention heads, by default `8`.
 - `dim_head: int`: Dimension of each attention head, by default `16`.
 - `attn_dropout: float`: Dropout rate for attention weights, by default `0.1`.
-- `qk_norm: bool`: Whether to apply per-head LayerNorm to queries and keys before attention, by default `true`.
+- `norm_type: str`: Type of normalization used in attention pre-norm and feed-forward pre-norm layers. Allowed values are `"LayerNorm"` and `"RMSNorm"`, by default `"RMSNorm"`.
+- `qk_norm_type: str | null`: Type of per-head normalization applied to queries and keys before computing attention scores. Allowed values are `"LayerNorm"` and `"RMSNorm"`. Set to `null` to disable, by default `"RMSNorm"`.
 - `talking_heads: bool`: Enables talking-head projections across attention heads (pre/post softmax), by default `false`.
 - `drop_path_rates: list[float] | null`: Per-layer stochastic depth rates for attention/FF residual branches. Length must match transformer depth. By default `null` (all zeros).
 - `remove_first_attn_residual: bool`: Whether to remove the residual connection from the first attention layer, by default `false`.
@@ -62,7 +63,7 @@ $$
 - `heads: int`: Number of attention heads, by default `8`.
 - `dim_head: int`: Dimension of each attention head, by default `16`.
 - `attn_dropout: float`: Dropout rate for attention weights, by default `0.0`.
-- `use_setnorm: bool`: Whether to use set normalization, by default `true`. If `false`, layer normalization is used instead.
+- `use_setnorm: bool`: Whether to use [SetNorm](https://arxiv.org/abs/2206.11925) (permutation-equivariant normalization over the full set of objects), by default `true`. If `false`, standard `LayerNorm` is used instead.
 - `ff_hidden_mult: int`: Multiplier for the hidden dimension of the feedforward layers, by default `4`.
 - `ff_dropout: float`: Dropout rate for feedforward layers, by default `0.0`.
 - `seed_strategy: str`: Strategy for selecting number of seed vectors (`pooling`, `particles` or `objects`), by default `pooling`.
@@ -155,7 +156,8 @@ References and motivation:
 - `heads: int`: Number of attention heads, by default `8`.
 - `dim_head: int`: Dimension of each attention head, by default `16`.
 - `attn_dropout: float`: Dropout rate for attention weights, by default `0.0`.
-- `qk_norm: bool`: Whether to apply per-head LayerNorm to queries and keys before attention, by default `true`.
+- `norm_type: str`: Type of normalization used in attention pre-norm and feed-forward pre-norm layers. Allowed values are `"LayerNorm"` and `"RMSNorm"`, by default `"RMSNorm"`.
+- `qk_norm_type: str | null`: Type of per-head normalization applied to queries and keys before computing attention scores. Allowed values are `"LayerNorm"` and `"RMSNorm"`. Set to `null` to disable, by default `"RMSNorm"`.
 - `talking_heads: bool`: Enables talking-head projections for particle self-attention blocks, by default `false`.
 - `drop_path_rates: list[float] | null`: Per-layer stochastic depth rates for particle attention blocks. Length must match `particle_blocks`. By default `null` (all zeros).
 - `talking_heads` is applied only in stage-1 particle self-attention blocks (not class-attention blocks).
@@ -244,6 +246,26 @@ MET injection is configured under the `particle_attention.met` field in the Part
 
 !!! Warning "Input Requirements"
     MET injection requires that the event-level input tensor (`X_events`) contains columns named `met` (MET magnitude) and `metphi` (MET azimuthal angle). These are detected automatically from the dataset column configuration. If either column is missing, MET injection is silently disabled.
+
+## Normalization
+
+### Layer Normalization (`norm_type`)
+
+The `norm_type` parameter controls the normalization applied in attention pre-norm and feed-forward pre-norm layers. It is available in the [Feature Tokenizer Transformer](#feature-tokenizer-transformer) and [Particle Transformer](#particle-transformer) models. Allowed values are:
+
+- `"RMSNorm"` (default): Root Mean Square normalization — normalizes by the RMS of activations without centering. Slightly cheaper than LayerNorm and empirically equivalent or better in transformer training.
+- `"LayerNorm"`: Standard layer normalization with learned affine parameters.
+- `"SetNorm"`: Permutation-equivariant normalization that computes statistics across the full set of objects per sample ([Set Norm](https://arxiv.org/abs/2206.11925)). Only allowed in models that support masked normalization (e.g. the [Set Transformer](#set-transformer) uses this via `use_setnorm`).
+
+### QK Normalization (`qk_norm_type`)
+
+The `qk_norm_type` parameter controls per-head normalization of queries and keys before computing attention scores. This technique, known as [QK-Norm](https://arxiv.org/abs/2302.05442), prevents attention logit growth that can destabilize training at scale. It is available in the [Feature Tokenizer Transformer](#feature-tokenizer-transformer) and [Particle Transformer](#particle-transformer) models. Allowed values are:
+
+- `"RMSNorm"` (default): RMS normalization applied independently per head to Q and K.
+- `"LayerNorm"`: Standard layer normalization per head.
+- `null`: Disable QK normalization entirely.
+
+QK normalization is applied inside the `Attend` module after the Q/K projections and before the dot-product, so it is orthogonal to the pre-norm `norm_type` choice.
 
 ## Scaled Dot-Product Attention
 

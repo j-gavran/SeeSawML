@@ -2,6 +2,7 @@ import torch
 from torch import nn
 
 from seesawml.models.activations import GeGLU, SwiGLU
+from seesawml.models.transformers.norms import select_norm
 
 
 def _hidden_dim(dim: int, mult: float) -> int:
@@ -10,13 +11,21 @@ def _hidden_dim(dim: int, mult: float) -> int:
     return int(dim * mult)
 
 
-class ReLUNet(nn.Module):
+class FFBlock(nn.Module):
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        raise NotImplementedError
+
+    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+
+class ReLUNet(FFBlock):
     def __init__(
         self,
         dim: int,
         mult: float = 2,
         dropout: float = 0.1,
-        use_layernorm: bool = True,
+        norm_type: str | None = None,
         dim_out: int | None = None,
         output_dropout: bool = True,
     ) -> None:
@@ -26,10 +35,11 @@ class ReLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        layers: list[nn.Module] = []
+        self.norm = None
+        if norm_type is not None:
+            self.norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
 
-        if use_layernorm:
-            layers += [nn.LayerNorm(dim)]
+        layers: list[nn.Module] = []
 
         if dropout > 0.0:
             layers += [
@@ -50,17 +60,26 @@ class ReLUNet(nn.Module):
 
         self.layers = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm(x, mask=mask)
+
+        return self.layers(x)
+
+    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm.varlen_forward(x, culens)
+
         return self.layers(x)
 
 
-class GELUNet(nn.Module):
+class GELUNet(FFBlock):
     def __init__(
         self,
         dim: int,
         hidden_dim: int,
         dropout: float = 0.1,
-        use_layernorm: bool = True,
+        norm_type: str | None = None,
         dim_out: int | None = None,
         output_dropout: bool = True,
     ) -> None:
@@ -68,10 +87,11 @@ class GELUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        layers: list[nn.Module] = []
+        self.norm = None
+        if norm_type is not None:
+            self.norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
 
-        if use_layernorm:
-            layers += [nn.LayerNorm(dim)]
+        layers: list[nn.Module] = []
 
         if dropout > 0.0:
             layers += [
@@ -92,17 +112,26 @@ class GELUNet(nn.Module):
 
         self.layers = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm(x, mask=mask)
+
+        return self.layers(x)
+
+    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm.varlen_forward(x, culens)
+
         return self.layers(x)
 
 
-class GeGLUNet(nn.Module):
+class GeGLUNet(FFBlock):
     def __init__(
         self,
         dim: int,
         mult: float = 4,
         dropout: float = 0.1,
-        use_layernorm: bool = True,
+        norm_type: str | None = None,
         dim_out: int | None = None,
         output_dropout: bool = True,
     ) -> None:
@@ -112,10 +141,11 @@ class GeGLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        layers: list[nn.Module] = []
+        self.norm = None
+        if norm_type is not None:
+            self.norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
 
-        if use_layernorm:
-            layers += [nn.LayerNorm(dim)]
+        layers: list[nn.Module] = []
 
         if dropout > 0.0:
             layers += [
@@ -136,17 +166,26 @@ class GeGLUNet(nn.Module):
 
         self.layers = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm(x, mask=mask)
+
+        return self.layers(x)
+
+    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm.varlen_forward(x, culens)
+
         return self.layers(x)
 
 
-class SwiGLUNet(nn.Module):
+class SwiGLUNet(FFBlock):
     def __init__(
         self,
         dim: int,
         mult: float = 2,
         dropout: float = 0.1,
-        use_layernorm: bool = True,
+        norm_type: str | None = None,
         dim_out: int | None = None,
         output_dropout: bool = True,
     ) -> None:
@@ -156,10 +195,11 @@ class SwiGLUNet(nn.Module):
         if dim_out is None:
             dim_out = dim
 
-        layers: list[nn.Module] = []
+        self.norm = None
+        if norm_type is not None:
+            self.norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
 
-        if use_layernorm:
-            layers += [nn.LayerNorm(dim)]
+        layers: list[nn.Module] = []
 
         if dropout > 0.0:
             layers += [
@@ -180,7 +220,16 @@ class SwiGLUNet(nn.Module):
 
         self.layers = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm(x, mask=mask)
+
+        return self.layers(x)
+
+    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        if self.norm is not None:
+            x = self.norm.varlen_forward(x, culens)
+
         return self.layers(x)
 
 
@@ -189,10 +238,10 @@ def select_ff_block(
     dim: int,
     mult: float = 4,
     dropout: float = 0.1,
-    use_layernorm: bool = True,
+    norm_type: str | None = None,
     dim_out: int | None = None,
     output_dropout: bool = True,
-) -> nn.Module:
+) -> FFBlock:
     """Instantiate a feed-forward block by activation name.
 
     Parameters
@@ -206,8 +255,8 @@ def select_ff_block(
         (hourglass). Hidden dim is computed as `int(dim * mult)`. Default is 4.
     dropout : float, optional
         Dropout probability applied after the activation. Default is 0.1.
-    use_layernorm : bool, optional
-        Whether to apply LayerNorm before the projection. Default is True.
+    norm_type : str or None, optional
+        Normalization type to apply before the feed-forward layers. If None, no normalization is applied.
     dim_out : int or None, optional
         Output dimension. Defaults to `dim` if None.
     output_dropout : bool, optional
@@ -231,12 +280,12 @@ def select_ff_block(
 
     """
     if activation.lower() == "relu":
-        return ReLUNet(dim, mult, dropout, use_layernorm, dim_out, output_dropout)
+        return ReLUNet(dim, mult, dropout, norm_type, dim_out, output_dropout)
     elif activation.lower() == "gelu":
-        return GELUNet(dim, _hidden_dim(dim, mult), dropout, use_layernorm, dim_out, output_dropout)
+        return GELUNet(dim, _hidden_dim(dim, mult), dropout, norm_type, dim_out, output_dropout)
     elif activation.lower() == "geglu":
-        return GeGLUNet(dim, mult, dropout, use_layernorm, dim_out, output_dropout)
+        return GeGLUNet(dim, mult, dropout, norm_type, dim_out, output_dropout)
     elif activation.lower() == "swiglu":
-        return SwiGLUNet(dim, mult, dropout, use_layernorm, dim_out, output_dropout)
+        return SwiGLUNet(dim, mult, dropout, norm_type, dim_out, output_dropout)
     else:
         raise ValueError(f"Unsupported activation function: {activation}")

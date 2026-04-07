@@ -577,6 +577,7 @@ def _build_jagged_network(
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
             particle_attention=particle_attention_config,
+            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
             valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=use_varlen,

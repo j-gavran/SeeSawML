@@ -15,6 +15,7 @@ from seesawml.models.transformers.attention import (
     build_adjacency_attention_mask,
 )
 from seesawml.models.transformers.attention_config import AttentionEncoderConfig
+from seesawml.models.transformers.norms import select_norm
 from seesawml.models.transformers.part.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
 from seesawml.models.transformers.part.met import (
     METFeatureEmbedder,
@@ -49,6 +50,7 @@ class ParticleTransformer(nn.Module):
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
         particle_attention: ParticleAttentionConfig | None = None,
+        logits_norm_type: str = "RMSNorm",
         valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
         use_varlen: bool = False,
@@ -120,15 +122,16 @@ class ParticleTransformer(nn.Module):
                     ff_block_variant=block_config.ff_block_variant,
                     class_attention=False,
                     residual=not (attn_config.first_attn_no_residual and i == 0),
-                    pre_norm=not (attn_config.first_attn_no_layernorm and i == 0) and block_config.pre_norm,
-                    qk_norm=block_config.qk_norm,
+                    pre_norm=not (attn_config.first_attn_no_layernorm and i == 0),
+                    norm_type=block_config.norm_type,
+                    qk_norm_type=block_config.qk_norm_type,
                     talking_heads=block_config.talking_heads,
                     drop_path_rate=attn_config.drop_path_rates[i] if attn_config.drop_path_rates is not None else 0.0,
                     sdp_backend=block_config.sdp_backend,
                 )
             )
 
-        self.final_particle_ln = nn.LayerNorm(embedding_dim)
+        self.final_particle_norm, self.is_masked_norm = select_norm(block_config.norm_type, embedding_dim)
 
         if self.use_varlen:
             self.varlen_cls_token = VarlenCLS(embedding_dim)
@@ -147,8 +150,9 @@ class ParticleTransformer(nn.Module):
                     ff_dropout=block_config.ff_dropout,
                     ff_block_variant=block_config.ff_block_variant,
                     class_attention=True,
-                    pre_norm=block_config.pre_norm,
-                    qk_norm=block_config.qk_norm,
+                    pre_norm=True,
+                    norm_type=block_config.norm_type,
+                    qk_norm_type=block_config.qk_norm_type,
                     talking_heads=False,
                     drop_path_rate=0.0,
                     sdp_backend=block_config.sdp_backend,
@@ -158,7 +162,7 @@ class ParticleTransformer(nn.Module):
         )
 
         self.to_logits = nn.Sequential(
-            nn.LayerNorm(embedding_dim),
+            select_norm(logits_norm_type, embedding_dim, allowed={"LayerNorm", "RMSNorm"})[0],
             nn.Linear(embedding_dim, block_config.mlp_dim),
             nn.GELU(),
             nn.Dropout(block_config.ff_dropout),
@@ -336,7 +340,7 @@ class ParticleTransformer(nn.Module):
             for block in self.particle_blocks:
                 x_jagged = block(x_jagged, culens_q=culens, max_len_q=self.total_max_length)
 
-            x_jagged = self.final_particle_ln(x_jagged)
+            x_jagged = self.final_particle_norm.varlen_forward(x_jagged, culens)
 
             x_combined, cls_culens = self.varlen_cls_token(x_jagged, culens)
 
@@ -361,7 +365,8 @@ class ParticleTransformer(nn.Module):
             for block in self.particle_blocks:
                 x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
 
-            x_jagged = self.final_particle_ln(x_jagged)
+            norm_mask = ~x_jagged_valid if x_jagged_valid is not None and self.is_masked_norm else None
+            x_jagged = self.final_particle_norm(x_jagged, mask=norm_mask)
 
             cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
 

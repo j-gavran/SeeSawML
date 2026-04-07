@@ -10,6 +10,7 @@ from seesawml.models.activations import get_activation
 from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.transformers.attention import AttentionEncoder
 from seesawml.models.transformers.attention_config import AttentionEncoderConfig
+from seesawml.models.transformers.norms import select_norm
 
 
 class EventTransformer(nn.Module):
@@ -75,6 +76,10 @@ class EventTransformer(nn.Module):
             nn_scaler=nn_scaler,
         )
 
+        norm_type = block_config.norm_type
+        if norm_type.lower() not in {"rmsnorm", "layernorm"}:
+            raise ValueError(f"Unsupported norm type: {norm_type}!")
+
         self.encoder = AttentionEncoder(
             embedding_dim=embedding_dim,
             depth=attn_config.depth,
@@ -86,7 +91,8 @@ class EventTransformer(nn.Module):
             ff_block_variant=block_config.ff_block_variant,
             first_attn_no_residual=attn_config.first_attn_no_residual,
             first_attn_no_layernorm=attn_config.first_attn_no_layernorm,
-            qk_norm=block_config.qk_norm,
+            norm_type=norm_type,
+            qk_norm_type=block_config.qk_norm_type,
             talking_heads=block_config.talking_heads,
             drop_path_rates=attn_config.drop_path_rates,
             sdp_backend=block_config.sdp_backend,
@@ -97,7 +103,7 @@ class EventTransformer(nn.Module):
             self.cls_token = nn.Parameter(torch.randn(1, 1, embedding_dim))
 
         self.to_logits = nn.Sequential(
-            nn.LayerNorm(embedding_dim),
+            select_norm(norm_type, embedding_dim)[0],
             nn.ReLU(),
             nn.Linear(embedding_dim, dim_out),
             get_activation(act_out),

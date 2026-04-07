@@ -265,6 +265,56 @@ class DeepSetsConfig(TrainConfig):
         )
 
 
+class SetTransformerConfig(TrainConfig):
+    EVENTS_ONLY = False
+
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        return OmegaConf.create(
+            {
+                "name": "sigBkgClassifier",
+                "load_checkpoint": None,
+                "continue_training": False,
+                "architecture_config": {
+                    "model": "SetTransformer",
+                    "embedding_dim": 32,
+                    "heads": 4,
+                    "dim_head": 8,
+                    "attn_dropout": 0.1,
+                    "use_setnorm": True,
+                    "ff_hidden_mult": 2,
+                    "ff_dropout": 0.1,
+                    "first_attn_no_residual": False,
+                    "seed_strategy": "pooling",
+                    "encoder_depth": 2,
+                    "decoder_depth": 0,
+                    "set_predictor": {"depth": 1, "act": "ReLU", "mean_pooling": True},
+                    "embeddings": {"reduction": "reshape", "conv1d_embedding": False},
+                    "post_embeddings": None,
+                    "compile": False,
+                },
+                "training_config": {
+                    "loss": {"loss_name": "ce"},
+                    "optimizer": {
+                        "optimizer_name": "AdamW",
+                        "optimizer_params": {"lr": 1.5e-4, "weight_decay": 1.0e-3},
+                    },
+                    "scheduler": {
+                        "scheduler_name": "CosineWarmup",
+                        "interval": "epoch",
+                        "scheduler_params": {"n_warmup_steps": 0, "T_max": 2, "max_lr": 1e-3, "min_lr": 1e-9},
+                    },
+                    "max_epochs": 1,
+                    "early_stop_patience": 1,
+                    "monitor": "val_loss",
+                    "save_top_k": 1,
+                    "log_train_memory": False,
+                    "model_save_path": None,
+                },
+            }
+        )
+
+
 class EventTransformerConfig(TrainConfig):
     EVENTS_ONLY = True
 
@@ -390,6 +440,14 @@ class ParticleTransformerSDPConfig(ParticleTransformerConfig):
         return cfg
 
 
+class ParticleTransformerSetNormConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.norm_type = "SetNorm"
+        return cfg
+
+
 def _run_scaling(files: str, features: list[str], save_path: str) -> None:
     """Run feature scaling for a given feature set and save scalers."""
     dataset_conf = OmegaConf.create(
@@ -445,8 +503,10 @@ def scaler_path(tthcc_2l: ttHcc2L, tmp_path_factory: pytest.TempPathFactory) -> 
         DeepSetsConfig,
         ResNetConfig,
         EventTransformerConfig,
+        SetTransformerConfig,
         ParticleTransformerConfig,
         ParticleTransformerSDPConfig,
+        ParticleTransformerSetNormConfig,
     ],
     ids=lambda c: c.__name__,
 )

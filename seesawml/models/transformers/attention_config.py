@@ -14,8 +14,8 @@ class AttentionBlockConfig:
     ff_hidden_mult: int = 4
     ff_dropout: float = 0.1
     ff_block_variant: str = "SwiGLU"
-    pre_norm: bool = True
-    qk_norm: bool = False
+    norm_type: str = "RMSNorm"
+    qk_norm_type: str | None = "RMSNorm"
     talking_heads: bool = False
     sdp_backend: dict[str, bool] | None = None
 
@@ -97,8 +97,8 @@ def build_attention_config(architecture_config: DictConfig, depth: int | None = 
         ff_hidden_mult=architecture_config.get("ff_hidden_mult", 4),
         ff_dropout=architecture_config.get("ff_dropout", 0.1),
         ff_block_variant=architecture_config.get("ff_block_variant", "SwiGLU"),
-        pre_norm=architecture_config.get("pre_norm", True),
-        qk_norm=architecture_config.get("qk_norm", True),
+        norm_type=architecture_config.get("norm_type", "RMSNorm"),
+        qk_norm_type=architecture_config.get("qk_norm_type", "RMSNorm"),
         talking_heads=architecture_config.get("talking_heads", False),
         sdp_backend=architecture_config.get("sdp_backend", None),
     )
