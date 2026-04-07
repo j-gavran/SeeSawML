@@ -11,6 +11,8 @@ test:
   parallel:
     matrix:
       - TEST_FILE:
+        - tests/test_calibration.py
+        - tests/test_focal_calibration.py
         - tests/test_tthcc_signal_converter.py
         - tests/test_tthcc_signal_training.py
   artifacts:

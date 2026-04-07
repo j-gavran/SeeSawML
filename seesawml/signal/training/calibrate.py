@@ -18,33 +18,63 @@ from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
 
-def _get_flat_batch(batch: WeightedBatchType, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+def _get_flat_batch(
+    batch: WeightedBatchType,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     batch_dict, _ = batch
-    X, y = batch_dict["X"], batch_dict["y"]
+    X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
 
     X, y = X.to(device), y.to(device)
+    mc_weights = w.to(device) if w is not None else None
 
-    return X, y
+    return X, y, mc_weights
 
 
 def _get_jagged_batch(
-    batch: FullWeightedBatchType, device: torch.device
-) -> tuple[torch.Tensor, list[torch.Tensor], torch.Tensor]:
+    batch: FullWeightedBatchType,
+    device: torch.device,
+) -> tuple[
+    torch.Tensor,
+    list[torch.Tensor],
+    dict[str, list[torch.Tensor | None] | torch.Tensor | None],
+    torch.Tensor,
+    torch.Tensor | None,
+]:
     Xs: list[torch.Tensor] = []
+    type_tensors: list[torch.Tensor | None] = []
 
     for k, ds_batch in batch[0].items():
         if k != "events":
             Xs.append(ds_batch["X"])
+            type_tensor = ds_batch.get("y_aux", None)
+            if type_tensor is not None:
+                type_tensors.append(type_tensor.to(device))
 
-    X_events, y = batch[0]["events"]["X"], batch[0]["events"]["y"]
+    events_batch = batch[0]["events"]
+    X_events, y, w = events_batch["X"], events_batch["y"], events_batch["w"]
 
+    if X_events is None:
+        raise RuntimeError("Event features are None in the provided batch!")
     if y is None:
         raise RuntimeError("Labels are None in the provided batch!")
 
+    combine_varlen_objects = batch[1]["combine_varlen_objects"]
+    if batch[1]["is_varlen"] and not combine_varlen_objects:
+        raise RuntimeError("Varlen objects must be combined by the dataloader!")
+
     X_events, y = X_events.to(device), y.to(device)
     Xs = [x.to(device) for x in Xs]
+    mc_weights = w.to(device) if w is not None else None
+    culens = events_batch["varlen_combined_culens"]
+    culens_perm = events_batch["varlen_combined_perm"]
+    model_kwargs: dict[str, list[torch.Tensor | None] | torch.Tensor | None] = {
+        "type_tensors": type_tensors if len(type_tensors) > 0 else None,
+        "culens": culens.to(device) if combine_varlen_objects and culens is not None else None,
+        "culens_perm": culens_perm.to(device) if combine_varlen_objects and culens_perm is not None else None,
+    }
 
-    return X_events, Xs, y
+    return X_events, Xs, model_kwargs, y, mc_weights
 
 
 def _get_class_weights(dataset_conf: DictConfig) -> dict[int, float]:
@@ -60,10 +90,28 @@ def _get_class_weights(dataset_conf: DictConfig) -> dict[int, float]:
     try:
         class_weights = load_pickle(os.path.join(class_weights_dir, f"{class_weights_file_name}.p"))
     except FileNotFoundError:
-        logging.error(f"Class weights file not found in {class_weights_dir}. Please run calculate_class_weights first.")
+        logging.exception(
+            f"Class weights file not found in {class_weights_dir}. Please run calculate_class_weights first."
+        )
         raise FileNotFoundError("Could not load class weights.")
 
     return class_weights["calib"]
+
+
+def _combine_weights(
+    mc_weights: torch.Tensor | None,
+    class_weights_t: torch.Tensor | None,
+    use_mc_weights: bool,
+) -> torch.Tensor | None:
+    """Combine MC weights and class weights into a single per-sample weight tensor.
+
+    MC weights use ``abs(w)`` to match the training loss convention
+    (negative weights from subtracted backgrounds still contribute positively).
+    """
+    mc_w = torch.abs(mc_weights) if use_mc_weights and mc_weights is not None else None
+    if mc_w is not None and class_weights_t is not None:
+        return mc_w * class_weights_t
+    return mc_w if mc_w is not None else class_weights_t
 
 
 def _fit_calibrator_iterative(
@@ -73,6 +121,7 @@ def _fit_calibrator_iterative(
     events_only: bool,
     device: torch.device,
     class_weights: dict[int, float] | None = None,
+    use_mc_weights: bool = False,
 ) -> tuple[dict[str, torch.Tensor], tuple[float, float]]:
     params_lst = []
 
@@ -82,29 +131,28 @@ def _fit_calibrator_iterative(
 
     for dl_batch in train_dl:
         if events_only:
-            flat_batch = _get_flat_batch(dl_batch, device)
-            X, y = flat_batch
+            X, y, mc_weights = _get_flat_batch(dl_batch, device)
             with torch.no_grad():
                 logits = logits_model(X)
         else:
-            jagged_batch = _get_jagged_batch(dl_batch, device)
-            X_events, Xs, y = jagged_batch
+            X_events, Xs, model_kwargs, y, mc_weights = _get_jagged_batch(dl_batch, device)
             with torch.no_grad():
-                logits = logits_model(X_events, Xs)
+                logits = logits_model(X_events, Xs, **model_kwargs)
 
+        class_weights_t: torch.Tensor | None = None
         if class_weights is not None:
-            class_weights_t = torch.zeros_like(y, dtype=logits[0].dtype)
-
+            class_weights_t = torch.zeros_like(y, dtype=logits.dtype)
             for class_label, class_weight in class_weights.items():
                 class_weights_t[y == class_label] = class_weight
 
+        combined = _combine_weights(mc_weights, class_weights_t, use_mc_weights)
+
         perm = torch.randperm(logits.size(0), device=device)
         logits, y = logits[perm], y[perm]
+        if combined is not None:
+            combined = combined[perm]
 
-        if class_weights is not None:
-            weights = class_weights_t[perm]
-
-        calibrator.fit(logits, y, weights if class_weights is not None else None)
+        calibrator.fit(logits, y, combined)
         params_lst.append((calibrator.params(), calibrator.ece_score()))
 
         progress.update(bar, advance=1)
@@ -153,6 +201,7 @@ def _fit_calibrator_all(
     events_only: bool,
     device: torch.device,
     class_weights: dict[int, float] | None = None,
+    use_mc_weights: bool = False,
 ) -> tuple[dict[str, torch.Tensor], tuple[float, float]]:
     logits_all: list[torch.Tensor] = []
     y_all: list[torch.Tensor] = []
@@ -164,26 +213,26 @@ def _fit_calibrator_all(
 
     for dl_batch in train_dl:
         if events_only:
-            flat_batch = _get_flat_batch(dl_batch, device)
-            X, y = flat_batch
+            X, y, mc_weights = _get_flat_batch(dl_batch, device)
             with torch.no_grad():
                 logits = logits_model(X)
         else:
-            jagged_batch = _get_jagged_batch(dl_batch, device)
-            X, Xs, y = jagged_batch
+            X, Xs, model_kwargs, y, mc_weights = _get_jagged_batch(dl_batch, device)
             with torch.no_grad():
-                logits = logits_model(X, Xs)
+                logits = logits_model(X, Xs, **model_kwargs)
 
         logits_all.append(logits)
         y_all.append(y)
 
+        class_weights_t: torch.Tensor | None = None
         if class_weights is not None:
-            class_weights_t = torch.zeros_like(y, dtype=logits_all[0].dtype)
-
+            class_weights_t = torch.zeros_like(y, dtype=logits.dtype)
             for class_label, class_weight in class_weights.items():
                 class_weights_t[y == class_label] = class_weight
 
-            weights_all.append(class_weights_t)
+        combined = _combine_weights(mc_weights, class_weights_t, use_mc_weights)
+        if combined is not None:
+            weights_all.append(combined)
 
         progress.update(bar, advance=1)
 
@@ -192,16 +241,17 @@ def _fit_calibrator_all(
     logits_all_tensor = torch.cat(logits_all, dim=0)
     y_all_tensor = torch.cat(y_all, dim=0)
 
-    if class_weights is not None:
-        weights_all_tensor = torch.cat(weights_all, dim=0)
+    combined_all: torch.Tensor | None = None
+    if weights_all:
+        combined_all = torch.cat(weights_all, dim=0)
 
     perm = torch.randperm(logits_all_tensor.size(0), device=device)
     logits_all_tensor, y_all_tensor = logits_all_tensor[perm], y_all_tensor[perm]
 
-    if class_weights is not None:
-        weights_all_tensor = weights_all_tensor[perm]
+    if combined_all is not None:
+        combined_all = combined_all[perm]
 
-    calibrator.fit(logits_all_tensor, y_all_tensor, weights_all_tensor if class_weights is not None else None)
+    calibrator.fit(logits_all_tensor, y_all_tensor, combined_all)
 
     return calibrator.params(), calibrator.ece_score()
 
@@ -225,10 +275,30 @@ def fit_calibrator(
     else:
         class_weights = None
 
+    use_mc_weights = dataset_config.get("use_mc_weights", False)
+    if use_mc_weights:
+        logging.info("Calibration will use MC weights (matching training loss weighting).")
+
     if calib_config.get("fit_all", False):
-        params = _fit_calibrator_all(train_dl, logits_model, calibrator, events_only, device, class_weights)
+        params = _fit_calibrator_all(
+            train_dl,
+            logits_model,
+            calibrator,
+            events_only,
+            device,
+            class_weights,
+            use_mc_weights,
+        )
     else:
-        params = _fit_calibrator_iterative(train_dl, logits_model, calibrator, events_only, device, class_weights)
+        params = _fit_calibrator_iterative(
+            train_dl,
+            logits_model,
+            calibrator,
+            events_only,
+            device,
+            class_weights,
+            use_mc_weights,
+        )
 
     calib_params, ece_score = params
 

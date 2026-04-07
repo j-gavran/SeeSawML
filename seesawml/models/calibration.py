@@ -1,8 +1,11 @@
-from typing import Type
+from typing import Any
 
 import numpy as np
 import torch
-import torch.nn as nn
+import torch.nn.functional as F
+from torch import nn
+
+from seesawml.models.focal_calibration import focal_posterior_correction
 
 
 class TemperatureScaling(nn.Module):
@@ -75,8 +78,8 @@ class FullTemperatureWrapperModel(nn.Module):
         self.model = model
         self.temperature = nn.Parameter(temperature, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
-        logits = self.model(X_events, Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
+        logits = self.model(X_events, Xs, **kwargs)
         return logits / self.temperature
 
 
@@ -87,8 +90,8 @@ class FullVectorScalingWrapperModel(nn.Module):
         self.w = nn.Parameter(w, requires_grad=False)
         self.b = nn.Parameter(b, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
-        logits = self.model(X_events, Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
+        logits = self.model(X_events, Xs, **kwargs)
         return logits * self.w + self.b
 
 
@@ -99,35 +102,101 @@ class FullMatrixScalingWrapperModel(nn.Module):
         self.W = nn.Parameter(W, requires_grad=False)
         self.b = nn.Parameter(b, requires_grad=False)
 
-    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor]) -> torch.Tensor:
-        logits = self.model(X_events, Xs)
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
+        logits = self.model(X_events, Xs, **kwargs)
         return logits @ self.W.T + self.b
 
 
-def get_calibration_wrapper(method: str, events_only: bool) -> Type[nn.Module]:
+class EventsFocalWrapperModel(nn.Module):
+    """Wrapper applying Psi^gamma focal correction (events-only model)."""
+
+    def __init__(self, model: nn.Module, gamma: float) -> None:
+        super().__init__()
+        self.model = model
+        self.gamma = gamma
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        logits = self.model(X)
+        probs = F.softmax(logits, dim=-1)
+        return focal_posterior_correction(probs, self.gamma).log()
+
+
+class EventsFocalTemperatureWrapperModel(nn.Module):
+    """Wrapper applying temperature scaling then Psi^gamma focal correction (events-only)."""
+
+    def __init__(self, model: nn.Module, temperature: torch.Tensor, gamma: float) -> None:
+        super().__init__()
+        self.model = model
+        self.temperature = nn.Parameter(temperature, requires_grad=False)
+        self.gamma = gamma
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        logits = self.model(X) / self.temperature
+        probs = F.softmax(logits, dim=-1)
+        return focal_posterior_correction(probs, self.gamma).log()
+
+
+class FullFocalWrapperModel(nn.Module):
+    """Wrapper applying Psi^gamma focal correction (full jagged model)."""
+
+    def __init__(self, model: nn.Module, gamma: float) -> None:
+        super().__init__()
+        self.model = model
+        self.gamma = gamma
+
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
+        logits = self.model(X_events, Xs, **kwargs)
+        probs = F.softmax(logits, dim=-1)
+        return focal_posterior_correction(probs, self.gamma).log()
+
+
+class FullFocalTemperatureWrapperModel(nn.Module):
+    """Wrapper applying temperature scaling then Psi^gamma focal correction (full jagged)."""
+
+    def __init__(self, model: nn.Module, temperature: torch.Tensor, gamma: float) -> None:
+        super().__init__()
+        self.model = model
+        self.temperature = nn.Parameter(temperature, requires_grad=False)
+        self.gamma = gamma
+
+    def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
+        logits = self.model(X_events, Xs, **kwargs) / self.temperature
+        probs = F.softmax(logits, dim=-1)
+        return focal_posterior_correction(probs, self.gamma).log()
+
+
+def get_calibration_wrapper(method: str, events_only: bool) -> type[nn.Module]:
     if events_only:
         if method == "temperature":
             return EventsTemperatureWrapperModel
-        elif method == "vector":
+        if method == "vector":
             return EventsVectorScalingWrapperModel
-        elif method == "matrix":
+        if method == "matrix":
             return EventsMatrixScalingWrapperModel
-        else:
-            raise ValueError(f"Unknown calibration method '{method}'")
-    else:
-        if method == "temperature":
-            return FullTemperatureWrapperModel
-        elif method == "vector":
-            return FullVectorScalingWrapperModel
-        elif method == "matrix":
-            return FullMatrixScalingWrapperModel
-        else:
-            raise ValueError(f"Unknown calibration method '{method}'")
+        if method == "focal":
+            return EventsFocalWrapperModel
+        if method == "focal_temperature":
+            return EventsFocalTemperatureWrapperModel
+        raise ValueError(f"Unknown calibration method '{method}'")
+    if method == "temperature":
+        return FullTemperatureWrapperModel
+    if method == "vector":
+        return FullVectorScalingWrapperModel
+    if method == "matrix":
+        return FullMatrixScalingWrapperModel
+    if method == "focal":
+        return FullFocalWrapperModel
+    if method == "focal_temperature":
+        return FullFocalTemperatureWrapperModel
+    raise ValueError(f"Unknown calibration method '{method}'")
 
 
 @torch.no_grad()
 def expected_binary_calibration_error(
-    probs: torch.Tensor, true_labels: torch.Tensor, weights: torch.Tensor | None = None, M: int = 15
+    probs: torch.Tensor,
+    true_labels: torch.Tensor,
+    weights: torch.Tensor | None = None,
+    M: int = 15,
 ) -> torch.Tensor:
     """Compute the expected calibration error (ECE) for binary classification.
 
@@ -175,7 +244,10 @@ def expected_binary_calibration_error(
 
 @torch.no_grad()
 def expected_multiclass_calibration_error(
-    probs: torch.Tensor, true_labels: torch.Tensor, weights: torch.Tensor | None = None, M: int = 15
+    probs: torch.Tensor,
+    true_labels: torch.Tensor,
+    weights: torch.Tensor | None = None,
+    M: int = 15,
 ) -> torch.Tensor:
     """Compute the expected calibration error (ECE) for multiclass classification.
 
@@ -260,7 +332,6 @@ class Calibrator:
         - Torch Uncertainty: https://torch-uncertainty.github.io/api.html#scaling-methods
 
         """
-
         if method not in ["temperature", "vector", "matrix"]:
             raise ValueError(f"Unknown calibration method '{method}'.")
 
