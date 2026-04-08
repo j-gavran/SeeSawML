@@ -13,6 +13,7 @@ from seesawml.models.activations import get_activation
 from seesawml.models.layers import FeatureWiseLinear, MeanPoolingLayer
 from seesawml.models.masked_batchnorm import MaskedBatchNorm1d
 from seesawml.models.ple import LearnablePiecewiseEncodingLayer, QuantilePiecewiseEncodingLayer
+from seesawml.models.transformers.norms import select_norm
 
 
 class JaggedNumEmbeddingModel(nn.Module):
@@ -191,20 +192,30 @@ class JaggedPLENumEmbeddingModel(nn.Module):
 
 class JaggedCatEmbeddingModel(nn.Module):
     def __init__(
-        self, num_categories: np.ndarray, embedding_dim: int, pad_token: int | None = None, use_layernorm: bool = False
+        self,
+        num_categories: np.ndarray,
+        embedding_dim: int,
+        pad_token: int | None = None,
+        use_layernorm: bool = False,
     ) -> None:
         super().__init__()
         self.pad_token = pad_token
+        self.embedding_dim = embedding_dim
         self.use_layernorm = use_layernorm
 
         self.embeddings = nn.ModuleList(
-            [nn.Embedding(n_cat + 1, embedding_dim, padding_idx=0) for n_cat in num_categories]
+            [nn.Embedding(int(n_cat) + 1, embedding_dim, padding_idx=0) for n_cat in num_categories.ravel()],
         )
 
         if self.use_layernorm:
             self.norm = nn.LayerNorm(embedding_dim)
 
     def forward(self, x_cat: torch.Tensor) -> torch.Tensor:
+        if len(self.embeddings) == 0:
+            # no categorical features: return (B, N, 0, D) so downstream dim-2 concat is a no-op.
+            b, n = x_cat.shape[:2]
+            return x_cat.new_zeros(b, n, 0, self.embedding_dim)
+
         # [0, N-1] -> [1, N], negatives -> 0 (padding_idx)
         shifted = (x_cat + 1).clamp(min=0)
 
@@ -242,7 +253,8 @@ class IdentityEmbedder(nn.Module):
         self.embedding_dim = embedding_dim
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return rearrange(x, "b o f -> b o f 1").expand(-1, -1, -1, self.embedding_dim)
+        # Use unsqueeze instead of rearrange — einops crashes ONNX exporter on zero-size tensors
+        return x.unsqueeze(-1).expand(-1, -1, -1, self.embedding_dim)
 
     def varlen_forward(self, x: torch.Tensor) -> torch.Tensor:
         return x.unsqueeze(-1).expand(-1, -1, self.embedding_dim)
@@ -335,33 +347,62 @@ class Attention2DPoolingReduction(nn.Module):
         return self.forward(x.unsqueeze(0), object_mask=None).squeeze(0)
 
 
-class MaskedBatchNorm1dJaggedEmbedding(nn.Module):
-    def __init__(self, input_dim: int, output_dim: int) -> None:
+class Conv1dJaggedEmbedding(nn.Module):
+    VALID_NORM_TYPES = {"batchnorm", "layernorm", "rmsnorm", "setnorm"}
+
+    def __init__(self, input_dim: int, output_dim: int, norm_type: str = "rmsnorm") -> None:
         super().__init__()
+        norm_type = norm_type.lower()
+
+        self.norm: nn.Module
+
+        if norm_type == "batchnorm":
+            self.norm = MaskedBatchNorm1d(input_dim)
+        else:
+            self.norm, _ = select_norm(norm_type, input_dim)
+
+        self.norm_type = norm_type
         self.input_rearrange = Rearrange("b o f -> b f o")
-        self.batchnorm = MaskedBatchNorm1d(input_dim)
 
         self.seq = nn.Sequential(
             nn.Conv1d(in_channels=input_dim, out_channels=output_dim, kernel_size=1),
             Rearrange("b e o -> b o e"),
-            nn.LayerNorm(output_dim),
             nn.GELU(),
         )
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        x = self.input_rearrange(x)
+        if self.norm_type == "batchnorm":
+            x = self.input_rearrange(x)
 
-        if mask is not None:
-            x_mask = rearrange(mask, "b o -> b o 1")
-            bn_mask = (~rearrange(mask, "b o -> b 1 o")).to(dtype=x.dtype)
+            if mask is not None:
+                x_mask = rearrange(mask, "b o -> b o 1")
+                bn_mask = (~rearrange(mask, "b o -> b 1 o")).to(dtype=x.dtype)
 
-            x = x.masked_fill(rearrange(mask, "b o -> b 1 o"), 0.0)
-            x = self.batchnorm(x, bn_mask)
+                x = x.masked_fill(rearrange(mask, "b o -> b 1 o"), 0.0)
+                x = self.norm(x, bn_mask)
+                x = self.seq(x)
+                x = x.masked_fill(x_mask, 0.0)
+            else:
+                x = self.norm(x, None)
+                x = self.seq(x)
+        elif self.norm_type == "setnorm":
+            # SetNorm expects (b, o, f) and mask with True=valid (inverted from ours)
+            valid_mask = ~mask if mask is not None else None
+            x = self.norm(x, mask=valid_mask)  # (b, o, f)
+            x = self.input_rearrange(x)  # (b, f, o)
             x = self.seq(x)
-            x = x.masked_fill(x_mask, 0.0)
+
+            if mask is not None:
+                x = x.masked_fill(rearrange(mask, "b o -> b o 1"), 0.0)
         else:
-            x = self.batchnorm(x, None)
+            # LayerNorm / RMSNorm: normalizes over feature dim independently per token
+            # padded objects don't affect valid ones — only mask the output
+            x = self.norm(x)  # (b, o, f) — normalizes over f
+            x = self.input_rearrange(x)  # (b, f, o)
             x = self.seq(x)
+
+            if mask is not None:
+                x = x.masked_fill(rearrange(mask, "b o -> b o 1"), 0.0)
 
         return x
 
@@ -381,6 +422,7 @@ class JaggedPreprocessor(nn.Module):
         numer_feature_wise_linear: bool = False,
         reduction: str = "mean",
         conv1d_embedding: bool = False,
+        conv1d_norm_type: str = "rmsnorm",
         post_embeddings_dct: dict[str, Any] | None = None,
         ple_dct: dict[str, Any] | None = None,
         valid_type_values: dict[str, list[int]] | None = None,
@@ -411,10 +453,14 @@ class JaggedPreprocessor(nn.Module):
         self._setup_padding_tokens(numer_padding_tokens, categ_padding_tokens)
 
         self._setup_embeddings(
-            embedding_dim, categories, categ_padding_tokens, numer_feature_wise_linear, ple_dct=ple_dct
+            embedding_dim,
+            categories,
+            categ_padding_tokens,
+            numer_feature_wise_linear,
+            ple_dct=ple_dct,
         )
 
-        self._setup_projections(embedding_dim, numer_idx, categ_idx, reduction)
+        self._setup_projections(embedding_dim, numer_idx, categ_idx, reduction, conv1d_norm_type)
 
         self._setup_post_embeddings(embedding_dim, post_embeddings_dct)
 
@@ -429,7 +475,7 @@ class JaggedPreprocessor(nn.Module):
         if len(missing_or_empty) > 0:
             raise ValueError(
                 "Type-field masking requires non-empty valid_type_values for all jagged collections. "
-                f"Missing/empty entries: {missing_or_empty}"
+                f"Missing/empty entries: {missing_or_empty}",
             )
 
         self.use_type_field_masking = True
@@ -443,13 +489,51 @@ class JaggedPreprocessor(nn.Module):
                     requires_grad=False,
                 )
                 for name in self.object_names
-            ]
+            ],
         )
         logging.info("[green]TYPE-BASED MASKING ENABLED[/green]")
         for name in self.object_names:
             vals = valid_type_values.get(name, [])
             if vals:
                 logging.info(f"  {name}: valid_values={vals}")
+
+    def _derive_mask_from_type(self, type_tensor: torch.Tensor, obj_idx: int) -> torch.Tensor:
+        """Derive validity mask from type tensor. Returns True for invalid/masked.
+
+        Parameters
+        ----------
+        type_tensor : torch.Tensor
+            Type values tensor of shape (batch, max_objects) containing particle type values.
+        obj_idx : int
+            Index of the object type in self.object_names.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean mask where True = invalid/masked, False = valid.
+
+        """
+        valid_types = self._valid_type_tensors[obj_idx]
+        if valid_types.numel() == 0:
+            obj_name = self.object_names[obj_idx] if obj_idx < len(self.object_names) else f"object_{obj_idx}"
+            raise RuntimeError(
+                f"[{obj_name}] Type-field masking active but valid_type_values are empty. "
+                "Provide at least one valid type value for this collection.",
+            )
+
+        return ~(type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
+
+    def _derive_mask_from_padding(self, x: torch.Tensor, obj_idx: int) -> torch.Tensor:
+        """Fallback: derive mask where ALL numerical features equal padding token."""
+        jagged_idx = self.numer_jagged_idx[obj_idx]
+        if jagged_idx.numel() == 0:
+            # no numerical features - can't determine padding, assume all valid
+            return torch.zeros(x.size(0), x.size(1), dtype=torch.bool, device=x.device)
+
+        pad_token = self.numer_padding_tokens[obj_idx]
+
+        x_num = torch.index_select(x, dim=2, index=jagged_idx)
+        return (x_num == pad_token).all(dim=-1)
 
     def _setup_numer_categ_indices(self, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray]) -> None:
         numer_jagged_idx: list[np.ndarray | None] = []
@@ -540,20 +624,19 @@ class JaggedPreprocessor(nn.Module):
 
             if num_features == 0:
                 numer_embedder = IdentityEmbedder(embedding_dim)
+            elif ple_dct is None:
+                numer_embedder = JaggedNumEmbeddingModel(
+                    embedding_dim,
+                    num_numerical_types=num_features,
+                    feature_wise_linear=numer_feature_wise_linear,
+                )
             else:
-                if ple_dct is None:
-                    numer_embedder = JaggedNumEmbeddingModel(
-                        embedding_dim,
-                        num_numerical_types=num_features,
-                        feature_wise_linear=numer_feature_wise_linear,
-                    )
-                else:
-                    numer_embedder = JaggedPLENumEmbeddingModel(
-                        embedding_dim,
-                        num_numerical_types=num_features,
-                        ple_dct=ple_dct,
-                        dataset_key=obj_name,
-                    )
+                numer_embedder = JaggedPLENumEmbeddingModel(
+                    embedding_dim,
+                    num_numerical_types=num_features,
+                    ple_dct=ple_dct,
+                    dataset_key=obj_name,
+                )
 
             numer_embedding_lst.append(numer_embedder)
 
@@ -603,7 +686,7 @@ class JaggedPreprocessor(nn.Module):
                     Rearrange("b o e -> b e o"),
                     nn.BatchNorm1d(embedding_dim),
                     Rearrange("b e o -> b o e"),
-                )
+                ),
             )
 
         if post_layernorm:
@@ -622,7 +705,12 @@ class JaggedPreprocessor(nn.Module):
         self.post_embeddings = nn.Sequential(*post_embeddings)
 
     def _setup_projections(
-        self, embedding_dim: int, numer_idx: dict[str, np.ndarray], categ_idx: dict[str, np.ndarray], reduction: str
+        self,
+        embedding_dim: int,
+        numer_idx: dict[str, np.ndarray],
+        categ_idx: dict[str, np.ndarray],
+        reduction: str,
+        conv1d_norm_type: str = "batchnorm",
     ) -> None:
         projections: list[nn.Module] = []
 
@@ -651,10 +739,10 @@ class JaggedPreprocessor(nn.Module):
                         ),
                         first_mask_rearrange=Rearrange("b o -> b o 1 1") if not self.use_ple else None,
                         second_mask_rearrange=Rearrange("b o -> b o 1") if not self.use_ple else None,
-                    )
+                    ),
                 )
             elif reduction == "conv1d":
-                projections.append(MaskedBatchNorm1dJaggedEmbedding(total_features, embedding_dim))
+                projections.append(Conv1dJaggedEmbedding(total_features, embedding_dim, norm_type=conv1d_norm_type))
             elif reduction == "conv2d":
                 projections.append(
                     MaskedSequential(
@@ -673,58 +761,6 @@ class JaggedPreprocessor(nn.Module):
                 raise ValueError(f"Unknown reduction method: {reduction}!")
 
         self.projections = nn.ModuleList(projections)
-
-    def _derive_mask_from_type(self, type_tensor: torch.Tensor, obj_idx: int) -> torch.Tensor:
-        """Derive validity mask from type tensor. Returns True for invalid/masked.
-
-        Parameters
-        ----------
-        type_tensor : torch.Tensor
-            Type values tensor of shape (batch, max_objects) containing particle type values.
-        obj_idx : int
-            Index of the object type in self.object_names.
-
-        Returns
-        -------
-        torch.Tensor
-            Boolean mask where True = invalid/masked, False = valid.
-        """
-        valid_types = self._valid_type_tensors[obj_idx]
-
-        if valid_types.numel() == 0:
-            obj_name = self.object_names[obj_idx] if obj_idx < len(self.object_names) else f"object_{obj_idx}"
-            raise RuntimeError(
-                f"[{obj_name}] Type-field masking active but valid_type_values are empty. "
-                "Provide at least one valid type value for this collection."
-            )
-
-        return ~(type_tensor.unsqueeze(-1) == valid_types).any(dim=-1)
-
-    def _derive_mask_from_padding(self, x: torch.Tensor, obj_idx: int) -> torch.Tensor:
-        """Default: derive mask where ALL numerical features equal padding token.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Input tensor of shape (batch, max_objects, features).
-        obj_idx : int
-            Index of the object type in self.object_names.
-
-        Returns
-        -------
-        torch.Tensor
-            Boolean mask where True = invalid/masked, False = valid.
-
-        """
-        jagged_idx = self.numer_jagged_idx[obj_idx]
-        if jagged_idx.numel() == 0:
-            # no numerical features - can't determine padding, assume all valid
-            return torch.zeros(x.size(0), x.size(1), dtype=torch.bool, device=x.device)
-
-        pad_token = self.numer_padding_tokens[obj_idx]
-
-        x = torch.index_select(x, dim=2, index=jagged_idx)
-        return (x == pad_token).all(dim=-1)
 
     def _padding_forward(
         self,

@@ -43,7 +43,8 @@ Embeddings configuration is specified under the `architecture_config.embeddings`
 
 For jagged embeddings, the following additional field is available:
 
-- `conv1d_embedding: bool`: Whether to use a 1D convolutional layer for projecting jagged feature embeddings per object. This option will disable all other embeddings and build a 1D convolutional layer with batch normalization and activation over the feature dimension for each object, by default `false`.
+- `conv1d_embedding: bool`: Use a 1D convolution to project raw features directly to the embedding dimension, bypassing the standard per-feature embedding and reduction pipeline. When enabled, the per-feature numerical embedding (`JaggedNumEmbeddingModel`), categorical embedding, and PLE layers are all skipped. Instead, the raw feature vector of shape $(B, P_k, F_k)$ is normalized and then passed through a pointwise `Conv1d` (kernel size 1) over the feature dimension, mapping $F_k \to E$ in a single learned linear mix followed by GELU activation, producing the output $(B, P_k, E)$ directly. This is a lightweight alternative to the default two-stage embed-then-reduce approach, by default `false`.
+- `conv1d_norm_type: str`: Normalization type applied before the `Conv1d` projection when `conv1d_embedding` is enabled. Valid options are `batchnorm`, `layernorm`, `rmsnorm`, and `setnorm`, by default `rmsnorm`.
 
 The `architecture_config` can also take the `post_embeddings` field to specify additional layers after the embedding layer.
 

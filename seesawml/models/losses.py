@@ -51,15 +51,19 @@ def sigmoid_focal_loss(
 
     if reduction == "mean":
         return loss.mean()
-    elif reduction == "sum":
+    if reduction == "sum":
         return loss.sum()
-    elif reduction == "none":
+    if reduction == "none":
         return loss
-    else:
-        raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
+    raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
 
 
 def _smooth_labels(num_classes: int, target: torch.Tensor, smoothing: float = 0.1) -> torch.Tensor:
+    if target.dim() != 1:
+        raise ValueError(
+            f"_smooth_labels expects 1D integer class indices, got shape {target.shape}. "
+            "Pass class indices (shape [B]), not one-hot targets (shape [B, C]).",
+        )
     with torch.no_grad():
         confidence = 1.0 - smoothing
         smoothing_value = smoothing / (num_classes - 1)
@@ -126,12 +130,11 @@ def multiclass_focal_loss(
 
     if reduction == "mean":
         return loss.mean()
-    elif reduction == "sum":
+    if reduction == "sum":
         return loss.sum()
-    elif reduction == "none":
+    if reduction == "none":
         return loss
-    else:
-        raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
+    raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
 
 
 class FocalLoss(nn.Module):
@@ -175,23 +178,21 @@ class MulticlassFocalLoss(nn.Module):
 def load_loss_function(loss_name: str) -> type[nn.Module]:
     if loss_name.lower() in LOSS_FUNCTIONS:
         return LOSS_FUNCTIONS[loss_name.lower()]
-    else:
-        raise ValueError(f"Loss function {loss_name} not supported!")
+    raise ValueError(f"Loss function {loss_name} not supported!")
 
 
 def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
     if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
         return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
-    elif loss_name == "mse" or loss_name == "MSELoss":
+    if loss_name == "mse" or loss_name == "MSELoss":
         return torch.nn.MSELoss(reduction=reduction, **kwargs)
-    elif loss_name == "ce" or loss_name == "CrossEntropyLoss":
+    if loss_name == "ce" or loss_name == "CrossEntropyLoss":
         return torch.nn.CrossEntropyLoss(reduction=reduction, **kwargs)
-    elif loss_name == "sigmoid_focal" or loss_name == "SigmoidFocalLoss":
+    if loss_name == "sigmoid_focal" or loss_name == "SigmoidFocalLoss":
         return FocalLoss(reduction=reduction, **kwargs)
-    elif loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
+    if loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
         return MulticlassFocalLoss(reduction=reduction, **kwargs)
-    elif loss_name.lower() in get_supported_loss_functions():
+    if loss_name.lower() in get_supported_loss_functions():
         return load_loss_function(loss_name)(reduction=reduction, **kwargs)
-    else:
-        logging.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
-        raise ValueError(f"Loss function {loss_name} not supported!")
+    logging.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
+    raise ValueError(f"Loss function {loss_name} not supported!")

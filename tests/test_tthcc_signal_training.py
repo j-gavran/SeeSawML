@@ -448,6 +448,38 @@ class ParticleTransformerSetNormConfig(ParticleTransformerConfig):
         return cfg
 
 
+class ParticleTransformerConv1dBatchNormConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.embeddings.conv1d_norm_type = "batchnorm"
+        return cfg
+
+
+class ParticleTransformerConv1dLayerNormConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.embeddings.conv1d_norm_type = "layernorm"
+        return cfg
+
+
+class ParticleTransformerConv1dRMSNormConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.embeddings.conv1d_norm_type = "rmsnorm"
+        return cfg
+
+
+class ParticleTransformerConv1dSetNormConfig(ParticleTransformerConfig):
+    @classmethod
+    def model_config(cls) -> DictConfig:
+        cfg = super().model_config()
+        cfg.architecture_config.embeddings.conv1d_norm_type = "setnorm"
+        return cfg
+
+
 def _run_scaling(files: str, features: list[str], save_path: str) -> None:
     """Run feature scaling for a given feature set and save scalers."""
     dataset_conf = OmegaConf.create(
@@ -507,6 +539,10 @@ def scaler_path(tthcc_2l: ttHcc2L, tmp_path_factory: pytest.TempPathFactory) -> 
         ParticleTransformerConfig,
         ParticleTransformerSDPConfig,
         ParticleTransformerSetNormConfig,
+        ParticleTransformerConv1dBatchNormConfig,
+        ParticleTransformerConv1dLayerNormConfig,
+        ParticleTransformerConv1dRMSNormConfig,
+        ParticleTransformerConv1dSetNormConfig,
     ],
     ids=lambda c: c.__name__,
 )

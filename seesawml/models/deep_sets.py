@@ -229,6 +229,7 @@ class JaggedDeepsets(nn.Module):
             numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
             reduction=embedding_config_dct.get("reduction", "mean"),
             conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
+            conv1d_norm_type=embedding_config_dct.get("conv1d_norm_type", "rmsnorm"),
             post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
             ple_dct=embedding_config_dct.get("ple_config", None),
             valid_type_values=valid_type_values,
