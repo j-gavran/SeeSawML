@@ -298,6 +298,25 @@ class SameSignProcessor(Processor):
         return {"arrays": arrays}
 
 
+class ExtraJaggedFieldsProcessor(Processor):
+    def __init__(self) -> None:
+        super().__init__(name="extraJaggedFieldsProcessor")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for f in arrays.fields:
+            if "_pt" in f:
+                obj_name = f.split("_")[0]
+                arrays[f"{obj_name}_log_pt"] = np.log(arrays[f])
+            elif "_phi" in f:
+                obj_name = f.split("_")[0]
+                arrays[f"{obj_name}_sin_phi"] = np.sin(arrays[f])
+                arrays[f"{obj_name}_cos_phi"] = np.cos(arrays[f])
+            else:
+                continue
+
+        return {"arrays": arrays}
+
+
 def build_datasets(
     input_dir: str,
     filter_labels: list[str] | None = None,
@@ -379,6 +398,7 @@ def build_hdf_writer_analysis(
     scale_wzjets: bool = False,
     num_workers: int = 1,
     use_varlen: bool = False,
+    enable_extra_jagged_fields: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
 
@@ -421,6 +441,10 @@ def build_hdf_writer_analysis(
             logging.warning("Same sign leptons enabled, but charge branches are not present in the input data.")
         else:
             logging.info("No restriction on lepton charges.")
+
+    if enable_extra_jagged_fields:
+        logging.info("Adding extra jagged fields (log_pt, sin_phi, cos_phi).")
+        analysis_collection += ExtraJaggedFieldsProcessor()
 
     if scale_dct is not None:
         analysis_collection += ScaleBranchProcessor(scale_dct)
@@ -496,6 +520,7 @@ def convert_to_hdf5(
     filter_file_name: str | None = None,
     ml_mass_config: DictConfig | None = None,
     use_varlen: bool = False,
+    enable_extra_jagged_fields: bool = False,
     output_files_path: str,
 ) -> bool:
     filter_labels = None if len(labels) == 0 else labels
@@ -544,6 +569,7 @@ def convert_to_hdf5(
         scale_wzjets=scale_wzjets,
         num_workers=dataloader_config["num_workers"],
         use_varlen=use_varlen,
+        enable_extra_jagged_fields=enable_extra_jagged_fields,
     )
 
     dataloader_config["filter_name"] = analysis_collection.get_branch_name_filter()
@@ -686,6 +712,7 @@ def main(config: DictConfig) -> None:
         disable_other_label=convert_config.get("disable_other_label", False),
         filter_file_name=convert_config.get("filter_file_name", None),
         use_varlen=convert_config.get("use_varlen", False),
+        enable_extra_jagged_fields=convert_config.get("enable_extra_jagged_fields", False),
         output_files_path=output_dir,
     )
 

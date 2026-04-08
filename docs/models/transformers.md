@@ -184,6 +184,92 @@ References and motivation:
 
     To disable this feature, use PLE encoding for numerical features instead of scaling, and set numerical scaler to `null` in the configuration. This way the original numerical features will be passed to the model without scaling and can be used for pairwise feature computation since PLE is part of the jagged preprocessor.
 
+## Low-Rank Bias Particle Transformer
+
+A variant of the [Particle Transformer](#particle-transformer) that replaces the explicit $O(N^2)$ pairwise feature computation with a learned low-rank factorization fused directly into the flash attention kernel. This makes it compatible with variable-length (varlen) inputs while still capturing content-dependent pairwise interactions between particles.
+
+### Low-Rank Pairwise Bias
+
+In standard attention, the score between particles $i$ and $j$ is purely content-to-content: $q_i \cdot k_j$. The low-rank bias augments this with an additional pairwise term:
+
+$$A_{ij}^{(h)} = \frac{q_i^{(h)} \cdot k_j^{(h)} + U_{ij}^{(h)}}{\sqrt{d + R}}$$
+
+where the pairwise bias $U_{ij}^{(h)}$ is factorized as:
+
+$$U_{ij}^{(h)} = \sum_{l=1}^{R} p_{i,l}^{(h)} \cdot r_{j,l}^{(h)} = p_i^{(h)} \cdot r_j^{(h)}$$
+
+Two MLPs, $P$ and $R$, map each particle's raw numerical features to $R$-dimensional factors per head:
+
+$$p_i^{(h)} = \mathrm{MLP}_P^{(t_i)}(x_i^{\mathrm{raw}}) \in \mathbb{R}^R, \qquad r_j^{(h)} = \mathrm{MLP}_R^{(t_j)}(x_j^{\mathrm{raw}}) \in \mathbb{R}^R$$
+
+This is a rank-$R$ approximation of a full $N \times N$ interaction matrix, computed in $O(NR)$ instead of $O(N^2)$.
+
+### Concatenation Trick
+
+Instead of materializing the bias matrix, the factors are concatenated onto $Q$ and $K$:
+
+$$\tilde{q}_i = [q_i \,\|\, p_i] \in \mathbb{R}^{d+R}, \qquad \tilde{k}_j = [k_j \,\|\, r_j] \in \mathbb{R}^{d+R}$$
+
+The standard dot product then computes content attention plus pairwise bias in a single operation:
+
+$$\tilde{q}_i \cdot \tilde{k}_j = q_i \cdot k_j + p_i \cdot r_j$$
+
+This is fully compatible with flash attention. The value tensor $V$ is zero-padded to match the enlarged head dimension $d + R$ and the output is sliced back to $d$ after attention.
+
+### Per-Type Factorization
+
+Different object types (jets, electrons, muons, ...) have different raw feature spaces $x^{(t)} \in \mathbb{R}^{d_t}$. Each type gets its own MLP pair mapping to the same $R$-dimensional output space. Cross-type interactions are naturally supported since the dot product $p_i^{(t_i)} \cdot r_j^{(t_j)}$ is well-defined for any pair of types.
+
+The bias factors are computed once from raw features and reused across all particle attention layers.
+
+### Bias Gate
+
+Each low-rank particle attention block has an optional learnable gate parameter `self.bias_gate` with shape `[1, H, R]`, where $H$ is the number of heads and $R$ is the low-rank dimension.
+
+In the block forward pass, only the $p$ factors are gated before attention:
+
+$$
+p^{\mathrm{scaled}}_{i,l,h} = g_{h,l} \cdot p_{i,l,h}, \qquad r_{j,l,h}\ \text{unchanged}
+$$
+
+so the pairwise term becomes:
+
+$$
+\sum_{l=1}^{R} p^{\mathrm{scaled}}_{i,l,h} r_{j,l,h}
+= \sum_{l=1}^{R} g_{h,l}\, p_{i,l,h} r_{j,l,h}
+$$
+
+This gives the model a per-head, per-rank control of how strongly the low-rank bias contributes relative to the content term $q_i \cdot k_j$. The gate is initialized by `bias_gate_init` (default `0.1`), so bias contribution starts small and can be increased or suppressed during training.
+
+### Configuration Options
+
+The Low-Rank Bias Particle Transformer shares all configuration options with the [Particle Transformer](#particle-transformer) (except `particle_attention`, which is replaced by the low-rank bias mechanism) and adds the following:
+
+- `model: LowRankBiasParticleTransformer`: Specifies the model architecture.
+- `embedding_dim: int`: Dimension of the embedding, by default `64`.
+- `heads: int`: Number of attention heads, by default `8`.
+- `dim_head: int`: Dimension of each attention head, by default `16`.
+- `attn_dropout: float`: Dropout rate for attention weights, by default `0.0`.
+- `norm_type: str`: Type of normalization used in attention pre-norm and feed-forward pre-norm layers. Allowed values are `"LayerNorm"` and `"RMSNorm"`, by default `"RMSNorm"`.
+- `qk_norm_type: str | null`: Type of per-head normalization applied to queries and keys before computing attention scores. Allowed values are `"LayerNorm"` and `"RMSNorm"`. Set to `null` to disable, by default `"RMSNorm"`.
+- `drop_path_rates: list[float] | null`: Per-layer stochastic depth rates for particle attention blocks. Length must match `particle_blocks`. By default `null` (all zeros).
+- `ff_dropout: float`: Dropout rate for feedforward layers, by default `0.0`.
+- `ff_hidden_mult: int`: Multiplier for the hidden dimension of the feedforward layers, by default `4`.
+- `particle_blocks: int`: Number of particle transformer blocks (stage 1), by default `3`.
+- `class_blocks: int`: Number of classification (cls) transformer blocks (stage 2), by default `2`.
+- `first_attn_no_residual: bool`: Whether to remove the residual connection from the first attention layer, by default `false`.
+- `first_attn_no_layernorm: bool`: Whether to remove the layer normalization from the first attention layer, by default `false`.
+- `logits_norm_type: str`: Normalization type for the final logits MLP. Allowed values are `"LayerNorm"` and `"RMSNorm"`, by default `"RMSNorm"`.
+- `rank: int`: Number of low-rank factors $R$ for the pairwise bias, by default `4`. Must satisfy `dim_head + rank` being a multiple of 8 (flash attention constraint).
+- `low_rank_bias_norm_type: str`: Normalization type used inside the low-rank bias MLPs. Allowed values are `"RMSNorm"` and `"LayerNorm"`, by default `"RMSNorm"`.
+- `bias_gate_init`: float: Initial bias for the gate controlling the low-rank bias contribution, by default `0.1`. This controls the starting influence of the low-rank bias on attention scores.
+
+!!! Warning "Flash Attention Constraint"
+    The effective head dimension `dim_head + rank` must be a multiple of 8 for flash attention compatibility. For example, `dim_head: 12` with `rank: 4` gives `16`, which is valid. The model raises a clear error at initialization if this constraint is violated, with suggestions for valid `rank` values.
+
+!!! Note "Varlen Only"
+    This model only supports variable-length (varlen) inputs. Padded batched inputs are not supported. The pairwise feature computation from the base Particle Transformer (`particle_attention` config) is not available — the low-rank bias replaces it entirely.
+
 ## MET Injection
 
 MET (Missing Transverse Energy) injection integrates event-level MET information into the [Particle Transformer](transformers.md#particle-transformer) at the per-particle level. This allows the model to learn relationships between each reconstructed particle and the missing transverse energy vector, which is particularly useful in analyses involving neutrinos or other invisible particles.

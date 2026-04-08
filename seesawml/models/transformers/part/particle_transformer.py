@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -220,6 +221,7 @@ class ParticleTransformer(nn.Module):
             return None
 
         if self.use_varlen:
+            logging.warning("Pairwise features are not compatible with varlen input. Disabling particle attention!")
             self.particle_attention = None
             return None
 
@@ -355,11 +357,15 @@ class ParticleTransformer(nn.Module):
 
         if self.flat_embeddings is not None:
             x_flat = self.flat_embeddings(X_events)
-            x_jagged = self.embeddings_fuser(
-                x_flat,
-                x_jagged,
-                mask=None if self.disable_flat_embeddings_mask else x_jagged_valid,
-            )
+
+            if culens is not None:
+                x_jagged = self.embeddings_fuser.varlen_forward(x_flat, x_jagged, culens)
+            else:
+                x_jagged = self.embeddings_fuser(
+                    x_flat,
+                    x_jagged,
+                    mask=None if self.disable_flat_embeddings_mask else x_jagged_valid,
+                )
 
         if culens is not None:
             for block in self.particle_blocks:

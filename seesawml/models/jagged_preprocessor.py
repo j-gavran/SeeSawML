@@ -3,6 +3,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from einops import rearrange
 from einops.layers.torch import Rearrange
 from f9columnar.ml.nn_scalers import NNDatasetScaler
@@ -305,41 +306,32 @@ class MaskedSequential(nn.Module):
 
 
 class Attention2DPoolingReduction(nn.Module):
-    def __init__(self, embedding_dim: int, simple: bool = False) -> None:
+    def __init__(self, embedding_dim: int) -> None:
         super().__init__()
-        self.simple = simple
+        self.query = nn.Parameter(torch.randn(1, 1, 1, embedding_dim))  # learnable query
 
-        self.conv = nn.Conv2d(embedding_dim, 1, kernel_size=(1, 1))
-        self.softmax = nn.Softmax(dim=-1)
-
-        if not self.simple:
-            self.ln = nn.LayerNorm(embedding_dim)
-            self.act = nn.GELU()
-            self.dropout = nn.Dropout(0.1)
+        self.scale = nn.Parameter(torch.tensor(1.0))
+        self.ln = nn.LayerNorm(embedding_dim)
 
     def forward(self, x: torch.Tensor, object_mask: torch.Tensor | None = None) -> torch.Tensor:
-        # x: (b, o, f, e), mask: (b, o)
-        x = rearrange(x, "b o f e -> b e o f")  # (b, e, o, f)
+        # x: (b, o, f, e)
+        x = self.ln(x)
 
-        a = self.conv(x)  # (b, 1, o, f)
+        b, o, f, e = x.shape
 
-        if object_mask is not None:
-            object_mask = rearrange(object_mask, "b o -> b 1 o 1")
-            a = a.masked_fill(object_mask, float("-inf"))
-
-        # normalize over f dimension only
-        a = self.softmax(a)  # (b, 1, o, f)
+        q = self.query.expand(b, o, 1, e)  # (b, o, 1, e)
+        # k, v are just x itself
+        # SDPA: (b, o, 1, e) x (b, o, e, f) -> (b, o, 1, f) -> weighted sum -> (b, o, 1, e)
 
         if object_mask is not None:
-            a = torch.nan_to_num(a)
+            # (b, o) -> (b, o, 1, f): mask entire o slots from the output
+            attn_mask = rearrange(~object_mask, "b o -> b o 1 1").expand(b, o, 1, f)
+        else:
+            attn_mask = None
 
-        y: torch.Tensor
-        y = (a * x).sum(dim=-1)  # (b, e, o, f) -> (b, e, o)
-
-        y = rearrange(y, "b e o -> b o e")
-
-        if not self.simple:
-            y = self.dropout(self.ln(self.act(y)))
+        q = q * self.scale
+        y = F.scaled_dot_product_attention(q, x, x, dropout_p=0.1, attn_mask=attn_mask)  # (b, o, 1, e)
+        y = y.squeeze(2)  # (b, o, e)
 
         return y
 

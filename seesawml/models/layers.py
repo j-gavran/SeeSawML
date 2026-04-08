@@ -332,6 +332,32 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
 
         return fused
 
+    def varlen_forward(self, flat_x: torch.Tensor, jagged_x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
+        mode = self.fuse_mode
+
+        if self.flat_proj is not None:
+            flat_x = self.flat_proj(flat_x)
+
+        # flat_x: [batch, embed_dim] -> repeat each event's embedding for all its particles
+        # culens: [batch+1] cumulative sequence lengths
+        seq_lens = culens[1:] - culens[:-1]
+        flat_x_expanded = torch.repeat_interleave(flat_x, seq_lens, dim=0)
+
+        if mode == "add":
+            fused = flat_x_expanded + jagged_x
+        elif mode == "cat_proj":
+            fused = self.cat_project(torch.cat([flat_x_expanded, jagged_x], dim=-1))
+        elif mode == "learn":
+            alpha = torch.sigmoid(self.alpha_param)
+            fused = alpha * flat_x_expanded + (1 - alpha) * jagged_x
+        elif mode == "gate":
+            gate_score = self.gate(torch.cat([flat_x_expanded, jagged_x], dim=-1))
+            fused = gate_score * flat_x_expanded + (1 - gate_score) * jagged_x
+        else:
+            raise NotImplementedError(f"Varlen forward not implemented for fuse mode '{mode}'")
+
+        return fused
+
 
 class VarlenCLS(nn.Module):
     def __init__(self, dim: int):
@@ -356,7 +382,7 @@ class VarlenCLS(nn.Module):
 
         # scatter into output
         out = x.new_zeros(total_new, x.size(-1))
-        out[cls_indices] = self.cls_token.expand(num_seqs, -1)
+        out[cls_indices] = self.cls_token.to(dtype=out.dtype).expand(num_seqs, -1)
         out[event_indices] = x  # [CLS, p1, p2, ..., CLS, p1, ...]
 
         return out, new_cu_seqlens

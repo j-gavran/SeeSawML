@@ -11,12 +11,12 @@ import pytest
 import torch
 from seesawml.models.jagged_preprocessor import (
     Attention2DPoolingReduction,
+    Conv1dJaggedEmbedding,
     IdentityEmbedder,
     JaggedCatEmbeddingModel,
     JaggedNumEmbeddingModel,
     JaggedPLENumEmbeddingModel,
     JaggedPreprocessor,
-    Conv1dJaggedEmbedding,
     MaskedSequential,
 )
 from torch import nn
@@ -402,13 +402,6 @@ class TestAttention2DPooling:
         out = model(x)
         # Output: (B, O, E)
         assert out.shape == (B, N, D), f"Expected ({B}, {N}, {D}), got {out.shape}"
-
-    def test_output_shape_simple(self) -> None:
-        _seed()
-        model = Attention2DPoolingReduction(embedding_dim=D, simple=True)
-        x = torch.randn(B, N, F_NUM, D)
-        out = model(x)
-        assert out.shape == (B, N, D)
 
     def test_with_object_mask(self) -> None:
         _seed()
