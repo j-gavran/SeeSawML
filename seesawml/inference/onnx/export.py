@@ -10,7 +10,7 @@ import copy
 import logging
 import os
 from dataclasses import dataclass
-from typing import no_type_check
+from typing import Any, no_type_check
 
 import onnx
 import onnxruntime
@@ -267,6 +267,10 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
     # Force all Attend modules to MATH-only SDP backend (flash/mem_efficient are not ONNX-traceable)
     _force_math_sdp_backend(model)
 
+    # Enable ONNX-safe masking paths for higher-order CANDY attention.
+    _enable_rank3_onnx_mode(model)
+    _enable_routing_onnx_mode(model)
+
     # Update MET spec indices (X_events has only 2 features: met, metphi)
     _update_met_spec_for_export(model)
 
@@ -399,6 +403,36 @@ def _force_math_sdp_backend(model: torch.nn.Module) -> None:
         logging.info(f"  Forced MATH-only SDP backend on {count} Attend module(s).")
 
 
+def _enable_rank3_onnx_mode(model: torch.nn.Module) -> None:
+    """Enable ONNX-compatible mode for rank-3 attention modules."""
+    try:
+        from seesawml.models.transformers.rank3_attention.attention import Rank3Attend, Rank3ClassAttend
+    except ImportError:
+        return
+
+    if hasattr(model, "_partial_participation") and model._partial_participation:
+        logging.warning("CANDY with _partial_participation=True has untested 5D ScatterND indexing for ONNX export.")
+
+    r3_count = r3c_count = 0
+    for module in model.modules():
+        if isinstance(module, Rank3Attend):
+            module.onnx_safe = True
+            r3_count += 1
+        elif isinstance(module, Rank3ClassAttend):
+            module.onnx_safe = True
+            r3c_count += 1
+
+    if r3_count + r3c_count > 0:
+        logging.info(
+            f"  Enabled ONNX-compatible rank-3 attention: {r3_count} Rank3Attend, {r3c_count} Rank3ClassAttend"
+        )
+
+
+def _enable_routing_onnx_mode(model: torch.nn.Module) -> None:
+    """Prepare routing modules for ONNX export."""
+    # Current routing uses standard ONNX-traceable ops only.
+
+
 @no_type_check
 def extract_valid_type_values(torch_model: torch.nn.Module) -> dict[str, list[float]]:
     """Extract valid type values from model's jagged preprocessor.
@@ -452,3 +486,12 @@ def has_met_injection(model: torch.nn.Module) -> bool:
     if hasattr(model, "base_model"):
         return has_met_injection(model.base_model)
     return False
+
+
+def get_met_spec(model: torch.nn.Module) -> METFeatureSpec | None:
+    """Get MET spec from a model or wrapped base model if present."""
+    if hasattr(model, "_met_config"):
+        return model._met_config.spec if model._met_config is not None else None
+    if hasattr(model, "base_model"):
+        return get_met_spec(model.base_model)
+    return None

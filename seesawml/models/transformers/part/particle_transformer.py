@@ -298,7 +298,7 @@ class ParticleTransformer(nn.Module):
     def _encode(
         self,
         X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
+        Xs: list[torch.Tensor] | torch.Tensor,
         type_tensors: list[torch.Tensor | None] | None = None,
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,

@@ -16,6 +16,7 @@ from torch import nn
 from seesawml.models.lr_schedulers import select_nn_lr_scheduler
 from seesawml.models.optimizers import select_nn_optimizer
 from seesawml.models.tracker import Tracker
+from seesawml.utils.batches import unpack_dataset_batch, unpack_weighted_batch
 from seesawml.utils.trainer_utils import _is_schedule_free_optimizer_name
 
 
@@ -315,7 +316,7 @@ class BaseEventsLightningModule(BaseLightningModule):
         return None
 
     def get_batch_size(self, batch: WeightedBatchType) -> int:
-        X = batch[0]["X"]
+        X, _, _, _, _ = unpack_weighted_batch(batch)
         if X is None:
             return 0
 
@@ -380,7 +381,7 @@ class BaseFullLightningModule(BaseLightningModule):
 
     def get_batch_size(self, batch: FullWeightedBatchType) -> int:
         first_key = next(iter(batch[0]))
-        X = batch[0][first_key]["X"]
+        X, _, _, _, _ = unpack_dataset_batch(batch[0][first_key])
 
         if X is None:
             return 0

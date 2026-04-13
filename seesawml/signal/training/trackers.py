@@ -48,6 +48,7 @@ from seesawml.signal.training.tracker_plotting import (
     plot_multiclass_tsne_pca,
     plot_significance_summary,
 )
+from seesawml.utils.batches import unpack_dataset_batch, unpack_weighted_batch
 
 
 class SigBkgClassifierTracker(Tracker):
@@ -133,7 +134,7 @@ class SigBkgClassifierTracker(Tracker):
         if self.current_events >= self._max_events:
             return False
 
-        batch_dict, reports = batch
+        X, y_true, mc_weights, _, reports = unpack_weighted_batch(batch)
 
         if "signal" not in reports["class_labels"] or "background" not in reports["class_labels"]:
             logging.warning("Expected 'signal' and 'background' labels in class_labels, but they are missing.")
@@ -141,8 +142,6 @@ class SigBkgClassifierTracker(Tracker):
 
         self.sig_label = reports["class_labels"]["signal"]
         self.bkg_label = reports["class_labels"]["background"]
-
-        X, y_true, mc_weights = batch_dict["X"], batch_dict["y"], batch_dict["w"]
 
         if X is None or y_true is None or mc_weights is None:
             raise ValueError("X, y, or w is None!")
@@ -439,7 +438,7 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
     def compute(self, batch: WeightedBatchType, stage: str) -> bool:
         self.stage, self.current_epoch = stage, self.module.current_epoch
 
-        batch_dict, reports = batch
+        X, y_true, mc_weights, _, reports = unpack_weighted_batch(batch)
 
         if (self.current_epoch == 0 and self.current_events == 0) or self.stage == "test" or self._class_labels is None:
             self._set_class_labels(reports)
@@ -449,8 +448,6 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
 
         if self.current_events >= self._max_events:
             return False
-
-        X, y_true, mc_weights = batch_dict["X"], batch_dict["y"], batch_dict["w"]
 
         if X is None or y_true is None or mc_weights is None:
             raise ValueError("X, y, or w is None!")
@@ -741,10 +738,10 @@ class JaggedSigBkgClassifierTracker(Tracker):
         reports = batch[-1]
 
         X_events, Xs, type_tensors, culens, culens_perm = self.module.prepare_batch_inputs(batch)  # type: ignore[operator]
-        y_true, mc_weights = batch[0]["events"]["y"], batch[0]["events"]["w"]
+        _, y_true, mc_weights, _, _ = unpack_dataset_batch(batch[0]["events"])
 
-        if y_true is None or mc_weights is None:
-            raise ValueError("y or w is None!")
+        if X_events is None or y_true is None or mc_weights is None:
+            raise ValueError("X_events, y, or w is None!")
 
         if "signal" not in reports["class_labels"] or "background" not in reports["class_labels"]:
             logging.warning("Expected 'signal' and 'background' labels in class_labels, but they are missing.")
@@ -907,8 +904,8 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         X_events, Xs, type_tensors, culens, culens_perm = self.module.prepare_batch_inputs(batch)  # type: ignore[operator]
 
         X = X_events
-        y_true, mc_weights = batch[0]["events"]["y"], batch[0]["events"]["w"]
-        if y_true is None:
+        _, y_true, mc_weights, _, _ = unpack_dataset_batch(batch[0]["events"])
+        if X is None or y_true is None:
             return False
 
         y_true = y_true.cpu()

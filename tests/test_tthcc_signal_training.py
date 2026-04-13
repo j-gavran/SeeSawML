@@ -14,6 +14,7 @@ from seesawml.inference.onnx.export import export_onnx_model
 from seesawml.inference.wrappers import RawFlatWrapper, RawJaggedWrapper
 from seesawml.signal.training.sig_bkg_trainer import build_sig_bkg_model, get_signal_data_module
 from seesawml.signal.utils import get_classifier_labels
+from seesawml.utils.batches import unpack_dataset_batch, unpack_weighted_batch
 from seesawml.utils.helpers import get_hash_key
 
 _CLASSES = [
@@ -713,8 +714,11 @@ class TestSignalTrainingIntegration:
         save_path = str(artifacts_dir / f"{train_cfg.__name__.split('Config')[0]}.onnx")
 
         if is_events_only:
-            # flat model: batch = (batch_dict, reports)
-            example_input = batch[0]["X"][:1].cpu().float()
+            X, _, _, _, _ = unpack_weighted_batch(batch)
+            if X is None:
+                raise RuntimeError("Flat validation batch is missing features.")
+
+            example_input = X[:1].cpu().float()
 
             wrapped = RawFlatWrapper(export_model, num_classes=len(_CLASSES))
             wrapped.eval()
@@ -728,8 +732,6 @@ class TestSignalTrainingIntegration:
                 dynamic_axes={"X": {0: "batch_size"}, "probabilities": {0: "batch_size"}},
             )
         else:
-            # jagged model: batch[0] is dict with "events" and per-collection entries
-            # each batch[0][k] = {"X": features, "y": ..., "w": ..., "y_aux": type_tensor, ...}
             collection_names = [k for k in batch[0].keys() if k != "events"]
 
             # some jagged models (e.g. ParticleTransformer with flat_embeddings) also
@@ -738,12 +740,19 @@ class TestSignalTrainingIntegration:
 
             example_inputs: list[torch.Tensor] = []
             if has_events_input:
-                X_ev = batch[0]["events"]["X"][:1].cpu().float()  # (1, F_events)
+                X_ev, _, _, _, _ = unpack_dataset_batch(batch[0]["events"])
+                if X_ev is None:
+                    raise RuntimeError("Validation batch is missing event features.")
+
+                X_ev = X_ev[:1].cpu().float()
                 example_inputs.append(X_ev)
 
             for k in collection_names:
-                X_coll = batch[0][k]["X"][:1].cpu().float()  # (1, N, F)
-                type_t = batch[0][k].get("y_aux")
+                X_coll, _, _, type_t, _ = unpack_dataset_batch(batch[0][k])
+                if X_coll is None:
+                    raise RuntimeError(f"Validation batch is missing features for collection {k}.")
+
+                X_coll = X_coll[:1].cpu().float()
 
                 if type_t is not None:
                     type_col = type_t[:1].cpu().float().unsqueeze(-1)  # (1, N, 1)

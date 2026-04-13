@@ -495,3 +495,119 @@ training_config:
   log_train_memory: false
   model_save_path: null
 ```
+
+## CANDY (Rank-3 Attention)
+
+```yaml
+name: sigBkgClassifier
+
+load_checkpoint: null
+continue_training: false
+
+architecture_config:
+  model: CANDY
+
+  valid_type_values:
+    jets: [2]
+    electrons: [2]
+    muons: [2]
+
+  embedding_dim: 96
+  heads: 8
+  dim_head: 12
+  attn_dropout: 0.15
+  ff_hidden_mult: 4
+  ff_dropout: 0.1
+
+  particle_blocks: 4
+  class_blocks: 2
+
+  add_particle_types: true
+
+  qk_norm: true
+  talking_heads: false
+  drop_path_rate: 0.1
+
+  embeddings:
+    conv1d_embedding: false
+    numer_feature_wise_linear: false
+    reduction: mean
+
+    ple:
+      learn_bins: false
+      uniform_bins: false
+      act: GELU
+      dropout: 0.1
+      layernorm: true
+
+  first_attn_no_residual: false
+
+  particle_attention:
+    embedding_layers: 2
+    embedding_dim: 96
+    layer_scale: false
+    objects:
+      - jets
+      - electrons
+      - muons
+    quantities:
+      - delta_r
+      - kt
+      - z
+      - m2
+    met:
+      enabled: true
+      quantities:
+        - cos_dphi
+        - sin_dphi
+        - ln_m_t
+      injection_mode: gate
+      gate_init_bias: 0.0
+      pairwise_bias: true
+      pairwise_symmetric: false
+
+    rank3:
+      enabled: true
+      num_blocks: 2
+      class_attention: false
+      scoring: esp
+      value_mode: rich
+      mixing: gated_residual
+      gate_init_bias: -3.0
+      learnable_temperature: false
+      triplet_bias: false
+      score_clamp: 15.0
+      separate_rank3_keys: false
+
+  sdp_backend: {enable_flash: true, enable_math: true}
+
+  compile: true
+  compile_kwargs:
+    mode: default
+
+training_config:
+  detect_anomaly: false
+  gradient_centralization: false
+  weight_standardization: false
+
+  loss:
+    loss_name: multiclass_focal
+    focal_calibration: false
+  disco: null
+
+  optimizer:
+    optimizer_name: ScheduleFreeAdamW
+    optimizer_params:
+      lr: 1e-4
+      weight_decay: 5.0e-2
+      betas: [0.9, 0.999]
+      warmup_steps: 5000
+
+  max_epochs: 1000
+  early_stop_patience: 1000
+  monitor: val_loss
+  monitor_mode: min
+  save_top_k: 10
+  log_train_memory: false
+  model_save_path: null
+```

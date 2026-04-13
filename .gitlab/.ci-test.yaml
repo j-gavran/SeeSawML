@@ -12,11 +12,21 @@ test:
     matrix:
       - TEST_FILE:
         - tests/test_calibration.py
+        - tests/rank3_attention/test_integration.py
+        - tests/rank3_attention/test_config_build.py
+        - tests/rank3_attention/test_onnx.py
+        - tests/rank3_attention/test_rank3.py
+        - tests/rank3_attention/test_rank3_attention.py
+        - tests/rank3_attention/test_rank3_class_attention.py
+        - tests/rank3_attention/test_routing.py
+        - tests/rank3_attention/test_triplet_features.py
+        - tests/test_ema_schedulefree.py
         - tests/test_focal_calibration.py
+        - tests/test_onnx_padding.py
+        - tests/test_pairwise_features.py
         - tests/test_preprocessing.py
         - tests/test_tthcc_signal_converter.py
         - tests/test_tthcc_signal_training.py
-        - tests/test_pairwise_features.py
   artifacts:
     when: always
     reports:

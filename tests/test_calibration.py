@@ -33,13 +33,13 @@ B = 100
 
 
 # =====================================================================
-# 115: TemperatureScaling.forward
+# TemperatureScaling.forward
 # =====================================================================
 
 
 class TestTemperatureScaling:
     def test_default_identity(self) -> None:
-        """#115 Default T=1 → output == input."""
+        """Default T=1 → output == input."""
         torch.manual_seed(42)
         ts = TemperatureScaling()
         logits = torch.randn(B, NUM_CLASSES)
@@ -56,7 +56,7 @@ class TestTemperatureScaling:
         assert torch.allclose(out, logits / 2.0)
 
     def test_gradient_through_temperature(self) -> None:
-        """#116 Gradient flows to temperature parameter."""
+        """Gradient flows to temperature parameter."""
         torch.manual_seed(42)
         ts = TemperatureScaling()
         logits = torch.randn(B, NUM_CLASSES)
@@ -68,13 +68,13 @@ class TestTemperatureScaling:
 
 
 # =====================================================================
-# 117: VectorScaling.forward
+# VectorScaling.forward
 # =====================================================================
 
 
 class TestVectorScaling:
     def test_default_identity(self) -> None:
-        """#117 Default w=1, b=0 → output == input."""
+        """Default w=1, b=0 → output == input."""
         torch.manual_seed(42)
         vs = VectorScaling(NUM_CLASSES)
         logits = torch.randn(B, NUM_CLASSES)
@@ -94,13 +94,13 @@ class TestVectorScaling:
 
 
 # =====================================================================
-# 118: MatrixScaling.forward
+# MatrixScaling.forward
 # =====================================================================
 
 
 class TestMatrixScaling:
     def test_default_identity(self) -> None:
-        """#118 Default W=I, b=0 → output == input."""
+        """Default W=I, b=0 → output == input."""
         torch.manual_seed(42)
         ms = MatrixScaling(NUM_CLASSES)
         logits = torch.randn(B, NUM_CLASSES)
@@ -121,13 +121,13 @@ class TestMatrixScaling:
 
 
 # =====================================================================
-# 119–121: expected_binary_calibration_error
+# expected_binary_calibration_error
 # =====================================================================
 
 
 class TestBinaryECE:
     def test_perfect_calibration(self) -> None:
-        """#119 Perfect calibration → ECE ≈ 0."""
+        """Perfect calibration → ECE ≈ 0."""
         torch.manual_seed(42)
         # Perfectly calibrated: prob matches label
         labels = torch.cat([torch.zeros(50), torch.ones(50)])
@@ -136,7 +136,7 @@ class TestBinaryECE:
         assert ece.item() < 0.05, f"ECE too high for perfect calibration: {ece:.4f}"
 
     def test_worst_calibration(self) -> None:
-        """#120 Worst calibration → ECE > 0."""
+        """Worst calibration → ECE > 0."""
         torch.manual_seed(42)
         labels = torch.cat([torch.zeros(50), torch.ones(50)])
         probs = torch.cat([torch.ones(50) - 0.03, torch.zeros(50) + 0.03])
@@ -144,7 +144,7 @@ class TestBinaryECE:
         assert ece.item() > 0.5, f"ECE should be high: {ece:.4f}"
 
     def test_with_weights(self) -> None:
-        """#121 Weights change ECE value."""
+        """Weights change ECE value."""
         torch.manual_seed(42)
         labels = torch.cat([torch.zeros(50), torch.ones(50)])
         probs = torch.rand(100)
@@ -158,13 +158,13 @@ class TestBinaryECE:
 
 
 # =====================================================================
-# 122: expected_multiclass_calibration_error
+# expected_multiclass_calibration_error
 # =====================================================================
 
 
 class TestMulticlassECE:
     def test_perfect_calibration(self) -> None:
-        """#122 Perfect calibration → ECE ≈ 0."""
+        """Perfect calibration → ECE ≈ 0."""
         torch.manual_seed(42)
         N = 200
         labels = torch.randint(0, NUM_CLASSES, (N,))
@@ -177,13 +177,13 @@ class TestMulticlassECE:
 
 
 # =====================================================================
-# 123–126: Calibrator
+# Calibrator
 # =====================================================================
 
 
 class TestCalibrator:
     def test_init_temperature(self) -> None:
-        """#123 Calibrator with temperature method initializes correctly."""
+        """Calibrator with temperature method initializes correctly."""
         cal = Calibrator(method="temperature")
         assert cal.method == "temperature"
         assert cal._is_fitted is False
@@ -204,7 +204,7 @@ class TestCalibrator:
             Calibrator(method="vector", is_binary=True)
 
     def test_fit_temperature_multiclass(self) -> None:
-        """#124 Temperature fit converges for multiclass."""
+        """Temperature fit converges for multiclass."""
         torch.manual_seed(42)
         cal = Calibrator(method="temperature")
         # Miscalibrated logits: scale up so temperature should learn to compensate
@@ -232,7 +232,7 @@ class TestCalibrator:
         assert cal._is_fitted
 
     def test_params_returns_dict(self) -> None:
-        """#125 params() returns dict with temperature key."""
+        """params() returns dict with temperature key."""
         torch.manual_seed(42)
         cal = Calibrator(method="temperature")
         logits = torch.randn(200, NUM_CLASSES) * 3.0
@@ -250,7 +250,7 @@ class TestCalibrator:
             cal.params()
 
     def test_ece_score_returns_tuple(self) -> None:
-        """#126 ece_score() returns (before, after) tuple."""
+        """ece_score() returns (before, after) tuple."""
         torch.manual_seed(42)
         cal = Calibrator(method="temperature")
         logits = torch.randn(200, NUM_CLASSES) * 3.0
@@ -281,18 +281,18 @@ class TestCalibrator:
 
 
 # =====================================================================
-# 127–128: get_calibration_wrapper
+# get_calibration_wrapper
 # =====================================================================
 
 
 class TestGetCalibrationWrapper:
     def test_temperature_events_only(self) -> None:
-        """#127 events_only=True → EventsTemperatureWrapperModel."""
+        """events_only=True → EventsTemperatureWrapperModel."""
         cls = get_calibration_wrapper("temperature", events_only=True)
         assert cls is EventsTemperatureWrapperModel
 
     def test_vector_full(self) -> None:
-        """#128 events_only=False → FullVectorScalingWrapperModel."""
+        """events_only=False → FullVectorScalingWrapperModel."""
         cls = get_calibration_wrapper("vector", events_only=False)
         assert cls is FullVectorScalingWrapperModel
 
@@ -318,7 +318,7 @@ class TestGetCalibrationWrapper:
 
 
 # =====================================================================
-# 129: All 6 wrapper models forward
+# All 6 wrapper models forward
 # =====================================================================
 
 
@@ -366,7 +366,7 @@ class TestWrapperModels:
         ids=["EventsTemp", "EventsVec", "EventsMat", "FullTemp", "FullVec", "FullMat"],
     )
     def test_forward_shape(self, cls: type, kwargs_fn: object) -> None:
-        """#129 All 6 wrappers produce correct output shape."""
+        """All 6 wrappers produce correct output shape."""
         torch.manual_seed(42)
         wrapper = cls(**kwargs_fn())  # type: ignore[operator]
         wrapper.eval()
@@ -380,7 +380,7 @@ class TestWrapperModels:
 
 
 # =====================================================================
-# 130: H1 bug — binary shape mismatch (xfail)
+# H1 bug — binary shape mismatch (xfail)
 # =====================================================================
 
 
@@ -389,7 +389,7 @@ class TestWrapperModels:
     strict=True,
 )
 def test_binary_calibrator_shape_mismatch() -> None:
-    """#130 Binary calibrator with [B,1] logits × [B] labels → shape bug."""
+    """Binary calibrator with [B,1] logits × [B] labels → shape bug."""
     torch.manual_seed(42)
     cal = Calibrator(method="temperature", is_binary=True)
     logits = torch.randn(100, 1)  # [B, 1]

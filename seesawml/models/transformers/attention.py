@@ -113,6 +113,24 @@ class Attend(nn.Module):
 
         self._mask_value = -1e9 if talking_heads else float("-inf")
 
+    def _headwise_attention(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        mask: torch.Tensor | None = None,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Apply attention to already projected ``(B, H, N, D)`` tensors."""
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+
+        if self.use_sdp:
+            return self._sdp_attention(q, k, v, scale, mask, bias)
+
+        return self._manual_attention(q, k, v, scale, mask, bias)
+
     def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
         str_to_backend = {
             "enable_math": SDPBackend.MATH,
@@ -213,14 +231,7 @@ class Attend(nn.Module):
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         q, k, v = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), (q, k, v))
-
-        if self.qk_norm:
-            q, k = self.q_norm(q), self.k_norm(k)
-
-        if self.use_sdp:
-            return self._sdp_attention(q, k, v, scale, mask, bias)
-
-        return self._manual_attention(q, k, v, scale, mask, bias)
+        return self._headwise_attention(q, k, v, scale, mask, bias)
 
 
 class VarlenAttend(nn.Module):

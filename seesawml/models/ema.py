@@ -450,8 +450,8 @@ class ScheduleFreeCallback(L.Callback):
         elif self._has_batchnorm:
             logging.warning(
                 "Schedule-free: checkpoint saved before first validation — "
-                "BN running stats are stale (y-iterate). The ONNX export "
-                "pipeline will recalibrate them automatically."
+                "BN running stats are stale (y-iterate). Run at least one "
+                "validation epoch before exporting to ONNX."
             )
 
         self._set_mode(trainer, "train")

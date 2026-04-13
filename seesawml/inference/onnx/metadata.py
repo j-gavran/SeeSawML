@@ -83,6 +83,7 @@ class ONNXMetadata:
         Custom class groupings for computing group-level scores (e.g., {"ttH": ["ttH_bb", "ttH_cc"]}).
     met_indices : METIndices | None
         Indices for MET features in X_events tensor (for MET injection models).
+
     """
 
     model_type: Literal["flat", "jagged"]
@@ -126,6 +127,7 @@ def build_metadata(
     ------
     ValueError
         If feature columns cannot be found for any collection.
+
     """
     reports = load_reports(checkpoint_path, add_selection=True)
     selection = reports.get("selection", {})
@@ -160,7 +162,7 @@ def build_metadata(
             cols = coll_sel.get("offset_used_columns", [])
             if not cols:
                 raise ValueError(
-                    f"No feature columns found for collection '{coll_name}'. Ensure the checkpoint has selection info."
+                    f"No feature columns found for collection '{coll_name}'. Ensure the checkpoint has selection info.",
                 )
             # Append type field (always last column in ONNX model input)
             prefix = particle_prefix_map.get(coll_name)
@@ -191,32 +193,28 @@ def build_metadata(
     # Load checkpoint for additional info (custom_groups, MET spec)
     custom_groups: dict[str, list[str]] | None = None
     met_indices: METIndices | None = None
-    try:
-        loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        hyper_params = loaded.get("hyper_parameters", {})
-        dataset_conf = hyper_params.get("dataset_conf", {})
 
-        # Try custom_groups first, then scores (legacy name)
-        raw_groups = dataset_conf.get("custom_groups") or dataset_conf.get("scores")
-        if raw_groups:
-            custom_groups = {str(k): list(v) for k, v in dict(raw_groups).items()}
-            logging.info(f"  Found custom_groups: {list(custom_groups.keys())}")
+    loaded = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    hyper_params = loaded.get("hyper_parameters", {})
+    dataset_conf = hyper_params.get("dataset_conf", {})
 
-        # Check for MET injection (jagged models only)
-        if is_jagged:
-            _, has_met = _extract_met_indices(loaded)
-            if has_met:
-                # MET injection only uses 2 features: met, metphi
-                feature_names["events"] = ["met", "metphi"]
-                met_indices = METIndices(pt=0, phi=1)
-                logging.info("  Found MET injection: X_events=[met, metphi]")
+    raw_groups = dataset_conf.get("custom_groups") or dataset_conf.get("scores")
+    if raw_groups:
+        custom_groups = {str(k): list(v) for k, v in dict(raw_groups).items()}
+        logging.info(f"  Found custom_groups: {list(custom_groups.keys())}")
 
-                # Add X_events to inputs (first position)
-                inputs = ["X_events"] + inputs
-                logging.info(f"  Added X_events to inputs: {inputs}")
+    # Check for MET injection (jagged models only)
+    if is_jagged:
+        _, has_met = _extract_met_indices(loaded)
+        if has_met:
+            # MET injection only uses 2 features: met, metphi
+            feature_names["events"] = ["met", "metphi"]
+            met_indices = METIndices(pt=0, phi=1)
+            logging.info("  Found MET injection: X_events=[met, metphi]")
 
-    except Exception:
-        logging.warning("Could not extract custom_groups/MET from checkpoint.")
+            # Add X_events to inputs (first position)
+            inputs = ["X_events"] + inputs
+            logging.info(f"  Added X_events to inputs: {inputs}")
 
     return ONNXMetadata(
         model_type=model_type,
@@ -243,6 +241,7 @@ def _extract_met_indices(loaded: dict[str, Any]) -> tuple[METIndices | None, boo
     -------
     tuple[METIndices | None, bool]
         (met_indices, has_met) - METIndices if found, None otherwise, and bool indicating presence.
+
     """
     try:
         # Check model_conf for particle_attention with met config
@@ -295,6 +294,7 @@ def save_metadata(
     ------
     ValueError
         If feature columns cannot be found for any collection.
+
     """
     metadata = build_metadata(
         checkpoint_path=checkpoint_path,

@@ -21,6 +21,11 @@ from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
 from seesawml.models.transformers.attention_config import build_attention_config
+from seesawml.models.transformers.rank3_attention.config import (
+    build_rank3_config_from_particle_attention,
+    build_routing_config_from_particle_attention,
+)
+from seesawml.models.transformers.rank3_attention.candy import CANDY
 from seesawml.models.transformers.event_transformer import EventTransformer
 from seesawml.models.transformers.low_rank_bias import LowRankBiasParticleTransformer
 from seesawml.models.transformers.part.config import build_particle_attention_config
@@ -582,6 +587,48 @@ def _build_jagged_network(
             valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=use_varlen,
+        )
+    elif model_name == "CANDY":
+        particle_blocks = architecture_config.get("particle_blocks", 3)
+
+        attn_config = build_attention_config(architecture_config, depth=particle_blocks)
+
+        particle_attention_config = build_particle_attention_config(
+            selection,
+            architecture_config.get("particle_attention", None),
+            attn_config.block.heads,
+        )
+
+        if use_varlen:
+            raise ValueError("CANDY does not currently support variable-length inputs.")
+
+        model = CANDY(
+            attn_config=attn_config,
+            numer_idx=numer_columns_idx_dct,
+            categ_idx=categ_columns_idx_dct,
+            categories=categories_dct,
+            numer_padding_tokens=numer_padding_tokens,
+            categ_padding_tokens=categ_padding_tokens,
+            object_dimensions=object_dims,
+            particle_blocks=particle_blocks,
+            class_blocks=architecture_config.get("class_blocks", 2),
+            dim_out=output_dim,
+            embedding_config_dct=embedding_config,
+            flat_embeddings=flat_embeddings,
+            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
+            flat_model=events_model,
+            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+            particle_attention=particle_attention_config,
+            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
+            valid_type_values=valid_type_values,
+            nn_scaler=nn_scaler,
+            use_varlen=False,
+            rank3_config=build_rank3_config_from_particle_attention(
+                architecture_config.get("particle_attention", None),
+            ),
+            routing_config=build_routing_config_from_particle_attention(
+                architecture_config.get("particle_attention", None),
+            ),
         )
     elif model_name == "LowRankBiasParticleTransformer":
         particle_blocks = architecture_config.get("particle_blocks", 3)

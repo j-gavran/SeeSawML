@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader
 from seesawml.models.calibration import Calibrator, get_calibration_wrapper
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.signal.training.sig_bkg_trainer import get_signal_data_module, load_sig_bkg_model
+from seesawml.utils.batches import prepare_jagged_model_inputs, unpack_dataset_batch, unpack_weighted_batch
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
 
@@ -22,8 +23,9 @@ def _get_flat_batch(
     batch: WeightedBatchType,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    batch_dict, _ = batch
-    X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+    X, y, w, _, _ = unpack_weighted_batch(batch)
+    if X is None or y is None:
+        raise RuntimeError("X or y is None in the provided batch!")
 
     X, y = X.to(device), y.to(device)
     mc_weights = w.to(device) if w is not None else None
@@ -41,37 +43,25 @@ def _get_jagged_batch(
     torch.Tensor,
     torch.Tensor | None,
 ]:
-    Xs: list[torch.Tensor] = []
-    type_tensors: list[torch.Tensor | None] = []
-
-    for k, ds_batch in batch[0].items():
-        if k != "events":
-            Xs.append(ds_batch["X"])
-            type_tensor = ds_batch.get("y_aux", None)
-            if type_tensor is not None:
-                type_tensors.append(type_tensor.to(device))
-
-    events_batch = batch[0]["events"]
-    X_events, y, w = events_batch["X"], events_batch["y"], events_batch["w"]
+    X_events, Xs, type_tensors, culens, culens_perm = prepare_jagged_model_inputs(batch)
+    _, y, w, _, _ = unpack_dataset_batch(batch[0]["events"])
 
     if X_events is None:
         raise RuntimeError("Event features are None in the provided batch!")
     if y is None:
         raise RuntimeError("Labels are None in the provided batch!")
 
-    combine_varlen_objects = batch[1]["combine_varlen_objects"]
-    if batch[1]["is_varlen"] and not combine_varlen_objects:
-        raise RuntimeError("Varlen objects must be combined by the dataloader!")
-
     X_events, y = X_events.to(device), y.to(device)
     Xs = [x.to(device) for x in Xs]
     mc_weights = w.to(device) if w is not None else None
-    culens = events_batch["varlen_combined_culens"]
-    culens_perm = events_batch["varlen_combined_perm"]
     model_kwargs: dict[str, list[torch.Tensor | None] | torch.Tensor | None] = {
-        "type_tensors": type_tensors if len(type_tensors) > 0 else None,
-        "culens": culens.to(device) if combine_varlen_objects and culens is not None else None,
-        "culens_perm": culens_perm.to(device) if combine_varlen_objects and culens_perm is not None else None,
+        "type_tensors": (
+            [type_tensor.to(device) if type_tensor is not None else None for type_tensor in type_tensors]
+            if type_tensors is not None
+            else None
+        ),
+        "culens": culens.to(device) if culens is not None else None,
+        "culens_perm": culens_perm.to(device) if culens_perm is not None else None,
     }
 
     return X_events, Xs, model_kwargs, y, mc_weights

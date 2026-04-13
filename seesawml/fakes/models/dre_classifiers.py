@@ -13,6 +13,7 @@ from seesawml.models.ensembles import StackedEnsembleNetWrapper, _bernoulli_entr
 from seesawml.models.nn_modules import BaseEventsLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
+from seesawml.utils.batches import unpack_weighted_batch
 
 
 class FakesNNClassifier(BaseEventsLightningModule):
@@ -85,7 +86,10 @@ class FakesNNClassifier(BaseEventsLightningModule):
         self.binary_acc = BinaryAccuracy()
 
     def get_batch_size(self, batch):
-        return batch[0]["X"].size()[0]
+        X, _, _, _, _ = unpack_weighted_batch(batch)
+        if X is None:
+            return 0
+        return X.size()[0]
 
     @abstractmethod
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
@@ -168,14 +172,20 @@ class NumDenClassifier(FakesNNClassifier):
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        _, y, _, _, _ = unpack_weighted_batch(batch)
+        if y is None:
+            raise ValueError("y is None, cannot compute accuracy!")
+
         if self.has_ensemble:
             y_hat = y_hat.mean(dim=0).squeeze(-1)  # (channels, batch, 1) -> (batch,)
 
-        return self.binary_acc(y_hat, batch[0]["y"])
+        return self.binary_acc(y_hat, y)
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        batch_dict, reports = batch
-        X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+        X, y, w, _, reports = unpack_weighted_batch(batch)
+
+        if X is None or y is None:
+            raise ValueError("X or y is None, cannot compute loss!")
 
         if reports["use_data"] is False or reports["use_mc"] is False:
             raise RuntimeError("Invalid data/mc configuration!")
@@ -197,7 +207,7 @@ class NumDenClassifier(FakesNNClassifier):
             mc_scales = torch.exp(log_scales).expand(channels, w.shape[1])
             w = torch.where(mc_mask, w * mc_scales, w)
 
-        if self.has_ensemble and self.training and self.poisson_bootstrap:
+        if self.has_ensemble and self.training and self.poisson_bootstrap and w is not None:
             channels = y_hat.shape[0]
             if w.dim() == 1:
                 w = w.unsqueeze(0).expand(channels, -1)
@@ -255,11 +265,17 @@ class RatioClassifier(FakesNNClassifier):
         return {k: v for k, v in super().state_dict().items() if k.startswith("model.")}
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        return self.binary_acc(y_hat, batch[0]["y_aux"])
+        _, _, _, y_aux, _ = unpack_weighted_batch(batch)
+        if y_aux is None:
+            raise ValueError("y_aux is None, cannot compute accuracy!")
+
+        return self.binary_acc(y_hat, y_aux)
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        batch_dict, reports = batch
-        X, w, y_lt = batch_dict["X"], batch_dict["w"], batch_dict["y_aux"]
+        X, _, w, y_lt, reports = unpack_weighted_batch(batch)
+
+        if X is None or y_lt is None or w is None:
+            raise ValueError("X, y_aux, or w is None, cannot compute loss!")
 
         if reports["use_loose"] is False or reports["use_tight"] is False:
             raise RuntimeError("Invalid loose/tight configuration!")

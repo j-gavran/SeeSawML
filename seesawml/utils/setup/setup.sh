@@ -7,7 +7,14 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 # resolve SeeSawML project root from this script's location (seesawml/utils/setup/setup.sh)
-SEESAWML_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+# BASH_SOURCE works in bash; in zsh $0 is the sourced file path
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+    _seesawml_setup_script="${BASH_SOURCE[0]}"
+else
+    _seesawml_setup_script="$0"
+fi
+SEESAWML_DIR="$(cd "$(dirname "$_seesawml_setup_script")/../../.." && pwd)"
+unset _seesawml_setup_script
 echo "SeeSawML project root: ${SEESAWML_DIR}"
 
 # detect if running inside the SeeSawML container (system-wide packages, no venv needed)

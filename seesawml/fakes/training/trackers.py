@@ -22,6 +22,7 @@ from seesawml.fakes.training.tracker_plotting import (
 )
 from seesawml.fakes.utils import EnsembleReweighter, Reweighter
 from seesawml.models.tracker import Tracker
+from seesawml.utils.batches import unpack_weighted_batch
 from seesawml.utils.helpers import get_log_binning, to_cpu_numpy
 
 
@@ -175,7 +176,9 @@ class NumDenTracker(Tracker):
         return {"hists": f"{self.base_dir}/hists/"}
 
     def _get_predictions(self, batch: WeightedBatchType) -> None:
-        X, y, w = batch[0]["X"], batch[0]["y"], batch[0]["w"]
+        X, y, w, _, _ = unpack_weighted_batch(batch)
+        if X is None or y is None or w is None:
+            raise ValueError("X, y, or w is None!")
 
         data_label, mc_label = 1, 0
 
@@ -246,8 +249,9 @@ class NumDenTracker(Tracker):
                         h.fill(X_mc_np[:, idx], weight=w_mc_np)
 
     def _get_predictions_with_errors(self, batch: WeightedBatchType) -> None:
-        batch_dict, reports = batch
-        X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+        X, y, w, _, _ = unpack_weighted_batch(batch)
+        if X is None or y is None or w is None:
+            raise ValueError("X, y, or w is None!")
 
         data_label, mc_label = 1, 0
 
@@ -490,7 +494,9 @@ class RatioTracker(Tracker):
             self.dists["density_down"] = copy.deepcopy(self.dists["density"])
 
     def _get_predictions(self, batch: WeightedBatchType) -> None:
-        X = batch[0]["X"]
+        X, _, _, _, _ = unpack_weighted_batch(batch)
+        if X is None:
+            raise ValueError("X is None!")
 
         y_hat = self.module(X).flatten()
         y_ratio = self.density_ratio(y_hat)
@@ -499,7 +505,9 @@ class RatioTracker(Tracker):
         self.dists["logits"].fill(y_hat.cpu().numpy())
 
     def _get_predictions_with_errors(self, batch: WeightedBatchType) -> None:
-        X = batch[0]["X"]
+        X, _, _, _, _ = unpack_weighted_batch(batch)
+        if X is None:
+            raise ValueError("X is None!")
 
         model_output = self.module(X)
         logits = model_output.squeeze(-1)  # (channels, batch)

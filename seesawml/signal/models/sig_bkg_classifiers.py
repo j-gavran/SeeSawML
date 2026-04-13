@@ -14,6 +14,7 @@ from seesawml.models.losses import select_nn_loss
 from seesawml.models.nn_modules import BaseEventsLightningModule, BaseFullLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
+from seesawml.utils.batches import prepare_jagged_model_inputs, unpack_dataset_batch, unpack_weighted_batch
 from seesawml.utils.helpers import get_hash_key
 
 
@@ -267,8 +268,10 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         return self.model(X)
 
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
-        batch_dict, reports = batch
-        X, y, w = batch_dict["X"], batch_dict["y"], batch_dict["w"]
+        X, y, w, _, reports = unpack_weighted_batch(batch)
+
+        if X is None or y is None:
+            raise ValueError("X or y is None, cannot compute loss!")
 
         y_hat = self(X)
 
@@ -283,10 +286,14 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
+        _, y, _, _, _ = unpack_weighted_batch(batch)
+        if y is None:
+            raise ValueError("y is None, cannot compute accuracy!")
+
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), batch[0]["y"])
+            return self.binary_acc(y_hat.squeeze(1), y)
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, batch[0]["y"])
+            return self.multi_acc(y_hat, y)
         else:
             raise RuntimeError("No accuracy metric defined for this model!")
 
@@ -345,44 +352,17 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         torch.Tensor | None,
         torch.Tensor | None,
     ]:
-        Xs: list[torch.Tensor] = []
-        type_tensors: list[torch.Tensor | None] = []
-
-        for k, ds_batch in batch[0].items():
-            if k == "events":
-                continue
-
-            X = ds_batch["X"]
-
-            type_tensor = ds_batch.get("y_aux", None)
-            if type_tensor is not None:
-                type_tensors.append(type_tensor)
-
-            Xs.append(X)  # type: ignore[arg-type]
-
-        events = batch[0]["events"]
-        combine_varlen_objects = batch[1]["combine_varlen_objects"]
-
-        if batch[1]["is_varlen"] and not combine_varlen_objects:
-            raise RuntimeError("Varlen objects must be combined by the dataloader!")
-
-        return (
-            events["X"],
-            Xs,
-            type_tensors if len(type_tensors) > 0 else None,
-            events["varlen_combined_culens"] if combine_varlen_objects else None,
-            events["varlen_combined_perm"] if combine_varlen_objects else None,
-        )
+        return prepare_jagged_model_inputs(batch)
 
     def get_loss(
         self, batch: FullWeightedBatchType, stage: str | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         X_events, Xs, type_tensors, culens, culens_perm = self.prepare_batch_inputs(batch)
 
-        y, w = batch[0]["events"]["y"], batch[0]["events"]["w"]
+        _, y, w, _, _ = unpack_dataset_batch(batch[0]["events"])
 
-        if y is None or w is None:
-            raise ValueError("y, or w is None, cannot compute loss!")
+        if X_events is None or y is None or w is None:
+            raise ValueError("X_events, y, or w is None, cannot compute loss!")
 
         y_hat = self(
             X_events,
@@ -403,9 +383,13 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: FullWeightedBatchType) -> torch.Tensor:
+        _, y, _, _, _ = unpack_dataset_batch(batch[0]["events"])
+        if y is None:
+            raise ValueError("y is None, cannot compute accuracy!")
+
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), batch[0]["events"]["y"])
+            return self.binary_acc(y_hat.squeeze(1), y)
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, batch[0]["events"]["y"])
+            return self.multi_acc(y_hat, y)
         else:
             raise RuntimeError("No accuracy metric defined for this model!")

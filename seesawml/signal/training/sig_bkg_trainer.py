@@ -36,13 +36,14 @@ def get_signal_data_module(
 ) -> L.LightningDataModule:
     # add type fields if valid_type_values is configured
     features = add_type_fields_to_features(
-        list(dataset_conf.features), model_conf.architecture_config.get("valid_type_values", None)
+        list(dataset_conf.features),
+        model_conf.architecture_config.get("valid_type_values", None),
     )
 
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"])
 
     # check for incompatible dataset kwargs
-    if dataset_kwargs.get("imbalanced_sampler", None) is not None:
+    if dataset_kwargs.get("imbalanced_sampler") is not None:
         if dataset_conf.get("use_class_weights", False):
             raise ValueError("Imbalanced sampling cannot be used with class weights!")
 
@@ -53,7 +54,7 @@ def get_signal_data_module(
         raise ValueError("Effective sample size (ESS) cannot be used with class weights!")
 
     # resolve imbalanced_sampler_kwargs if present
-    if dataset_kwargs.get("imbalanced_sampler_kwargs", None) is not None:
+    if dataset_kwargs.get("imbalanced_sampler_kwargs") is not None:
         imbalanced_sampler_kwargs = OmegaConf.to_container(dataset_kwargs["imbalanced_sampler_kwargs"], resolve=True)
         dataset_kwargs["imbalanced_sampler_kwargs"] = imbalanced_sampler_kwargs
 
@@ -144,15 +145,14 @@ def build_sig_bkg_model(
             use_mc_weights=dataset_conf.get("use_mc_weights", False),
             use_class_weights=dataset_conf.get("use_class_weights", False),
         )
-    else:
-        return SigBkgFullNNClassifier(
-            dataset_conf=dataset_conf,
-            model_conf=model_conf,
-            tracker=tracker,
-            run_name=run_name,
-            use_mc_weights=dataset_conf.get("use_mc_weights", False),
-            use_class_weights=dataset_conf.get("use_class_weights", False),
-        )
+    return SigBkgFullNNClassifier(
+        dataset_conf=dataset_conf,
+        model_conf=model_conf,
+        tracker=tracker,
+        run_name=run_name,
+        use_mc_weights=dataset_conf.get("use_mc_weights", False),
+        use_class_weights=dataset_conf.get("use_class_weights", False),
+    )
 
 
 def load_sig_bkg_model(
@@ -161,7 +161,9 @@ def load_sig_bkg_model(
     checkpoint_path: str | None = None,
     **kwargs: Any,
 ) -> tuple[BaseLightningModule, str]:
-    if "_calib.ckpt" in config.model_config.load_checkpoint:
+    # Detect calibration from the actual checkpoint path, not just the config value
+    effective_ckpt = checkpoint_path if checkpoint_path is not None else config.model_config.load_checkpoint
+    if effective_ckpt is not None and "_calib.ckpt" in effective_ckpt:
         calib_wrapper = get_calibration_wrapper(config.model_config.calibration_config.method, events_only)
     else:
         calib_wrapper = None
@@ -174,14 +176,13 @@ def load_sig_bkg_model(
             model_wrapper=calib_wrapper,
             **kwargs,
         )
-    else:
-        return load_model_from_config(
-            config,
-            SigBkgFullNNClassifier,
-            checkpoint_path=checkpoint_path,
-            model_wrapper=calib_wrapper,
-            **kwargs,
-        )
+    return load_model_from_config(
+        config,
+        SigBkgFullNNClassifier,
+        checkpoint_path=checkpoint_path,
+        model_wrapper=calib_wrapper,
+        **kwargs,
+    )
 
 
 def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
@@ -195,9 +196,8 @@ def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
     if is_multiclass:
         if loss_name not in ["ce", "CrossEntropyLoss", "multiclass_focal", "MulticlassFocalLoss", "mse", "MSELoss"]:
             raise ValueError(f"Loss function {loss_name} is not supported for multiclass classification!")
-    else:
-        if loss_name not in ["bce", "BCEWithLogitsLoss", "sigmoid_focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
-            logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
+    elif loss_name not in ["bce", "BCEWithLogitsLoss", "sigmoid_focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
+        logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
 
 
 def add_flat_model_config(config: DictConfig) -> None:
@@ -252,11 +252,8 @@ def sig_bkg_trainer(config: DictConfig) -> None:
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
     if load_checkpoint is not None:
-        try:
-            model, _ = load_sig_bkg_model(config, events_only=events_only)
-            logging.info("Sig/bkg model is ready to be used.")
-        except Exception as e:
-            logging.error(f"Error loading model: {e}")
+        model, _ = load_sig_bkg_model(config, events_only=events_only)
+        logging.info("Sig/bkg model is ready to be used.")
 
     continue_train = model_config.get("continue_training", False)
 
@@ -297,23 +294,22 @@ def sig_bkg_trainer(config: DictConfig) -> None:
                 tracker_path=os.path.join(experiment_config.tracker_path, model_name),
                 significance_conf=significance_conf,
             )
+    elif events_only:
+        tracker = SigBkgClassifierTracker(
+            experiment_config,
+            dataset_config,
+            model_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
     else:
-        if events_only:
-            tracker = SigBkgClassifierTracker(
-                experiment_config,
-                dataset_config,
-                model_config,
-                config.plotting_config,
-                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-            )
-        else:
-            tracker = JaggedSigBkgClassifierTracker(
-                experiment_config,
-                dataset_config,
-                model_config,
-                config.plotting_config,
-                tracker_path=os.path.join(experiment_config.tracker_path, model_name),
-            )
+        tracker = JaggedSigBkgClassifierTracker(
+            experiment_config,
+            dataset_config,
+            model_config,
+            config.plotting_config,
+            tracker_path=os.path.join(experiment_config.tracker_path, model_name),
+        )
 
     verify_loss(is_multiclass, model_config)
 
@@ -356,7 +352,11 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         logging.info("[yellow]Continuing training from the loaded model...")
 
     if train_stage:
-        trainer.fit(model, dm)
+        if continue_train:
+            # Full resume: restore optimizer, scheduler, global step, and callback state
+            trainer.fit(model, dm, ckpt_path=model_save_file)
+        else:
+            trainer.fit(model, dm)
 
         best_model_path = trainer.checkpoint_callback.best_model_path  # type: ignore[union-attr]
         logging.info(f"Best model saved at: {best_model_path}")
