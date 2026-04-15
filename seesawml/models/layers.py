@@ -142,7 +142,7 @@ class MeanPoolingLayer(nn.Module):
             return torch.mean(x, dim=self.dim, keepdim=self.keepdim)
 
         x = x.masked_fill(mask, 0.0)
-        valid = (~mask).sum(dim=self.dim, keepdim=True).clamp(min=1)
+        valid = (~mask).expand_as(x).sum(dim=self.dim, keepdim=True).clamp(min=1)
         x = x.sum(dim=self.dim, keepdim=True) / valid
 
         return x.squeeze(self.dim) if not self.keepdim else x
@@ -265,8 +265,7 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
     def forward(self, flat_x: torch.Tensor, jagged_x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         mode = self.fuse_mode
 
-        # if 2D add sequence dim for flat_x to match jagged_x shape: [batch, embed_dim] -> [batch, 1, embed_dim]
-        flat_x = flat_x.reshape(flat_x.shape[0], -1, flat_x.shape[-1])
+        flat_x = rearrange(flat_x, "b e -> b 1 e")
 
         if self.flat_proj is not None:
             flat_x = self.flat_proj(flat_x)

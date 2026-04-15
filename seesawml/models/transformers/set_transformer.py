@@ -7,7 +7,8 @@ from einops.layers.torch import Rearrange
 from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
-from seesawml.models.jagged_preprocessor import JaggedPreprocessor
+from seesawml.models.embeddings.config import JaggedPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 from seesawml.models.mlp import FeedForwardLayer
 from seesawml.models.transformers.attention import Attend
@@ -355,6 +356,7 @@ class SetTransformer(nn.Module):
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray | None],
+        preprocessor_config: JaggedPreprocessorConfig,
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
         object_dimensions: dict[str, int],
@@ -363,13 +365,11 @@ class SetTransformer(nn.Module):
         act_out: str | None = None,
         seed_strategy: str = "pooling",
         set_predictor_dct: dict[str, Any] | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
         use_setnorm: bool = False,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
-        valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
@@ -379,9 +379,6 @@ class SetTransformer(nn.Module):
 
         if set_predictor_dct is None:
             set_predictor_dct = {}
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
 
         if flat_embeddings_fuse is None:
             flat_embeddings_fuse = {}
@@ -400,25 +397,13 @@ class SetTransformer(nn.Module):
 
         self.num_seeds = num_seeds
 
-        if flat_embeddings_fuse.get("mode", None) == "cat":
-            jagged_embedding_dim = embedding_dim // 2
-        else:
-            jagged_embedding_dim = embedding_dim
-
         self.jagged_preprocessor = JaggedPreprocessor(
-            embedding_dim=jagged_embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            reduction=embedding_config_dct.get("reduction", "mean"),
-            conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
-            conv1d_norm_type=embedding_config_dct.get("conv1d_norm_type", "rmsnorm"),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
         )
 
@@ -444,7 +429,7 @@ class SetTransformer(nn.Module):
         )
 
         self.flat_embeddings = flat_embeddings
-        self.disable_flat_embeddings_mask = True if embedding_config_dct.get("ple_config", None) is not None else False
+        self.disable_flat_embeddings_mask = preprocessor_config.ple is not None
 
         if flat_embeddings is not None:
             self.embeddings_fuser = FlatJaggedEmbeddingsFuser(

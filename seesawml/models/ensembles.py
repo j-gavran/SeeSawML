@@ -1,6 +1,5 @@
 import logging
 import math
-from typing import Any
 
 import numpy as np
 import torch
@@ -8,7 +7,8 @@ from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
-from seesawml.models.flat_preprocessor import FlatPreprocessor
+from seesawml.models.embeddings.config import FlatPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 
 
 class StackedLinear(nn.Module):
@@ -217,9 +217,9 @@ class EnsembleNet(nn.Module):
         self,
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
+        preprocessor_config: FlatPreprocessorConfig,
         output_dim: int | None = None,
         n_layers: int | None = None,
-        n_hidden: int | None = None,
         layers_dim: list[int] | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
@@ -229,36 +229,26 @@ class EnsembleNet(nn.Module):
         channels: int = 1,
         use_log_var: bool = False,
         categories: np.ndarray | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
-        disable_embeddings: bool = False,
         nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
         super().__init__()
 
+        embedding_dim = preprocessor_config.embedding_dim
+
         if layers_dim is None:
-            if n_layers is None or n_hidden is None or output_dim is None:
-                raise ValueError("n_layers, n_hidden and output_dim must be provided if layers_dim is None.")
+            if n_layers is None or output_dim is None:
+                raise ValueError("n_layers and output_dim must be provided if layers_dim is None.")
 
-            layers_dim = [len(numer_idx) + len(categ_idx)] + [n_hidden] * n_layers + [output_dim]
+            layers_dim = [len(numer_idx) + len(categ_idx)] + [embedding_dim] * n_layers + [output_dim]
         else:
-            if n_layers is not None or n_hidden is not None:
-                logging.warning("Ignoring n_layers and n_hidden as layers_dim is provided.")
-
-        embedding_dim = layers_dim[1]
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
+            if n_layers is not None:
+                logging.warning("Ignoring n_layers as layers_dim is provided.")
 
         self.flat_preprocessor = FlatPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
-            embedding_reduction=embedding_config_dct.get("reduction", "mean"),
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            disable_embeddings=disable_embeddings,
             nn_scaler=nn_scaler,
         )
 

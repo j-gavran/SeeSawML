@@ -9,16 +9,16 @@ Conv1dJaggedEmbedding, and JaggedPreprocessor.
 import numpy as np
 import pytest
 import torch
-from seesawml.models.jagged_preprocessor import (
-    Attention2DPoolingReduction,
-    Conv1dJaggedEmbedding,
-    IdentityEmbedder,
+from seesawml.models.embeddings.config import JaggedPreprocessorConfig, PostEmbeddingsConfig
+from seesawml.models.embeddings.embedders import (
     JaggedCatEmbeddingModel,
     JaggedNumEmbeddingModel,
     JaggedPLENumEmbeddingModel,
-    JaggedPreprocessor,
-    MaskedSequential,
 )
+from seesawml.models.embeddings.embedders import JaggedIdentityEmbedder as IdentityEmbedder
+from seesawml.models.embeddings.preprocessors import JaggedPreprocessor
+from seesawml.models.embeddings.reducers import Conv1dJaggedEmbedding, MaskedSequential
+from seesawml.models.embeddings.reducers import JaggedAttentionPoolingReduction as Attention2DPoolingReduction
 from torch import nn
 
 B, N, D = 2, 5, 16
@@ -65,16 +65,20 @@ def _make_preprocessor_args(
         numer_padding_tokens[name] = 0.0
         categ_padding_tokens[name] = 0
 
-    return dict(
+    config = JaggedPreprocessorConfig(
         embedding_dim=embedding_dim,
+        numer_feature_wise_linear=numer_feature_wise_linear,
+        reduction=reduction,
+        valid_type_values=valid_type_values,
+    )
+
+    return dict(
+        config=config,
         numer_idx=numer_idx,
         categ_idx=categ_idx,
         categories=categories,
         numer_padding_tokens=numer_padding_tokens,
         categ_padding_tokens=categ_padding_tokens,
-        numer_feature_wise_linear=numer_feature_wise_linear,
-        reduction=reduction,
-        valid_type_values=valid_type_values,
     )
 
 
@@ -146,7 +150,7 @@ class TestJaggedNumEmbeddingForward:
 
     def test_with_layernorm(self) -> None:
         _seed()
-        model = JaggedNumEmbeddingModel(embedding_dim=D, num_numerical_types=F_NUM, use_layernorm=True)
+        model = JaggedNumEmbeddingModel(embedding_dim=D, num_numerical_types=F_NUM, norm_type="LayerNorm")
         x = torch.randn(B, N, F_NUM)
         out = model(x)
         assert out.shape == (B, N, F_NUM, D)
@@ -230,7 +234,7 @@ class TestPLENumEmbedding:
 
     def test_ple_with_layernorm(self) -> None:
         _seed()
-        ple_dct = {"learn_bins": True, "n_bins": 8, "layernorm": True}
+        ple_dct = {"learn_bins": True, "n_bins": 8, "norm_type": "LayerNorm"}
         model = JaggedPLENumEmbeddingModel(embedding_dim=D, num_numerical_types=F_NUM, ple_dct=ple_dct)
         x = torch.randn(B, N, F_NUM)
         out = model(x)
@@ -284,7 +288,7 @@ class TestJaggedCatEmbedding:
     def test_with_layernorm(self) -> None:
         _seed()
         num_categories = np.array([5, 8])
-        model = JaggedCatEmbeddingModel(num_categories, embedding_dim=D, pad_token=-1, use_layernorm=True)
+        model = JaggedCatEmbeddingModel(num_categories, embedding_dim=D, pad_token=-1, norm_type="LayerNorm")
         x_cat = torch.stack([torch.randint(0, int(nc), (B, N)) for nc in num_categories], dim=-1)
         out = model(x_cat)
         assert out.shape == (B, N, 2, D)
@@ -670,7 +674,9 @@ class TestJaggedPreprocessor:
             num_categ=num_categ,
         )
         # conv1d_embedding overrides reduction
-        args["conv1d_embedding"] = True
+        import dataclasses as _dc
+
+        args["config"] = _dc.replace(args["config"], conv1d_embedding=True)
         model = JaggedPreprocessor(**args)
         model.train()
 
@@ -722,7 +728,11 @@ class TestJaggedPreprocessor:
         """Test that post_embeddings_dct applies LayerNorm + activation."""
         _seed()
         args = _make_preprocessor_args(num_objects=1, num_numer=3, num_categ=0, reduction="mean")
-        args["post_embeddings_dct"] = {"layernorm": True, "act": "GELU"}
+        import dataclasses
+
+        args["config"] = dataclasses.replace(
+            args["config"], post_embeddings=PostEmbeddingsConfig(norm_type="LayerNorm", act="GELU")
+        )
         model = JaggedPreprocessor(**args)
         model.train()
         inputs = _make_preprocessor_inputs(batch=B, max_obj=N, num_numer=3, num_categ=0, num_objects=1)

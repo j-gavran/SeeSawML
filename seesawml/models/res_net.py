@@ -7,7 +7,8 @@ import torch.nn as nn
 from f9columnar.ml.nn_scalers import NNDatasetScaler
 
 from seesawml.models.activations import get_activation
-from seesawml.models.flat_preprocessor import FlatPreprocessor
+from seesawml.models.embeddings.config import FlatPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 from seesawml.models.layers import ResidualFeedForwardLayer
 
 
@@ -17,8 +18,8 @@ class ResNet(nn.Module):
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
         output_dim: int,
+        preprocessor_config: FlatPreprocessorConfig,
         num_blocks: int | None = None,
-        n_hidden: int | None = None,
         block_size: int = 2,
         res_layers: list[list[int]] | None = None,
         act: str = "ReLU",
@@ -26,8 +27,6 @@ class ResNet(nn.Module):
         use_batchnorm: bool = True,
         dropout: float = 0.0,
         categories: np.ndarray | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
-        disable_embeddings: bool = False,
         nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs: Any,
     ) -> None:
@@ -45,8 +44,6 @@ class ResNet(nn.Module):
             The number of output features.
         num_blocks : int, optional
             The number of residual blocks, by default None.
-        n_hidden : int, optional
-            The number of hidden units in the residual blocks, by default None.
         block_size : int, optional
             The number of layers in each residual block, by default 2.
         res_layers : list[list[int]]
@@ -63,10 +60,9 @@ class ResNet(nn.Module):
         categories : np.ndarray, optional
             Array of categories for each categorical feature, by default None. If provided, the network will include an
             embedding layer before the first hidden layer.
-        embedding_config_dct : dict[str, Any] | None, optional
-            Configuration dictionary for embeddings, by default None.
-        disable_embeddings : bool, optional
-            If True, embeddings are disabled and raw features are used, by default False.
+        preprocessor_config : FlatPreprocessorConfig
+            Configuration for the flat preprocessor. `embedding_dim` sets the hidden
+            dimension of the residual blocks when `res_layers` is not provided.
         nn_scaler : NNDatasetScaler | None, optional
             If provided, the scaler will be applied to the input features before processing.
         act_kwargs : Any, optional
@@ -80,39 +76,32 @@ class ResNet(nn.Module):
         """
         super().__init__()
 
+        embedding_dim = preprocessor_config.embedding_dim
+
         if res_layers is None:
-            if num_blocks is None or n_hidden is None:
-                raise ValueError("num_blocks and n_hidden must be provided if res_layers is None.")
+            if num_blocks is None:
+                raise ValueError("num_blocks must be provided if res_layers is None.")
 
-            res_layers = [[n_hidden] * (block_size + 1)] * num_blocks
+            res_layers = [[embedding_dim] * (block_size + 1)] * num_blocks
         else:
-            if num_blocks is not None or n_hidden is not None:
-                logging.warning("Ignoring num_blocks and n_hidden as res_layers is provided.")
-
-        embedding_dim = res_layers[0][0]
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
+            if num_blocks is not None:
+                logging.warning("Ignoring num_blocks as res_layers is provided.")
 
         self.flat_preprocessor = FlatPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
-            embedding_reduction=embedding_config_dct.get("reduction", "mean"),
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            disable_embeddings=disable_embeddings,
             nn_scaler=nn_scaler,
         )
 
         embedding_output_dim = self.flat_preprocessor.output_dim
+        first_layer_dim = res_layers[0][0]
 
         self.layers = nn.ModuleList()
 
-        if embedding_output_dim != embedding_dim:
-            self.layers.add_module("input_layer", nn.Linear(embedding_output_dim, embedding_dim))
+        if embedding_output_dim != first_layer_dim:
+            self.layers.add_module("input_layer", nn.Linear(embedding_output_dim, first_layer_dim))
 
         for i, layers_dim in enumerate(res_layers):
             res_layer = ResidualFeedForwardLayer(

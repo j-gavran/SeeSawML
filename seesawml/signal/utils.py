@@ -1,5 +1,3 @@
-from typing import Any
-
 import numpy as np
 import torch
 from f9columnar.hdf5_dataloader import (
@@ -12,6 +10,13 @@ from f9columnar.hdf5_dataloader import (
 )
 from f9columnar.utils.hdf5_dataloader_helpers import remap_labels_lookup
 from omegaconf import DictConfig, ListConfig
+
+TYPE_FIELD_MAP: dict[str, str] = {
+    "electrons": "el_type",
+    "muons": "mu_type",
+    "taus": "tau_type",
+    "jets": "jet_type",
+}
 
 
 def handle_events_signal_dataset(
@@ -63,13 +68,6 @@ def handle_events_signal_dataset(
 class FullSignalSetupFn(DefaultSetupFn):
     """Pile-level transform for signal/background datasets with imbalanced sampling and type fields."""
 
-    TYPE_FIELD_MAP: dict[str, str] = {
-        "electrons": "el_type",
-        "muons": "mu_type",
-        "taus": "tau_type",
-        "jets": "jet_type",
-    }
-
     def _remap_labels(self, y: np.ndarray | None) -> np.ndarray | None:
         y = super()._remap_labels(y)
         if y is not None:
@@ -77,7 +75,7 @@ class FullSignalSetupFn(DefaultSetupFn):
         return y
 
     def _extract_y_aux(self, ds_name: str, ds: StackedDataset) -> np.ndarray | None:
-        type_field_name = self.TYPE_FIELD_MAP.get(ds_name)
+        type_field_name = TYPE_FIELD_MAP.get(ds_name)
         if type_field_name is None:
             return None
 

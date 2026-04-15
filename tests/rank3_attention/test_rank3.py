@@ -74,9 +74,9 @@ os.environ.setdefault(
     "/data0/lenartj/Analysis/resultsML_2L/ml_results_2L",
 )
 
-from f9columnar.hdf5_dataloader import full_collate_fn, get_hdf5_dataloader as get_ml_hdf5_dataloader
+from f9columnar.hdf5_dataloader import full_collate_fn
+from f9columnar.hdf5_dataloader import get_hdf5_dataloader as get_ml_hdf5_dataloader
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
-
 from seesawml.models.transformers.part.config import build_particle_attention_config
 from seesawml.models.utils import get_ple_config
 from seesawml.signal.utils import FullSignalSetupFn, get_classifier_labels
@@ -606,10 +606,10 @@ def build_fresh_model(
     # which depends on ANALYSIS_ML_DATA_DIR, features, etc.  The bins file was
     # saved under a possibly different hash.  If the expected file doesn't exist,
     # auto-symlink to the real bins file so the model constructor finds it.
-    if ple_config is not None and ple_config.get("ple_file_hash_str"):
+    if ple_config is not None and ple_config.ple_file_hash_str:
         import hashlib as _hl
 
-        _expected_md5 = _hl.md5(ple_config["ple_file_hash_str"].encode()).hexdigest()
+        _expected_md5 = _hl.md5(ple_config.ple_file_hash_str.encode()).hexdigest()
         _bins_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "quantile_bins")
         _expected_path = os.path.join(_bins_dir, f"{_expected_md5}.p")
         if not os.path.exists(_expected_path):

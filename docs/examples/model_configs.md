@@ -316,7 +316,7 @@ architecture_config:
       # uniform_bins: false
       # act: ReLU
       # dropout: 0.1
-      # layernorm: false
+      # norm_type: null
 
   post_embeddings: null
 
@@ -416,7 +416,7 @@ architecture_config:
       uniform_bins: false
       act: GELU
       dropout: 0.1
-      layernorm: true
+      norm_type: LayerNorm
 
   flat_embeddings:
     reduction: mean
@@ -426,7 +426,7 @@ architecture_config:
       uniform_bins: false
       act: GELU
       dropout: 0.1
-      layernorm: true
+      norm_type: LayerNorm
 
   post_flat_embeddings: null
 
@@ -538,7 +538,7 @@ architecture_config:
       uniform_bins: false
       act: GELU
       dropout: 0.1
-      layernorm: true
+      norm_type: LayerNorm
 
   first_attn_no_residual: false
 

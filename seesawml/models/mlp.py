@@ -6,7 +6,8 @@ import torch
 import torch.nn as nn
 from f9columnar.ml.nn_scalers import NNDatasetScaler
 
-from seesawml.models.flat_preprocessor import FlatPreprocessor
+from seesawml.models.embeddings.config import FlatPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 from seesawml.models.layers import FeedForwardLayer
 
 
@@ -15,17 +16,15 @@ class MLP(nn.Module):
         self,
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
+        preprocessor_config: FlatPreprocessorConfig,
         output_dim: int | None = None,
         n_layers: int | None = None,
-        n_hidden: int | None = None,
         layers_dim: list[int] | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
         use_batchnorm: bool = False,
         dropout: float = 0.0,
         categories: np.ndarray | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
-        disable_embeddings: bool = False,
         nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs: Any,
     ) -> None:
@@ -45,9 +44,7 @@ class MLP(nn.Module):
         output_dim : int, optional
             Dimension of the output tensor, by default None.
         n_layers : int, optional
-            Number of hidden layers, by default None.
-        n_hidden : int, optional
-            Number of hidden units in each layer, by default None.
+            Number of hidden layers, by default None. Each hidden layer has `preprocessor_config.embedding_dim` units.
         layers_dim : list[int], optional
             List of layer dimensions.
         act : str, optional
@@ -61,10 +58,9 @@ class MLP(nn.Module):
         categories : np.ndarray, optional
             Array of categories for each categorical feature, by default None. If provided, the network will include an
             embedding layer before the first hidden layer.
-        embedding_config_dct : dict[str, Any] | None, optional
-            Configuration dictionary for embeddings, by default None.
-        disable_embeddings : bool, optional
-            If True, embeddings are disabled and raw features are used, by default False.
+        preprocessor_config : FlatPreprocessorConfig
+            Configuration for the flat preprocessor. `embedding_dim` sets the size of the
+            MLP hidden layers when `layers_dim` is not provided.
         nn_scaler : NNDatasetScaler | None, optional
             If provided, the scaler will be applied to the input features before processing.
         act_kwargs : Any, optional
@@ -72,30 +68,22 @@ class MLP(nn.Module):
         """
         super().__init__()
 
+        embedding_dim = preprocessor_config.embedding_dim
+
         if layers_dim is None:
-            if n_layers is None or n_hidden is None or output_dim is None:
-                raise ValueError("n_layers, n_hidden and output_dim must be provided if layers_dim is None.")
+            if n_layers is None or output_dim is None:
+                raise ValueError("n_layers and output_dim must be provided if layers_dim is None.")
 
-            layers_dim = [len(numer_idx) + len(categ_idx)] + [n_hidden] * n_layers + [output_dim]
+            layers_dim = [len(numer_idx) + len(categ_idx)] + [embedding_dim] * n_layers + [output_dim]
         else:
-            if n_layers is not None or n_hidden is not None:
-                logging.warning("Ignoring n_layers and n_hidden as layers_dim is provided.")
-
-        embedding_dim = layers_dim[1]
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
+            if n_layers is not None:
+                logging.warning("Ignoring n_layers as layers_dim is provided.")
 
         self.flat_preprocessor = FlatPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
-            embedding_reduction=embedding_config_dct.get("reduction", "mean"),
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            disable_embeddings=disable_embeddings,
             nn_scaler=nn_scaler,
         )
 

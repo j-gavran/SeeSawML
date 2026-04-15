@@ -7,8 +7,8 @@ from einops import rearrange
 from f9columnar.ml.nn_scalers import NNDatasetScaler
 
 from seesawml.models.activations import get_activation
-from seesawml.models.flat_preprocessor import FlatPreprocessor
-from seesawml.models.jagged_preprocessor import JaggedPreprocessor
+from seesawml.models.embeddings.config import FlatPreprocessorConfig, JaggedPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor, JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser
 
 
@@ -104,39 +104,32 @@ class FlatDeepSets(nn.Module):
         self,
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
-        output_dim: int,
+        preprocessor_config: FlatPreprocessorConfig,
+        output_dim: int = 1,
         encoder_layers: int | list[int] = 2,
         decoder_layers: int | list[int] = 2,
         n_hidden: int | None = 128,
-        embedding_dim: int | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
         use_batchnorm: bool = True,
         dropout: float = 0.0,
         categories: np.ndarray | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs: Any,
     ) -> None:
         super().__init__()
 
+        embedding_dim = preprocessor_config.embedding_dim
+
         encoder_layers_dim, decoder_layers_dim, embedding_dim = _handle_layers_params(
             encoder_layers, decoder_layers, n_hidden, embedding_dim, output_dim
         )
 
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
-
         self.flat_preprocessor = FlatPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
-            embedding_reduction=None,
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            disable_embeddings=False,
             nn_scaler=nn_scaler,
         )
 
@@ -165,32 +158,27 @@ class JaggedDeepsets(nn.Module):
         numer_idx: dict[str, np.ndarray],
         categ_idx: dict[str, np.ndarray],
         categories: dict[str, np.ndarray | None],
-        output_dim: int,
+        preprocessor_config: JaggedPreprocessorConfig,
         object_dimensions: dict[str, int],
         numer_padding_tokens: dict[str, float | None],
         categ_padding_tokens: dict[str, int | None],
+        output_dim: int = 1,
         encoder_layers: int | list[int] = 2,
         decoder_layers: int | list[int] = 2,
         n_hidden: int | None = 128,
-        embedding_dim: int | None = None,
         act: str = "ReLU",
         act_out: str | None = None,
         use_batchnorm: bool = True,
         dropout: float = 0.0,
         mean_pooling: bool = True,
-        embedding_config_dct: dict[str, Any] | None = None,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
-        valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
         **act_kwargs,
     ) -> None:
         super().__init__()
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
 
         if flat_embeddings_fuse is None:
             flat_embeddings_fuse = {}
@@ -205,6 +193,8 @@ class JaggedDeepsets(nn.Module):
         self.object_idx = torch.nn.Parameter(torch.tensor(objects_idx, dtype=torch.int64), requires_grad=False)
         self.max_object_idx = max(objects_idx) + 1
 
+        embedding_dim = preprocessor_config.embedding_dim
+
         encoder_layers_dim, decoder_layers_dim, embedding_dim = _handle_layers_params(
             encoder_layers, decoder_layers, n_hidden, embedding_dim, output_dim
         )
@@ -214,25 +204,13 @@ class JaggedDeepsets(nn.Module):
         if not mean_pooling:
             decoder_layers_dim[0] = decoder_layers_dim[0] * len(object_dimensions)
 
-        if flat_embeddings_fuse.get("mode", None) == "cat":
-            jagged_embedding_dim = embedding_dim // 2
-        else:
-            jagged_embedding_dim = embedding_dim
-
         self.jagged_preprocessor = JaggedPreprocessor(
-            embedding_dim=jagged_embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            reduction=embedding_config_dct.get("reduction", "mean"),
-            conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
-            conv1d_norm_type=embedding_config_dct.get("conv1d_norm_type", "rmsnorm"),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
         )
 
@@ -248,7 +226,7 @@ class JaggedDeepsets(nn.Module):
         )
 
         self.flat_embeddings = flat_embeddings
-        self.disable_flat_embeddings_mask = True if embedding_config_dct.get("ple_config", None) is not None else False
+        self.disable_flat_embeddings_mask = preprocessor_config.ple is not None
 
         if flat_embeddings is not None:
             self.embeddings_fuser = FlatJaggedEmbeddingsFuser(

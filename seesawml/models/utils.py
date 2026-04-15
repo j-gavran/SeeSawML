@@ -1,4 +1,5 @@
 import copy
+import dataclasses
 import logging
 import os
 import re
@@ -15,8 +16,15 @@ from f9columnar.utils.helpers import load_json, load_pickle
 from omegaconf import DictConfig, ListConfig, open_dict
 
 from seesawml.models.deep_sets import FlatDeepSets, JaggedDeepsets
+from seesawml.models.embeddings.config import (
+    FlatPreprocessorConfig,
+    PLEConfig,
+    PostEmbeddingsConfig,
+    build_flat_preprocessor_config,
+    build_jagged_preprocessor_config,
+)
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 from seesawml.models.ensembles import EnsembleNet
-from seesawml.models.flat_preprocessor import FlatPreprocessor
 from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
@@ -69,39 +77,32 @@ def get_categories(
     return np.array(num_categories), categ_scaler.categories
 
 
-def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> dict[str, Any] | None:
+def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> PLEConfig | None:
     """Utility function to extract PLE config from embedding config and dataset config."""
-    if embedding_config.get("ple", None) is not None:
-        n_bins = dataset_conf.get("ple_bins", None)
+    if embedding_config.get("ple", None) is None:
+        return None
 
-        if n_bins is None:
-            raise ValueError("ple_bins must be specified in dataset_config for using PLE!")
+    n_bins = dataset_conf.get("ple_bins", None)
 
-        if isinstance(embedding_config["ple"], DictConfig):
-            embeddings_ple_config = dict(embedding_config["ple"])
-            use_ple = True
-        elif embedding_config["ple"] is True:
-            embeddings_ple_config = {}
-            use_ple = True
-        else:
-            use_ple = False
+    if n_bins is None:
+        raise ValueError("ple_bins must be specified in dataset_config for using PLE!")
 
-        if use_ple:
-            ple_config = {}
-
-            ple_config["n_bins"] = n_bins
-            ple_config["learn_bins"] = embeddings_ple_config.get("learn_bins", False)
-            ple_config["uniform_bins"] = embeddings_ple_config.get("uniform_bins", False)
-            ple_config["act"] = embeddings_ple_config.get("act", None)
-            ple_config["dropout"] = embeddings_ple_config.get("dropout", 0.0)
-            ple_config["layernorm"] = embeddings_ple_config.get("layernorm", False)
-            ple_config["ple_file_hash_str"] = get_hash_key(dataset_conf, extra_str=str(n_bins))
-        else:
-            ple_config = None
+    if isinstance(embedding_config["ple"], DictConfig):
+        embeddings_ple_config = dict(embedding_config["ple"])
+    elif embedding_config["ple"] is True:
+        embeddings_ple_config = {}
     else:
-        ple_config = None
+        return None
 
-    return ple_config
+    return PLEConfig(
+        n_bins=n_bins,
+        ple_file_hash_str=get_hash_key(dataset_conf, extra_str=str(n_bins)),
+        learn_bins=embeddings_ple_config.get("learn_bins", False),
+        uniform_bins=embeddings_ple_config.get("uniform_bins", False),
+        act=embeddings_ple_config.get("act", None),
+        dropout=embeddings_ple_config.get("dropout", 0.0),
+        norm_type=embeddings_ple_config.get("norm_type", None),
+    )
 
 
 def get_nn_dataset_scaler(selection: ColumnSelection, dataset_conf: DictConfig) -> NNDatasetScaler | None:
@@ -186,6 +187,14 @@ def _build_events_network(
     if ple_config is not None and nn_scaler is not None and nn_scaler.numer_scaling_enabled:
         raise ValueError("PLE scaling cannot be used together with numerical scaling!")
 
+    # build flat preprocessor config (shared across flat models, except "embeddings" which is special)
+    flat_embedding_dim = embedding_config.get("embedding_dim", architecture_config.get("n_hidden", 128))
+    preprocessor_config = build_flat_preprocessor_config(
+        embedding_dim=flat_embedding_dim,
+        embedding_config_dct=embedding_config,
+        disable_embeddings=architecture_config.get("disable_embeddings", False),
+    )
+
     # build the model
     model: nn.Module
     if model_name == "embeddings":
@@ -208,16 +217,24 @@ def _build_events_network(
                 raise ValueError("Embedding dimension must be even when using 'cat' fusion for flat embeddings.")
             embedding_dim = embedding_dim // 2
 
-        model = FlatPreprocessor(
+        post_flat_embeddings = architecture_config.get("post_flat_embeddings", None)
+        if post_flat_embeddings is not None:
+            post_flat_embeddings = PostEmbeddingsConfig(**dict(post_flat_embeddings))
+
+        flat_config = FlatPreprocessorConfig(
             embedding_dim=embedding_dim,
+            reduction=reduction,
+            numer_feature_wise_linear=flat_embedding_config.get("numer_feature_wise_linear", False),
+            post_embeddings=post_flat_embeddings,
+            ple=flat_ple_config,
+            disable_embeddings=flat_embedding_config.get("disable_embeddings", False),
+        )
+
+        model = FlatPreprocessor(
+            config=flat_config,
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
             categories=categories,
-            embedding_reduction=reduction,
-            numer_feature_wise_linear=flat_embedding_config.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=architecture_config.get("post_flat_embeddings", None),
-            ple_dct=flat_ple_config,
-            disable_embeddings=False,
             nn_scaler=nn_scaler,
         )
     elif model_name == "MLP":
@@ -227,22 +244,19 @@ def _build_events_network(
             layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
 
         n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
 
         model = MLP(
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
+            preprocessor_config=preprocessor_config,
             output_dim=output_dim,
             n_layers=n_layers,
-            n_hidden=n_hidden,
             layers_dim=layers_dim,
             act=architecture_config["act"],
             act_out=architecture_config.get("act_out", None),
             use_batchnorm=architecture_config.get("batchnorm", False),
             dropout=architecture_config.get("dropout", 0.0),
             categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
             nn_scaler=nn_scaler,
             **architecture_config.get("act_kwargs", {}),
         )
@@ -254,7 +268,6 @@ def _build_events_network(
 
         num_blocks = architecture_config.get("num_blocks", None)
         n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
         block_size = architecture_config.get("block_size", 2)
 
         if num_blocks is None and n_layers is not None:
@@ -264,8 +277,8 @@ def _build_events_network(
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
             output_dim=output_dim,
+            preprocessor_config=preprocessor_config,
             num_blocks=num_blocks,
-            n_hidden=n_hidden,
             block_size=block_size,
             res_layers=res_layers,
             act=architecture_config["act"],
@@ -273,8 +286,6 @@ def _build_events_network(
             use_batchnorm=architecture_config.get("batchnorm", True),
             dropout=architecture_config.get("dropout", 0.1),
             categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
             nn_scaler=nn_scaler,
             **architecture_config.get("act_kwargs", {}),
         )
@@ -291,17 +302,16 @@ def _build_events_network(
         model = FlatDeepSets(
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
+            preprocessor_config=dataclasses.replace(preprocessor_config, reduction=None),
             output_dim=output_dim,
             encoder_layers=encoder_layers,
             decoder_layers=decoder_layers,
             n_hidden=architecture_config["n_hidden"],
-            embedding_dim=architecture_config.get("embedding_dim", None),
             act=architecture_config["act"],
             act_out=architecture_config.get("act_out", None),
             use_batchnorm=architecture_config.get("batchnorm", True),
             dropout=architecture_config.get("dropout", 0.0),
             categories=categories,
-            embedding_config_dct=embedding_config,
             nn_scaler=nn_scaler,
             **architecture_config.get("act_kwargs", {}),
         )
@@ -315,10 +325,12 @@ def _build_events_network(
             attn_config=attn_config,
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
+            preprocessor_config=dataclasses.replace(
+                preprocessor_config, embedding_dim=attn_config.block.embedding_dim, reduction=None
+            ),
             dim_out=output_dim,
             act_out=architecture_config.get("act_out", None),
             categories=categories,
-            embedding_config_dct=embedding_config,
             use_cls_token=architecture_config.get("use_cls_token", True),
             nn_scaler=nn_scaler,
         )
@@ -329,14 +341,13 @@ def _build_events_network(
             layers_dim = [architecture_config["input_dim"]] + architecture_config["layers_dim"] + [output_dim]
 
         n_layers = architecture_config.get("n_layers", None)
-        n_hidden = architecture_config.get("n_hidden", None)
 
         model = EnsembleNet(
             numer_idx=numer_columns_idx,
             categ_idx=categ_columns_idx,
+            preprocessor_config=preprocessor_config,
             output_dim=output_dim,
             n_layers=n_layers,
-            n_hidden=n_hidden,
             layers_dim=layers_dim,
             act=architecture_config["act"],
             act_out=architecture_config.get("act_out", None),
@@ -346,8 +357,6 @@ def _build_events_network(
             channels=architecture_config.get("channels", 1),
             use_log_var=architecture_config.get("use_log_var", False),
             categories=categories,
-            embedding_config_dct=embedding_config,
-            disable_embeddings=architecture_config.get("disable_embeddings", False),
             nn_scaler=nn_scaler,
         )
     else:
@@ -460,6 +469,17 @@ def _build_jagged_network(
 
     embedding_config["ple_config"] = ple_config
 
+    # setup MLP mixer config
+    mixer_config = architecture_config.get("mixer", None)
+    if mixer_config is not None:
+        mixer = dict(mixer_config)
+        # inherit sdp_backend from architecture_config if not set in mixer
+        if "sdp_backend" not in mixer:
+            sdp_backend = architecture_config.get("sdp_backend", None)
+            if sdp_backend is not None:
+                mixer["sdp_backend"] = dict(sdp_backend)
+        embedding_config["mixer"] = mixer
+
     # setup flat embeddings if configured
     if architecture_config.get("flat_embeddings", None) is not None:
         flat_embeddings = _build_events_network(
@@ -491,6 +511,14 @@ def _build_jagged_network(
     # check if model should use varlen inputs
     use_varlen = selection.is_varlen() and not dataset_conf.get("varlen_to_padded", False)
 
+    # build jagged preprocessor config (shared across all jagged models)
+    jagged_embedding_dim = architecture_config.get("embedding_dim", architecture_config.get("n_hidden", 128))
+    preprocessor_config = build_jagged_preprocessor_config(
+        embedding_dim=jagged_embedding_dim,
+        embedding_config_dct=embedding_config,
+        valid_type_values=valid_type_values,
+    )
+
     # build the model
     model: nn.Module
     if model_name == "DeepSets":
@@ -507,6 +535,7 @@ def _build_jagged_network(
             numer_idx=numer_columns_idx_dct,
             categ_idx=categ_columns_idx_dct,
             categories=categories_dct,
+            preprocessor_config=preprocessor_config,
             output_dim=output_dim,
             object_dimensions=object_dims,
             numer_padding_tokens=numer_padding_tokens,
@@ -514,16 +543,13 @@ def _build_jagged_network(
             encoder_layers=encoder_layers,
             decoder_layers=decoder_layers,
             n_hidden=architecture_config["n_hidden"],
-            embedding_dim=architecture_config.get("embedding_dim", None),
             act=architecture_config["act"],
             act_out=architecture_config.get("act_out", None),
             use_batchnorm=architecture_config.get("batchnorm", True),
             dropout=architecture_config.get("dropout", 0.0),
             mean_pooling=architecture_config.get("mean_pooling", True),
-            embedding_config_dct=embedding_config,
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             **architecture_config.get("act_kwargs", {}),
         )
@@ -538,6 +564,7 @@ def _build_jagged_network(
             numer_idx=numer_columns_idx_dct,
             categ_idx=categ_columns_idx_dct,
             categories=categories_dct,
+            preprocessor_config=preprocessor_config,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
             object_dimensions=object_dims,
@@ -546,13 +573,11 @@ def _build_jagged_network(
             act_out=architecture_config.get("act_out", None),
             seed_strategy=architecture_config.get("seed_strategy", "pooling"),
             set_predictor_dct=dict(architecture_config.get("set_predictor", {})),
-            embedding_config_dct=embedding_config,
             use_setnorm=architecture_config.get("use_setnorm", False),
             flat_embeddings=flat_embeddings,
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
         )
     elif model_name == "ParticleTransformer":
@@ -577,14 +602,13 @@ def _build_jagged_network(
             particle_blocks=particle_blocks,
             class_blocks=architecture_config.get("class_blocks", 2),
             dim_out=output_dim,
-            embedding_config_dct=embedding_config,
+            preprocessor_config=preprocessor_config,
             flat_embeddings=flat_embeddings,
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
             particle_attention=particle_attention_config,
             logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=use_varlen,
         )
@@ -613,14 +637,13 @@ def _build_jagged_network(
             particle_blocks=particle_blocks,
             class_blocks=architecture_config.get("class_blocks", 2),
             dim_out=output_dim,
-            embedding_config_dct=embedding_config,
+            preprocessor_config=preprocessor_config,
             flat_embeddings=flat_embeddings,
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
             particle_attention=particle_attention_config,
             logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=False,
             rank3_config=build_rank3_config_from_particle_attention(
@@ -649,13 +672,12 @@ def _build_jagged_network(
             particle_blocks=particle_blocks,
             class_blocks=architecture_config.get("class_blocks", 2),
             dim_out=output_dim,
-            embedding_config_dct=embedding_config,
+            preprocessor_config=preprocessor_config,
             flat_embeddings=flat_embeddings,
             flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
             flat_model=events_model,
             flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
             logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
             use_varlen=use_varlen,
         )

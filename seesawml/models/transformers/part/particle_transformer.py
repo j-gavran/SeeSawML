@@ -9,7 +9,8 @@ from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
-from seesawml.models.jagged_preprocessor import JaggedPreprocessor
+from seesawml.models.embeddings.config import JaggedPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import JaggedPreprocessor
 from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser, VarlenCLS
 from seesawml.models.transformers.attention import (
     AttentionBlock,
@@ -68,14 +69,13 @@ class ParticleTransformer(nn.Module):
         particle_blocks: int = 3,
         class_blocks: int = 2,
         dim_out: int = 1,
-        embedding_config_dct: dict[str, Any] | None = None,
+        preprocessor_config: JaggedPreprocessorConfig | None = None,
         flat_embeddings: nn.Module | None = None,
         flat_embeddings_fuse: dict[str, Any] | None = None,
         flat_model: nn.Module | None = None,
         flat_model_fuse: dict[str, Any] | None = None,
         particle_attention: ParticleAttentionConfig | None = None,
         logits_norm_type: str = "RMSNorm",
-        valid_type_values: dict[str, list[int]] | None = None,
         nn_scaler: NNDatasetScaler | None = None,
         use_varlen: bool = False,
     ) -> None:
@@ -83,9 +83,6 @@ class ParticleTransformer(nn.Module):
 
         block_config = attn_config.block
         embedding_dim = block_config.embedding_dim
-
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
 
         if flat_embeddings_fuse is None:
             flat_embeddings_fuse = {}
@@ -114,20 +111,16 @@ class ParticleTransformer(nn.Module):
 
         self._setup_particle_attention(embedding_dim, block_config.heads)
 
+        if preprocessor_config is None:
+            preprocessor_config = JaggedPreprocessorConfig(embedding_dim=embedding_dim)
+
         self.jagged_preprocessor = JaggedPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
             numer_padding_tokens=numer_padding_tokens,
             categ_padding_tokens=categ_padding_tokens,
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            reduction=embedding_config_dct.get("reduction", "mean"),
-            conv1d_embedding=embedding_config_dct.get("conv1d_embedding", False),
-            conv1d_norm_type=embedding_config_dct.get("conv1d_norm_type", "rmsnorm"),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            valid_type_values=valid_type_values,
             nn_scaler=nn_scaler,
         )
 
@@ -195,7 +188,7 @@ class ParticleTransformer(nn.Module):
         )
 
         self.flat_embeddings = flat_embeddings
-        self.disable_flat_embeddings_mask = True if embedding_config_dct.get("ple_config", None) is not None else False
+        self.disable_flat_embeddings_mask = preprocessor_config.ple is not None
 
         if flat_embeddings is not None:
             fuse_kwargs = flat_embeddings_fuse.get("fuse_kwargs", None) or {}

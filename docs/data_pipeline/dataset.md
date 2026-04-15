@@ -79,13 +79,9 @@ Settings for the [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#t
 !!! Info "Supported Scalers"
     List of supported scalers:
 
-    - `minmax`: Min-Max scaler
-    - `maxabs`: Max-Abs scaler
-    - `standard`: Standard scaler (Z-score normalization)
-    - `robust`: Robust scaler (using median and interquartile range)
-    - `quantile`: Quantile normalizer
-    - `power`: Power transform
-    - `logit`: Logit transform
+    - `standard`: Standard scaler (Z-score normalization), $(X - \mu) / \sigma$
+    - `minmax`: Min-Max scaler, $(X - X_\min) / (X_\max - X_\min)$
+    - `logit`: MinMax to $[0,1]$ then logit transform with smoothing parameter $\alpha$
     - `standard_logit`: Logit followed by standard scaler
 
     Only `minmax` and `standard` scalers support `partial_fit`, meaning they can be fitted in batches. Other scalers require all data to be available at once for fitting.

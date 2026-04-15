@@ -1,5 +1,3 @@
-from typing import Any
-
 import numpy as np
 import torch
 from einops import repeat
@@ -7,7 +5,8 @@ from f9columnar.ml.nn_scalers import NNDatasetScaler
 from torch import nn
 
 from seesawml.models.activations import get_activation
-from seesawml.models.flat_preprocessor import FlatPreprocessor
+from seesawml.models.embeddings.config import FlatPreprocessorConfig
+from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 from seesawml.models.transformers.attention import AttentionEncoder
 from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 from seesawml.models.transformers.norms import select_norm
@@ -19,10 +18,10 @@ class EventTransformer(nn.Module):
         attn_config: AttentionEncoderConfig,
         numer_idx: np.ndarray,
         categ_idx: np.ndarray,
+        preprocessor_config: FlatPreprocessorConfig,
         dim_out: int = 1,
         act_out: str | None = None,
         categories: np.ndarray | None = None,
-        embedding_config_dct: dict[str, Any] | None = None,
         use_cls_token: bool = True,
         nn_scaler: NNDatasetScaler | None = None,
     ) -> None:
@@ -36,14 +35,15 @@ class EventTransformer(nn.Module):
             Indices of numerical features.
         categ_idx : np.ndarray
             Indices of categorical features.
+        preprocessor_config : FlatPreprocessorConfig
+            Configuration for the flat preprocessor. `embedding_dim` must match
+            `attn_config.block.embedding_dim`.
         dim_out : int, optional
             Binary prediction, but could be anything, by default 1.
         act_out : str, optional
             Activation function for the output layer, by default None. If None, Identity is applied.
         categories : np.ndarray, optional
             Array of categories, by default None. If None, no categorical embeddings are used.
-        embedding_config_dct : dict[str, Any] | None, optional
-            Configuration dictionary for embeddings, by default None.
         use_cls_token : bool, optional
             Whether to use a classification token, by default True.
         nn_scaler : NNDatasetScaler | None, optional
@@ -60,19 +60,11 @@ class EventTransformer(nn.Module):
         block_config = attn_config.block
         embedding_dim = block_config.embedding_dim
 
-        if embedding_config_dct is None:
-            embedding_config_dct = {}
-
         self.flat_preprocessor = FlatPreprocessor(
-            embedding_dim=embedding_dim,
+            config=preprocessor_config,
             numer_idx=numer_idx,
             categ_idx=categ_idx,
             categories=categories,
-            embedding_reduction=None,
-            numer_feature_wise_linear=embedding_config_dct.get("numer_feature_wise_linear", False),
-            post_embeddings_dct=embedding_config_dct.get("post_embeddings_dct", None),
-            ple_dct=embedding_config_dct.get("ple_config", None),
-            disable_embeddings=False,
             nn_scaler=nn_scaler,
         )
 
