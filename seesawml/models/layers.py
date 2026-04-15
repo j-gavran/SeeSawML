@@ -5,7 +5,6 @@ from einops import rearrange
 from torch import nn
 
 from seesawml.models.activations import get_activation
-from seesawml.models.transformers.attention import CrossAttention
 
 
 class FeedForwardLayer(nn.Module):
@@ -154,7 +153,7 @@ class MeanPoolingLayer(nn.Module):
 
 
 class FlatJaggedModelFuser(nn.Module):
-    _VALID_MODES = {"add", "cat", "learn", "gate", "attn"}
+    _VALID_MODES = {"add", "cat", "learn", "gate"}
 
     def __init__(self, fuse_mode: str, output_dim: int | None, fuse_kwargs: dict[str, Any] | None = None) -> None:
         """Fusing layer to combine flat and jagged inputs coming from a flat model and a jagged model.
@@ -162,7 +161,7 @@ class FlatJaggedModelFuser(nn.Module):
         Parameters
         ----------
         fuse_mode : str
-            Mode of fusion. Options are 'add', 'cat' (recommended), 'learn', 'gate', 'attn' (experimental).
+            Mode of fusion. Options are 'add', 'cat', 'learn', 'gate' (recommended).
         output_dim : int | None
             Expected output dimension. If None, will be 1.
         fuse_kwargs : dict[str, Any] | None, optional
@@ -187,7 +186,9 @@ class FlatJaggedModelFuser(nn.Module):
         self.fuse_cat = fuse_mode == "cat"
         self.fuse_learn = fuse_mode == "learn"
         self.fuse_gate = fuse_mode == "gate"
-        self.fuse_attn = fuse_mode == "attn"
+
+        flat_dim = fuse_kwargs.get("flat_dim", output_dim)
+        self.flat_proj = nn.Linear(flat_dim, output_dim) if flat_dim != output_dim else None
 
         if self.fuse_cat:
             self.cat_model = nn.Linear(2 * output_dim, output_dim)
@@ -198,23 +199,10 @@ class FlatJaggedModelFuser(nn.Module):
         if self.fuse_gate:
             self.gate = nn.Sequential(nn.Linear(2 * output_dim, output_dim), nn.Sigmoid())
 
-        if self.fuse_attn:
-            embedding_dim = fuse_kwargs.get("embedding_dim", 64)
-
-            self.flat_proj = nn.Linear(output_dim, embedding_dim)
-            self.jagged_proj = nn.Linear(output_dim, embedding_dim)
-
-            self.attn_layer = CrossAttention(
-                dim=embedding_dim,
-                heads=fuse_kwargs.get("heads", 4),
-                dim_head=fuse_kwargs.get("dim_head", 16),
-                attn_dropout=fuse_kwargs.get("dropout", 0.1),
-                normalize_q=True,
-                dim_out=output_dim,
-                sdp_backend=fuse_kwargs.get("sdp_backend", None),
-            )
-
     def forward(self, flat_x: torch.Tensor, jagged_x: torch.Tensor) -> torch.Tensor:
+        if self.flat_proj is not None:
+            flat_x = self.flat_proj(flat_x)
+
         if self.fuse_add:
             return flat_x + jagged_x
         elif self.fuse_cat:
@@ -225,32 +213,20 @@ class FlatJaggedModelFuser(nn.Module):
         elif self.fuse_gate:
             gate_score = self.gate(torch.cat([flat_x, jagged_x], dim=-1))
             return gate_score * flat_x + (1 - gate_score) * jagged_x
-        elif self.fuse_attn:
-            flat_x_proj = self.flat_proj(flat_x).unsqueeze(1)
-            jagged_x_proj = self.jagged_proj(jagged_x).unsqueeze(1)
-
-            attn = self.attn_layer(jagged_x_proj, flat_x_proj)
-            return attn.squeeze(1)
         else:
             raise RuntimeError("Fuse mode not recognized (this should not happen — check _VALID_MODES)")
 
 
 class FlatJaggedEmbeddingsFuser(nn.Module):
-    _VALID_MODES = {"add", "cat_proj", "learn", "gate", "attn", "res_attn"}
+    _VALID_MODES = {"add", "cat_proj", "learn", "gate"}
 
-    def __init__(
-        self,
-        fuse_mode: str,
-        output_dim: int,
-        fuse_kwargs: dict[str, Any] | None = None,
-    ) -> None:
+    def __init__(self, fuse_mode: str, output_dim: int, fuse_kwargs: dict[str, Any] | None = None) -> None:
         """Fusing layer to combine flat and jagged inputs coming from flat embeddings and jagged embeddings.
 
         Parameters
         ----------
         fuse_mode : str
-            Mode of fusion. Options are 'add', 'cat_proj', 'learn', 'gate',
-            'attn' (experimental), 'res_attn' (experimental).
+            Mode of fusion. Options are 'add', 'cat_proj', 'learn', 'gate' (recommended).
         output_dim : int
             Expected output dimension.
         fuse_kwargs : dict[str, Any] | None, optional
@@ -286,22 +262,11 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
         if fuse_mode == "gate":
             self.gate = nn.Sequential(nn.Linear(output_dim + output_dim, output_dim), nn.Sigmoid())
 
-        if fuse_mode in ("attn", "res_attn"):
-            self.attn_layer = CrossAttention(
-                dim=output_dim,
-                heads=fuse_kwargs.get("heads", 4),
-                dim_head=fuse_kwargs.get("dim_head", 16),
-                attn_dropout=fuse_kwargs.get("dropout", 0.1),
-                normalize_q=True,
-                dim_out=output_dim,
-                sdp_backend=fuse_kwargs.get("sdp_backend", None),
-            )
-
     def forward(self, flat_x: torch.Tensor, jagged_x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         mode = self.fuse_mode
 
-        if mode not in ("attn", "res_attn"):
-            flat_x = rearrange(flat_x, "b e -> b 1 e")
+        # if 2D add sequence dim for flat_x to match jagged_x shape: [batch, embed_dim] -> [batch, 1, embed_dim]
+        flat_x = flat_x.reshape(flat_x.shape[0], -1, flat_x.shape[-1])
 
         if self.flat_proj is not None:
             flat_x = self.flat_proj(flat_x)
@@ -318,11 +283,6 @@ class FlatJaggedEmbeddingsFuser(nn.Module):
             flat_x_expanded = flat_x.expand(-1, jagged_x.shape[1], -1)
             gate_score = self.gate(torch.cat([flat_x_expanded, jagged_x], dim=-1))
             fused = gate_score * flat_x + (1 - gate_score) * jagged_x
-        elif mode == "attn":
-            fused = self.attn_layer(jagged_x, context=flat_x)
-        elif mode == "res_attn":
-            attn_out = self.attn_layer(jagged_x, context=flat_x)
-            fused = jagged_x + attn_out
         else:
             raise RuntimeError(f"Fuse mode '{mode}' not recognized")
 

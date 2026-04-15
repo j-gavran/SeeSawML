@@ -44,6 +44,13 @@ class DropPath(nn.Module):
 
 
 class Attend(nn.Module):
+    _SDP_BACKENDS = {
+        "enable_math": "MATH",
+        "enable_flash": "FLASH_ATTENTION",
+        "enable_mem_efficient": "EFFICIENT_ATTENTION",
+        "enable_cudnn": "CUDNN_ATTENTION",
+    }
+
     def __init__(
         self,
         heads: int,
@@ -113,6 +120,32 @@ class Attend(nn.Module):
 
         self._mask_value = -1e9 if talking_heads else float("-inf")
 
+    def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
+        valid_keys = set(self._SDP_BACKENDS.keys())
+
+        used_sdp_backend: dict[str, bool] = {}
+
+        for key, is_used in sdp_backend.items():
+            if key not in valid_keys:
+                raise ValueError(f"Invalid key '{key}' in sdp_backend. Valid keys are: {sorted(valid_keys)}.")
+
+            used_sdp_backend[key] = is_used
+
+        for k in valid_keys:
+            if k not in used_sdp_backend:
+                used_sdp_backend[k] = False
+
+        if not any(used_sdp_backend.values()):
+            self.use_sdp = False
+            return None
+
+        self._sdp_backend_keys: list[str] = [k for k, v in used_sdp_backend.items() if v]
+
+    @property
+    def sdp_context_manager(self):
+        backends = [getattr(SDPBackend, self._SDP_BACKENDS[k]) for k in self._sdp_backend_keys]
+        return partial(torch.nn.attention.sdpa_kernel, backends=backends)
+
     def _headwise_attention(
         self,
         q: torch.Tensor,
@@ -130,34 +163,6 @@ class Attend(nn.Module):
             return self._sdp_attention(q, k, v, scale, mask, bias)
 
         return self._manual_attention(q, k, v, scale, mask, bias)
-
-    def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
-        str_to_backend = {
-            "enable_math": SDPBackend.MATH,
-            "enable_flash": SDPBackend.FLASH_ATTENTION,
-            "enable_mem_efficient": SDPBackend.EFFICIENT_ATTENTION,
-            "enable_cudnn": SDPBackend.CUDNN_ATTENTION,
-        }
-
-        used_sdp_backend: dict[str, bool] = {}
-
-        for key, is_used in sdp_backend.items():
-            if key not in str_to_backend:
-                raise ValueError(f"Invalid key '{key}' in sdp_backend. Valid keys are: {list(str_to_backend.keys())}.")
-
-            used_sdp_backend[key] = is_used
-
-        for k in str_to_backend.keys():
-            if k not in used_sdp_backend:
-                used_sdp_backend[k] = False
-
-        if not any(used_sdp_backend.values()):
-            self.use_sdp = False
-            return None
-
-        sdpa_backends = [str_to_backend[enable_str] for enable_str, enable in used_sdp_backend.items() if enable]
-
-        self.sdp_context_manager = partial(torch.nn.attention.sdpa_kernel, backends=sdpa_backends)
 
     def _sdp_attention(
         self,
@@ -449,65 +454,6 @@ class VarlenClassAttention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, culens_q, max_len_q, culens_k=culens_k, max_len_k=max_len_k)
 
         out = rearrange(attn, "n h d -> n (h d)")
-        return self.to_out(out)
-
-
-class CrossAttention(nn.Module):
-    """Batched cross-attention with separate norms for query and context."""
-
-    def __init__(
-        self,
-        dim: int,
-        heads: int = 8,
-        dim_head: int = 64,
-        attn_dropout: float = 0.1,
-        normalize_q: bool = False,
-        dim_out: int | None = None,
-        norm_type: str = "RMSNorm",
-        sdp_backend: dict[str, bool] | None = None,
-    ) -> None:
-        super().__init__()
-        self.heads = heads
-        self.normalize_q = normalize_q
-
-        if self.normalize_q:
-            self.q_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
-
-        self.kv_norm, self.is_masked_norm = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"})
-
-        self.scale = dim_head**-0.5
-
-        inner_dim = dim_head * heads
-
-        self.to_q = nn.Linear(dim, inner_dim, bias=False)
-        self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
-
-        self.attend = Attend(heads, dim_head, dropout_p=attn_dropout, sdp_backend=sdp_backend)
-
-        self.to_out = nn.Linear(inner_dim, dim if dim_out is None else dim_out, bias=False)
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        context: torch.Tensor,
-        mask: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        if self.normalize_q:
-            # mask is (B, 1, Lq, Lk); extract q padding from first key column
-            q_norm_mask = ~mask[:, 0, :, 0] if mask is not None and self.is_masked_norm else None
-            x = self.q_norm(x, mask=q_norm_mask)
-
-        # extract kv padding from first query row
-        kv_norm_mask = ~mask[:, 0, 0, :] if mask is not None and self.is_masked_norm else None
-        context = self.kv_norm(context, mask=kv_norm_mask)
-
-        q = self.to_q(x)
-        k, v = self.to_kv(context).chunk(2, dim=-1)
-
-        attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
-
-        out = rearrange(attn, "b h n d -> b n (h d)")
         return self.to_out(out)
 
 
