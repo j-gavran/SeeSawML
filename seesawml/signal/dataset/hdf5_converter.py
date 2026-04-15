@@ -96,10 +96,20 @@ class SignalMassProcessor(Processor):
 
         return ml_mass
 
+    def _current_dataset_name(self) -> str:
+        current_file = self.reports["file_path"]
+        parsed_job_info = extract_dataset_from_job(current_file)
+
+        if parsed_job_info is None:
+            raise RuntimeError(f"Could not extract dataset name from file {current_file}!")
+
+        return parsed_job_info.dataset
+
     def _add_ml_mass(self, arrays: ak.Array) -> None:
         ml_mass: np.ndarray | float
 
-        matched = next((name for name in self.ml_mass_names if name in self.reports["file"]), None)
+        dataset_name = self._current_dataset_name()
+        matched = next((name for name in self.ml_mass_names if name == dataset_name), None)
         if matched is not None:
             ml_mass = float(self.ml_mass_config[matched].mass)  # type: ignore[union-attr, index]
             arrays["sig_type"] = ml_mass
@@ -116,7 +126,7 @@ class SignalMassProcessor(Processor):
 
         if self.signal_label is None:
             arrays["sig_type"] = -1.0
-        elif self.signal_label in self.reports["file_path"]:
+        elif self.signal_label == self._current_dataset_name():
             arrays["sig_type"] = self._get_ml_mass(arrays)
         else:
             arrays["sig_type"] = -1.0
@@ -140,9 +150,15 @@ class LabelsProcessor(Processor):
 
     def _get_label(self) -> int:
         current_file = self.reports["file_path"]
+        parsed_job_info = extract_dataset_from_job(current_file)
+
+        if parsed_job_info is None:
+            raise RuntimeError(f"Could not extract dataset name from file {current_file}!")
+
+        dataset_name = parsed_job_info.dataset
 
         for i, label in enumerate(self.labels):
-            if label in current_file:
+            if label == dataset_name:
                 return i + self.offset
 
         if not self.other_label:
@@ -341,17 +357,14 @@ def build_datasets(
     if filter_labels is not None:
         filter_files = []
         for file in files:
-            base_name = os.path.basename(file).split(".")[0]
+            parsed_job_info = extract_dataset_from_job(file)
+            if parsed_job_info is None:
+                raise RuntimeError(f"Could not extract dataset name from file {file}!")
 
-            if base_name.startswith("f9col"):
-                parsed_job_info = extract_dataset_from_job(base_name)
-                if parsed_job_info is None:
-                    raise RuntimeError(f"Could not extract dataset name from file {file} with base name {base_name}!")
-
-                base_name = parsed_job_info.dataset
+            dataset_name = parsed_job_info.dataset
 
             for label in filter_labels:
-                if label == base_name:
+                if label == dataset_name:
                     filter_files.append(file)
                     dataset_groups.setdefault(label, []).append(file)
                     break
