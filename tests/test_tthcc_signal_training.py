@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import lightning as L
@@ -14,7 +13,7 @@ from seesawml.inference.onnx.export import export_onnx_model
 from seesawml.inference.wrappers import RawFlatWrapper, RawJaggedWrapper
 from seesawml.signal.training.sig_bkg_trainer import build_sig_bkg_model, get_signal_data_module
 from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.batches import unpack_dataset_batch, unpack_weighted_batch
+from seesawml.utils.batches import FlatBatchHandler, JaggedBatchHandler
 from seesawml.utils.helpers import get_hash_key
 
 _CLASSES = [
@@ -714,9 +713,7 @@ class TestSignalTrainingIntegration:
         save_path = str(artifacts_dir / f"{train_cfg.__name__.split('Config')[0]}.onnx")
 
         if is_events_only:
-            X, _, _, _, _ = unpack_weighted_batch(batch)
-            if X is None:
-                raise RuntimeError("Flat validation batch is missing features.")
+            X, _, _, _, _ = FlatBatchHandler.unpack(batch)
 
             example_input = X[:1].cpu().float()
 
@@ -740,22 +737,18 @@ class TestSignalTrainingIntegration:
 
             example_inputs: list[torch.Tensor] = []
             if has_events_input:
-                X_ev, _, _, _, _ = unpack_dataset_batch(batch[0]["events"])
-                if X_ev is None:
-                    raise RuntimeError("Validation batch is missing event features.")
+                ev = JaggedBatchHandler.unpack(batch, "events")
 
-                X_ev = X_ev[:1].cpu().float()
+                X_ev = ev.X[:1].cpu().float()
                 example_inputs.append(X_ev)
 
             for k in collection_names:
-                X_coll, _, _, type_t, _ = unpack_dataset_batch(batch[0][k])
-                if X_coll is None:
-                    raise RuntimeError(f"Validation batch is missing features for collection {k}.")
+                coll = JaggedBatchHandler.unpack(batch, k)
 
-                X_coll = X_coll[:1].cpu().float()
+                X_coll = coll.X[:1].cpu().float()
 
-                if type_t is not None:
-                    type_col = type_t[:1].cpu().float().unsqueeze(-1)  # (1, N, 1)
+                if coll.y_aux is not None:
+                    type_col = coll.y_aux[:1].cpu().float().unsqueeze(-1)  # (1, N, 1)
                 else:
                     type_col = torch.zeros(1, X_coll.shape[1], 1)
 

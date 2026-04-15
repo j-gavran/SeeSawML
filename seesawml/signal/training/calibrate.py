@@ -1,5 +1,6 @@
 import logging
 import os
+from typing import Any
 
 import hydra
 import lightning as L
@@ -14,55 +15,69 @@ from torch.utils.data import DataLoader
 from seesawml.models.calibration import Calibrator, get_calibration_wrapper
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.signal.training.sig_bkg_trainer import get_signal_data_module, load_sig_bkg_model
-from seesawml.utils.batches import prepare_jagged_model_inputs, unpack_dataset_batch, unpack_weighted_batch
+from seesawml.utils.batches import FlatBatchHandler, JaggedBatchHandler
 from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
 from seesawml.utils.loggers import get_batch_progress, setup_logger
+
+_flat_handler = FlatBatchHandler()
+_jagged_handler = JaggedBatchHandler()
 
 
 def _get_flat_batch(
     batch: WeightedBatchType,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    X, y, w, _, _ = unpack_weighted_batch(batch)
-    if X is None or y is None:
-        raise RuntimeError("X or y is None in the provided batch!")
+    unpacked = _flat_handler.unpack(batch)
 
-    X, y = X.to(device), y.to(device)
-    mc_weights = w.to(device) if w is not None else None
+    X, y = unpacked.X.to(device), unpacked.y.to(device)
+    mc_weights = unpacked.w.to(device) if unpacked.w is not None else None
 
     return X, y, mc_weights
 
 
 def _get_jagged_batch(
-    batch: FullWeightedBatchType,
-    device: torch.device,
+    batch: FullWeightedBatchType, device: torch.device
 ) -> tuple[
     torch.Tensor,
     list[torch.Tensor],
-    dict[str, list[torch.Tensor | None] | torch.Tensor | None],
+    dict[str, Any],
     torch.Tensor,
     torch.Tensor | None,
 ]:
-    X_events, Xs, type_tensors, culens, culens_perm = prepare_jagged_model_inputs(batch)
-    _, y, w, _, _ = unpack_dataset_batch(batch[0]["events"])
+    _, reports = batch
 
-    if X_events is None:
-        raise RuntimeError("Event features are None in the provided batch!")
-    if y is None:
-        raise RuntimeError("Labels are None in the provided batch!")
+    events = _jagged_handler.unpack(batch, "events")
+    if events.y is None:
+        raise RuntimeError("'events' dataset must provide y for calibration!")
 
-    X_events, y = X_events.to(device), y.to(device)
-    Xs = [x.to(device) for x in Xs]
-    mc_weights = w.to(device) if w is not None else None
-    model_kwargs: dict[str, list[torch.Tensor | None] | torch.Tensor | None] = {
-        "type_tensors": (
-            [type_tensor.to(device) if type_tensor is not None else None for type_tensor in type_tensors]
-            if type_tensors is not None
+    if reports["is_varlen"]:
+        varlen = _jagged_handler.prepare_varlen_inputs(batch)
+        X_events = varlen.X_events.to(device)
+        Xs = [x.to(device) for x in varlen.Xs]
+        type_tensors: list[torch.Tensor | None] | None = (
+            [t.to(device) if t is not None else None for t in varlen.type_tensors]
+            if varlen.type_tensors is not None
             else None
-        ),
-        "culens": culens.to(device) if culens is not None else None,
-        "culens_perm": culens_perm.to(device) if culens_perm is not None else None,
-    }
+        )
+        model_kwargs: dict[str, list[torch.Tensor | None] | torch.Tensor | int | None] = {
+            "type_tensors": type_tensors,
+            "culens": varlen.culens.to(device),
+            "culens_perm": varlen.culens_perm.to(device),
+            "max_len": varlen.max_len,
+        }
+    else:
+        padded = _jagged_handler.prepare_padded_inputs(batch)
+        X_events = padded.X_events.to(device)
+        Xs = [x.to(device) for x in padded.Xs]
+        type_tensors = (
+            [t.to(device) if t is not None else None for t in padded.type_tensors]
+            if padded.type_tensors is not None
+            else None
+        )
+        model_kwargs = {"type_tensors": type_tensors}
+
+    y = events.y.to(device)
+    mc_weights = events.w.to(device) if events.w is not None else None
 
     return X_events, Xs, model_kwargs, y, mc_weights
 

@@ -53,6 +53,8 @@ class EncoderOutput:
 
 
 class ParticleTransformer(nn.Module):
+    _participating_idx: torch.Tensor
+
     def __init__(
         self,
         attn_config: AttentionEncoderConfig,
@@ -103,7 +105,6 @@ class ParticleTransformer(nn.Module):
             start_idx += length
 
         self.use_varlen = use_varlen
-        self.total_max_length = sum(object_dimensions.values())
 
         # Pairwise attention setup
         self.particle_attention = particle_attention
@@ -295,35 +296,18 @@ class ParticleTransformer(nn.Module):
         del self.varlen_cls_token
         self.use_varlen = False
 
-    def _encode(
+    def _encode_padded(
         self,
         X_events: torch.Tensor,
-        Xs: list[torch.Tensor] | torch.Tensor,
+        Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
-        culens: torch.Tensor | None = None,
-        culens_perm: torch.Tensor | None = None,
     ) -> EncoderOutput:
-        """Embed particles, compute pairwise/MET features, and run particle attention blocks."""
-        if culens is not None and self.particle_attention is not None:
-            raise RuntimeError("Variable-length input (culens) is not supported with particle attention!")
-
-        x_jagged_valid: torch.Tensor | None = None
-        particle_adjacency_mask: torch.Tensor | None = None
-
-        if culens is None or torch.onnx.is_in_onnx_export():
-            x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
-        else:
-            x_jagged, _ = self.jagged_preprocessor(Xs, culens_perm=culens_perm)
-
-        if x_jagged_valid is not None:
-            particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
-
-        pairwise_bias: torch.Tensor | None = None
-        kinematics: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
+        particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
         if self.particle_attention is not None:
             # Extract kinematics once for both pairwise and MET paths.
-            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)  # type: ignore[arg-type]
+            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
             kinematics = (pt, eta, phi, energy, sub_mask)
 
             # Particle-particle pairwise features -> attention bias
@@ -332,7 +316,7 @@ class ParticleTransformer(nn.Module):
 
             # Scatter sub-matrix bias into full N_total x N_total if partial participation
             if self._partial_participation:
-                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])  # type: ignore[arg-type]
+                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])
 
             # MET-particle features -> per-particle embedding (separate pathway)
             if self._met_config is not None:
@@ -342,14 +326,14 @@ class ParticleTransformer(nn.Module):
                 if self.met_pairwise is not None:
                     met_bias = self.met_pairwise(met_features, met_sub_mask)
                     if self._partial_participation:
-                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])  # type: ignore[arg-type]
+                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])
 
-                    pairwise_bias = pairwise_bias + met_bias  # type: ignore[operator]
+                    pairwise_bias = pairwise_bias + met_bias
 
                 # Expand met_embedding to full sequence length for injection
                 if self._partial_participation:
                     full_met = met_embedding.new_zeros(x_jagged.shape[0], x_jagged.shape[1], met_embedding.shape[-1])
-                    full_met[:, self._participating_idx, :] = met_embedding  # type: ignore[index]
+                    full_met[:, self._participating_idx, :] = met_embedding
                     met_embedding = full_met
 
                 # Inject MET embeddings into particle embeddings.
@@ -357,76 +341,126 @@ class ParticleTransformer(nn.Module):
 
         if self.flat_embeddings is not None:
             x_flat = self.flat_embeddings(X_events)
+            x_jagged = self.embeddings_fuser(
+                x_flat,
+                x_jagged,
+                mask=None if self.disable_flat_embeddings_mask else x_jagged_valid,
+            )
 
-            if culens is not None:
-                x_jagged = self.embeddings_fuser.varlen_forward(x_flat, x_jagged, culens)
-            else:
-                x_jagged = self.embeddings_fuser(
-                    x_flat,
-                    x_jagged,
-                    mask=None if self.disable_flat_embeddings_mask else x_jagged_valid,
-                )
-
-        if culens is not None:
-            for block in self.particle_blocks:
-                x_jagged = block(x_jagged, culens_q=culens, max_len_q=self.total_max_length)
-        else:
-            for block in self.particle_blocks:
-                x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)  # type: ignore[arg-type]
+        for block in self.particle_blocks:
+            x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
 
         return EncoderOutput(
             x_jagged=x_jagged,
             x_jagged_valid=x_jagged_valid,
             particle_adjacency_mask=particle_adjacency_mask,
-            pairwise_bias=pairwise_bias,
-            kinematics=kinematics,
+            pairwise_bias=pairwise_bias if self.particle_attention is not None else None,
+            kinematics=kinematics if self.particle_attention is not None else None,
         )
+
+    def _encode_varlen(
+        self,
+        X_events: torch.Tensor,
+        Xs: list[torch.Tensor],
+        culens: torch.Tensor,
+        culens_perm: torch.Tensor,
+        max_len: int,
+    ) -> EncoderOutput:
+        if self.particle_attention is not None:
+            raise RuntimeError("Variable-length input (culens) is not supported with particle attention!")
+
+        x_jagged, _ = self.jagged_preprocessor(Xs, culens_perm=culens_perm)
+
+        if self.flat_embeddings is not None:
+            x_flat = self.flat_embeddings(X_events)
+            x_jagged = self.embeddings_fuser.varlen_forward(x_flat, x_jagged, culens)
+
+        for block in self.particle_blocks:
+            x_jagged = block(x_jagged, culens_q=culens, max_len_q=max_len)
+
+        return EncoderOutput(
+            x_jagged=x_jagged,
+            x_jagged_valid=None,
+            particle_adjacency_mask=None,
+            pairwise_bias=None,
+            kinematics=None,
+        )
+
+    def _encode(
+        self,
+        X_events: torch.Tensor,
+        Xs: list[torch.Tensor],
+        type_tensors: list[torch.Tensor | None] | None = None,
+        culens: torch.Tensor | None = None,
+        culens_perm: torch.Tensor | None = None,
+        max_len: int | None = None,
+    ) -> EncoderOutput:
+        if culens is not None and culens_perm is not None and max_len is not None:
+            return self._encode_varlen(
+                X_events,
+                Xs,
+                culens=culens,
+                culens_perm=culens_perm,
+                max_len=max_len,
+            )
+        return self._encode_padded(X_events, Xs, type_tensors=type_tensors)
+
+    def _classify_padded(self, enc: EncoderOutput) -> torch.Tensor:
+        if enc.x_jagged_valid is None:
+            raise RuntimeError("Batched classification requires padded validity masks.")
+
+        norm_mask = ~enc.x_jagged_valid if self.is_masked_norm else None
+        x_jagged = self.final_particle_norm(enc.x_jagged, mask=norm_mask)
+
+        cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
+
+        cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=x_jagged.device)
+        cls_mask = torch.cat([cls_mask, enc.x_jagged_valid], dim=1)
+        cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
+
+        for block in self.class_blocks:
+            cls_token = block(cls_token, x_jagged, mask=cls_mask)
+
+        return self.to_logits(cls_token.squeeze(1))
+
+    def _classify_varlen(
+        self,
+        enc: EncoderOutput,
+        culens: torch.Tensor,
+        max_len: int,
+    ) -> torch.Tensor:
+        x_jagged = self.final_particle_norm.varlen_forward(enc.x_jagged, culens)
+        x_combined, cls_culens = self.varlen_cls_token(x_jagged, culens)
+
+        cls_indices = cls_culens[:-1]
+        num_seqs = len(culens) - 1
+        cu_seq_q = torch.arange(num_seqs + 1, device=x_combined.device, dtype=cls_culens.dtype)
+
+        cls_tokens = x_combined[cls_indices]
+
+        for block in self.class_blocks:
+            cls_tokens = block(
+                cls_tokens,
+                culens_q=cu_seq_q,
+                max_len_q=1,
+                context=x_combined,
+                culens_k=cls_culens,
+                max_len_k=max_len + 1,
+            )
+
+        return self.to_logits(cls_tokens)
 
     def _classify(
         self,
         enc: EncoderOutput,
         X_events: torch.Tensor,
         culens: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        """Final normalization, CLS token, class attention blocks, and MLP head."""
-        if culens is not None:
-            x_jagged = self.final_particle_norm.varlen_forward(enc.x_jagged, culens)
-            x_combined, cls_culens = self.varlen_cls_token(x_jagged, culens)
-
-            cls_indices = cls_culens[:-1]
-            num_seqs = len(culens) - 1
-            cu_seq_q = torch.arange(num_seqs + 1, device=x_combined.device, dtype=cls_culens.dtype)
-
-            cls_tokens = x_combined[cls_indices]
-
-            for block in self.class_blocks:
-                cls_tokens = block(
-                    cls_tokens,
-                    culens_q=cu_seq_q,
-                    max_len_q=1,
-                    context=x_combined,
-                    culens_k=cls_culens,
-                    max_len_k=self.total_max_length + 1,
-                )
-
-            logits = self.to_logits(cls_tokens)
+        if culens is not None and max_len is not None:
+            logits = self._classify_varlen(enc, culens=culens, max_len=max_len)
         else:
-            if enc.x_jagged_valid is None:
-                raise RuntimeError("Batched classification requires padded validity masks.")
-
-            norm_mask = ~enc.x_jagged_valid if self.is_masked_norm else None
-            x_jagged = self.final_particle_norm(enc.x_jagged, mask=norm_mask)
-
-            cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
-
-            cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=x_jagged.device)
-            cls_mask = torch.cat([cls_mask, enc.x_jagged_valid], dim=1)
-            cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
-
-            for block in self.class_blocks:
-                cls_token = block(cls_token, x_jagged, mask=cls_mask)
-
-            logits = self.to_logits(cls_token.squeeze(1))
+            logits = self._classify_padded(enc)
 
         if self.flat_model is not None:
             flat_out = self.flat_model(X_events)
@@ -441,9 +475,17 @@ class ParticleTransformer(nn.Module):
         type_tensors: list[torch.Tensor | None] | None = None,
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        enc = self._encode(X_events, Xs, type_tensors=type_tensors, culens=culens, culens_perm=culens_perm)
-        return self._classify(enc, X_events, culens=culens)
+        enc = self._encode(
+            X_events,
+            Xs,
+            type_tensors=type_tensors,
+            culens=culens,
+            culens_perm=culens_perm,
+            max_len=max_len,
+        )
+        return self._classify(enc, X_events, culens=culens, max_len=max_len)
 
     def _extract_kinematics(
         self,

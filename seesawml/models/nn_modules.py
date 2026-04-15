@@ -16,7 +16,7 @@ from torch import nn
 from seesawml.models.lr_schedulers import select_nn_lr_scheduler
 from seesawml.models.optimizers import select_nn_optimizer
 from seesawml.models.tracker import Tracker
-from seesawml.utils.batches import unpack_dataset_batch, unpack_weighted_batch
+from seesawml.utils.batches import FlatBatchHandler, JaggedBatchHandler
 from seesawml.utils.trainer_utils import _is_schedule_free_optimizer_name
 
 
@@ -307,6 +307,7 @@ class BaseEventsLightningModule(BaseLightningModule):
                 "den_model",
             ]
         )
+        self.batch_handler = FlatBatchHandler()
 
     @abstractmethod
     def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -316,11 +317,8 @@ class BaseEventsLightningModule(BaseLightningModule):
         return None
 
     def get_batch_size(self, batch: WeightedBatchType) -> int:
-        X, _, _, _, _ = unpack_weighted_batch(batch)
-        if X is None:
-            return 0
-
-        return X.size()[0]
+        unpacked = self.batch_handler.unpack(batch)
+        return unpacked.X.size()[0]
 
     def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)
@@ -369,6 +367,7 @@ class BaseFullLightningModule(BaseLightningModule):
     ) -> None:
         super().__init__(dataset_conf, model_conf, run_name, tracker)
         self.save_hyperparameters(ignore=["tracker", "loss_func", "binary_acc", "multi_acc", "model"])
+        self.batch_handler = JaggedBatchHandler()
 
     @abstractmethod
     def get_loss(
@@ -381,12 +380,8 @@ class BaseFullLightningModule(BaseLightningModule):
 
     def get_batch_size(self, batch: FullWeightedBatchType) -> int:
         first_key = next(iter(batch[0]))
-        X, _, _, _, _ = unpack_dataset_batch(batch[0][first_key])
-
-        if X is None:
-            return 0
-
-        return X.size()[0]
+        unpacked = self.batch_handler.unpack(batch, first_key)
+        return unpacked.X.size()[0]
 
     def training_step(self, batch: FullWeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)

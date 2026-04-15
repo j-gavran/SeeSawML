@@ -22,7 +22,7 @@ from seesawml.fakes.training.tracker_plotting import (
 )
 from seesawml.fakes.utils import EnsembleReweighter, Reweighter
 from seesawml.models.tracker import Tracker
-from seesawml.utils.batches import unpack_weighted_batch
+from seesawml.utils.batches import FlatBatchHandler
 from seesawml.utils.helpers import get_log_binning, to_cpu_numpy
 
 
@@ -40,6 +40,7 @@ class NumDenTracker(Tracker):
         if num_den not in ["num", "den"]:
             raise ValueError("num_den should be either 'num' or 'den'")
 
+        self.batch_handler = FlatBatchHandler()
         self.dataset_conf = dataset_conf
         self.model_conf = model_conf
         self.plotting_conf = plotting_conf
@@ -176,9 +177,7 @@ class NumDenTracker(Tracker):
         return {"hists": f"{self.base_dir}/hists/"}
 
     def _get_predictions(self, batch: WeightedBatchType) -> None:
-        X, y, w, _, _ = unpack_weighted_batch(batch)
-        if X is None or y is None or w is None:
-            raise ValueError("X, y, or w is None!")
+        X, y, w, _, _ = self.batch_handler.unpack(batch)
 
         data_label, mc_label = 1, 0
 
@@ -249,9 +248,7 @@ class NumDenTracker(Tracker):
                         h.fill(X_mc_np[:, idx], weight=w_mc_np)
 
     def _get_predictions_with_errors(self, batch: WeightedBatchType) -> None:
-        X, y, w, _, _ = unpack_weighted_batch(batch)
-        if X is None or y is None or w is None:
-            raise ValueError("X, y, or w is None!")
+        X, y, w, _, _ = self.batch_handler.unpack(batch)
 
         data_label, mc_label = 1, 0
 
@@ -467,6 +464,7 @@ class RatioTracker(Tracker):
     ) -> None:
         super().__init__(experiment_conf, tracker_path)
 
+        self.batch_handler = FlatBatchHandler()
         self.dataset_conf = dataset_conf
         self.model_conf = model_conf
         self.plotting_conf = plotting_conf
@@ -494,9 +492,7 @@ class RatioTracker(Tracker):
             self.dists["density_down"] = copy.deepcopy(self.dists["density"])
 
     def _get_predictions(self, batch: WeightedBatchType) -> None:
-        X, _, _, _, _ = unpack_weighted_batch(batch)
-        if X is None:
-            raise ValueError("X is None!")
+        X = self.batch_handler.unpack(batch).X
 
         y_hat = self.module(X).flatten()
         y_ratio = self.density_ratio(y_hat)
@@ -505,9 +501,7 @@ class RatioTracker(Tracker):
         self.dists["logits"].fill(y_hat.cpu().numpy())
 
     def _get_predictions_with_errors(self, batch: WeightedBatchType) -> None:
-        X, _, _, _, _ = unpack_weighted_batch(batch)
-        if X is None:
-            raise ValueError("X is None!")
+        X = self.batch_handler.unpack(batch).X
 
         model_output = self.module(X)
         logits = model_output.squeeze(-1)  # (channels, batch)

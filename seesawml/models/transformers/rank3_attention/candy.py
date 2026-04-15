@@ -12,6 +12,8 @@ import torch
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
+from seesawml.models.transformers.attention_config import AttentionBlockConfig, AttentionEncoderConfig
+from seesawml.models.transformers.part.particle_transformer import EncoderOutput, ParticleTransformer
 from seesawml.models.transformers.rank3_attention.attention import (
     HigherOrderAttentionBlock,
     Rank3ClassAttentionBlock,
@@ -29,8 +31,6 @@ from seesawml.models.transformers.rank3_attention.triplet_features import (
     TripletFeaturesCalculator,
     TripletFeaturesEmbedder,
 )
-from seesawml.models.transformers.attention_config import AttentionBlockConfig, AttentionEncoderConfig
-from seesawml.models.transformers.part.particle_transformer import EncoderOutput, ParticleTransformer
 
 
 class CANDY(ParticleTransformer):
@@ -224,15 +224,16 @@ class CANDY(ParticleTransformer):
     def forward(
         self,
         X_events: torch.Tensor,
-        Xs: list[torch.Tensor] | torch.Tensor,
+        Xs: list[torch.Tensor],
         type_tensors: list[torch.Tensor | None] | None = None,
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        if culens is not None:
+        if culens is not None or culens_perm is not None or max_len is not None:
             raise RuntimeError("CANDY does not support variable-length input (culens).")
 
-        enc = self._encode(X_events, Xs, type_tensors=type_tensors, culens=culens, culens_perm=culens_perm)
+        enc = self._encode(X_events, Xs, type_tensors=type_tensors)
 
         if self._rank3_config is not None and self._rank3_config.num_blocks > 0:
             enc = self._run_rank3(enc)
@@ -244,8 +245,9 @@ class CANDY(ParticleTransformer):
         enc: EncoderOutput,
         X_events: torch.Tensor,
         culens: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        if culens is not None:
+        if culens is not None or max_len is not None:
             raise RuntimeError("CANDY does not support variable-length input (culens).")
 
         # Rank-3 class attention if configured

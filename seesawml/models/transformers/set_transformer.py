@@ -469,9 +469,10 @@ class SetTransformer(nn.Module):
         type_tensors: list[torch.Tensor | None] | None = None,
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        if culens is not None or culens_perm is not None:
-            raise NotImplementedError("varlen input is not currently supported in JaggedDeepsets forward pass!")
+        if culens is not None or culens_perm is not None or max_len is not None:
+            raise NotImplementedError("varlen input is not currently supported in SetTransformer forward pass!")
 
         x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
         x_jagged_object_mask = rearrange(x_jagged_valid, "b i -> b 1 1 i")

@@ -273,8 +273,9 @@ class JaggedDeepsets(nn.Module):
         type_tensors: list[torch.Tensor | None] | None = None,
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
+        max_len: int | None = None,
     ) -> torch.Tensor:
-        if culens is not None or culens_perm is not None:
+        if culens is not None or culens_perm is not None or max_len is not None:
             raise NotImplementedError("varlen input is not currently supported in JaggedDeepsets forward pass!")
 
         # N x (batch_size, n_objects, features) -> (batch_size, n_objects, embedding_dim)

@@ -18,7 +18,13 @@ from seesawml.models.transformers.part.particle_transformer import EncoderOutput
 
 class LearnedLowRankBias(nn.Module):
     def __init__(
-        self, particle_dim: int, n_heads: int, norm_type: str = "RMSNorm", rank: int = 4, hidden_dim: int = 64
+        self,
+        particle_dim: int,
+        n_heads: int,
+        norm_type: str = "RMSNorm",
+        dropout_p: float = 0.0,
+        rank: int = 4,
+        hidden_dim: int = 64,
     ) -> None:
         """Learned low-rank bias for pairwise interactions.
 
@@ -30,6 +36,8 @@ class LearnedLowRankBias(nn.Module):
             Number of attention heads.
         norm_type: str
             Type of normalization to use in the MLPs (e.g., "RMSNorm", "LayerNorm").
+        dropout_p: float
+            Dropout probability in the MLPs.
         rank: int
             Rank of the low-rank bias (number of factors).
 
@@ -45,22 +53,25 @@ class LearnedLowRankBias(nn.Module):
         self.rank = rank
         self.n_heads = n_heads
 
-        # P: x_i  -> [n_heads, rank]
-        self.P = nn.Sequential(
-            nn.Linear(particle_dim, hidden_dim),
-            select_norm(norm_type, hidden_dim, allowed={"RMSNorm", "LayerNorm"})[0],
-            nn.GELU(),
-            nn.Linear(hidden_dim, n_heads * rank),
-        )
-        # R: x_j  -> [n_heads, rank]
-        self.R = nn.Sequential(
-            nn.Linear(particle_dim, hidden_dim),
-            select_norm(norm_type, hidden_dim, allowed={"RMSNorm", "LayerNorm"})[0],
-            nn.GELU(),
-            nn.Linear(hidden_dim, n_heads * rank),
-        )
+        self.P = self._build_mlp(particle_dim, hidden_dim, n_heads * rank, norm_type, dropout_p)
+        self.R = self._build_mlp(particle_dim, hidden_dim, n_heads * rank, norm_type, dropout_p)
 
         self.reset_parameters()
+
+    @staticmethod
+    def _build_mlp(in_dim: int, hidden_dim: int, out_dim: int, norm_type: str, dropout_p: float) -> nn.Sequential:
+        layers: list[nn.Module] = [
+            nn.Linear(in_dim, hidden_dim),
+            select_norm(norm_type, hidden_dim, allowed={"RMSNorm", "LayerNorm"})[0],
+            nn.GELU(),
+        ]
+
+        if dropout_p > 0.0:
+            layers.append(nn.Dropout(dropout_p))
+
+        layers.append(nn.Linear(hidden_dim, out_dim))
+
+        return nn.Sequential(*layers)
 
     def reset_parameters(self) -> None:
         for mlp in (self.P, self.R):
@@ -93,6 +104,7 @@ class JaggedLowRankBias(nn.Module):
         numer_feature_counts: list[int],
         n_heads: int,
         norm_type: str = "RMSNorm",
+        dropout_p: float = 0.0,
         rank: int = 4,
         hidden_dim: int = 64,
     ) -> None:
@@ -114,6 +126,8 @@ class JaggedLowRankBias(nn.Module):
             Number of attention heads (must match the attention blocks).
         norm_type: str
             Type of normalization to use in the MLPs (e.g., "RMSNorm", "LayerNorm").
+        dropout_p: float
+            Dropout probability in the MLPs.
         rank: int
             Rank of the low-rank bias (number of factors).
         hidden_dim: int
@@ -129,7 +143,17 @@ class JaggedLowRankBias(nn.Module):
         )
 
         self.biases = nn.ModuleList(
-            [LearnedLowRankBias(count, n_heads, norm_type, rank, hidden_dim) for count in numer_feature_counts]
+            [
+                LearnedLowRankBias(
+                    count,
+                    n_heads,
+                    norm_type=norm_type,
+                    dropout_p=dropout_p,
+                    rank=rank,
+                    hidden_dim=hidden_dim,
+                )
+                for count in numer_feature_counts
+            ]
         )
 
     def forward(
@@ -332,6 +356,7 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
             numer_feature_counts=numer_feature_counts,
             n_heads=block_config.heads,
             norm_type=low_rank_bias_norm_type,
+            dropout_p=block_config.ff_dropout,
             rank=rank,
             hidden_dim=block_config.embedding_dim,
         )
@@ -363,19 +388,14 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
             ]
         )
 
-    def _encode(
+    def _encode_varlen(
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
-        culens: torch.Tensor | None = None,
-        culens_perm: torch.Tensor | None = None,
+        culens: torch.Tensor,
+        culens_perm: torch.Tensor,
+        max_len: int,
     ) -> EncoderOutput:
-        if culens is None:
-            raise RuntimeError("LowRankBiasParticleTransformer requires varlen input (culens)!")
-
-        if type_tensors is not None:
-            raise RuntimeError("LowRankBiasParticleTransformer does not support type_tensors input!")
 
         # compute low-rank bias factors from raw per-type numerical features
         # (before preprocessing, so each type uses its own feature space)
@@ -395,7 +415,7 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
 
         # particle attention blocks with low-rank bias
         for block in self.particle_blocks:
-            x_jagged = block(x_jagged, culens_q=culens, max_len_q=self.total_max_length, p=p, r=r)
+            x_jagged = block(x_jagged, culens_q=culens, max_len_q=max_len, p=p, r=r)
 
         return EncoderOutput(
             x_jagged=x_jagged,

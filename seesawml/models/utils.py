@@ -21,15 +21,15 @@ from seesawml.models.mlp import MLP
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
 from seesawml.models.transformers.attention_config import build_attention_config
+from seesawml.models.transformers.event_transformer import EventTransformer
+from seesawml.models.transformers.part.config import build_particle_attention_config
+from seesawml.models.transformers.part.low_rank_bias import LowRankBiasParticleTransformer
+from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
+from seesawml.models.transformers.rank3_attention.candy import CANDY
 from seesawml.models.transformers.rank3_attention.config import (
     build_rank3_config_from_particle_attention,
     build_routing_config_from_particle_attention,
 )
-from seesawml.models.transformers.rank3_attention.candy import CANDY
-from seesawml.models.transformers.event_transformer import EventTransformer
-from seesawml.models.transformers.low_rank_bias import LowRankBiasParticleTransformer
-from seesawml.models.transformers.part.config import build_particle_attention_config
-from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
 from seesawml.models.transformers.set_transformer import SetTransformer
 from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key
 
