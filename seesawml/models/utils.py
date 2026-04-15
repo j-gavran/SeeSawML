@@ -667,7 +667,7 @@ def _build_jagged_network(
 
 def build_network(
     dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None
-) -> tuple[nn.Module, str, ColumnSelection]:
+) -> tuple[nn.Module, str, ColumnSelection, bool]:
     architecture_config = model_conf.architecture_config
     model_name = architecture_config.model
 
@@ -677,20 +677,23 @@ def build_network(
     features = list(dataset_conf.features)
     features = add_type_fields_to_features(features, architecture_config.get("valid_type_values", None))
 
+    is_loaded_selection = False
     if os.path.exists(path_to_selection):
         logging.info(f"Loading saved column selection from {path_to_selection}.")
         selection_dct = load_json(path_to_selection)
         selection = column_selection_from_dict(selection_dct)
+        is_loaded_selection = True
     else:
         selection = get_column_selection(dataset_conf.files, features)
 
     logging.info(f"Using selection {str(selection)}.")
 
-    if run_name is not None:
+    if run_name is not None and not is_loaded_selection:
         os.makedirs(model_conf.training_config.model_save_path, exist_ok=True)
         selection.to_json(path_to_selection)
-        logging.info(f"Saved column selection to {run_name}_selection.json.")
-    else:
+        logging.info(f"Saved column selection to {path_to_selection}.")
+
+    if run_name is None and not is_loaded_selection:
         logging.warning("Run name not provided! The selection will not be saved.")
 
     for c in selection["events"].used_columns:
@@ -713,7 +716,7 @@ def build_network(
         logging.info(f"Compiling the model with torch.compile and args: {compile_kwargs}")
         model.compile(**compile_kwargs)
 
-    return model, model_name, selection
+    return model, model_name, selection, events_only
 
 
 def load_reports(checkpoint_path: str, add_selection: bool = False) -> dict[str, Any]:
@@ -747,6 +750,7 @@ def load_model_from_config(
     checkpoint_path: str | None = None,
     disable_compile: bool = False,
     model_wrapper: Type[nn.Module] | None = None,
+    device: torch.device | None = None,
     **kwargs: Any,
 ) -> tuple[BaseLightningModule, str]:
     """Load a model from the configuration given load_checkpoint and model_save_path.
@@ -795,12 +799,14 @@ def load_model_from_config(
         load_checkpoint = checkpoint_path
 
     accelerator = config.experiment_config.accelerator
-    logging.info(f"Loading model from checkpoint: {load_checkpoint} on {accelerator}")
 
-    if accelerator == "gpu":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(accelerator)
+    if device is None:
+        if accelerator == "gpu":
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            device = torch.device(accelerator)
+
+    logging.info(f"Loading model from checkpoint: {load_checkpoint} on {device}")
 
     loaded = torch.load(load_checkpoint, map_location=device, weights_only=False, **kwargs)
     state_dict, hyper_params = loaded["state_dict"], loaded["hyper_parameters"]

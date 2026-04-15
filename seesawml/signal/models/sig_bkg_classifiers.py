@@ -4,7 +4,6 @@ from typing import Any
 
 import torch
 from f9columnar.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
-from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig
 from torchmetrics.classification import BinaryAccuracy, MulticlassAccuracy
@@ -19,17 +18,16 @@ from seesawml.utils.helpers import get_hash_key
 
 
 class BaseSigBkgNNClassifier:
-    def __init__(
-        self,
-        dataset_conf: DictConfig,
-        model_conf: DictConfig,
-        run_name: str | None = None,
-        use_mc_weights: bool = False,
-        use_class_weights: bool = False,
-    ) -> None:
+    def __init__(self, dataset_conf: DictConfig, model_conf: DictConfig, run_name: str | None = None) -> None:
         self.dataset_conf = dataset_conf
         self.model_conf = model_conf
-        self.model, self.model_name, selection = build_network(dataset_conf, model_conf, run_name=run_name)
+
+        self.use_class_weights = dataset_conf.get("use_class_weights", False)
+        self.use_mc_weights = dataset_conf.get("use_mc_weights", False)
+
+        self.model, self.model_name, self.selection, self.events_only = build_network(
+            dataset_conf, model_conf, run_name=run_name
+        )
 
         if type(model_conf.training_config.loss) is str:
             loss_name = model_conf.training_config.loss
@@ -61,40 +59,37 @@ class BaseSigBkgNNClassifier:
             self.is_multiclass = False
 
         self.class_weights: dict[str, dict[int, float]] = {}
-        self.setup_weights(use_mc_weights, use_class_weights)
+        self._setup_weights()
 
-        self.setup_disco(selection)
+        self._setup_disco()
 
-    def setup_weights(self, use_mc_weights: bool = False, use_class_weights: bool = False) -> None:
-        self.use_mc_weights = use_mc_weights
-        self.use_class_weights = use_class_weights
+    def _setup_weights(self) -> None:
+        if not self.use_class_weights:
+            return None
 
-        if use_class_weights:
-            classes = self.dataset_conf.get("classes", None)
-            if classes is None:
-                raise ValueError("No classes defined in the dataset configuration for class weights.")
+        classes = self.dataset_conf.get("classes", None)
+        if classes is None:
+            raise ValueError("No classes defined in the dataset configuration for class weights.")
 
-            class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
+        weights_file_name = get_hash_key(self.dataset_conf, to_hash=True)
+        class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
 
-            class_weights_file_name = get_hash_key(self.dataset_conf, to_hash=True)
+        logging.info("Loading class weights.")
+        try:
+            self.class_weights = load_pickle(os.path.join(class_weights_dir, f"{weights_file_name}.p"))
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"Class weights file not found in {class_weights_dir}. Please run calculate_class_weights first."
+            )
 
-            logging.info("Loading class weights.")
-            try:
-                self.class_weights = load_pickle(os.path.join(class_weights_dir, f"{class_weights_file_name}.p"))
-            except FileNotFoundError:
-                logging.error(
-                    f"Class weights file not found in {class_weights_dir}. Please run calculate_class_weights first."
-                )
-                raise FileNotFoundError("Could not load class weights.")
-
-    def setup_disco(self, selection: ColumnSelection) -> None:
+    def _setup_disco(self) -> None:
         disco_config = self.model_conf.training_config.get("disco", None)
 
         if disco_config is None:
             self.use_disco = False
             return None
 
-        used_columns = selection["events"].offset_used_columns
+        used_columns = self.selection["events"].offset_used_columns
         disco_variables = disco_config["variables"]
 
         disco_idx = []
@@ -121,7 +116,7 @@ class BaseSigBkgNNClassifier:
         self.dcorr = 0.0
         self.use_disco = True
 
-    def get_dcorr(
+    def _get_dcorr(
         self,
         X: torch.Tensor,
         y_hat: torch.Tensor,
@@ -196,13 +191,7 @@ class BaseSigBkgNNClassifier:
         loss = self.loss_func(y_hat, y)
 
         if self.use_mc_weights:
-            abs_w = torch.abs(w)
-            for class_label in torch.unique(y):
-                mask = y == class_label
-                if mask.sum() > 0:
-                    abs_w[mask] = abs_w[mask] / abs_w[mask].mean()
-
-            loss = abs_w * loss
+            loss = w * loss
 
         if self.use_class_weights:
             class_weights = torch.zeros_like(y, dtype=X.dtype)
@@ -219,11 +208,12 @@ class BaseSigBkgNNClassifier:
             disco_weights = torch.ones_like(w, dtype=X.dtype)
 
             if self.disco_weighted and self.use_mc_weights:
-                disco_weights = disco_weights * abs_w
+                disco_weights = disco_weights * w
+
             if self.disco_weighted and self.use_class_weights:
                 disco_weights = disco_weights * class_weights
 
-            dcorr = self.disco_lambda * self.get_dcorr(X, y_hat, y, reports, weights=disco_weights)
+            dcorr = self.disco_lambda * self._get_dcorr(X, y_hat, y, reports, weights=disco_weights)
             loss = torch.mean(loss) + dcorr
             self.dcorr = dcorr.item()
         else:
@@ -242,8 +232,6 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         model_conf: DictConfig,
         tracker: Tracker | None = None,
         run_name: str | None = None,
-        use_mc_weights: bool = False,
-        use_class_weights: bool = False,
     ) -> None:
         BaseEventsLightningModule.__init__(
             self,
@@ -257,11 +245,9 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
             dataset_conf,
             model_conf,
             run_name=run_name,
-            use_mc_weights=use_mc_weights,
-            use_class_weights=use_class_weights,
         )
 
-        if use_class_weights and self.tracker is not None:
+        if self.use_class_weights and self.tracker is not None:
             self.tracker.add_class_weights(self.class_weights)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
@@ -300,8 +286,6 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         model_conf: DictConfig,
         tracker: Tracker | None = None,
         run_name: str | None = None,
-        use_mc_weights: bool = False,
-        use_class_weights: bool = False,
     ) -> None:
         BaseFullLightningModule.__init__(
             self,
@@ -315,11 +299,9 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
             dataset_conf,
             model_conf,
             run_name=run_name,
-            use_mc_weights=use_mc_weights,
-            use_class_weights=use_class_weights,
         )
 
-        if use_class_weights and self.tracker is not None:
+        if self.use_class_weights and self.tracker is not None:
             self.tracker.add_class_weights(self.class_weights)
 
     def forward(

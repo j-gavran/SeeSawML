@@ -26,7 +26,7 @@ class FakesNNClassifier(BaseEventsLightningModule):
         super().__init__(dataset_conf, model_conf, run_name, tracker)
 
         self.model_conf = model_conf
-        model, self.model_name, selection = build_network(dataset_conf, model_conf, run_name)
+        model, self.model_name, self.selection, self.events_only = build_network(dataset_conf, model_conf, run_name)
 
         self.has_ensemble = False
         ensemble_config = model_conf.architecture_config.get("ensemble", None)
@@ -72,7 +72,7 @@ class FakesNNClassifier(BaseEventsLightningModule):
         )
 
         if dataset_conf.get("crack_veto", False):
-            crack_veto_model = get_crack_veto_model(dataset_conf, selection)
+            crack_veto_model = get_crack_veto_model(dataset_conf, self.selection)
 
             if model_conf.architecture_config.get("compile", False):
                 compile_kwargs = model_conf.architecture_config.get("compile_kwargs", {})

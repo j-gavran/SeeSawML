@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from typing import Any
 
 import hydra
@@ -355,14 +356,6 @@ def calibrate_model(config: DictConfig) -> None:
     if "calib" not in stage_split_piles:
         raise ValueError("No 'calib' split found in dataset configuration for calibration!")
 
-    dm = get_signal_data_module(
-        dataset_conf=dataset_config,
-        dataset_name=dataset_config.name,
-        model_conf=model_config,
-        events_only=events_only,
-        is_calibration=True,
-    )
-
     load_checkpoint = model_config.load_checkpoint
     if load_checkpoint is None:
         raise ValueError("No checkpoint specified for loading the pre-trained model!")
@@ -377,6 +370,21 @@ def calibrate_model(config: DictConfig) -> None:
 
     if not os.path.exists(model_save_file):
         raise FileNotFoundError(f"Checkpoint file {model_save_file} not found!")
+
+    match = re.match(r"^(.*?)_(epoch|last)", os.path.basename(load_checkpoint))
+    if match:
+        run_name = match.group(1)
+    else:
+        raise ValueError(f"Could not extract run name from checkpoint filename: {load_checkpoint}")
+
+    dm = get_signal_data_module(
+        dataset_conf=dataset_config,
+        dataset_name=dataset_config.name,
+        model_conf=model_config,
+        run_name=run_name,
+        events_only=events_only,
+        is_calibration=True,
+    )
 
     pretrained_module, _ = load_sig_bkg_model(config, events_only=events_only, disable_compile=True)
 

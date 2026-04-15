@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from typing import Any
 
 import hydra
@@ -7,6 +8,7 @@ import lightning as L
 from f9columnar.hdf5_dataloader import events_collate_fn, full_collate_fn
 from f9columnar.ml.lightning_data_module import LightningHdf5DataModule
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_columns, get_hdf5_metadata
+from f9columnar.utils.helpers import dump_json, load_json, load_pickle
 from lightning.pytorch import seed_everything
 from omegaconf import DictConfig, OmegaConf, open_dict
 
@@ -22,7 +24,7 @@ from seesawml.signal.training.trackers import (
     SigBkgMulticlassClassifierTracker,
 )
 from seesawml.signal.utils import FullSignalSetupFn, get_classifier_labels, handle_events_signal_dataset
-from seesawml.utils.helpers import add_type_fields_to_features, setup_analysis_dirs, verify_num_workers
+from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key, setup_analysis_dirs, verify_num_workers
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 
@@ -31,6 +33,7 @@ def get_signal_data_module(
     dataset_conf: DictConfig,
     dataset_name: str,
     model_conf: DictConfig,
+    run_name: str,
     events_only: bool = True,
     is_calibration: bool = False,
 ) -> L.LightningDataModule:
@@ -43,7 +46,7 @@ def get_signal_data_module(
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"])
 
     # check for incompatible dataset kwargs
-    if dataset_kwargs.get("imbalanced_sampler") is not None:
+    if dataset_kwargs.get("imbalanced_sampler", None) is not None:
         if dataset_conf.get("use_class_weights", False):
             raise ValueError("Imbalanced sampling cannot be used with class weights!")
 
@@ -54,7 +57,7 @@ def get_signal_data_module(
         raise ValueError("Effective sample size (ESS) cannot be used with class weights!")
 
     # resolve imbalanced_sampler_kwargs if present
-    if dataset_kwargs.get("imbalanced_sampler_kwargs") is not None:
+    if dataset_kwargs.get("imbalanced_sampler_kwargs", None) is not None:
         imbalanced_sampler_kwargs = OmegaConf.to_container(dataset_kwargs["imbalanced_sampler_kwargs"], resolve=True)
         dataset_kwargs["imbalanced_sampler_kwargs"] = imbalanced_sampler_kwargs
 
@@ -69,6 +72,38 @@ def get_signal_data_module(
             dataset_kwargs["remap_labels"] = remap_labels
             dataset_kwargs["max_label"] = max(labels.values())
             dataset_kwargs["class_labels"] = class_labels
+
+    # patch labels into selection JSON
+    path_to_selection = os.path.join(model_conf.training_config.model_save_path, f"{run_name}_selection.json")
+    selection_dct = load_json(path_to_selection)
+
+    selection_dct["used_labels"] = dataset_kwargs.get("class_labels", None)
+
+    # patch class/MC weights into selection JSON
+    weights_file_name = get_hash_key(dataset_conf, to_hash=True)
+
+    class_weights: dict = {}
+    if dataset_conf.get("use_class_weights", False):
+        class_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "class_weights")
+        try:
+            class_weights = load_pickle(os.path.join(class_weights_dir, f"{weights_file_name}.p"))
+        except FileNotFoundError:
+            logging.info("Class weights file not found! Please run calculate_class_weights if needed.")
+
+    mc_class_weights: dict = {}
+    mc_weights_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "mc_class_weights")
+    try:
+        mc_class_weights = load_pickle(os.path.join(mc_weights_dir, f"{weights_file_name}.p"))
+    except FileNotFoundError:
+        logging.info("MC class weights file not found! Please run calculate_class_weights if needed.")
+
+    selection_dct["class_weights"] = class_weights
+    selection_dct["mc_class_weights"] = mc_class_weights
+
+    if len(class_weights) > 0 or len(mc_class_weights) > 0:
+        logging.info("Patched class/MC weights into selection JSON.")
+
+    dump_json(selection_dct, path_to_selection)
 
     # setup and collate functions for events-only (flat) or full dataset (flat and jagged)
     events_setup_func, full_setup_func = None, None
@@ -142,16 +177,13 @@ def build_sig_bkg_model(
             model_conf=model_conf,
             tracker=tracker,
             run_name=run_name,
-            use_mc_weights=dataset_conf.get("use_mc_weights", False),
-            use_class_weights=dataset_conf.get("use_class_weights", False),
         )
+
     return SigBkgFullNNClassifier(
         dataset_conf=dataset_conf,
         model_conf=model_conf,
         tracker=tracker,
         run_name=run_name,
-        use_mc_weights=dataset_conf.get("use_mc_weights", False),
-        use_class_weights=dataset_conf.get("use_class_weights", False),
     )
 
 
@@ -196,8 +228,9 @@ def verify_loss(is_multiclass: bool, model_conf: DictConfig) -> None:
     if is_multiclass:
         if loss_name not in ["ce", "CrossEntropyLoss", "multiclass_focal", "MulticlassFocalLoss", "mse", "MSELoss"]:
             raise ValueError(f"Loss function {loss_name} is not supported for multiclass classification!")
-    elif loss_name not in ["bce", "BCEWithLogitsLoss", "sigmoid_focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
-        logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
+    else:
+        if loss_name not in ["bce", "BCEWithLogitsLoss", "sigmoid_focal", "SigmoidFocalLoss", "mse", "MSELoss"]:
+            logging.warning(f"Loss function {loss_name} is not *officially* supported for binary classification!")
 
 
 def add_flat_model_config(config: DictConfig) -> None:
@@ -251,9 +284,20 @@ def sig_bkg_trainer(config: DictConfig) -> None:
         else:
             logging.info(f"Loading from checkpoint {load_checkpoint}.")
 
+    checkpoint_run_name = None
     if load_checkpoint is not None:
-        model, _ = load_sig_bkg_model(config, events_only=events_only)
-        logging.info("Sig/bkg model is ready to be used.")
+        try:
+            model, checkpoint_path = load_sig_bkg_model(config, events_only=events_only)
+
+            match = re.match(r"^(.*?)_(epoch|last)", os.path.basename(checkpoint_path))
+            if match:
+                checkpoint_run_name = match.group(1)
+            else:
+                raise ValueError("Could not extract run name from checkpoint filename!")
+
+            logging.info("Sig/bkg model is ready to be used.")
+        except Exception as e:
+            logging.error(f"Error loading model: {e}")
 
     continue_train = model_config.get("continue_training", False)
 
@@ -346,7 +390,14 @@ def sig_bkg_trainer(config: DictConfig) -> None:
 
     trainer = get_trainer(experiment_config, model_config.training_config, logger, callbacks)
 
-    dm = get_signal_data_module(dataset_config, dataset_name, model_config, events_only=events_only)
+    data_run_name = checkpoint_run_name if checkpoint_run_name is not None else experiment_config.run_name
+    dm = get_signal_data_module(
+        dataset_config,
+        dataset_name,
+        model_config,
+        run_name=data_run_name,
+        events_only=events_only,
+    )
 
     if continue_train:
         logging.info("[yellow]Continuing training from the loaded model...")

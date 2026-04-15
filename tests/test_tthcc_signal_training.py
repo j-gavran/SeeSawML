@@ -579,20 +579,21 @@ class TestSignalTrainingIntegration:
         checkpoint_dir.mkdir()
         model_conf.training_config.model_save_path = str(checkpoint_dir)
 
-        # build data module
-        dm = get_signal_data_module(
-            dataset_conf,
-            dataset_name="ttHcc_2L",
-            model_conf=model_conf,
-            events_only=is_events_only,
-        )
-
-        # build model
+        # build model (creates selection JSON needed by data module)
         model = build_sig_bkg_model(
             model_conf,
             dataset_conf,
             run_name="test_run",
             tracker=None,
+            events_only=is_events_only,
+        )
+
+        # build data module
+        dm = get_signal_data_module(
+            dataset_conf,
+            dataset_name="ttHcc_2L",
+            model_conf=model_conf,
+            run_name="test_run",
             events_only=is_events_only,
         )
 
@@ -678,18 +679,19 @@ class TestSignalTrainingIntegration:
 
         model_conf.training_config.model_save_path = str(artifacts_dir)
 
-        dm = get_signal_data_module(
-            dataset_conf,
-            dataset_name="ttHcc_2L",
-            model_conf=model_conf,
-            events_only=is_events_only,
-        )
-
         model = build_sig_bkg_model(
             model_conf,
             dataset_conf,
             run_name="test_onnx",
             tracker=None,
+            events_only=is_events_only,
+        )
+
+        dm = get_signal_data_module(
+            dataset_conf,
+            dataset_name="ttHcc_2L",
+            model_conf=model_conf,
+            run_name="test_onnx",
             events_only=is_events_only,
         )
 

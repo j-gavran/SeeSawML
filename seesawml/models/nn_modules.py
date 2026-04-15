@@ -8,6 +8,7 @@ import lightning as L
 import psutil
 import torch
 from f9columnar.hdf5_dataloader import FullWeightedBatchType, WeightedBatchType
+from f9columnar.utils.hdf5_dataloader_helpers import ColumnSelection
 from f9columnar.utils.helpers import dump_pickle
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig
@@ -104,6 +105,8 @@ class BaseLightningModule(ABC, L.LightningModule):
 
         self.loss_func: Callable[..., torch.Tensor]
         self.model: torch.nn.Module
+        self.selection: ColumnSelection
+        self.events_only: bool
 
         self.set_tracker(tracker)
 
