@@ -54,6 +54,27 @@ import torch
 from torch import nn
 
 from seesawml.inference.onnx.constants import TYPE_FIELD_INDEX
+from seesawml.models.focal_calibration import focal_posterior_correction
+
+
+def _maybe_apply_focal_correction(
+    probs: torch.Tensor,
+    focal_gamma: float | None,
+) -> torch.Tensor:
+    """Apply Psi^gamma correction in-place on the forward graph if requested.
+
+    The wrapper layer is the right place to fold the correction in — it runs
+    downstream of the softmax/sigmoid that produced ``probs`` and upstream of
+    the ONNX output, so the exported graph naturally carries the correction.
+
+    ``focal_gamma`` semantics:
+    - ``None`` or ``0.0`` → identity (CE is strictly proper; no correction needed).
+    - ``> 0.0`` → apply the analytic correction from arXiv:2011.09172.
+    - ``< 0.0`` → caller error, surfaced by ``focal_posterior_correction``.
+    """
+    if focal_gamma is None or focal_gamma == 0.0:
+        return probs
+    return focal_posterior_correction(probs, focal_gamma)
 
 
 def split_features_and_type(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -87,12 +108,27 @@ class RawFlatWrapper(nn.Module):
     num_classes : int
         Number of output classes. If > 2, applies softmax; otherwise sigmoid.
         If None, returns raw logits.
+    focal_gamma : float | None
+        If set and > 0, bake the Psi^gamma focal-loss posterior correction
+        (arXiv:2011.09172) into the ONNX graph after softmax/sigmoid.
+        Only meaningful when ``num_classes is not None`` (i.e. probability
+        output); rejected otherwise because the correction acts on probabilities.
     """
 
-    def __init__(self, base_model: nn.Module, num_classes: int | None = None) -> None:
+    def __init__(
+        self,
+        base_model: nn.Module,
+        num_classes: int | None = None,
+        focal_gamma: float | None = None,
+    ) -> None:
         super().__init__()
+        if focal_gamma is not None and num_classes is None:
+            raise ValueError(
+                "focal_gamma requires num_classes to be set (the correction acts on probabilities, not logits)."
+            )
         self.base_model = base_model
         self.num_classes = num_classes
+        self.focal_gamma = focal_gamma
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         logits = self.base_model(X)
@@ -100,9 +136,11 @@ class RawFlatWrapper(nn.Module):
         if self.num_classes is None:
             return logits
         if self.num_classes > 2:
-            return torch.softmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1)
+            return _maybe_apply_focal_correction(probs, self.focal_gamma)
 
-        return torch.sigmoid(logits).squeeze(-1)
+        probs = torch.sigmoid(logits).squeeze(-1)
+        return _maybe_apply_focal_correction(probs, self.focal_gamma)
 
 
 class RawJaggedWrapper(nn.Module):
@@ -123,6 +161,10 @@ class RawJaggedWrapper(nn.Module):
     num_classes : int | None
         Number of output classes. If > 2, applies softmax; if <= 2, sigmoid.
         If None, returns raw logits.
+    focal_gamma : float | None
+        If set and > 0, bake the Psi^gamma focal-loss posterior correction
+        (arXiv:2011.09172) into the ONNX graph after softmax/sigmoid.
+        Only meaningful when ``num_classes is not None``.
     """
 
     def __init__(
@@ -131,12 +173,18 @@ class RawJaggedWrapper(nn.Module):
         collection_names: list[str],
         has_events_input: bool = False,
         num_classes: int | None = None,
+        focal_gamma: float | None = None,
     ) -> None:
         super().__init__()
+        if focal_gamma is not None and num_classes is None:
+            raise ValueError(
+                "focal_gamma requires num_classes to be set (the correction acts on probabilities, not logits)."
+            )
         self.base_model = base_model
         self.collection_names = collection_names
         self.has_events_input = has_events_input
         self.num_classes = num_classes
+        self.focal_gamma = focal_gamma
 
     def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
         # Extract X_events if present
@@ -166,6 +214,8 @@ class RawJaggedWrapper(nn.Module):
         if self.num_classes is None:
             return logits
         if self.num_classes > 2:
-            return torch.softmax(logits, dim=-1)
+            probs = torch.softmax(logits, dim=-1)
+            return _maybe_apply_focal_correction(probs, self.focal_gamma)
 
-        return torch.sigmoid(logits).squeeze(-1)
+        probs = torch.sigmoid(logits).squeeze(-1)
+        return _maybe_apply_focal_correction(probs, self.focal_gamma)

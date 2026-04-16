@@ -50,6 +50,8 @@ class JaggedPreprocessorConfig:
     reduction: str = "mean"
     conv1d_embedding: bool = False
     conv1d_norm_type: str = "rmsnorm"
+    numer_embedding_norm_type: str | None = None
+    categ_embedding_norm_type: str | None = None
     post_embeddings: PostEmbeddingsConfig | None = None
     ple: PLEConfig | None = None
     valid_type_values: dict[str, list[int]] | None = None
@@ -101,6 +103,8 @@ def build_jagged_preprocessor_config(
         reduction=cfg.get("reduction", "mean"),
         conv1d_embedding=cfg.get("conv1d_embedding", False),
         conv1d_norm_type=cfg.get("conv1d_norm_type", "rmsnorm"),
+        numer_embedding_norm_type=cfg.get("numer_embedding_norm_type", None),
+        categ_embedding_norm_type=cfg.get("categ_embedding_norm_type", None),
         post_embeddings=_build_post_embeddings(cfg.get("post_embeddings_dct", None)),
         ple=cfg.get("ple_config", None),
         valid_type_values=valid_type_values,

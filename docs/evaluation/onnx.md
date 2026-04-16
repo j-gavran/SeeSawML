@@ -13,6 +13,7 @@ onnx_export_config:
   timestamp: null         # custom timestamp for the output filename
   name_suffix: null       # additional suffix for the output filename
   output_probabilities: false  # true = sigmoid/softmax probabilities, false = raw logits
+  focal_calibration: null      # null = honour training_config.loss.focal_calibration; true/false = force
 ```
 
 If `checkpoint_path` is not set, the export will resolve the checkpoint from `load_checkpoint` at the top of the model config, using `training_config.model_save_path` (or `$ANALYSIS_ML_MODELS_DIR/checkpoints` by default) as the directory.
@@ -28,6 +29,35 @@ To inspect the exported model graph, upload the `.onnx` file to [Netron](https:/
 !!! Note "Particle Transformer Pairwise Export"
 
     For Particle Transformer models, ONNX export automatically enables an ONNX-compatible pairwise path for the pairwise calculator and embedder. This switches the implementation from triangular indexing to full `N x N` broadcasting so the graph is traceable by ONNX, while keeping the numerics matched to the default eager-mode path.
+
+## Focal-loss posterior calibration in the ONNX graph
+
+Models trained with `multiclass_focal` or `sigmoid_focal` losses produce systematically *underconfident* probabilities — the population minimiser of the focal risk is **not** the Bayes posterior. The fix is the analytic Psi^gamma map from Charoenphakdee et al. ([arXiv:2011.09172](https://arxiv.org/abs/2011.09172)), which maps the focal-loss outputs back to true class posteriors using only standard tensor ops (so it traces cleanly into ONNX).
+
+Opt in by setting the flag in the model config's loss block:
+
+```yaml
+training_config:
+  loss:
+    loss_name: multiclass_focal
+    focal_calibration: true            # opt-in: bake Psi^gamma into the ONNX graph
+    loss_params:
+      gamma: 2.0                        # optional; defaults to 2.0 (must match training)
+```
+
+When the flag is true and the loss is focal, `onnx_signal` automatically wraps the model so the exported graph emits Bayes-calibrated probabilities. The metadata JSON gains a `focal_calibration` block recording `{"applied": true, "gamma": <gamma>}` so downstream consumers (TNAnalysis, validation scripts) have an explicit audit trail.
+
+The behaviour is overridable from `onnx_export_config`:
+
+| `onnx_export_config.focal_calibration` | Effect |
+|---|---|
+| `null` (default) | Honour the `training_config.loss.focal_calibration` flag baked into the checkpoint. |
+| `true` | Force the correction on. Errors out if the loss isn't focal or `output_probabilities` is `false`. |
+| `false` | Skip the correction even if the flag is set. |
+
+!!! Warning "Probability output is required"
+
+    The Psi^gamma correction acts on probabilities, not logits — the export will refuse to combine `focal_calibration` with `output_probabilities: false`. Argmax (and therefore accuracy) is invariant under the correction, so a missing correction silently degrades calibration without changing classification metrics.
 
 ## Metadata
 
@@ -74,6 +104,7 @@ Alongside the `.onnx` file, a `_metadata.json` is saved automatically. This JSON
     | `scaling` | `dict` or `null` | Always `null` when scaling is embedded via `NNDatasetScaler` — C++ passes raw features directly. |
     | `custom_groups` | `dict[str, list[str]]` or `null` | Class groupings for computing aggregated scores (e.g. `{"ttH": ["ttH_bb", "ttH_cc"]}`). |
     | `met_indices` | `{"pt": int, "phi": int}` or `null` | Indices into the `X_events` tensor for MET pt and phi. Only present when the model uses MET injection.
+    | `focal_calibration` | `{"applied": true, "gamma": float, "reference": str}` or `null` | When non-null, the ONNX graph already applies the Psi^gamma focal-loss posterior correction. Downstream code must **not** apply it again. |
 
 ## C++ Inference in TNAnalysis
 

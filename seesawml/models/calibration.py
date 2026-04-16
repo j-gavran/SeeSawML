@@ -107,62 +107,99 @@ class FullMatrixScalingWrapperModel(nn.Module):
         return logits @ self.W.T + self.b
 
 
-class EventsFocalWrapperModel(nn.Module):
-    """Wrapper applying Psi^gamma focal correction (events-only model)."""
+def _extract_gamma(gamma: float | torch.Tensor) -> float:
+    """Extract a Python float from a gamma value that may arrive as a scalar tensor.
 
-    def __init__(self, model: nn.Module, gamma: float) -> None:
+    ``load_model_from_config`` routes wrapper-specific state_dict entries back to
+    the wrapper constructor as kwargs, so gamma reaches ``__init__`` as a tensor
+    when reloaded from a checkpoint and as a plain float on first construction.
+    """
+    if isinstance(gamma, torch.Tensor):
+        return float(gamma.detach().cpu().item())
+    return float(gamma)
+
+
+class EventsFocalWrapperModel(nn.Module):
+    """Wrapper applying Psi^gamma focal correction (events-only model).
+
+    ``gamma`` is stored as a non-trainable ``nn.Parameter`` so that it survives
+    checkpoint round-trips via ``load_model_from_config`` — the loader diffs
+    the saved state_dict against the fresh base model and forwards any extra
+    keys (``gamma`` here) as wrapper kwargs. Storing as a plain Python float
+    would drop the value on reload.
+    """
+
+    def __init__(self, model: nn.Module, gamma: float | torch.Tensor) -> None:
         super().__init__()
         self.model = model
-        self.gamma = gamma
+        self.gamma = nn.Parameter(torch.tensor(_extract_gamma(gamma), dtype=torch.float32), requires_grad=False)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         logits = self.model(X)
         probs = F.softmax(logits, dim=-1)
-        return focal_posterior_correction(probs, self.gamma).log()
+        # ``focal_posterior_correction`` takes a Python float; ``.item()`` on a
+        # scalar Parameter is evaluated at trace time during ONNX export, so the
+        # exported graph sees ``gamma`` as a compile-time constant. This matches
+        # the training-time semantics (gamma is fixed once training chose it).
+        return focal_posterior_correction(probs, float(self.gamma.item())).log()
 
 
 class EventsFocalTemperatureWrapperModel(nn.Module):
     """Wrapper applying temperature scaling then Psi^gamma focal correction (events-only)."""
 
-    def __init__(self, model: nn.Module, temperature: torch.Tensor, gamma: float) -> None:
+    def __init__(
+        self,
+        model: nn.Module,
+        temperature: torch.Tensor,
+        gamma: float | torch.Tensor,
+    ) -> None:
         super().__init__()
         self.model = model
         self.temperature = nn.Parameter(temperature, requires_grad=False)
-        self.gamma = gamma
+        self.gamma = nn.Parameter(torch.tensor(_extract_gamma(gamma), dtype=torch.float32), requires_grad=False)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         logits = self.model(X) / self.temperature
         probs = F.softmax(logits, dim=-1)
-        return focal_posterior_correction(probs, self.gamma).log()
+        return focal_posterior_correction(probs, float(self.gamma.item())).log()
 
 
 class FullFocalWrapperModel(nn.Module):
-    """Wrapper applying Psi^gamma focal correction (full jagged model)."""
+    """Wrapper applying Psi^gamma focal correction (full jagged model).
 
-    def __init__(self, model: nn.Module, gamma: float) -> None:
+    See :class:`EventsFocalWrapperModel` for the rationale behind storing
+    ``gamma`` as a non-trainable Parameter.
+    """
+
+    def __init__(self, model: nn.Module, gamma: float | torch.Tensor) -> None:
         super().__init__()
         self.model = model
-        self.gamma = gamma
+        self.gamma = nn.Parameter(torch.tensor(_extract_gamma(gamma), dtype=torch.float32), requires_grad=False)
 
     def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
         logits = self.model(X_events, Xs, **kwargs)
         probs = F.softmax(logits, dim=-1)
-        return focal_posterior_correction(probs, self.gamma).log()
+        return focal_posterior_correction(probs, float(self.gamma.item())).log()
 
 
 class FullFocalTemperatureWrapperModel(nn.Module):
     """Wrapper applying temperature scaling then Psi^gamma focal correction (full jagged)."""
 
-    def __init__(self, model: nn.Module, temperature: torch.Tensor, gamma: float) -> None:
+    def __init__(
+        self,
+        model: nn.Module,
+        temperature: torch.Tensor,
+        gamma: float | torch.Tensor,
+    ) -> None:
         super().__init__()
         self.model = model
         self.temperature = nn.Parameter(temperature, requires_grad=False)
-        self.gamma = gamma
+        self.gamma = nn.Parameter(torch.tensor(_extract_gamma(gamma), dtype=torch.float32), requires_grad=False)
 
     def forward(self, X_events: torch.Tensor, Xs: list[torch.Tensor], **kwargs: Any) -> torch.Tensor:
         logits = self.model(X_events, Xs, **kwargs) / self.temperature
         probs = F.softmax(logits, dim=-1)
-        return focal_posterior_correction(probs, self.gamma).log()
+        return focal_posterior_correction(probs, float(self.gamma.item())).log()
 
 
 def get_calibration_wrapper(method: str, events_only: bool) -> type[nn.Module]:
@@ -296,6 +333,11 @@ def expected_multiclass_calibration_error(
     return ece
 
 
+CALIBRATION_METHODS = ("temperature", "vector", "matrix", "focal", "focal_temperature")
+
+_FOCAL_METHODS = {"focal", "focal_temperature"}
+
+
 class Calibrator:
     def __init__(
         self,
@@ -304,13 +346,15 @@ class Calibrator:
         lr: float = 0.1,
         max_iter: int = 200,
         is_binary: bool = False,
+        gamma: float | None = None,
     ) -> None:
         """Temperature scaling calibrator class.
 
         Parameters
         ----------
         method : str
-            Calibration method to use. Options are 'temperature', 'vector', 'matrix'.
+            Calibration method to use. Options are 'temperature', 'vector',
+            'matrix', 'focal', or 'focal_temperature'.
         optimizer : str, optional
             Optimizer to use for calibration. Options are 'lbfgs', 'lbfgs_line_search', by default 'lbfgs'.
         lr : float, optional
@@ -319,10 +363,25 @@ class Calibrator:
             Maximum number of iterations for the optimizer, by default 200.
         is_binary : bool, optional
             Whether the classification task is binary or multiclass, by default False.
+        gamma : float | None, optional
+            Focal-loss focusing parameter. Required when ``method`` is
+            ``focal`` or ``focal_temperature``; ignored otherwise.
 
         Note
         -----
         Binary classification only supports 'temperature' scaling.
+
+        Focal calibration
+        -----------------
+        For ``method="focal"`` there is nothing to fit — the Psi^gamma map is a
+        closed-form function of the (known) training gamma. :meth:`fit` records
+        the gamma and computes ECE before/after for diagnostics; :meth:`params`
+        returns ``{"gamma": tensor}``.
+
+        For ``method="focal_temperature"`` a scalar temperature is fitted via
+        LBFGS (as in ``temperature``), and :meth:`params` returns
+        ``{"temperature": tensor, "gamma": tensor}``. The wrapper applies the
+        temperature first, then Psi^gamma on the softmax of the rescaled logits.
 
         References
         ----------
@@ -330,16 +389,25 @@ class Calibrator:
         - Probmetrics: Classification metrics and post-hoc calibration: https://github.com/dholzmueller/probmetrics
         - Temperature Scaling: https://github.com/gpleiss/temperature_scaling
         - Torch Uncertainty: https://torch-uncertainty.github.io/api.html#scaling-methods
+        - Focal posterior correction (Charoenphakdee et al.): https://arxiv.org/abs/2011.09172
 
         """
-        if method not in ["temperature", "vector", "matrix"]:
-            raise ValueError(f"Unknown calibration method '{method}'.")
+        if method not in CALIBRATION_METHODS:
+            raise ValueError(f"Unknown calibration method '{method}'. Choose from {list(CALIBRATION_METHODS)}.")
 
         if optimizer not in ["lbfgs", "lbfgs_line_search"]:
             raise ValueError(f"Unknown optimizer '{optimizer}' for calibration.")
 
-        if is_binary and method != "temperature":
-            raise ValueError("Only 'temperature' scaling is supported for binary classification.")
+        if is_binary and method not in ("temperature", "focal", "focal_temperature"):
+            raise ValueError(
+                "Only 'temperature', 'focal', and 'focal_temperature' are supported for binary classification."
+            )
+
+        if method in _FOCAL_METHODS:
+            if gamma is None:
+                raise ValueError(f"Method '{method}' requires a non-null gamma.")
+            if gamma < 0.0:
+                raise ValueError(f"gamma must be >= 0, got {gamma}")
 
         self.method = method
 
@@ -348,6 +416,7 @@ class Calibrator:
         self.max_iter = max_iter
 
         self.is_binary = is_binary
+        self.gamma = gamma  # only read when method is focal or focal_temperature
 
         self._is_fitted = False
 
@@ -360,14 +429,14 @@ class Calibrator:
 
         num_classes = logits.shape[1]
 
-        if self.method == "temperature":
+        if self.method in ("temperature", "focal_temperature"):
             self.param = TemperatureScaling()
         elif self.method == "vector":
             self.param = VectorScaling(num_classes)
         elif self.method == "matrix":
             self.param = MatrixScaling(num_classes)
         else:
-            raise ValueError(f"Unknown scaling method '{self.method}'")
+            raise ValueError(f"Unknown scaling method '{self.method}' for LBFGS fit.")
 
         self.param = self.param.to(logits.device)
 
@@ -402,9 +471,22 @@ class Calibrator:
     def _calculate_ece(self, logits: torch.Tensor, labels: torch.Tensor, weights: torch.Tensor | None = None) -> None:
         self._raise_fit_error()
 
+        # For focal methods we compare pre-correction probabilities (what the
+        # network emits) against post-correction probabilities (what the calibrated
+        # wrapper will emit). For focal_temperature we also include the fitted
+        # scalar temperature so ECE is measured on the actual deployed pipeline.
         if self.is_binary:
             probs_before = torch.sigmoid(logits.squeeze())
-            probs_after = torch.sigmoid(self.param(logits).squeeze())
+
+            if self.method == "focal":
+                assert self.gamma is not None
+                probs_after = focal_posterior_correction(probs_before, self.gamma)
+            elif self.method == "focal_temperature":
+                assert self.gamma is not None
+                rescaled = self.param(logits).squeeze()
+                probs_after = focal_posterior_correction(torch.sigmoid(rescaled), self.gamma)
+            else:
+                probs_after = torch.sigmoid(self.param(logits).squeeze())
 
             targets = labels.to(logits.dtype)
 
@@ -412,7 +494,15 @@ class Calibrator:
             ece_after = expected_binary_calibration_error(probs_after, targets, weights)
         else:
             probs_before = torch.softmax(logits, dim=-1)
-            probs_after = torch.softmax(self.param(logits), dim=-1)
+
+            if self.method == "focal":
+                assert self.gamma is not None
+                probs_after = focal_posterior_correction(probs_before, self.gamma)
+            elif self.method == "focal_temperature":
+                assert self.gamma is not None
+                probs_after = focal_posterior_correction(torch.softmax(self.param(logits), dim=-1), self.gamma)
+            else:
+                probs_after = torch.softmax(self.param(logits), dim=-1)
 
             targets = labels.to(torch.int64)
 
@@ -422,6 +512,20 @@ class Calibrator:
         self._ece_score = (ece_before.item(), ece_after.item())
 
     def fit(self, logits: torch.Tensor, labels: torch.Tensor, weights: torch.Tensor | None = None) -> None:
+        """Fit the calibrator.
+
+        For ``method="focal"`` no optimisation is performed — gamma is a known
+        training hyperparameter. We still compute ECE before/after to report
+        the impact of the correction. For ``method="focal_temperature"`` a
+        scalar temperature is fitted by LBFGS and composed with the Psi^gamma
+        correction when evaluating ECE.
+        """
+        if self.method == "focal":
+            # Closed-form correction — flag fitted and compute diagnostic ECE.
+            self._is_fitted = True
+            self._calculate_ece(logits, labels, weights)
+            return
+
         self._fit_lbfgs(logits, labels, weights)
 
     def params(self) -> dict[str, torch.Tensor]:
@@ -429,7 +533,16 @@ class Calibrator:
 
         params: dict[str, torch.Tensor]
 
+        if self.method == "focal":
+            # No learned parameters; gamma carries the full calibration state.
+            assert self.gamma is not None
+            return {"gamma": torch.tensor(float(self.gamma), dtype=torch.float32)}
+
         params = {k: v.detach() for k, v in self.param.state_dict().items()}
+
+        if self.method == "focal_temperature":
+            assert self.gamma is not None
+            params["gamma"] = torch.tensor(float(self.gamma), dtype=torch.float32)
 
         return params
 

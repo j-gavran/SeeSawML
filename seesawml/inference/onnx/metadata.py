@@ -59,6 +59,27 @@ class METIndices:
 
 
 @dataclass
+class FocalCalibrationInfo:
+    """Audit trail: Psi^gamma focal posterior correction is baked into the ONNX graph.
+
+    The focal-loss posterior correction (Psi^gamma, arXiv:2011.09172) undoes the
+    class-frequency distortion introduced by focal loss so that the exported
+    graph already produces Bayes-optimal posteriors. This block is purely an
+    audit trail so downstream analysis code can verify what it is looking at.
+
+    Attributes
+    ----------
+    gamma : float
+        Focal focusing parameter used at export; identical to the training gamma.
+    applied : bool
+        Always ``True`` when this block is present.
+    """
+
+    gamma: float
+    applied: bool = True
+
+
+@dataclass
 class ONNXMetadata:
     """Metadata for ONNX model inference.
 
@@ -83,6 +104,9 @@ class ONNXMetadata:
         Custom class groupings for computing group-level scores (e.g., {"ttH": ["ttH_bb", "ttH_cc"]}).
     met_indices : METIndices | None
         Indices for MET features in X_events tensor (for MET injection models).
+    focal_calibration : FocalCalibrationInfo | None
+        Non-``None`` when the exported graph embeds the Psi^gamma focal-loss
+        posterior correction. Informational — do not re-apply externally.
 
     """
 
@@ -95,6 +119,7 @@ class ONNXMetadata:
     max_objects: dict[str, int] | None = None
     custom_groups: dict[str, list[str]] | None = None
     met_indices: METIndices | None = None
+    focal_calibration: FocalCalibrationInfo | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, excluding None values and empty dicts."""
@@ -106,6 +131,7 @@ def build_metadata(
     checkpoint_path: str,
     output_probabilities: bool,
     collection_names: list[str] | None = None,
+    focal_gamma: float | None = None,
 ) -> ONNXMetadata:
     """Build ONNX metadata from checkpoint.
 
@@ -117,6 +143,10 @@ def build_metadata(
         Whether the model outputs probabilities (True) or raw logits (False).
     collection_names : list[str] | None
         Collection names for jagged models. None for flat models.
+    focal_gamma : float | None
+        Gamma baked into the ONNX graph for the Psi^gamma focal-loss posterior
+        correction. ``None`` means no correction is applied; a non-``None`` value
+        is recorded in the metadata's ``focal_calibration`` block.
 
     Returns
     -------
@@ -216,6 +246,10 @@ def build_metadata(
             inputs = ["X_events"] + inputs
             logging.info(f"  Added X_events to inputs: {inputs}")
 
+    focal_info: FocalCalibrationInfo | None = (
+        FocalCalibrationInfo(gamma=float(focal_gamma)) if focal_gamma is not None else None
+    )
+
     return ONNXMetadata(
         model_type=model_type,
         output=output,
@@ -226,6 +260,7 @@ def build_metadata(
         max_objects=max_objects,
         custom_groups=custom_groups,
         met_indices=met_indices,
+        focal_calibration=focal_info,
     )
 
 
@@ -269,6 +304,7 @@ def save_metadata(
     onnx_dir: str,
     output_probabilities: bool,
     collection_names: list[str] | None = None,
+    focal_gamma: float | None = None,
 ) -> dict[str, Any]:
     """Build and save ONNX metadata to JSON file.
 
@@ -284,6 +320,9 @@ def save_metadata(
         Whether the model outputs probabilities (True) or raw logits (False).
     collection_names : list[str] | None
         Collection names for jagged models.
+    focal_gamma : float | None
+        Non-``None`` when the ONNX graph bakes in the Psi^gamma focal-loss
+        posterior correction; recorded in the saved JSON for downstream audit.
 
     Returns
     -------
@@ -300,6 +339,7 @@ def save_metadata(
         checkpoint_path=checkpoint_path,
         output_probabilities=output_probabilities,
         collection_names=collection_names,
+        focal_gamma=focal_gamma,
     )
 
     metadata_dict = metadata.to_dict()

@@ -60,13 +60,16 @@ This can be done by setting the following in the jagged model `arhitecture_confi
 
 Temperature, vector or matrix scaling (see: [https://arxiv.org/abs/1706.04599](https://arxiv.org/abs/1706.04599)) can be applied to the trained model outputs for calibration. Calibration parameters are learned on a separate validation dataset after training the main model. Calibration configuration is specified under the `calibration_config` field in the model configuration file. It requires a separate validation dataset for calibration that can be specified in the `dataset_config.stage_split_piles` as a `calib` field. The calibration config supports the following options:
 
-- `method: str`: Calibration method to use (`temperature`, `vector` or `matrix`).
+- `method: str`: Calibration method to use (`temperature`, `vector`, `matrix`, `focal`, or `focal_temperature`).
+- `gamma: float | None`: Focal-loss focusing parameter for `focal` and `focal_temperature` methods. If omitted, falls back to `training_config.loss.loss_params.gamma` and finally to `2.0` (the `MulticlassFocalLoss`/`FocalLoss` default).
 - `fit_all: bool`: Whether to fit calibration parameters on all validation data at once or in batches.
-- `set_temperature: float | None`: If provided, sets the temperature parameter to this value instead of fitting it, by default `null`.
+- `set_temperature: float | None`: If provided, sets the temperature parameter to this value instead of fitting it, by default `null`. Allowed for `temperature` and `focal_temperature` methods.
 - `calibration_params: dict[str | Any] | None`: Additional parameters for calibration method, by default `null`.
     - `optimizer: str`: Optimizer to use for fitting calibration parameters, `lbfgs` or `lbfgs_line_search`, by default `lbfgs`.
     - `lr: float`: Learning rate for optimizer, by default `0.01`.
     - `max_iter: int`: Maximum number of iterations for optimizer, by default `200`.
-    - `is_binary: bool`: Whether the task is binary classification, by default `false`. Only temperature scaling is supported for binary classification.
+    - `is_binary: bool`: Whether the task is binary classification, by default `false`. Binary classification supports `temperature`, `focal`, and `focal_temperature` only.
+
+The `focal` and `focal_temperature` methods apply the analytic Psi^gamma posterior correction from Charoenphakdee et al. ([arXiv:2011.09172](https://arxiv.org/abs/2011.09172)) — recommended whenever the training loss was `multiclass_focal` or `sigmoid_focal`. Pure `focal` has no learned parameters (gamma is fixed by training); `focal_temperature` additionally fits a scalar temperature.
 
 Post-hoc calibration is applied after the main model training (given that a `calib` split exists) and does not affect the training process itself. It can be performed by setting a model checkpoint to `load_checkpoint` along with a calibration configuration described above. Calibration can be fitted using the `calibrate_signal` command after training the main model. This will produce a new checkpoint (ending with `_calib.ckpt`) with calibrated model weights that can be used for inference.

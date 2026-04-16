@@ -7,7 +7,7 @@ from typing import Any
 
 import hydra
 import torch
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.inference.onnx.export import (
     ExportResult,
@@ -26,6 +26,10 @@ from seesawml.models.utils import load_reports
 from seesawml.signal.training.sig_bkg_trainer import SigBkgEventsNNClassifier, SigBkgFullNNClassifier
 from seesawml.utils.loggers import setup_logger
 
+_FOCAL_LOSS_NAMES = {"multiclass_focal", "MulticlassFocalLoss", "sigmoid_focal", "SigmoidFocalLoss"}
+
+_DEFAULT_FOCAL_GAMMA: float = 2.0
+
 
 def _save_metadata_if_success(
     result: ExportResult,
@@ -34,6 +38,7 @@ def _save_metadata_if_success(
     onnx_dir: str,
     output_probabilities: bool,
     collection_names: list[str] | None,
+    focal_gamma: float | None,
 ) -> None:
     """Save ONNX metadata only if export succeeded.
 
@@ -51,6 +56,11 @@ def _save_metadata_if_success(
         Whether the model outputs probabilities.
     collection_names : list[str] | None
         Collection names for jagged models, None for flat.
+    focal_gamma : float | None
+        Non-``None`` when the exported graph embeds the Psi^gamma focal-loss
+        posterior correction. Propagated into the metadata JSON so downstream
+        consumers (TNAnalysis, validation scripts) have an explicit audit trail
+        of whether scores are already Bayes-calibrated.
     """
     if result.success:
         save_metadata(
@@ -59,7 +69,85 @@ def _save_metadata_if_success(
             onnx_dir=onnx_dir,
             output_probabilities=output_probabilities,
             collection_names=collection_names,
+            focal_gamma=focal_gamma,
         )
+
+
+def _resolve_focal_gamma_from_hparams(
+    hyper_params: dict[str, Any],
+    output_probabilities: bool,
+    user_override: bool | None,
+) -> float | None:
+    """Decide whether to apply Psi^gamma at export and with what gamma.
+
+    Resolution rules:
+
+    - If ``user_override`` is ``False`` → disabled regardless of checkpoint config.
+    - If ``user_override`` is ``True`` or ``None`` (auto) → consult the checkpoint's
+      ``model_conf.training_config.loss`` block:
+        * Loss name must be one of :data:`_FOCAL_LOSS_NAMES`, otherwise no-op
+          (or error when explicitly forced on).
+        * When ``user_override`` is ``None``, also require the ``focal_calibration: true``
+          flag in the loss config. This preserves the original intent of the flag —
+          opt-in, not automatic — while still letting callers force the correction
+          via ``user_override=True`` without touching the training config.
+    - ``gamma`` is read from ``loss.loss_params.gamma`` with :data:`_DEFAULT_FOCAL_GAMMA`
+      as the fallback (must match ``MulticlassFocalLoss``/``FocalLoss`` defaults).
+
+    Raises
+    ------
+    ValueError
+        If focal correction is requested but ``output_probabilities=False``
+        (the correction acts on probabilities, not logits).
+    """
+    if user_override is False:
+        return None
+
+    model_conf = hyper_params.get("model_conf") if isinstance(hyper_params, dict) else None
+    if model_conf is None:
+        if user_override is True:
+            raise ValueError("Cannot force focal_calibration=True: checkpoint does not contain model_conf.")
+        return None
+
+    training_cfg = model_conf.get("training_config", {}) if hasattr(model_conf, "get") else {}
+    loss_cfg = training_cfg.get("loss", None) if hasattr(training_cfg, "get") else None
+
+    if loss_cfg is None:
+        if user_override is True:
+            raise ValueError("Cannot force focal_calibration=True: checkpoint has no training_config.loss block.")
+        return None
+
+    # ``loss`` can be a plain string shorthand in old configs; treat that as no-focal.
+    if isinstance(loss_cfg, str):
+        loss_name = loss_cfg
+        loss_flag = False
+        loss_params: dict[str, Any] = {}
+    else:
+        loss_name = loss_cfg.get("loss_name", None)
+        loss_flag = bool(loss_cfg.get("focal_calibration", False))
+        loss_params = dict(loss_cfg.get("loss_params", {}) or {})
+
+    if loss_name not in _FOCAL_LOSS_NAMES:
+        if user_override is True:
+            raise ValueError(f"Cannot apply focal calibration: training loss '{loss_name}' is not a focal loss.")
+        return None
+
+    # Auto mode requires the opt-in flag; forced mode overrides it.
+    if user_override is None and not loss_flag:
+        return None
+
+    if not output_probabilities:
+        raise ValueError(
+            "focal_calibration requires output_probabilities=True — the Psi^gamma "
+            "correction operates on probabilities, not logits."
+        )
+
+    gamma = float(loss_params.get("gamma", _DEFAULT_FOCAL_GAMMA))
+    if gamma < 0.0:
+        raise ValueError(f"Invalid focal gamma in checkpoint loss config: {gamma}")
+
+    logging.info(f"[green]  Focal calibration: baking Psi^gamma correction into ONNX graph (gamma={gamma})")
+    return gamma
 
 
 def _detect_model_type(checkpoint_path: str) -> tuple[bool, dict[str, Any]]:
@@ -90,8 +178,14 @@ def _detect_model_type(checkpoint_path: str) -> tuple[bool, dict[str, Any]]:
             "Checkpoint may be corrupt or from an incompatible version."
         )
 
-    # Jagged models have collections beyond "events"
-    collections = [k for k in selection.keys() if k != "events"]
+    # Jagged models have collections beyond "events".
+    # Filter to entries that look like DatasetColumn dicts (have "used_columns"),
+    # excluding metadata keys patched into the selection JSON (labels, class_weights, etc.).
+    collections = [
+        k
+        for k in selection.keys()
+        if k != "events" and isinstance(selection.get(k), dict) and "used_columns" in selection[k]
+    ]
     is_jagged = len(collections) > 0
 
     logging.info(f"  Detected model type: {'jagged' if is_jagged else 'flat'}")
@@ -99,6 +193,84 @@ def _detect_model_type(checkpoint_path: str) -> tuple[bool, dict[str, Any]]:
         logging.info(f"  Collections: {collections}")
 
     return is_jagged, reports
+
+
+def _patch_embedding_norms_from_state_dict(
+    model: torch.nn.Module,
+    state_dict: dict[str, Any],
+) -> None:
+    """Add missing norm sub-modules to embedding layers when the checkpoint has them.
+
+    Walks the full module tree to find embedders whose checkpoint state dict
+    contains norm parameters that the reconstructed model lacks.
+    """
+    from seesawml.models.transformers.norms import select_norm
+
+    # Collect state_dict keys that look like embedding norm parameters
+    sd_norm_prefixes: set[str] = set()
+    for k in state_dict:
+        if "jagged_embeddings" in k and ".norm." in k:
+            # e.g. "model.jagged_preprocessor.numer_jagged_embeddings.0.norm._norm.weight"
+            #  → prefix = "model.jagged_preprocessor.numer_jagged_embeddings.0"
+            sd_norm_prefixes.add(k[: k.index(".norm.")])
+
+    if not sd_norm_prefixes:
+        return
+
+    logging.info(f"Checkpoint has embedding norm keys for: {sorted(sd_norm_prefixes)}")
+
+    # Walk model to find the matching modules
+    patched = 0
+    for name, module in model.named_modules():
+        if name not in sd_norm_prefixes:
+            continue
+        if getattr(module, "use_norm", False):
+            continue  # already has norm
+
+        norm_prefix = f"{name}.norm."
+        norm_keys = [k for k in state_dict if k.startswith(norm_prefix)]
+
+        has_bias = any(k.endswith(".bias") for k in norm_keys)
+        norm_type = "LayerNorm" if has_bias else "RMSNorm"
+
+        # Infer embedding dim from the norm weight in state_dict
+        weight_key = next(k for k in norm_keys if k.endswith(".weight"))
+        embed_dim = state_dict[weight_key].shape[0]
+
+        module.use_norm = True
+        module.norm, _ = select_norm(norm_type, embed_dim, allowed={"LayerNorm", "RMSNorm"})
+        patched += 1
+        logging.info(f"[yellow]Patched {name} with {norm_type} (detected from checkpoint)[/yellow]")
+
+    if not patched and sd_norm_prefixes:
+        # Debug: list what modules exist at those paths
+        all_names = {n for n, _ in model.named_modules()}
+        for p in sorted(sd_norm_prefixes):
+            found = p in all_names
+            logging.warning(f"  norm prefix {p!r} found in model.named_modules(): {found}")
+
+
+def _remap_legacy_embedding_norm_keys(state_dict: dict[str, Any]) -> dict[str, Any]:
+    """Remap pre-refactor embedding norm keys to the select_norm() wrapper layout.
+
+    Old checkpoints stored ``nn.LayerNorm`` directly as ``*.norm.weight`` /
+    ``*.norm.bias``.  The refactored embedders use ``select_norm()`` which
+    wraps the underlying module as ``*.norm._norm.weight``, etc.
+    """
+    remapped: dict[str, Any] = {}
+    n_remapped = 0
+    for key, val in state_dict.items():
+        if "jagged_embeddings" in key and ".norm." in key and "._norm." not in key:
+            new_key = key.replace(".norm.", ".norm._norm.", 1)
+            remapped[new_key] = val
+            n_remapped += 1
+        else:
+            remapped[key] = val
+
+    if n_remapped > 0:
+        logging.info(f"[yellow]Remapped {n_remapped} legacy embedding norm key(s)[/yellow]")
+
+    return remapped
 
 
 def _load_model_from_checkpoint(
@@ -137,12 +309,20 @@ def _load_model_from_checkpoint(
             if "architecture_config" in hyper_params["model_conf"]:
                 hyper_params["model_conf"]["architecture_config"]["compile"] = False
 
+    # Remap old-style embedding norm keys: pre-refactor checkpoints stored
+    # LayerNorm parameters as ``*.norm.weight`` / ``*.norm.bias`` while the
+    # refactored select_norm() wrapper stores them under ``*.norm._norm.*``.
+    state_dict = _remap_legacy_embedding_norm_keys(state_dict)
+
     # Determine model class based on detected type
     model: BaseLightningModule
     if jagged:
         model = SigBkgFullNNClassifier(**hyper_params)
     else:
         model = SigBkgEventsNNClassifier(**hyper_params)
+
+    # Patch missing embedding norm layers onto the model before loading weights
+    _patch_embedding_norms_from_state_dict(model, state_dict)
 
     model.load_state_dict(state_dict)
     model.eval()
@@ -208,6 +388,7 @@ def _export_flat_classifier(
     onnx_dir: str,
     checkpoint_path: str,
     output_probabilities: bool,
+    focal_gamma: float | None = None,
 ) -> ExportResult:
     """Export flat (events-only) classifier to ONNX.
 
@@ -256,7 +437,11 @@ def _export_flat_classifier(
     if output_probabilities:
         logging.info("Exporting model with probability output (scaling handled by NNDatasetScaler)...")
 
-        wrapped_model = RawFlatWrapper(base_model=torch_model, num_classes=num_classes)
+        wrapped_model = RawFlatWrapper(
+            base_model=torch_model,
+            num_classes=num_classes,
+            focal_gamma=focal_gamma,
+        )
         wrapped_model.eval()
 
         dynamic_axes = {"X": {0: "batch_size"}, "probabilities": {0: "batch_size"}}
@@ -271,6 +456,8 @@ def _export_flat_classifier(
     else:
         logging.info("Exporting model with logits output...")
 
+        # focal_gamma is rejected upstream when output_probabilities=False, so
+        # we pass None here and rely on the wrapper to validate.
         wrapped_model = RawFlatWrapper(base_model=torch_model, num_classes=None)
         wrapped_model.eval()
 
@@ -284,7 +471,9 @@ def _export_flat_classifier(
             dynamic_axes=dynamic_axes,
         )
 
-    _save_metadata_if_success(result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, None)
+    _save_metadata_if_success(
+        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, None, focal_gamma
+    )
 
     logging.info("Flat classifier export complete!")
     logging.info("To check the graph upload the onnx file to https://netron.app/.")
@@ -300,6 +489,7 @@ def _export_jagged_classifier(
     onnx_dir: str,
     checkpoint_path: str,
     output_probabilities: bool,
+    focal_gamma: float | None = None,
 ) -> ExportResult:
     """Export jagged (multi-collection) classifier to ONNX.
 
@@ -328,11 +518,21 @@ def _export_jagged_classifier(
     logging.info(f"Exporting jagged classifier (output_probabilities={output_probabilities})...")
 
     selection = reports.get("selection", {})
-    collection_names = [k for k in selection.keys() if k != "events"]
-    logging.info(f"  Collections: {collection_names}")
 
-    # Log PLE usage
+    # Derive collection names from the model's preprocessor (authoritative source).
+    # The selection JSON may contain metadata keys (labels, class_weights, etc.)
+    # that are not actual object collections.
     jagged_preprocessor = getattr(torch_model, "jagged_preprocessor", None)
+    if jagged_preprocessor is not None and hasattr(jagged_preprocessor, "object_names"):
+        collection_names = list(jagged_preprocessor.object_names)
+    else:
+        # Fallback: filter to entries that look like DatasetColumn dicts
+        collection_names = [
+            k
+            for k in selection.keys()
+            if k != "events" and isinstance(selection.get(k), dict) and "used_columns" in selection[k]
+        ]
+    logging.info(f"  Collections: {collection_names}")
     if jagged_preprocessor is not None:
         use_ple = getattr(jagged_preprocessor, "use_ple", False)
         if use_ple:
@@ -391,6 +591,7 @@ def _export_jagged_classifier(
         collection_names=collection_names,
         has_events_input=model_has_met_injection,
         num_classes=num_classes if output_probabilities else None,
+        focal_gamma=focal_gamma if output_probabilities else None,
     )
     wrapper.eval()
 
@@ -406,7 +607,7 @@ def _export_jagged_classifier(
     )
 
     _save_metadata_if_success(
-        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, collection_names
+        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, collection_names, focal_gamma
     )
 
     logging.info("Jagged classifier export complete!")
@@ -420,6 +621,7 @@ def convert_from_checkpoint(
     timestamp: str | None = None,
     name_suffix: str | None = None,
     output_probabilities: bool = True,
+    focal_calibration: bool | None = None,
 ) -> ExportResult:
     """Export model to ONNX from checkpoint path.
 
@@ -436,6 +638,15 @@ def convert_from_checkpoint(
     output_probabilities : bool
         If True, apply sigmoid/softmax (outputs probabilities).
         If False, output raw logits.
+    focal_calibration : bool | None
+        Controls whether the Psi^gamma focal-loss posterior correction
+        (arXiv:2011.09172) is baked into the exported ONNX graph.
+
+        - ``None`` (auto, default): enable iff the checkpoint's loss config has
+          both a focal loss name and ``focal_calibration: true``.
+        - ``True`` (force on): enable regardless of the opt-in flag; still errors
+          out if the training loss is not focal or ``output_probabilities`` is False.
+        - ``False`` (force off): never apply, even if the flag is set.
 
     Returns
     -------
@@ -456,7 +667,12 @@ def convert_from_checkpoint(
     model_save_name = _generate_model_name(checkpoint_path, timestamp, name_suffix, jagged)
 
     # Load model and hyperparameters
-    torch_model, _ = _load_model_from_checkpoint(checkpoint_path, jagged=jagged)
+    torch_model, hyper_params = _load_model_from_checkpoint(checkpoint_path, jagged=jagged)
+
+    # Resolve focal calibration gamma once for both export paths. This also
+    # validates the (focal_calibration, output_probabilities) combination
+    # up-front so we fail before spending time on ONNX tracing.
+    focal_gamma = _resolve_focal_gamma_from_hparams(hyper_params, output_probabilities, focal_calibration)
 
     logging.info("Loading training reports...")
 
@@ -474,6 +690,7 @@ def convert_from_checkpoint(
             onnx_dir,
             checkpoint_path,
             output_probabilities,
+            focal_gamma=focal_gamma,
         )
     else:
         return _export_flat_classifier(
@@ -484,6 +701,7 @@ def convert_from_checkpoint(
             onnx_dir,
             checkpoint_path,
             output_probabilities,
+            focal_gamma=focal_gamma,
         )
 
 
@@ -506,6 +724,10 @@ def main(config: DictConfig) -> None:
         - timestamp: Model name timestamp (optional)
         - name_suffix: Model name suffix (optional)
         - output_probabilities: Whether to output probabilities (default: True)
+        - focal_calibration: Override auto-detected focal calibration behaviour.
+          ``null`` (default) honours the ``training_config.loss.focal_calibration``
+          flag baked into the checkpoint; ``True`` forces the correction on;
+          ``False`` forces it off.
 
     Raises
     ------
@@ -550,6 +772,7 @@ def main(config: DictConfig) -> None:
         timestamp=onnx_cfg.get("timestamp", None),
         name_suffix=onnx_cfg.get("name_suffix", None),
         output_probabilities=onnx_cfg.get("output_probabilities", True),
+        focal_calibration=onnx_cfg.get("focal_calibration", None),
     )
 
     if not result.success:

@@ -400,5 +400,69 @@ def test_binary_calibrator_shape_mismatch() -> None:
     assert "temperature" in params
 
 
+# =====================================================================
+# Calibrator with focal methods
+# =====================================================================
+
+
+class TestCalibratorFocal:
+    """Focal calibration methods have no learned parameters (pure ``focal``) or
+    reuse the temperature-scaling fit (``focal_temperature``). Gamma is a known
+    training hyperparameter and is passed in at construction.
+    """
+
+    def test_focal_requires_gamma(self) -> None:
+        with pytest.raises(ValueError, match="requires a non-null gamma"):
+            Calibrator(method="focal")
+
+    def test_focal_rejects_negative_gamma(self) -> None:
+        with pytest.raises(ValueError, match="gamma must be >= 0"):
+            Calibrator(method="focal", gamma=-1.0)
+
+    def test_focal_fit_is_closed_form(self) -> None:
+        """Fit is a no-op for pure focal — gamma is known up front."""
+        torch.manual_seed(0)
+        cal = Calibrator(method="focal", gamma=2.0)
+        logits = torch.randn(B, NUM_CLASSES)
+        labels = torch.randint(0, NUM_CLASSES, (B,))
+        cal.fit(logits, labels)
+        assert cal._is_fitted
+        params = cal.params()
+        assert set(params.keys()) == {"gamma"}
+        assert params["gamma"].item() == pytest.approx(2.0)
+
+    def test_focal_temperature_fits_temperature(self) -> None:
+        torch.manual_seed(0)
+        cal = Calibrator(method="focal_temperature", gamma=2.0)
+        logits = torch.randn(B, NUM_CLASSES) * 3.0
+        labels = torch.randint(0, NUM_CLASSES, (B,))
+        cal.fit(logits, labels)
+        assert cal._is_fitted
+        params = cal.params()
+        assert set(params.keys()) == {"temperature", "gamma"}
+        assert params["gamma"].item() == pytest.approx(2.0)
+
+    def test_focal_ece_computed(self) -> None:
+        """Even without a fit, ECE before/after must be reported so the user
+        can see whether the correction actually helped on this dataset."""
+        torch.manual_seed(0)
+        cal = Calibrator(method="focal", gamma=2.0)
+        logits = torch.randn(B, NUM_CLASSES)
+        labels = torch.randint(0, NUM_CLASSES, (B,))
+        cal.fit(logits, labels)
+        before, after = cal.ece_score()
+        assert isinstance(before, float)
+        assert isinstance(after, float)
+
+    def test_focal_binary_allowed(self) -> None:
+        """Binary classification accepts focal (the correction handles 1D input)."""
+        torch.manual_seed(0)
+        cal = Calibrator(method="focal", gamma=2.0, is_binary=True)
+        logits = torch.randn(B, 1)
+        labels = torch.randint(0, 2, (B,)).float()
+        cal.fit(logits, labels)
+        assert "gamma" in cal.params()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-x", "-v"])

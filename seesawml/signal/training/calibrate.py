@@ -23,6 +23,10 @@ from seesawml.utils.loggers import get_batch_progress, setup_logger
 _flat_handler = FlatBatchHandler()
 _jagged_handler = JaggedBatchHandler()
 
+_FOCAL_METHODS = {"focal", "focal_temperature"}
+
+_DEFAULT_FOCAL_GAMMA: float = 2.0
+
 
 def _get_flat_batch(
     batch: WeightedBatchType,
@@ -262,6 +266,31 @@ def _fit_calibrator_all(
     return calibrator.params(), calibrator.ece_score()
 
 
+def _resolve_focal_gamma(calib_config: DictConfig, model_config: DictConfig) -> float:
+    """Resolve the focal-loss ``gamma`` to use for focal calibration.
+
+    Priority: ``calibration_config.gamma`` (explicit user override) →
+    ``training_config.loss.loss_params.gamma`` (value used during training) →
+    :data:`_DEFAULT_FOCAL_GAMMA` (matches the wrapper class default). Resolving
+    from the training config is the common case and means the user does not
+    have to restate gamma in the calibration block.
+    """
+    calib_gamma = calib_config.get("gamma", None)
+    if calib_gamma is not None:
+        return float(calib_gamma)
+
+    loss_cfg = model_config.training_config.get("loss", None)
+    if loss_cfg is None or isinstance(loss_cfg, str):
+        return _DEFAULT_FOCAL_GAMMA
+
+    loss_params = loss_cfg.get("loss_params", None) or {}
+    loss_gamma = loss_params.get("gamma", None) if hasattr(loss_params, "get") else None
+    if loss_gamma is not None:
+        return float(loss_gamma)
+
+    return _DEFAULT_FOCAL_GAMMA
+
+
 def fit_calibrator(
     dm: L.LightningDataModule,
     module: BaseLightningModule,
@@ -270,8 +299,20 @@ def fit_calibrator(
     events_only: bool = True,
     device: torch.device = torch.device("cpu"),
     is_multiclass: bool = True,
+    gamma: float | None = None,
 ) -> dict[str, torch.Tensor]:
-    calibrator = Calibrator(calib_config.method, is_binary=not is_multiclass, **calib_config.calibration_params)
+    calib_params_cfg = dict(calib_config.get("calibration_params", {}) or {})
+    # ``gamma`` is passed as a first-class kwarg to Calibrator; strip it from the
+    # nested calibration_params block in case the user put it there too.
+    calib_params_cfg.pop("gamma", None)
+
+    calibrator_kwargs: dict[str, Any] = dict(calib_params_cfg)
+    if calib_config.method in _FOCAL_METHODS:
+        if gamma is None:
+            raise ValueError(f"fit_calibrator requires a non-null gamma for method '{calib_config.method}'.")
+        calibrator_kwargs["gamma"] = gamma
+
+    calibrator = Calibrator(calib_config.method, is_binary=not is_multiclass, **calibrator_kwargs)
 
     logits_model = module.model.eval()
     train_dl = dm.train_dataloader()
@@ -397,6 +438,14 @@ def calibrate_model(config: DictConfig) -> None:
 
     set_temperature = calib_config.get("set_temperature", None)
 
+    # Resolve focal-loss gamma exactly once — needed by both the "fit" path
+    # (fit_calibrator → Calibrator) and the "set_temperature shortcut" path
+    # (we construct calib_params by hand and still need gamma for the wrapper).
+    focal_gamma: float | None = None
+    if calib_config.method in _FOCAL_METHODS:
+        focal_gamma = _resolve_focal_gamma(calib_config, model_config)
+        logging.info(f"Focal calibration: using gamma = {focal_gamma}")
+
     if set_temperature is None:
         calib_params = fit_calibrator(
             dm,
@@ -406,13 +455,20 @@ def calibrate_model(config: DictConfig) -> None:
             events_only=events_only,
             device=device,
             is_multiclass=is_multiclass,
+            gamma=focal_gamma,
         )
     else:
-        if calib_config.method != "temperature":
-            raise ValueError("Temperature setting can only be used with 'temperature' calibration method!")
+        if calib_config.method not in ("temperature", "focal_temperature"):
+            raise ValueError(
+                "Temperature setting (set_temperature) can only be used with the 'temperature' or "
+                f"'focal_temperature' calibration methods, got '{calib_config.method}'."
+            )
 
         logging.info(f"Setting temperature to {set_temperature}.")
         calib_params = {"temperature": torch.tensor(float(set_temperature), device=device)}
+        if calib_config.method == "focal_temperature":
+            assert focal_gamma is not None
+            calib_params["gamma"] = torch.tensor(focal_gamma, dtype=torch.float32, device=device)
 
     calib_wrapper = get_calibration_wrapper(calib_config.method, events_only)
     calib_model = calib_wrapper(pretrained_module.model, **calib_params)

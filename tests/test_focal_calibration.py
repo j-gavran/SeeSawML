@@ -270,3 +270,70 @@ class TestFocalWrapperModels:
         out = wrapper(X, [torch.randn(8, 3, 2)], type_tensors=[None])
         assert out.shape == (8, NUM_CLASSES)
         assert torch.isfinite(out).all()
+
+
+class TestFocalWrapperGammaPersistence:
+    """Gamma must survive a state_dict round-trip so ``load_model_from_config``
+    can reconstruct the calibrated wrapper from a ``_calib.ckpt``.
+
+    Before this was fixed, ``gamma`` was a plain Python attribute and did not
+    appear in ``state_dict()`` — reloading a calibrated checkpoint silently
+    dropped gamma and the resulting wrapper could not be constructed.
+    """
+
+    def test_events_gamma_in_state_dict(self) -> None:
+        base = nn.Linear(3, NUM_CLASSES)
+        wrap = EventsFocalWrapperModel(base, gamma=2.5)
+        sd = wrap.state_dict()
+        assert "gamma" in sd
+        assert sd["gamma"].item() == pytest.approx(2.5)
+
+    def test_full_gamma_in_state_dict(self) -> None:
+        wrap = FullFocalWrapperModel(_DummyFullModel(), gamma=1.75)
+        sd = wrap.state_dict()
+        assert "gamma" in sd
+        assert sd["gamma"].item() == pytest.approx(1.75)
+
+    def test_events_focal_temperature_keys(self) -> None:
+        wrap = EventsFocalTemperatureWrapperModel(
+            nn.Linear(3, NUM_CLASSES),
+            temperature=torch.tensor(1.3),
+            gamma=2.0,
+        )
+        sd = wrap.state_dict()
+        assert "gamma" in sd
+        assert "temperature" in sd
+
+    def test_gamma_accepts_tensor_on_construction(self) -> None:
+        # Mirrors how ``load_model_from_config`` forwards wrap_kwargs: the
+        # gamma value arrives as a scalar tensor rather than a Python float.
+        base = nn.Linear(3, NUM_CLASSES)
+        gamma_tensor = torch.tensor(3.0, dtype=torch.float32)
+        wrap = EventsFocalWrapperModel(base, gamma=gamma_tensor)
+        assert wrap.gamma.item() == pytest.approx(3.0)
+
+    def test_forward_matches_closed_form(self) -> None:
+        torch.manual_seed(0)
+        base = nn.Linear(5, NUM_CLASSES)
+        wrap = EventsFocalWrapperModel(base, gamma=2.0)
+        wrap.eval()
+        x = torch.randn(16, 5)
+        expected = focal_posterior_correction(torch.softmax(base(x), dim=-1), gamma=2.0).log()
+        torch.testing.assert_close(wrap(x), expected, atol=1e-6, rtol=1e-5)
+
+    def test_state_dict_round_trip_preserves_forward(self) -> None:
+        torch.manual_seed(0)
+        base = nn.Linear(5, NUM_CLASSES)
+        wrap1 = EventsFocalWrapperModel(base, gamma=2.0)
+        wrap1.eval()
+
+        sd = wrap1.state_dict()
+        # Reconstruct via the wrap_kwargs-style path (gamma as tensor) and then
+        # load the full state_dict, which is the sequence load_model_from_config uses.
+        base2 = nn.Linear(5, NUM_CLASSES)
+        wrap2 = EventsFocalWrapperModel(base2, gamma=sd["gamma"])
+        wrap2.load_state_dict(sd)
+        wrap2.eval()
+
+        x = torch.randn(8, 5)
+        torch.testing.assert_close(wrap1(x), wrap2(x), atol=1e-7, rtol=1e-6)

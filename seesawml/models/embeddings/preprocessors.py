@@ -318,6 +318,8 @@ class JaggedPreprocessor(PreprocessorBase):
             categ_padding_tokens,
             config.numer_feature_wise_linear,
             ple_dct=ple_dct,
+            numer_embedding_norm_type=config.numer_embedding_norm_type,
+            categ_embedding_norm_type=config.categ_embedding_norm_type,
         )
         self._setup_post_embeddings(embedding_dim, config.post_embeddings)
 
@@ -424,6 +426,8 @@ class JaggedPreprocessor(PreprocessorBase):
         categ_padding_tokens: dict[str, int | None],
         numer_feature_wise_linear: bool = False,
         ple_dct: dict[str, Any] | None = None,
+        numer_embedding_norm_type: str | None = None,
+        categ_embedding_norm_type: str | None = None,
     ) -> None:
         if self.disable_embeddings:
             return None
@@ -443,6 +447,7 @@ class JaggedPreprocessor(PreprocessorBase):
                     embedding_dim,
                     num_numerical_types=num_features,
                     feature_wise_linear=numer_feature_wise_linear,
+                    norm_type=numer_embedding_norm_type,
                 )
             else:
                 numer_embedder = JaggedPLENumEmbeddingModel(
@@ -474,7 +479,12 @@ class JaggedPreprocessor(PreprocessorBase):
             if pad_token is None:
                 pad_token = INVALID_CATEG_TOKEN
 
-            categ_embedder = JaggedCatEmbeddingModel(categ_arr, embedding_dim, pad_token=pad_token)
+            categ_embedder = JaggedCatEmbeddingModel(
+                categ_arr,
+                embedding_dim,
+                pad_token=pad_token,
+                norm_type=categ_embedding_norm_type,
+            )
             categ_embeddings_lst.append(categ_embedder)
 
         self.categ_jagged_embeddings = nn.ModuleList(categ_embeddings_lst)
