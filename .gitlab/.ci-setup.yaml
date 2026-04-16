@@ -5,6 +5,10 @@ download-test-data:
   needs:
     - job: build-image
       optional: true
+  cache:
+    key: test-data-tar-v1
+    paths:
+      - tests/seesawml_test_files.tar
   script:
     - python -c "from tests.conftest import ttHcc2L; ds = ttHcc2L(); ds.download()"
   artifacts:

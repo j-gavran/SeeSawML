@@ -1,4 +1,5 @@
 import os
+import tarfile
 import urllib.request
 from pathlib import Path
 
@@ -21,51 +22,60 @@ _env_defaults = {
 for key, value in _env_defaults.items():
     os.environ.setdefault(key, value)
 
+TAR_URLS = [
+    "https://cernbox.cern.ch/s/3dKLM6wM28YUjGs/download",
+    "https://unilj-my.sharepoint.com/personal/jg14501_student_uni-lj_si/_layouts/15/download.aspx?share=IQC968uPTJZXQ6OJPP5BLUirAeP0PJ8UstwxsUzsO-Lge-k",
+]
+DATA_DIR = _tests_dir / "data"
+
 
 class TestData:
-    """Base class for managing test ROOT and HDF5 files from EOS."""
+    """Base class for managing test ROOT and HDF5 files from a CERNBox tar archive."""
 
-    ROOT_CERNBOX_BASE: str = ""
-    ROOT_FILES: list[str] = []
+    TAR_PREFIX: str = ""
 
-    HDF5_CERNBOX_BASE: str = ""
-    HDF5_FILES: list[str] = []
+    def __init__(self) -> None:
+        self.root_data_dir = DATA_DIR / self.TAR_PREFIX / "root"
+        self.hdf5_data_dir = DATA_DIR / self.TAR_PREFIX / "hdf5"
 
-    def __init__(
-        self,
-        root_data_dir: Path | None = None,
-        hdf5_data_dir: Path | None = None,
-    ) -> None:
-        root_base = root_data_dir or Path(__file__).parent / "data" / "root"
-        hdf5_base = hdf5_data_dir or Path(__file__).parent / "data" / "hdf5"
+    def _download_and_extract(self) -> None:
+        if self.root_data_dir.exists() and self.hdf5_data_dir.exists():
+            print("Test data already extracted. No download needed.")
+            return
 
-        self.root_data_dir = root_base / type(self).__name__
-        self.hdf5_data_dir = hdf5_base / type(self).__name__
+        tar_path = _tests_dir / "seesawml_test_files.tar"
+        if not tar_path.exists():
+            for url in TAR_URLS:
+                try:
+                    print(f"\nDownloading test data tar from {url}...")
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req) as resp, open(tar_path, "wb") as f:
+                        f.write(resp.read())
+                    break
+                except urllib.error.URLError as e:
+                    print(f"  Failed: {e}")
+            else:
+                raise RuntimeError("All download URLs failed")
+        else:
+            print(f"\nTar already exists at {tar_path}, skipping download.")
 
-    @staticmethod
-    def _download_file(url: str, dst: Path) -> None:
-        urllib.request.urlretrieve(url, dst)
+        print("Extracting...")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_path) as tf:
+            # strip the top-level "seesawml_test_files/" prefix on extraction
+            for member in tf.getmembers():
+                # skip the top-level directory itself
+                parts = Path(member.name).parts
+                if len(parts) <= 1:
+                    continue
+                member.name = str(Path(*parts[1:]))
+                tf.extract(member, DATA_DIR)
 
-    def _download_files(self, data_dir: Path, cernbox_base: str, files: list[str]) -> None:
-        data_dir.mkdir(parents=True, exist_ok=True)
-        missing = [f for f in files if not (data_dir / f).exists()]
-        if not missing:
-            print("All test files already exist locally. No download needed.")
-            return None
-
-        print(f"\nDownloading {len(missing)} test file(s) from CERNBox...")
-        for filename in missing:
-            print(f"  {filename}")
-            self._download_file(f"{cernbox_base}/{filename}", data_dir / filename)
-
-        print("Downloads complete.")
+        # keep the tar for future re-extraction
+        print("Download and extraction complete.")
 
     def download(self) -> None:
-        if self.ROOT_FILES:
-            self._download_files(self.root_data_dir, self.ROOT_CERNBOX_BASE, self.ROOT_FILES)
-
-        if self.HDF5_FILES:
-            self._download_files(self.hdf5_data_dir, self.HDF5_CERNBOX_BASE, self.HDF5_FILES)
+        self._download_and_extract()
 
     def root_file(self, name: str) -> Path:
         return self.root_data_dir / name
@@ -75,29 +85,7 @@ class TestData:
 
 
 class ttHcc2L(TestData):
-    ROOT_CERNBOX_BASE = "https://cernbox.cern.ch/remote.php/dav/public-files/fyPmyYHfKLZQjP7"
-    HDF5_CERNBOX_BASE = "https://cernbox.cern.ch/remote.php/dav/public-files/1PeSkc9NtOjkjG9"
-
-    # 1% of actual ttHcc 2L dataset, for testing purposes only
-    ROOT_FILES = [
-        "data.Nominal.root",
-        "EWK.Nominal.root",
-        "othertop_nottX.Nominal.root",
-        "ttbar_bb_HF1b1B.Nominal.root",
-        "ttbar_bb_HF2bNo1B.Nominal.root",
-        "ttbar_enhanced_HF1c1C.Nominal.root",
-        "ttbar_enhanced_HF2cNo1C.Nominal.root",
-        "ttbar_enhanced_HFlight.Nominal.root",
-        "ttH_bb.Nominal.root",
-        "ttH_cc.Nominal.root",
-        "ttH_other.Nominal.root",
-        "ttW.Nominal.root",
-        "ttZ_bb.Nominal.root",
-        "ttZ_cc.Nominal.root",
-        "ttZ_other.Nominal.root",
-        "VH.Nominal.root",
-    ]
-    HDF5_FILES = [f"p{i}.hdf5" for i in range(11)]
+    TAR_PREFIX = "tthcc/2L"
 
 
 @pytest.fixture(scope="session")
