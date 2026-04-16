@@ -38,7 +38,6 @@ def _make_preprocessor_args(
     embedding_dim: int = D,
     numer_feature_wise_linear: bool = False,
     reduction: str = "mean",
-    valid_type_values: dict[str, list[int]] | None = None,
 ) -> dict:
     """Build the minimal set of kwargs needed by JaggedPreprocessor."""
     obj_names = [f"obj{i}" for i in range(num_objects)]
@@ -69,7 +68,6 @@ def _make_preprocessor_args(
         embedding_dim=embedding_dim,
         numer_feature_wise_linear=numer_feature_wise_linear,
         reduction=reduction,
-        valid_type_values=valid_type_values,
     )
 
     return dict(
@@ -90,22 +88,26 @@ def _make_preprocessor_inputs(
     num_categ: int = 1,
     num_objects: int = 2,
     num_cat_values: int = 5,
-) -> list[torch.Tensor]:
-    """Generate random input tensors for JaggedPreprocessor.forward."""
+) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+    """Generate random input tensors and valid masks for JaggedPreprocessor.forward."""
     total_feats = num_numer + num_categ
     inputs = []
+    valid = []
     for _ in range(num_objects):
         x = torch.randn(batch, max_obj, total_feats)
         # Set categorical columns to valid integer indices (in float tensor)
         if num_categ > 0:
             x[:, :, num_numer:] = torch.randint(0, num_cat_values, (batch, max_obj, num_categ)).float()
         inputs.append(x)
-    return inputs
+        valid.append(torch.ones(batch, max_obj, dtype=torch.bool))
+    return inputs, valid
 
 
 # ===========================================================================
 # JaggedNumEmbeddingModel.forward — output shape
 # ===========================================================================
+
+
 class TestJaggedNumEmbeddingForward:
     def test_output_shape(self) -> None:
         _seed()
@@ -159,6 +161,8 @@ class TestJaggedNumEmbeddingForward:
 # ===========================================================================
 # JaggedNumEmbeddingModel with feature_wise_linear=True
 # ===========================================================================
+
+
 class TestFeatureWiseLinear:
     def test_fwl_output_shape(self) -> None:
         """FeatureWiseLinear path: feature_idx=1 unbinds on dim=1 (objects).
@@ -205,6 +209,8 @@ class TestFeatureWiseLinear:
 # ===========================================================================
 # JaggedPLENumEmbeddingModel.forward — PLE with learnable bins
 # ===========================================================================
+
+
 class TestPLENumEmbedding:
     def test_ple_output_shape_learnable(self) -> None:
         _seed()
@@ -268,6 +274,8 @@ class TestPLENumEmbedding:
 # ===========================================================================
 # JaggedCatEmbeddingModel.forward — categorical encoding output shape
 # ===========================================================================
+
+
 class TestJaggedCatEmbedding:
     def test_output_shape(self) -> None:
         _seed()
@@ -305,6 +313,8 @@ class TestJaggedCatEmbedding:
 # ===========================================================================
 # IdentityEmbedder.forward — pass-through
 # ===========================================================================
+
+
 class TestIdentityEmbedder:
     def test_identity_passthrough(self) -> None:
         _seed()
@@ -336,6 +346,8 @@ class TestIdentityEmbedder:
 # ===========================================================================
 # MaskedSequential.forward — applies layers with mask
 # ===========================================================================
+
+
 class TestMaskedSequential:
     def test_forward_without_mask(self) -> None:
         _seed()
@@ -397,6 +409,8 @@ class TestMaskedSequential:
 # ===========================================================================
 # Attention2DPoolingReduction.forward — pooling output shape
 # ===========================================================================
+
+
 class TestAttention2DPooling:
     def test_output_shape(self) -> None:
         _seed()
@@ -440,6 +454,8 @@ class TestAttention2DPooling:
 # ===========================================================================
 # Conv1dJaggedEmbedding — correct BN with masking
 # ===========================================================================
+
+
 class TestMaskedBN1dJaggedEmbedding:
     def test_output_shape(self) -> None:
         _seed()
@@ -502,6 +518,8 @@ class TestMaskedBN1dJaggedEmbedding:
 # ===========================================================================
 # Conv1dJaggedEmbedding — LayerNorm / RMSNorm / SetNorm variants
 # ===========================================================================
+
+
 class TestMaskedBN1dJaggedEmbeddingNormTypes:
     @pytest.mark.parametrize("norm_type", ["layernorm", "rmsnorm", "setnorm"])
     def test_output_shape(self, norm_type: str) -> None:
@@ -584,6 +602,8 @@ class TestMaskedBN1dJaggedEmbeddingNormTypes:
 # ===========================================================================
 # JaggedPreprocessor.forward — full pipeline smoke test
 # ===========================================================================
+
+
 class TestJaggedPreprocessor:
     def test_smoke_mean_reduction(self) -> None:
         _seed()
@@ -596,14 +616,14 @@ class TestJaggedPreprocessor:
         model = JaggedPreprocessor(**args)
         model.train()
 
-        inputs = _make_preprocessor_inputs(
+        inputs, valid = _make_preprocessor_inputs(
             batch=B,
             max_obj=max_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             num_objects=num_obj,
         )
-        x_jagged, x_masks = model(inputs)
+        x_jagged, x_masks = model(inputs, valid)
 
         total_objects = num_obj * max_obj
         assert x_jagged.shape == (B, total_objects, D), f"Expected ({B}, {total_objects}, {D}), got {x_jagged.shape}"
@@ -626,14 +646,14 @@ class TestJaggedPreprocessor:
         model = JaggedPreprocessor(**args)
         model.train()
 
-        inputs = _make_preprocessor_inputs(
+        inputs, valid = _make_preprocessor_inputs(
             batch=B,
             max_obj=max_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             num_objects=num_obj,
         )
-        x_jagged, x_masks = model(inputs)
+        x_jagged, x_masks = model(inputs, valid)
 
         total_objects = num_obj * max_obj
         assert x_jagged.shape == (B, total_objects, D)
@@ -650,14 +670,14 @@ class TestJaggedPreprocessor:
         model = JaggedPreprocessor(**args)
         model.train()
 
-        inputs = _make_preprocessor_inputs(
+        inputs, valid = _make_preprocessor_inputs(
             batch=B,
             max_obj=max_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             num_objects=num_obj,
         )
-        x_jagged, x_masks = model(inputs)
+        x_jagged, x_masks = model(inputs, valid)
         total_objects = num_obj * max_obj
         assert x_jagged.shape == (B, total_objects, D)
 
@@ -680,14 +700,14 @@ class TestJaggedPreprocessor:
         model = JaggedPreprocessor(**args)
         model.train()
 
-        inputs = _make_preprocessor_inputs(
+        inputs, valid = _make_preprocessor_inputs(
             batch=B,
             max_obj=max_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             num_objects=num_obj,
         )
-        x_jagged, x_masks = model(inputs)
+        x_jagged, x_masks = model(inputs, valid)
         total_objects = num_obj * max_obj
         assert x_jagged.shape == (B, total_objects, D)
 
@@ -704,24 +724,25 @@ class TestJaggedPreprocessor:
         model = JaggedPreprocessor(**args)
         model.eval()
 
-        # Create input where last 2 objects are fully padded
+        # Create input where last 2 objects are invalid
         x = torch.randn(B, max_obj, num_numer)
-        x[:, -2:, :] = pad_val
+        v = torch.ones(B, max_obj, dtype=torch.bool)
+        v[:, -2:] = False  # last 2 slots invalid
 
-        x_jagged, x_masks = model([x])
+        x_jagged, x_masks = model([x], [v])
 
-        # Last 2 positions should be masked (True = padded)
-        assert x_masks[:, -2:].all(), "Fully padded objects should be masked"
+        # Last 2 positions should be masked (True = invalid)
+        assert x_masks[:, -2:].all(), "Invalid objects should be masked"
         # First 3 should be valid (False)
-        assert not x_masks[:, :3].any(), "Non-padded objects should not be masked"
+        assert not x_masks[:, :3].any(), "Valid objects should not be masked"
 
     def test_no_nans(self) -> None:
         _seed()
         args = _make_preprocessor_args(num_objects=2, num_numer=3, num_categ=1, reduction="mean")
         model = JaggedPreprocessor(**args)
         model.eval()
-        inputs = _make_preprocessor_inputs(batch=B, max_obj=N, num_numer=3, num_categ=1, num_objects=2)
-        x_jagged, _ = model(inputs)
+        inputs, valid = _make_preprocessor_inputs(batch=B, max_obj=N, num_numer=3, num_categ=1, num_objects=2)
+        x_jagged, _ = model(inputs, valid)
         assert not torch.isnan(x_jagged).any(), "Output contains NaN"
 
     def test_post_embeddings(self) -> None:
@@ -735,116 +756,64 @@ class TestJaggedPreprocessor:
         )
         model = JaggedPreprocessor(**args)
         model.train()
-        inputs = _make_preprocessor_inputs(batch=B, max_obj=N, num_numer=3, num_categ=0, num_objects=1)
-        x_jagged, x_masks = model(inputs)
+        inputs, valid = _make_preprocessor_inputs(batch=B, max_obj=N, num_numer=3, num_categ=0, num_objects=1)
+        x_jagged, x_masks = model(inputs, valid)
         assert x_jagged.shape == (B, N, D)
 
 
 # ===========================================================================
-# JaggedPreprocessor with type_tensors — type-field masking path
+# JaggedPreprocessor with valid masks
 # ===========================================================================
-class TestTypeFieldMasking:
-    def test_type_masking_basic(self) -> None:
-        """Passing type_tensors should change which objects are masked."""
+
+
+class TestValidMasking:
+    def test_valid_masking_basic(self) -> None:
+        """Passing valid masks should control which objects are masked."""
         _seed()
         num_obj = 1
         num_numer = 3
         num_categ = 0
         max_obj = N
 
-        valid_type_values = {"obj0": [1, 2, 3]}
         args = _make_preprocessor_args(
             num_objects=num_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             reduction="mean",
-            valid_type_values=valid_type_values,
         )
         model = JaggedPreprocessor(**args)
         model.eval()
 
         x = torch.randn(B, max_obj, num_numer)
-        # Type tensor: objects 0,1 have valid type (1), objects 2,3,4 have invalid type (99)
-        type_t = torch.zeros(B, max_obj)
-        type_t[:, :2] = 1.0
-        type_t[:, 2:] = 99.0
+        # valid: first 2 valid, rest invalid
+        v = torch.zeros(B, max_obj, dtype=torch.bool)
+        v[:, :2] = True
 
-        x_jagged, x_masks = model([x], type_tensors=[type_t])
+        x_jagged, x_masks = model([x], valid=[v])
         assert x_masks.shape == (B, max_obj)
-        # First 2 objects should be valid (False), rest masked (True)
-        assert not x_masks[:, :2].any(), "Valid-type objects should not be masked"
-        assert x_masks[:, 2:].all(), "Invalid-type objects should be masked"
+        # First 2 objects should be valid (False mask), rest masked (True)
+        assert not x_masks[:, :2].any(), "Valid objects should not be masked"
+        assert x_masks[:, 2:].all(), "Invalid objects should be masked"
 
-    def test_type_masking_differs_from_padding(self) -> None:
-        """Type-based masking can differ from padding-based masking."""
+    def test_all_valid(self) -> None:
+        """All-valid mask should produce no masking."""
         _seed()
         num_obj = 1
         num_numer = 3
         num_categ = 0
         max_obj = N
 
-        valid_type_values = {"obj0": [1, 2]}
         args = _make_preprocessor_args(
             num_objects=num_obj,
             num_numer=num_numer,
             num_categ=num_categ,
             reduction="mean",
-            valid_type_values=valid_type_values,
         )
         model = JaggedPreprocessor(**args)
         model.eval()
 
-        # Non-zero features (so padding detection would mark them as valid),
-        # but type tensor says they're invalid
-        x = torch.randn(B, max_obj, num_numer) + 5.0  # Ensure non-zero
-        type_t = torch.zeros(B, max_obj)
-        type_t[:, 0] = 1.0  # Valid type
-        type_t[:, 1:] = 99.0  # Invalid type
+        x = torch.randn(B, max_obj, num_numer)
+        v = torch.ones(B, max_obj, dtype=torch.bool)
 
-        x_jagged_typed, masks_typed = model([x], type_tensors=[type_t])
-
-        # Without type tensors (uses padding fallback)
-        x_jagged_pad, masks_pad = model([x], type_tensors=None)
-
-        # Padding-based: all objects have non-zero features, so none masked
-        assert not masks_pad.any(), "Non-zero features should not be padding-masked"
-        # Type-based: only first object is valid
-        assert masks_typed[:, 1:].all(), "Invalid-type objects should be type-masked"
-        # So masks differ
-        assert not torch.equal(masks_typed, masks_pad), "Type masking should differ from padding masking"
-
-    def test_missing_valid_types_raises(self) -> None:
-        """If valid_type_values misses an object name, constructor should raise."""
-        _seed()
-        # obj0 and obj1 are the expected names; only provide obj0
-        args = _make_preprocessor_args(
-            num_objects=2,
-            num_numer=3,
-            num_categ=0,
-            valid_type_values={"obj0": [1, 2]},  # obj1 missing
-        )
-        with pytest.raises(ValueError, match="Missing/empty entries"):
-            JaggedPreprocessor(**args)
-
-    def test_type_masking_flag_stored(self) -> None:
-        """Verify use_type_field_masking flag is set correctly."""
-        _seed()
-        # Without valid_type_values
-        args_no_type = _make_preprocessor_args(
-            num_objects=1,
-            num_numer=3,
-            num_categ=0,
-            valid_type_values=None,
-        )
-        model_no_type = JaggedPreprocessor(**args_no_type)
-        assert model_no_type.use_type_field_masking is False
-
-        # With valid_type_values
-        args_type = _make_preprocessor_args(
-            num_objects=1,
-            num_numer=3,
-            num_categ=0,
-            valid_type_values={"obj0": [1, 2, 3]},
-        )
-        model_type = JaggedPreprocessor(**args_type)
-        assert model_type.use_type_field_masking is True
+        x_jagged, x_masks = model([x], valid=[v])
+        assert not x_masks.any(), "All-valid should produce no masking"

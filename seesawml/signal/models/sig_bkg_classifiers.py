@@ -308,7 +308,7 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
+        valid: list[torch.Tensor],
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
         max_len: int | None = None,
@@ -316,7 +316,7 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         return self.model(
             X_events,
             Xs,
-            type_tensors=type_tensors,
+            valid=valid,
             culens=culens,
             culens_perm=culens_perm,
             max_len=max_len,
@@ -342,7 +342,7 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
             y_hat = self(
                 varlen.X_events,
                 varlen.Xs,
-                type_tensors=varlen.type_tensors,
+                valid=varlen.valid,
                 culens=varlen.culens,
                 culens_perm=varlen.culens_perm,
                 max_len=varlen.max_len,
@@ -353,7 +353,7 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
             y_hat = self(
                 padded.X_events,
                 padded.Xs,
-                type_tensors=padded.type_tensors,
+                valid=padded.valid,
             )
             X_events = padded.X_events
 

@@ -19,7 +19,6 @@ from seesawml.inference.onnx.export import (
     _enable_rank3_onnx_mode,
     _update_met_spec_for_export,
     export_onnx_model,
-    extract_valid_type_values,
     get_met_spec,
     has_met_injection,
     to_tensor_list,
@@ -56,7 +55,7 @@ class _SimpleMultiOutput(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Test 55: validate_onnx_model — valid model
+# validate_onnx_model — valid model
 # ---------------------------------------------------------------------------
 
 
@@ -88,7 +87,7 @@ def test_validate_onnx_model_valid() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 56: validate_onnx_model — nonexistent path
+# validate_onnx_model — nonexistent path
 # ---------------------------------------------------------------------------
 
 
@@ -102,7 +101,7 @@ def test_validate_onnx_model_nonexistent_path() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 57: validate_onnx_model — corrupted file
+# validate_onnx_model — corrupted file
 # ---------------------------------------------------------------------------
 
 
@@ -123,7 +122,7 @@ def test_validate_onnx_model_corrupted_file() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 58: to_tensor_list
+# to_tensor_list
 # ---------------------------------------------------------------------------
 
 
@@ -182,7 +181,7 @@ class TestToTensorList:
 
 
 # ---------------------------------------------------------------------------
-# Test 59: export_onnx_model — basic roundtrip
+# export_onnx_model — basic roundtrip
 # ---------------------------------------------------------------------------
 
 
@@ -273,7 +272,7 @@ def test_export_onnx_model_tuple_input() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 60: _update_met_spec_for_export
+# _update_met_spec_for_export
 # ---------------------------------------------------------------------------
 
 
@@ -318,7 +317,7 @@ def test_update_met_spec_none_met_config() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 61: _enable_rank3_onnx_mode
+# _enable_rank3_onnx_mode
 # ---------------------------------------------------------------------------
 
 
@@ -363,79 +362,7 @@ def test_enable_rank3_onnx_mode_nested() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 64: extract_valid_type_values
-# ---------------------------------------------------------------------------
-
-
-def test_extract_valid_type_values() -> None:
-    """Mock a model with jagged_preprocessor having _valid_type_tensors."""
-    torch.manual_seed(42)
-
-    model = nn.Module()
-    prep = nn.Module()
-    setattr(prep, "object_names", ["jets", "electrons"])
-    setattr(
-        prep,
-        "_valid_type_tensors",
-        [
-            torch.tensor([1.0, 2.0, 3.0]),
-            torch.tensor([11.0, 12.0]),
-        ],
-    )
-    setattr(model, "jagged_preprocessor", prep)
-
-    result = extract_valid_type_values(model)
-    assert isinstance(result, dict)
-    assert "jets" in result
-    assert "electrons" in result
-    assert result["jets"] == [1.0, 2.0, 3.0]
-    assert result["electrons"] == [11.0, 12.0]
-
-
-def test_extract_valid_type_values_no_preprocessor() -> None:
-    """Model without jagged_preprocessor returns empty dict."""
-    torch.manual_seed(42)
-    model = nn.Linear(4, 2)
-    result = extract_valid_type_values(model)
-    assert result == {}
-
-
-def test_extract_valid_type_values_missing_attributes() -> None:
-    """Preprocessor without _valid_type_tensors returns empty dict."""
-    torch.manual_seed(42)
-    model = nn.Module()
-    prep = nn.Module()
-    # Has object_names but no _valid_type_tensors
-    setattr(prep, "object_names", ["jets"])
-    setattr(model, "jagged_preprocessor", prep)
-
-    result = extract_valid_type_values(model)
-    assert result == {}
-
-
-def test_extract_valid_type_values_empty_tensor() -> None:
-    """Empty type tensor for a collection is skipped."""
-    torch.manual_seed(42)
-    model = nn.Module()
-    prep = nn.Module()
-    setattr(prep, "object_names", ["jets", "muons"])
-    setattr(
-        prep,
-        "_valid_type_tensors",
-        [
-            torch.tensor([1.0, 2.0]),
-            torch.tensor([]),  # empty
-        ],
-    )
-    setattr(model, "jagged_preprocessor", prep)
-
-    result = extract_valid_type_values(model)
-    assert "jets" in result
-    assert "muons" not in result
-
-
-# ---------------------------------------------------------------------------
-# Test 65: has_met_injection
+# has_met_injection
 # ---------------------------------------------------------------------------
 
 
@@ -496,7 +423,7 @@ def test_has_met_injection_recursive_false() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 66: get_met_spec
+# get_met_spec
 # ---------------------------------------------------------------------------
 
 
@@ -547,3 +474,148 @@ def test_get_met_spec_recursive() -> None:
 
     result = get_met_spec(outer)
     assert result is spec
+
+
+# ---------------------------------------------------------------------------
+# RawJaggedWrapper valid mask computation
+# ---------------------------------------------------------------------------
+
+
+class _FakeJaggedModel(nn.Module):
+    """Minimal model that accepts (X_events, Xs, valid) and returns the valid masks unchanged.
+
+    This lets us inspect exactly what valid tensors the wrapper computes.
+    """
+
+    def __init__(self, n_features: int, n_collections: int) -> None:
+        super().__init__()
+        self.linear = nn.Linear(n_features * n_collections, 1)
+
+    def forward(
+        self,
+        X_events: torch.Tensor | None,
+        Xs: list[torch.Tensor],
+        valid: list[torch.Tensor],
+    ) -> torch.Tensor:
+        # Store valid for inspection, return dummy logits
+        self._last_valid = valid
+        batch = Xs[0].shape[0]
+        return torch.zeros(batch, 1)
+
+
+def test_raw_jagged_wrapper_without_valid_type_fields() -> None:
+    """Without valid_type_fields, the last column is treated as a boolean valid mask."""
+    from seesawml.inference.wrappers import RawJaggedWrapper
+
+    torch.manual_seed(42)
+    n_features = 3
+    base = _FakeJaggedModel(n_features=n_features, n_collections=1)
+    wrapper = RawJaggedWrapper(
+        base_model=base,
+        collection_names=["jets"],
+        num_classes=None,
+        valid_type_fields=None,
+    )
+    wrapper.eval()
+
+    # Input: (1, 4, 4) = 3 features + 1 valid column
+    x = torch.randn(1, 4, n_features + 1)
+    x[:, :2, -1] = 1.0  # first 2 valid
+    x[:, 2:, -1] = 0.0  # last 2 invalid
+
+    wrapper(x)
+    valid = base._last_valid[0]
+    assert valid.dtype == torch.bool
+    assert valid[:, :2].all()
+    assert not valid[:, 2:].any()
+
+
+def test_raw_jagged_wrapper_with_valid_type_fields() -> None:
+    """With valid_type_fields, valid is computed from type field values."""
+    from seesawml.inference.wrappers import RawJaggedWrapper
+
+    torch.manual_seed(42)
+    n_features = 3
+    base = _FakeJaggedModel(n_features=n_features, n_collections=1)
+    wrapper = RawJaggedWrapper(
+        base_model=base,
+        collection_names=["jets"],
+        num_classes=None,
+        valid_type_fields={"jets": ("jet_type", [2])},
+    )
+    wrapper.eval()
+
+    # Input: (1, 4, 4) = 3 features + 1 type field column
+    x = torch.randn(1, 4, n_features + 1)
+    x[:, 0, -1] = 2.0  # Tight -> valid
+    x[:, 1, -1] = 1.0  # Loose -> invalid
+    x[:, 2, -1] = 2.0  # Tight -> valid
+    x[:, 3, -1] = 0.0  # No ID -> invalid
+
+    wrapper(x)
+    valid = base._last_valid[0]
+    assert valid.dtype == torch.bool
+    assert valid[0, 0].item() is True
+    assert valid[0, 1].item() is False
+    assert valid[0, 2].item() is True
+    assert valid[0, 3].item() is False
+
+
+def test_raw_jagged_wrapper_with_multiple_keep_values() -> None:
+    """Multiple keep values: valid if type matches any of them."""
+    from seesawml.inference.wrappers import RawJaggedWrapper
+
+    torch.manual_seed(42)
+    n_features = 3
+    base = _FakeJaggedModel(n_features=n_features, n_collections=1)
+    wrapper = RawJaggedWrapper(
+        base_model=base,
+        collection_names=["jets"],
+        num_classes=None,
+        valid_type_fields={"jets": ("jet_type", [1, 2])},  # Loose and Tight
+    )
+    wrapper.eval()
+
+    x = torch.randn(1, 4, n_features + 1)
+    x[:, 0, -1] = 2.0  # Tight -> valid
+    x[:, 1, -1] = 1.0  # Loose -> valid
+    x[:, 2, -1] = 0.0  # No ID -> invalid
+    x[:, 3, -1] = 99.0  # unknown -> invalid
+
+    wrapper(x)
+    valid = base._last_valid[0]
+    assert valid[0, 0].item() is True
+    assert valid[0, 1].item() is True
+    assert valid[0, 2].item() is False
+    assert valid[0, 3].item() is False
+
+
+def test_raw_jagged_wrapper_mixed_collections() -> None:
+    """Some collections have valid_type_fields, others don't."""
+    from seesawml.inference.wrappers import RawJaggedWrapper
+
+    torch.manual_seed(42)
+    n_features = 3
+    base = _FakeJaggedModel(n_features=n_features, n_collections=2)
+    wrapper = RawJaggedWrapper(
+        base_model=base,
+        collection_names=["jets", "tracks"],
+        num_classes=None,
+        valid_type_fields={"jets": ("jet_type", [2])},  # only jets configured
+    )
+    wrapper.eval()
+
+    x_jets = torch.randn(1, 4, n_features + 1)
+    x_jets[:, :, -1] = 2.0  # all Tight
+
+    x_tracks = torch.randn(1, 3, n_features + 1)
+    x_tracks[:, :2, -1] = 1.0  # pre-computed valid=True
+    x_tracks[:, 2:, -1] = 0.0  # pre-computed valid=False
+
+    wrapper(x_jets, x_tracks)
+    valid_jets = base._last_valid[0]
+    valid_tracks = base._last_valid[1]
+
+    assert valid_jets.all()  # all Tight
+    assert valid_tracks[0, :2].all()  # boolean fallback
+    assert not valid_tracks[0, 2:].any()

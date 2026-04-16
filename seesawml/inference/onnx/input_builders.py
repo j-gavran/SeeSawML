@@ -7,7 +7,7 @@ from typing import Any
 
 import torch
 
-from seesawml.inference.onnx.constants import DEFAULT_MAX_OBJECTS, TYPE_FIELD_INDEX
+from seesawml.inference.onnx.constants import DEFAULT_MAX_OBJECTS, VALID_FIELD_INDEX
 
 
 def get_collection_max_objects(
@@ -36,23 +36,22 @@ def get_collection_max_objects(
 
 
 def create_collection_example_input(
-    coll_name: str,
     max_objects: int,
     coll_selection: dict[str, Any],
-    valid_type_values: dict[str, list[float]],
+    keep_values: list[int] | None = None,
 ) -> torch.Tensor:
     """Create example input tensor for a single collection.
 
     Parameters
     ----------
-    coll_name : str
-        Collection name.
     max_objects : int
         Maximum objects in this collection.
     coll_selection : dict[str, Any]
         Selection info for this collection.
-    valid_type_values : dict[str, list[float]]
-        Valid type values per collection.
+    keep_values : list[int] | None
+        Valid type values for the last column. If provided, the last column is
+        filled with the first keep value (so the example has all-valid particles).
+        If None, the last column is set to 1.0 (pre-computed valid boolean).
 
     Returns
     -------
@@ -67,16 +66,11 @@ def create_collection_example_input(
     if len(numer_idx) > 0:
         example_input[:, :, numer_idx] = torch.randn(1, max_objects, len(numer_idx))
 
-    # Set type field (last column) to valid type values
-    valid_types = valid_type_values.get(coll_name)
-    if not valid_types:
-        logging.warning(
-            f"No valid_types found for collection '{coll_name}', using [0.0]. "
-            "This may cause attention softmax NaN if the model uses type-field masking."
-        )
-        valid_types = [0.0]
-    for obj_idx in range(max_objects):
-        example_input[:, obj_idx, TYPE_FIELD_INDEX] = valid_types[obj_idx % len(valid_types)]
+    # Last column: type field value (if valid_type_fields configured) or valid=True
+    if keep_values is not None:
+        example_input[:, :, VALID_FIELD_INDEX] = float(keep_values[0])
+    else:
+        example_input[:, :, VALID_FIELD_INDEX] = 1.0
 
     return example_input
 
@@ -85,7 +79,7 @@ def build_jagged_example_inputs(
     collection_names: list[str],
     selection: dict[str, Any],
     object_slices: dict[str, slice],
-    valid_type_values: dict[str, list[float]],
+    valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
 ) -> tuple[list[str], list[torch.Tensor], dict[str, dict[int, str]]]:
     """Build example inputs for jagged model export.
 
@@ -97,8 +91,9 @@ def build_jagged_example_inputs(
         Selection info from reports.
     object_slices : dict[str, slice]
         Object slices from model.
-    valid_type_values : dict[str, list[float]]
-        Valid type values per collection.
+    valid_type_fields : dict[str, tuple[str, list[int]]] | None
+        Per-collection type field configuration. If provided, example inputs
+        use type field values; otherwise they use valid=True.
 
     Returns
     -------
@@ -117,11 +112,16 @@ def build_jagged_example_inputs(
 
         coll_selection = selection.get(coll_name, {})
 
+        keep_values = None
+        if valid_type_fields is not None:
+            spec = valid_type_fields.get(coll_name)
+            if spec is not None:
+                keep_values = spec[1]
+
         example_input = create_collection_example_input(
-            coll_name=coll_name,
             max_objects=max_objects,
             coll_selection=coll_selection,
-            valid_type_values=valid_type_values,
+            keep_values=keep_values,
         )
 
         input_name = f"X_{coll_name}"

@@ -763,10 +763,10 @@ class JaggedSigBkgClassifierTracker(Tracker):
         y_pred_logits = self.module(
             inputs.X_events,
             inputs.Xs,
+            valid=inputs.valid,
             culens=culens,
             culens_perm=culens_perm,
             max_len=max_len,
-            type_tensors=inputs.type_tensors,
         )
         y_pred_logits = y_pred_logits.detach().squeeze()
 
@@ -945,7 +945,7 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         y_pred_logits = self.module(
             inputs.X_events,
             inputs.Xs,
-            type_tensors=inputs.type_tensors,
+            valid=inputs.valid,
             culens=culens,
             culens_perm=culens_perm,
             max_len=max_len,

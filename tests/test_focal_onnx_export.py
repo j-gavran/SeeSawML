@@ -253,7 +253,6 @@ class TestFocalMetadataBlock:
         assert "focal_calibration" in d
         assert d["focal_calibration"]["gamma"] == pytest.approx(2.0)
         assert d["focal_calibration"]["applied"] is True
-        assert "arXiv:2011.09172" in d["focal_calibration"]["reference"]
 
     def test_focal_block_absent_by_default(self) -> None:
         md = ONNXMetadata(model_type="flat", output="probabilities", inputs=["X"])

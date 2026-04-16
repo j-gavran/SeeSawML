@@ -21,7 +21,7 @@ from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_writer_branches
 from f9columnar.utils.helpers import open_root_file
 from f9columnar.utils.regex_helpers import extract_dataset_from_job
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from seesawml.utils.helpers import TmpStager
 from seesawml.utils.loggers import setup_logger
@@ -168,89 +168,6 @@ class LabelsProcessor(Processor):
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         arrays["label_type"] = self._get_label()
-        return {"arrays": arrays}
-
-
-class TypeFieldProcessor(Processor):
-    """Filter invalid particles and events, then pad type fields.
-
-    Performs three operations:
-
-    1. Particle filtering: If `remove_invalid=True`, removes individual particles
-       with invalid type values from all related fields.
-    2. Event filtering: After particle filtering, removes events with zero valid particles.
-    3. Type field padding: Pads type fields to `max_length` with 0 (invalid).
-
-    Parameters
-    ----------
-    max_lengths : dict[str, int]
-        Maximum number of objects per event for each object type.
-        Keys are object names (e.g., "jets", "electrons").
-    type_field_config : dict[str, dict[str, Any]]
-        Per-object configuration with keys:
-
-        - `type_field` : str - Field name (e.g., "jet_type")
-        - `valid_type_values` : list[int] - Valid values (e.g., [2] for Tight)
-        - `remove_invalid` : bool - Whether to filter invalid particles and events
-    """
-
-    def __init__(
-        self,
-        max_lengths: dict[str, int],
-        type_field_config: dict[str, dict[str, Any]],
-    ) -> None:
-        super().__init__(name="typeFieldProcessor")
-        self.max_lengths = max_lengths
-        self.type_field_config = type_field_config
-
-        self.prefix = {"jets": "jet", "electrons": "el", "muons": "mu", "taus": "tau"}
-
-    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        event_mask = None
-
-        for obj_name, config in self.type_field_config.items():
-            type_field = config.get("type_field")
-            valid_type_values = config.get("valid_type_values", [])
-            remove_invalid = config.get("remove_invalid", False)
-
-            if not type_field or type_field not in arrays.fields:
-                continue
-            if not valid_type_values:
-                continue
-
-            type_values = arrays[type_field]
-            is_valid = ak.zeros_like(type_values, dtype=bool)
-            for valid_val in valid_type_values:
-                is_valid = is_valid | (type_values == valid_val)
-
-            if remove_invalid:
-                # Step 1: Compute event mask BEFORE filtering particles
-                has_valid = ak.sum(is_valid, axis=-1) >= 1
-                event_mask = has_valid if event_mask is None else (event_mask & has_valid)
-
-                # Step 2: Filter individual particles - apply mask to ALL fields with same prefix
-                prefix = self.prefix.get(obj_name)
-                if prefix:
-                    for field in arrays.fields:
-                        if field.startswith(f"{prefix}_"):
-                            arrays[field] = arrays[field][is_valid]
-
-        if event_mask is not None:
-            arrays = arrays[event_mask]
-
-        # Step 3: Pad type fields with 0 (invalid value for masking)
-        for obj_name, config in self.type_field_config.items():
-            type_field = config.get("type_field")
-            if not type_field or type_field not in arrays.fields:
-                continue
-
-            max_len = self.max_lengths.get(obj_name)
-            if max_len is None:
-                raise ValueError(f"No max_length for '{obj_name}' but type_field is set")
-
-            padded = ak.pad_none(arrays[type_field], max_len, clip=True)
-            arrays[type_field] = ak.fill_none(padded, 0)
-
         return {"arrays": arrays}
 
 
@@ -411,6 +328,7 @@ def build_hdf_writer_analysis(
     scale_wzjets: bool = False,
     num_workers: int = 1,
     use_varlen: bool = False,
+    enforce_varlen_max_length: bool = False,
     enable_extra_jagged_fields: bool = False,
 ) -> tuple[ProcessorsCollection, ProcessorsGraph]:
     analysis_collection = ProcessorsCollection("analysisCollection")
@@ -432,19 +350,20 @@ def build_hdf_writer_analysis(
         analysis_collection += SignalMassProcessor(signal_label, ml_mass_branches, ml_mass_config)
         analysis_collection += LabelsProcessor(labels, other_label)
 
-    # Extract type field config directly from contents_config (not jagged_branches, which is filtered)
-    type_field_config: dict[str, dict[str, Any]] = {}
+    # per-jagged-object (type_field, keep_values) used to build the per-slot "valid" column in the HDF5 writer
+    valid_type_fields: dict[str, tuple[str, list[int]]] = {}
     jagged_config = contents_config.get("jagged", {})
     for obj_name, obj_config in jagged_config.items():
         type_field = obj_config.get("type_field")
         valid_type_values = obj_config.get("valid_type_values")
-        remove_invalid = obj_config.get("remove_invalid", False)
-        if type_field is not None:
-            type_field_config[obj_name] = {
-                "type_field": type_field,
-                "valid_type_values": list(valid_type_values) if valid_type_values else [],
-                "remove_invalid": remove_invalid,
-            }
+        if type_field is not None and valid_type_values:
+            valid_type_fields[obj_name] = (type_field, [int(v) for v in valid_type_values])
+
+    if valid_type_fields:
+        spec_str = ", ".join(f"{obj}: {tf} in {keep}" for obj, (tf, keep) in valid_type_fields.items())
+        logging.info(f"[green]Per-slot 'valid' column enabled for jagged objects -> {spec_str}.")
+    else:
+        logging.info("Per-slot 'valid' column will mark only non-padded slots (no type-field filter configured).")
 
     if len(jagged_branches) != 0:
         if same_sign_leptons and "el_charge" in config_branches and "mu_charge" in config_branches:
@@ -475,16 +394,16 @@ def build_hdf_writer_analysis(
     for key, object_dct in jagged_branches.items():
         jagged_object_output_columns[key] = object_dct["output"] + object_dct["extra_output"]
 
-    # Filter events and pad type fields
-    if len(jagged_branches) != 0 and type_field_config:
-        analysis_collection += TypeFieldProcessor(max_lengths, type_field_config)
-
     existing_files = glob.glob(os.path.join(output_files_path, "p*.hdf5"))
     for file in existing_files:
         os.remove(file)
 
     if len(existing_files) > 0:
         logging.warning(f"Removed {len(existing_files)} existing HDF5 files in {output_files_path}.")
+
+    extra_metadata: dict[str, Any] = {}
+    extra_metadata["scale"] = scale_dct if scale_dct is not None else None
+    extra_metadata["valid_type_fields"] = valid_type_fields if valid_type_fields else None
 
     hdf5_writer = Hdf5WriterProcessor(
         output_files_path=output_files_path,
@@ -500,6 +419,9 @@ def build_hdf_writer_analysis(
         max_workers=num_workers,
         append=True,
         varlen=use_varlen,
+        enforce_varlen_max_length=enforce_varlen_max_length,
+        extra_metadata=extra_metadata,
+        valid=valid_type_fields if valid_type_fields else True,
     )
     analysis_collection += hdf5_writer
 
@@ -533,6 +455,7 @@ def convert_to_hdf5(
     filter_file_name: str | None = None,
     ml_mass_config: DictConfig | None = None,
     use_varlen: bool = False,
+    enforce_varlen_max_length: bool = False,
     enable_extra_jagged_fields: bool = False,
     output_files_path: str,
 ) -> bool:
@@ -582,6 +505,7 @@ def convert_to_hdf5(
         scale_wzjets=scale_wzjets,
         num_workers=dataloader_config["num_workers"],
         use_varlen=use_varlen,
+        enforce_varlen_max_length=enforce_varlen_max_length,
         enable_extra_jagged_fields=enable_extra_jagged_fields,
     )
 
@@ -707,6 +631,12 @@ def main(config: DictConfig) -> None:
     enforced_types_dct = config.hdf5_config.get("enforce_types", None)
     scale_dct = config.hdf5_config.get("scale", None)
 
+    if isinstance(enforced_types_dct, DictConfig):
+        enforced_types_dct = OmegaConf.to_container(enforced_types_dct, resolve=True)
+
+    if isinstance(scale_dct, DictConfig):
+        scale_dct = OmegaConf.to_container(scale_dct, resolve=True)
+
     other_label = convert_to_hdf5(
         ntuples_dir=ntuples_dir,
         signal_label=signal_label,
@@ -725,6 +655,7 @@ def main(config: DictConfig) -> None:
         disable_other_label=convert_config.get("disable_other_label", False),
         filter_file_name=convert_config.get("filter_file_name", None),
         use_varlen=convert_config.get("use_varlen", False),
+        enforce_varlen_max_length=convert_config.get("enforce_varlen_max_length", False),
         enable_extra_jagged_fields=convert_config.get("enable_extra_jagged_fields", False),
         output_files_path=output_dir,
     )

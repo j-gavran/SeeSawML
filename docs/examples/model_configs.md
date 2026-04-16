@@ -507,11 +507,6 @@ continue_training: false
 architecture_config:
   model: CANDY
 
-  valid_type_values:
-    jets: [2]
-    electrons: [2]
-    muons: [2]
-
   embedding_dim: 96
   heads: 8
   dim_head: 12

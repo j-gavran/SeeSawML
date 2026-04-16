@@ -12,7 +12,6 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from seesawml.inference.onnx.export import (
     ExportResult,
     export_onnx_model,
-    extract_valid_type_values,
     has_met_injection,
 )
 from seesawml.inference.onnx.input_builders import build_jagged_example_inputs
@@ -490,6 +489,7 @@ def _export_jagged_classifier(
     checkpoint_path: str,
     output_probabilities: bool,
     focal_gamma: float | None = None,
+    valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
 ) -> ExportResult:
     """Export jagged (multi-collection) classifier to ONNX.
 
@@ -509,6 +509,10 @@ def _export_jagged_classifier(
         Path to checkpoint (for metadata).
     output_probabilities : bool
         Whether to apply sigmoid/softmax and output probabilities (True) or raw logits (False).
+    valid_type_fields : dict[str, tuple[str, list[int]]] | None
+        Per-collection type field configuration for computing valid masks at inference time.
+        Maps collection name to ``(type_field_name, keep_values)``.
+        Example: ``{"jets": ("jet_type", [2]), "electrons": ("el_type", [2])}``.
 
     Returns
     -------
@@ -552,9 +556,8 @@ def _export_jagged_classifier(
     if model_has_met_injection:
         logging.info("[green]  MET injection enabled")
 
-    # Get object slices and valid type values
+    # Get object slices
     object_slices = getattr(torch_model, "object_slices", {})
-    valid_type_values = extract_valid_type_values(torch_model)
 
     # Build X_events example input if MET injection is enabled
     # MET injection only uses 2 features: met, metphi
@@ -572,12 +575,12 @@ def _export_jagged_classifier(
     else:
         logging.info("Exporting model with logits output...")
 
-    # Build example inputs (raw features + type field as last column)
+    # Build example inputs (raw features + type field / valid as last column)
     input_names, example_inputs, dynamic_axes = build_jagged_example_inputs(
         collection_names,
         selection,
         object_slices,
-        valid_type_values,
+        valid_type_fields=valid_type_fields,
     )
 
     # Add X_events to inputs if MET injection is enabled
@@ -592,6 +595,7 @@ def _export_jagged_classifier(
         has_events_input=model_has_met_injection,
         num_classes=num_classes if output_probabilities else None,
         focal_gamma=focal_gamma if output_probabilities else None,
+        valid_type_fields=valid_type_fields,
     )
     wrapper.eval()
 
@@ -622,6 +626,7 @@ def convert_from_checkpoint(
     name_suffix: str | None = None,
     output_probabilities: bool = True,
     focal_calibration: bool | None = None,
+    valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
 ) -> ExportResult:
     """Export model to ONNX from checkpoint path.
 
@@ -647,6 +652,11 @@ def convert_from_checkpoint(
         - ``True`` (force on): enable regardless of the opt-in flag; still errors
           out if the training loss is not focal or ``output_probabilities`` is False.
         - ``False`` (force off): never apply, even if the flag is set.
+    valid_type_fields : dict[str, tuple[str, list[int]]] | None
+        Per-collection type field configuration for computing valid masks at inference time.
+        Maps collection name to ``(type_field_name, keep_values)``.
+        Example: ``{"jets": ("jet_type", [2]), "electrons": ("el_type", [2])}``.
+        Only used for jagged models.
 
     Returns
     -------
@@ -691,6 +701,7 @@ def convert_from_checkpoint(
             checkpoint_path,
             output_probabilities,
             focal_gamma=focal_gamma,
+            valid_type_fields=valid_type_fields,
         )
     else:
         return _export_flat_classifier(
@@ -766,6 +777,14 @@ def main(config: DictConfig) -> None:
         onnx_dir = os.path.join(os.environ["ANALYSIS_ML_MODELS_DIR"], "onnx_export")
     os.makedirs(onnx_dir, exist_ok=True)
 
+    # Parse valid_type_fields from config: {obj_name: {type_field: str, values: [int]}} -> {obj_name: (type_field, [int])}
+    valid_type_fields: dict[str, tuple[str, list[int]]] | None = None
+    vtf_cfg = onnx_cfg.get("valid_type_fields", None)
+    if vtf_cfg is not None:
+        valid_type_fields = {}
+        for obj_name, obj_cfg in vtf_cfg.items():
+            valid_type_fields[obj_name] = (str(obj_cfg["type_field"]), [int(v) for v in obj_cfg["values"]])
+
     result = convert_from_checkpoint(
         checkpoint_path=checkpoint_path,
         onnx_dir=onnx_dir,
@@ -773,6 +792,7 @@ def main(config: DictConfig) -> None:
         name_suffix=onnx_cfg.get("name_suffix", None),
         output_probabilities=onnx_cfg.get("output_probabilities", True),
         focal_calibration=onnx_cfg.get("focal_calibration", None),
+        valid_type_fields=valid_type_fields,
     )
 
     if not result.success:

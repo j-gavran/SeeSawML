@@ -25,6 +25,7 @@ test:
         - tests/test_onnx_padding.py
         - tests/test_pairwise_features.py
         - tests/test_preprocessing.py
+        - tests/test_varlen_valid_filtering.py
         - tests/test_tthcc_signal_converter.py
         - tests/test_tthcc_signal_training.py
   artifacts:

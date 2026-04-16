@@ -26,8 +26,10 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-from torch import Tensor
-
+from seesawml.models.transformers.part.config import (
+    ParticleAttentionConfig,
+    ParticleFeatureSpec,
+)
 from seesawml.models.transformers.rank3_attention.candy import CANDY
 from seesawml.models.transformers.rank3_attention.rank3_config import Rank3Config
 from seesawml.models.transformers.rank3_attention.routing import (
@@ -38,10 +40,7 @@ from seesawml.models.transformers.rank3_attention.routing import (
     scatter_back,
     validate_routing_config,
 )
-from seesawml.models.transformers.part.config import (
-    ParticleAttentionConfig,
-    ParticleFeatureSpec,
-)
+from torch import Tensor
 
 # ── Shared dims ──
 B = 2
@@ -275,12 +274,13 @@ def _build_candy_with_routing(
 
 def _make_inputs(
     batch: int = BATCH,
-) -> tuple[Tensor, Tensor]:
+) -> tuple[Tensor, Tensor, Tensor]:
     X_events = torch.randn(batch, N_EVENTS)
     X_jets = torch.randn(batch, N_OBJECTS, N_FEATURES)
     X_jets[:, :, 0] = X_jets[:, :, 0].abs() + 0.1  # pt > 0
     X_jets[:, :, 3] = X_jets[:, :, 3].abs() + 1.0  # energy > 0
-    return X_events, X_jets
+    valid_jets = torch.ones(batch, N_OBJECTS, dtype=torch.bool)
+    return X_events, X_jets, valid_jets
 
 
 # =====================================================================
@@ -294,8 +294,8 @@ class TestCANDYRoutingForward:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (BATCH, 1)
         assert not torch.isnan(out).any()
         assert torch.isfinite(out).all()
@@ -305,8 +305,8 @@ class TestCANDYRoutingForward:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc)
         model.train()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (BATCH, 1)
         assert not torch.isnan(out).any()
 
@@ -315,8 +315,8 @@ class TestCANDYRoutingForward:
         rc = RoutingConfig(rank3_k=N_OBJECTS + 5)
         model = _build_candy_with_routing(routing_config=rc)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (BATCH, 1)
 
 
@@ -331,8 +331,8 @@ class TestCANDYRoutingGradients:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc)
         model.train()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         out.sum().backward()
         w = model.scatter_combiner.gate.weight
         assert w.grad is not None, "Scatter combiner gate has no gradient"
@@ -343,8 +343,8 @@ class TestCANDYRoutingGradients:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc)
         model.train()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         out.sum().backward()
         found_grad = False
         for name, p in model.rank3_blocks[0].named_parameters():
@@ -371,8 +371,8 @@ class TestCANDYBackwardCompat:
         )
         model = _build_candy_with_routing(routing_config=None, rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (BATCH, 1)
         assert not torch.isnan(out).any()
 
@@ -395,8 +395,8 @@ class TestRoutingTripletBias:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc, triplet_bias=True)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (BATCH, 1)
         assert not torch.isnan(out).any()
 
@@ -405,8 +405,8 @@ class TestRoutingTripletBias:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc, triplet_bias=True)
         model.train()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         out.sum().backward()
         found = False
         for name, p in model.triplet_embedder.named_parameters():
@@ -427,9 +427,9 @@ class TestDeterministicInference:
         rc = RoutingConfig(rank3_k=ROUTE_K)
         model = _build_candy_with_routing(routing_config=rc)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out1 = model(X_events, [X_jets])
-        out2 = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out1 = model(X_events, [X_jets], valid=[valid_jets])
+        out2 = model(X_events, [X_jets], valid=[valid_jets])
         assert torch.equal(out1, out2)
 
 
@@ -517,13 +517,15 @@ def _build_candy_partial_participation(
 
 def _make_partial_inputs(
     batch: int = BATCH,
-) -> tuple[Tensor, Tensor, Tensor]:
+) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
     X_events = torch.randn(batch, N_EVENTS)
     X_jets = torch.randn(batch, _PP_N_JETS, _PP_N_JET_FEATS)
     X_jets[:, :, 0] = X_jets[:, :, 0].abs() + 0.1
     X_jets[:, :, 3] = X_jets[:, :, 3].abs() + 1.0
     X_tracks = torch.randn(batch, _PP_N_TRACKS, _PP_N_TRACK_FEATS)
-    return X_events, X_jets, X_tracks
+    valid_jets = torch.ones(batch, _PP_N_JETS, dtype=torch.bool)
+    valid_tracks = torch.ones(batch, _PP_N_TRACKS, dtype=torch.bool)
+    return X_events, X_jets, X_tracks, valid_jets, valid_tracks
 
 
 class TestPartialParticipationRouting:
@@ -538,8 +540,8 @@ class TestPartialParticipationRouting:
         rc = RoutingConfig(rank3_k=_PP_ROUTE_K)
         model = _build_candy_partial_participation(routing_config=rc)
         model.eval()
-        X_events, X_jets, X_tracks = _make_partial_inputs()
-        out = model(X_events, [X_jets, X_tracks])
+        X_events, X_jets, X_tracks, valid_jets, valid_tracks = _make_partial_inputs()
+        out = model(X_events, [X_jets, X_tracks], valid=[valid_jets, valid_tracks])
         assert out.shape == (BATCH, 1)
         assert not torch.isnan(out).any()
         assert torch.isfinite(out).all()
@@ -549,8 +551,8 @@ class TestPartialParticipationRouting:
         rc = RoutingConfig(rank3_k=_PP_ROUTE_K)
         model = _build_candy_partial_participation(routing_config=rc)
         model.train()
-        X_events, X_jets, X_tracks = _make_partial_inputs()
-        out = model(X_events, [X_jets, X_tracks])
+        X_events, X_jets, X_tracks, valid_jets, valid_tracks = _make_partial_inputs()
+        out = model(X_events, [X_jets, X_tracks], valid=[valid_jets, valid_tracks])
         out.sum().backward()
         w = model.scatter_combiner.gate.weight
         assert w.grad is not None and w.grad.abs().sum() > 0
@@ -572,8 +574,8 @@ class TestPartialParticipationRouting:
             return tb, tm
 
         model._compute_routed_triplet_bias = spy  # type: ignore[assignment]
-        X_events, X_jets, X_tracks = _make_partial_inputs()
-        _ = model(X_events, [X_jets, X_tracks])
+        X_events, X_jets, X_tracks, valid_jets, valid_tracks = _make_partial_inputs()
+        _ = model(X_events, [X_jets, X_tracks], valid=[valid_jets, valid_tracks])
 
         tb = captured["triplet_bias"]
         tm = captured["triplet_adj_mask"]

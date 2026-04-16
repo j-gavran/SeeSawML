@@ -54,7 +54,6 @@ class JaggedPreprocessorConfig:
     categ_embedding_norm_type: str | None = None
     post_embeddings: PostEmbeddingsConfig | None = None
     ple: PLEConfig | None = None
-    valid_type_values: dict[str, list[int]] | None = None
     mixer: MixerConfig | None = None
 
 
@@ -90,9 +89,7 @@ def build_flat_preprocessor_config(
 
 
 def build_jagged_preprocessor_config(
-    embedding_dim: int,
-    embedding_config_dct: dict[str, Any] | None,
-    valid_type_values: dict[str, list[int]] | None = None,
+    embedding_dim: int, embedding_config_dct: dict[str, Any] | None
 ) -> JaggedPreprocessorConfig:
     """Build a :class:`JaggedPreprocessorConfig` from the legacy dict format."""
     cfg = dict(embedding_config_dct) if embedding_config_dct is not None else {}
@@ -107,6 +104,5 @@ def build_jagged_preprocessor_config(
         categ_embedding_norm_type=cfg.get("categ_embedding_norm_type", None),
         post_embeddings=_build_post_embeddings(cfg.get("post_embeddings_dct", None)),
         ple=cfg.get("ple_config", None),
-        valid_type_values=valid_type_values,
         mixer=_build_mixer(cfg.get("mixer", None)),
     )

@@ -17,14 +17,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from torch import Tensor
-
-from seesawml.models.transformers.rank3_attention.candy import CANDY
-from seesawml.models.transformers.rank3_attention.rank3_config import Rank3Config
 from seesawml.models.transformers.part.config import (
     ParticleAttentionConfig,
     ParticleFeatureSpec,
 )
+from seesawml.models.transformers.rank3_attention.candy import CANDY
+from seesawml.models.transformers.rank3_attention.rank3_config import Rank3Config
+from torch import Tensor
 
 # ── Shared dims ──
 EMBED_DIM = 32
@@ -87,12 +86,13 @@ def _build_candy(
     )
 
 
-def _make_inputs() -> tuple[Tensor, Tensor]:
+def _make_inputs() -> tuple[Tensor, Tensor, Tensor]:
     X_events = torch.randn(B, N_EVENTS)
     X_jets = torch.randn(B, N_OBJECTS, N_FEATURES)
     X_jets[:, :, 0] = X_jets[:, :, 0].abs() + 0.1  # pt > 0
     X_jets[:, :, 3] = X_jets[:, :, 3].abs() + 1.0  # energy > 0
-    return X_events, X_jets
+    valid_jets = torch.ones(B, N_OBJECTS, dtype=torch.bool)
+    return X_events, X_jets, valid_jets
 
 
 # =====================================================================
@@ -122,8 +122,8 @@ class TestCANDYForward:
         cfg = Rank3Config(enabled=True, num_blocks=1, scoring="esp", triplet_bias=False, score_clamp=15.0)
         model = _build_candy(rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (B, 1)
         assert not torch.isnan(out).any()
 
@@ -132,8 +132,8 @@ class TestCANDYForward:
         torch.manual_seed(42)
         model = _build_candy()
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (B, 1)
         assert not torch.isnan(out).any()
 
@@ -150,9 +150,9 @@ class TestRunMethods:
         cfg = Rank3Config(enabled=True, num_blocks=1, scoring="esp", triplet_bias=False, score_clamp=15.0)
         model = _build_candy(rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
+        X_events, X_jets, valid_jets = _make_inputs()
         with torch.no_grad():
-            enc = model._encode(X_events, [X_jets])
+            enc = model._encode(X_events, [X_jets], valid=[valid_jets])
             enc2 = model._run_rank3(enc)
         assert enc2.x_jagged.shape == enc.x_jagged.shape
         assert not torch.isnan(enc2.x_jagged).any()
@@ -179,9 +179,9 @@ class TestClassifyMethods:
         )
         model = _build_candy(rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
+        X_events, X_jets, valid_jets = _make_inputs()
         with torch.no_grad():
-            enc = model._encode(X_events, [X_jets])
+            enc = model._encode(X_events, [X_jets], valid=[valid_jets])
             logits = model._classify_rank3(enc, X_events)
         assert logits.shape == (B, 1)
         assert not torch.isnan(logits).any()
@@ -208,8 +208,8 @@ class TestTripletBias:
         model.eval()
         assert hasattr(model, "triplet_calculator")
         assert hasattr(model, "triplet_embedder")
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets])
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (B, 1)
         assert not torch.isnan(out).any()
 
@@ -278,32 +278,31 @@ class TestBuildTripletAdjacencyMask:
 
 
 # =====================================================================
-# Full forward with/without type_tensors
+# Full forward with valid masks
 # =====================================================================
 
 
-class TestForwardTypeTensors:
-    def test_with_type_tensors(self) -> None:
-        """Forward with explicit type_tensors."""
+class TestForwardValid:
+    def test_all_valid(self) -> None:
+        """Forward with all-valid mask."""
         torch.manual_seed(42)
         cfg = Rank3Config(enabled=True, num_blocks=1, scoring="esp", triplet_bias=False, score_clamp=15.0)
         model = _build_candy(rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        # type_tensors: one per collection; all valid (type=1.0)
-        type_tensors = [torch.ones(B, N_OBJECTS)]
-        out = model(X_events, [X_jets], type_tensors=type_tensors)
+        X_events, X_jets, valid_jets = _make_inputs()
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (B, 1)
         assert not torch.isnan(out).any()
 
-    def test_without_type_tensors(self) -> None:
-        """Forward without type_tensors (padding fallback)."""
+    def test_partial_valid(self) -> None:
+        """Forward with some slots marked invalid."""
         torch.manual_seed(42)
         cfg = Rank3Config(enabled=True, num_blocks=1, scoring="esp", triplet_bias=False, score_clamp=15.0)
         model = _build_candy(rank3_config=cfg)
         model.eval()
-        X_events, X_jets = _make_inputs()
-        out = model(X_events, [X_jets], type_tensors=None)
+        X_events, X_jets, valid_jets = _make_inputs()
+        valid_jets[:, -1] = False  # last slot invalid
+        out = model(X_events, [X_jets], valid=[valid_jets])
         assert out.shape == (B, 1)
         assert not torch.isnan(out).any()
 
@@ -320,10 +319,10 @@ class TestGradientFlow:
         cfg = Rank3Config(enabled=True, num_blocks=1, scoring="esp", triplet_bias=False, score_clamp=15.0)
         model = _build_candy(rank3_config=cfg)
         model.train()
-        X_events, X_jets = _make_inputs()
+        X_events, X_jets, valid_jets = _make_inputs()
         X_events.requires_grad_(True)
         X_jets.requires_grad_(True)
-        out = model(X_events, [X_jets])
+        out = model(X_events, [X_jets], valid=[valid_jets])
         out.sum().backward()
 
         # X_events has no gradient: no flat_model configured, so events are unused

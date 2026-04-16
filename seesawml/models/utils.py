@@ -39,7 +39,7 @@ from seesawml.models.transformers.rank3_attention.config import (
     build_routing_config_from_particle_attention,
 )
 from seesawml.models.transformers.set_transformer import SetTransformer
-from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key
+from seesawml.utils.helpers import get_hash_key
 
 
 def get_categories(
@@ -365,25 +365,6 @@ def _build_events_network(
     return model
 
 
-def _get_valid_type_values(architecture_config: DictConfig) -> dict[str, list[int]]:
-    """Extract valid type values for mask derivation from config.
-
-    Parameters
-    ----------
-    architecture_config : DictConfig
-        Architecture config, may contain ``valid_type_values``.
-
-    Returns
-    -------
-    dict[str, list[int]]
-        Valid type values for each object type. Empty if not configured.
-    """
-    valid_type_values_config = architecture_config.get("valid_type_values", None)
-    if valid_type_values_config is None:
-        return {}
-    return {k: list(v) for k, v in valid_type_values_config.items()}
-
-
 def _build_jagged_network(
     selection: ColumnSelection,
     dataset_conf: DictConfig,
@@ -435,9 +416,6 @@ def _build_jagged_network(
             logging.warning(
                 f"Object dimension for dataset {dataset_name} is None. This may cause issues with some models if not handled properly."
             )
-
-    # setup valid type values for mask derivation
-    valid_type_values = _get_valid_type_values(architecture_config)
 
     # setup classes and output dimension
     classes = dataset_conf.get("classes", None)
@@ -516,7 +494,6 @@ def _build_jagged_network(
     preprocessor_config = build_jagged_preprocessor_config(
         embedding_dim=jagged_embedding_dim,
         embedding_config_dct=embedding_config,
-        valid_type_values=valid_type_values,
     )
 
     # build the model
@@ -695,9 +672,7 @@ def build_network(
 
     path_to_selection = os.path.join(model_conf.training_config.model_save_path, f"{run_name}_selection.json")
 
-    # add type fields if valid_type_values is configured
     features = list(dataset_conf.features)
-    features = add_type_fields_to_features(features, architecture_config.get("valid_type_values", None))
 
     is_loaded_selection = False
     if os.path.exists(path_to_selection):

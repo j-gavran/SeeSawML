@@ -10,7 +10,7 @@ import copy
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, no_type_check
+from typing import no_type_check
 
 import onnx
 import onnxruntime
@@ -29,6 +29,7 @@ from seesawml.models.transformers.attention import (
     VarlenClassAttention,
 )
 from seesawml.models.transformers.part.config import METConfig, METFeatureSpec
+from seesawml.models.transformers.rank3_attention.attention import Rank3Attend, Rank3ClassAttend
 
 
 @dataclass
@@ -269,7 +270,6 @@ def prepare_model_for_export(torch_model: torch.nn.Module) -> torch.nn.Module:
 
     # Enable ONNX-safe masking paths for higher-order CANDY attention.
     _enable_rank3_onnx_mode(model)
-    _enable_routing_onnx_mode(model)
 
     # Update MET spec indices (X_events has only 2 features: met, metphi)
     _update_met_spec_for_export(model)
@@ -405,11 +405,6 @@ def _force_math_sdp_backend(model: torch.nn.Module) -> None:
 
 def _enable_rank3_onnx_mode(model: torch.nn.Module) -> None:
     """Enable ONNX-compatible mode for rank-3 attention modules."""
-    try:
-        from seesawml.models.transformers.rank3_attention.attention import Rank3Attend, Rank3ClassAttend
-    except ImportError:
-        return
-
     if hasattr(model, "_partial_participation") and model._partial_participation:
         logging.warning("CANDY with _partial_participation=True has untested 5D ScatterND indexing for ONNX export.")
 
@@ -426,45 +421,6 @@ def _enable_rank3_onnx_mode(model: torch.nn.Module) -> None:
         logging.info(
             f"  Enabled ONNX-compatible rank-3 attention: {r3_count} Rank3Attend, {r3c_count} Rank3ClassAttend"
         )
-
-
-def _enable_routing_onnx_mode(model: torch.nn.Module) -> None:
-    """Prepare routing modules for ONNX export."""
-    # Current routing uses standard ONNX-traceable ops only.
-
-
-@no_type_check
-def extract_valid_type_values(torch_model: torch.nn.Module) -> dict[str, list[float]]:
-    """Extract valid type values from model's jagged preprocessor.
-
-    These values are used to set the type field in example inputs,
-    preventing 100% masking which causes attention softmax NaN.
-
-    Parameters
-    ----------
-    torch_model : torch.nn.Module
-        Model with jagged_preprocessor attribute.
-
-    Returns
-    -------
-    dict[str, list[float]]
-        Mapping of collection name to valid type values.
-    """
-    valid_type_values: dict[str, list[float]] = {}
-
-    if not hasattr(torch_model, "jagged_preprocessor"):
-        return valid_type_values
-
-    prep = torch_model.jagged_preprocessor
-    if not hasattr(prep, "_valid_type_tensors") or not hasattr(prep, "object_names"):
-        return valid_type_values
-
-    for i, obj_name in enumerate(prep.object_names):
-        if i < len(prep._valid_type_tensors) and len(prep._valid_type_tensors[i]) > 0:
-            valid_type_values[obj_name] = prep._valid_type_tensors[i].tolist()
-            logging.info(f"  Found valid_types for {obj_name}: {valid_type_values[obj_name]}")
-
-    return valid_type_values
 
 
 @no_type_check
@@ -488,6 +444,7 @@ def has_met_injection(model: torch.nn.Module) -> bool:
     return False
 
 
+@no_type_check
 def get_met_spec(model: torch.nn.Module) -> METFeatureSpec | None:
     """Get MET spec from a model or wrapped base model if present."""
     if hasattr(model, "_met_config"):

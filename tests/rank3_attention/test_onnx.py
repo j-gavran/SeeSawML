@@ -23,15 +23,15 @@ import numpy as np
 import onnxruntime
 import pytest
 import torch
-from seesawml.models.transformers.rank3_attention.attention import Rank3Attend, Rank3ClassAttend
-from seesawml.models.transformers.rank3_attention.candy import CANDY
-from seesawml.models.transformers.rank3_attention.rank3_config import Rank3Config
 from seesawml.inference.onnx.constants import ONNX_OPSET_VERSION
 from seesawml.inference.onnx.export import prepare_model_for_export
 from seesawml.models.transformers.part.config import (
     ParticleAttentionConfig,
     ParticleFeatureSpec,
 )
+from seesawml.models.transformers.rank3_attention.attention import Rank3Attend, Rank3ClassAttend
+from seesawml.models.transformers.rank3_attention.candy import CANDY
+from seesawml.models.transformers.rank3_attention.rank3_config import Rank3Config
 from torch import nn
 
 
@@ -48,7 +48,8 @@ class _ExportWrapper(nn.Module):
         self.model = model
 
     def forward(self, X_events: torch.Tensor, X_jets: torch.Tensor) -> torch.Tensor:
-        return self.model(X_events, [X_jets])
+        valid_jets = torch.ones(X_jets.shape[0], X_jets.shape[1], dtype=torch.bool, device=X_jets.device)
+        return self.model(X_events, [X_jets], valid=[valid_jets])
 
 
 # Tolerances for rank-3 attention (wider than base ParticleTransformer due to

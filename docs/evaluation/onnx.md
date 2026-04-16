@@ -14,9 +14,26 @@ onnx_export_config:
   name_suffix: null       # additional suffix for the output filename
   output_probabilities: false  # true = sigmoid/softmax probabilities, false = raw logits
   focal_calibration: null      # null = honour training_config.loss.focal_calibration; true/false = force
+
+  # Per-collection type field config for computing valid masks at inference time.
+  # The ONNX model expects the type field as the last column of each collection
+  # input and computes the valid mask internally. Uses the same format as the
+  # HDF5 converter config (type_field + valid_type_values).
+  valid_type_fields:
+    jets:
+      type_field: jet_type
+      values: [2]           # Tight jets
+    electrons:
+      type_field: el_type
+      values: [2]           # Tight electrons
+    muons:
+      type_field: mu_type
+      values: [2]           # Tight muons
 ```
 
 If `checkpoint_path` is not set, the export will resolve the checkpoint from `load_checkpoint` at the top of the model config, using `training_config.model_save_path` (or `$ANALYSIS_ML_MODELS_DIR/checkpoints` by default) as the directory.
+
+If `valid_type_fields` is not set, the ONNX wrapper treats the last column of each collection as a pre-computed boolean valid mask.
 
 ## Running the export
 
@@ -99,7 +116,7 @@ Alongside the `.onnx` file, a `_metadata.json` is saved automatically. This JSON
     | `output` | `"probabilities"` or `"logits"` | `"probabilities"` means sigmoid/softmax is applied inside the ONNX graph; `"logits"` means raw model output. |
     | `inputs` | `list[str]` | Ordered ONNX input tensor names (e.g. `["X"]` for flat, `["X_electrons", "X_jets"]` for jagged). C++ creates one buffer per name. |
     | `class_labels` | `dict[str, int]` | Mapping from class name to output index. |
-    | `feature_names` | `dict[str, list[str]]` | Column names per collection in the exact order the model expects them. C++ fills input tensors by matching branch names to this list. For jagged models the last entry is the type field (e.g. `el_type`). |
+    | `feature_names` | `dict[str, list[str]]` | Column names per collection in the exact order the model expects them. C++ fills input tensors by matching branch names to this list. For jagged models the last entry is the `valid` field (boolean mask). |
     | `max_objects` | `dict[str, int]` or `null` | Padding dimension per collection (jagged models only). |
     | `scaling` | `dict` or `null` | Always `null` when scaling is embedded via `NNDatasetScaler` — C++ passes raw features directly. |
     | `custom_groups` | `dict[str, list[str]]` or `null` | Class groupings for computing aggregated scores (e.g. `{"ttH": ["ttH_bb", "ttH_cc"]}`). |

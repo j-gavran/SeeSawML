@@ -9,9 +9,11 @@ inference code can pass raw features directly without external preprocessing.
 
 The wrappers in this module handle the remaining ONNX-specific concerns:
 
-- **Type field extraction**: Jagged inputs arrive as (B, N, F+1) tensors where
-  the last column is the particle type field. The wrapper splits this off and
-  passes it as ``type_tensors`` to the model.
+- **Valid mask computation**: Jagged inputs arrive as (B, N, F+1) tensors where
+  the last column is either a pre-computed ``valid`` boolean or a type field
+  (e.g. ``jet_type``). When ``valid_type_fields`` is configured, the wrapper
+  computes the ``valid`` mask from the type field using the same logic as the
+  HDF5 writer. Otherwise it treats the last column as a boolean.
 - **Output activation**: Converts raw logits to probabilities via sigmoid
   (binary) or softmax (multiclass).
 
@@ -21,7 +23,7 @@ Wrappers
     For flat (events-only) models. Passes input through and applies
     sigmoid/softmax.
 ``RawJaggedWrapper``
-    For jagged (multi-collection) models. Extracts type fields, routes
+    For jagged (multi-collection) models. Computes valid masks, routes
     collections, and applies sigmoid/softmax.
 
 ONNX Export Flow
@@ -41,8 +43,9 @@ The exported ONNX model expects:
 - **Flat models**: A single tensor ``X`` of shape ``(B, F)`` with raw
   numerical + categorical features in the column order from training.
 - **Jagged models**: One tensor per collection ``X_<name>`` of shape
-  ``(B, N, F+1)`` where the last column is the type field. Optionally
-  ``X_events`` for MET injection.
+  ``(B, N, F+1)`` where the last column is the type field (e.g. ``jet_type``).
+  Optionally ``X_events`` for MET injection. The wrapper computes the valid
+  mask internally from the type field values.
 
 All feature scaling, categorical encoding, and padding handling is performed
 inside the ONNX graph — no external preprocessing is needed.
@@ -50,10 +53,12 @@ inside the ONNX graph — no external preprocessing is needed.
 
 from __future__ import annotations
 
+import logging
+
 import torch
 from torch import nn
 
-from seesawml.inference.onnx.constants import TYPE_FIELD_INDEX
+from seesawml.inference.onnx.constants import VALID_FIELD_INDEX
 from seesawml.models.focal_calibration import focal_posterior_correction
 
 
@@ -77,22 +82,21 @@ def _maybe_apply_focal_correction(
     return focal_posterior_correction(probs, focal_gamma)
 
 
-def split_features_and_type(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Extract features and type field from jagged tensor.
+def split_features_and_last_column(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Split a jagged tensor into features and the last column.
 
     Parameters
     ----------
     x : torch.Tensor
-        Input tensor of shape (batch, max_objects, features+1) where
-        the last column is the type field.
+        Input tensor of shape (batch, max_objects, features+1).
 
     Returns
     -------
     tuple[torch.Tensor, torch.Tensor]
         features : Tensor of shape (batch, max_objects, features)
-        type_tensor : Tensor of shape (batch, max_objects)
+        last_col : Tensor of shape (batch, max_objects)
     """
-    return x[:, :, :TYPE_FIELD_INDEX], x[:, :, TYPE_FIELD_INDEX]
+    return x[:, :, :VALID_FIELD_INDEX], x[:, :, VALID_FIELD_INDEX]
 
 
 class RawFlatWrapper(nn.Module):
@@ -144,11 +148,12 @@ class RawFlatWrapper(nn.Module):
 
 
 class RawJaggedWrapper(nn.Module):
-    """Thin wrapper for jagged models — type field extraction and optional probability output.
+    """Thin wrapper for jagged models — valid mask computation and optional probability output.
 
-    Since scaling is handled inside the model via NNDatasetScaler,
-    this wrapper only extracts type fields from the last column and
-    optionally applies sigmoid/softmax.
+    When ``valid_type_fields`` is provided, the wrapper computes the ``valid`` mask
+    from the type field (last column) using the same logic as the HDF5 writer:
+    ``valid = (type_value == keep[0]) | (type_value == keep[1]) | ...``.
+    When not provided, the last column is treated as a pre-computed boolean mask.
 
     Parameters
     ----------
@@ -165,6 +170,10 @@ class RawJaggedWrapper(nn.Module):
         If set and > 0, bake the Psi^gamma focal-loss posterior correction
         (arXiv:2011.09172) into the ONNX graph after softmax/sigmoid.
         Only meaningful when ``num_classes is not None``.
+    valid_type_fields : dict[str, tuple[str, list[int]]] | None
+        Per-collection type field configuration, same format as the HDF5 writer.
+        Maps collection name to ``(type_field_name, keep_values)``.
+        Example: ``{"jets": ("jet_type", [2]), "electrons": ("el_type", [2])}``.
     """
 
     def __init__(
@@ -174,6 +183,7 @@ class RawJaggedWrapper(nn.Module):
         has_events_input: bool = False,
         num_classes: int | None = None,
         focal_gamma: float | None = None,
+        valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
     ) -> None:
         super().__init__()
         if focal_gamma is not None and num_classes is None:
@@ -185,6 +195,45 @@ class RawJaggedWrapper(nn.Module):
         self.has_events_input = has_events_input
         self.num_classes = num_classes
         self.focal_gamma = focal_gamma
+
+        # Build per-collection keep_values tensors (aligned with collection_names)
+        self._keep_values: nn.ParameterList = nn.ParameterList()
+        self._has_type_field: list[bool] = []
+
+        for coll_name in collection_names:
+            spec = valid_type_fields.get(coll_name) if valid_type_fields else None
+            if spec is not None:
+                _, keep_values = spec
+                self._keep_values.append(
+                    nn.Parameter(torch.tensor(keep_values, dtype=torch.float32), requires_grad=False)
+                )
+                self._has_type_field.append(True)
+                logging.info(f"  ONNX valid: {coll_name} -> type field in {keep_values}")
+            else:
+                # Placeholder (not used), ParameterList needs consistent length
+                self._keep_values.append(nn.Parameter(torch.empty(0, dtype=torch.float32), requires_grad=False))
+                self._has_type_field.append(False)
+
+    def _compute_valid(self, type_col: torch.Tensor, coll_idx: int) -> torch.Tensor:
+        """Compute valid mask from type field values.
+
+        Parameters
+        ----------
+        type_col : torch.Tensor
+            Type field values of shape (batch, max_objects).
+        coll_idx : int
+            Index into collection_names / _keep_values.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean valid mask of shape (batch, max_objects).
+        """
+        if not self._has_type_field[coll_idx]:
+            return type_col.bool()
+
+        keep = self._keep_values[coll_idx]
+        return (type_col.unsqueeze(-1) == keep).any(dim=-1)
 
     def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
         # Extract X_events if present
@@ -202,14 +251,14 @@ class RawJaggedWrapper(nn.Module):
             )
 
         feature_Xs = []
-        type_tensors = []
+        valid_tensors = []
 
-        for X in Xs:
-            features, type_t = split_features_and_type(X)
+        for i, X in enumerate(Xs):
+            features, last_col = split_features_and_last_column(X)
             feature_Xs.append(features)
-            type_tensors.append(type_t)
+            valid_tensors.append(self._compute_valid(last_col, i))
 
-        logits = self.base_model(X_events, feature_Xs, type_tensors=type_tensors)
+        logits = self.base_model(X_events, feature_Xs, valid=valid_tensors)
 
         if self.num_classes is None:
             return logits

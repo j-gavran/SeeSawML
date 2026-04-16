@@ -52,6 +52,9 @@ class EncoderOutput:
     # (pt, eta, phi, energy, sub_mask) for participating particles, or None
     kinematics: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
 
+    # updated cumulative lengths after valid filtering (varlen only)
+    culens: torch.Tensor | None = None
+
 
 class ParticleTransformer(nn.Module):
     _participating_idx: torch.Tensor
@@ -293,9 +296,9 @@ class ParticleTransformer(nn.Module):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
+        valid: list[torch.Tensor],
     ) -> EncoderOutput:
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, type_tensors=type_tensors)
+        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, valid=valid)
         particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
         if self.particle_attention is not None:
@@ -355,6 +358,7 @@ class ParticleTransformer(nn.Module):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
+        valid: list[torch.Tensor],
         culens: torch.Tensor,
         culens_perm: torch.Tensor,
         max_len: int,
@@ -362,7 +366,7 @@ class ParticleTransformer(nn.Module):
         if self.particle_attention is not None:
             raise RuntimeError("Variable-length input (culens) is not supported with particle attention!")
 
-        x_jagged, _ = self.jagged_preprocessor(Xs, culens_perm=culens_perm)
+        x_jagged, culens = self.jagged_preprocessor(Xs, valid=valid, culens=culens, culens_perm=culens_perm)
 
         if self.flat_embeddings is not None:
             x_flat = self.flat_embeddings(X_events)
@@ -377,13 +381,14 @@ class ParticleTransformer(nn.Module):
             particle_adjacency_mask=None,
             pairwise_bias=None,
             kinematics=None,
+            culens=culens,
         )
 
     def _encode(
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
+        valid: list[torch.Tensor],
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
         max_len: int | None = None,
@@ -392,11 +397,12 @@ class ParticleTransformer(nn.Module):
             return self._encode_varlen(
                 X_events,
                 Xs,
+                valid=valid,
                 culens=culens,
                 culens_perm=culens_perm,
                 max_len=max_len,
             )
-        return self._encode_padded(X_events, Xs, type_tensors=type_tensors)
+        return self._encode_padded(X_events, Xs, valid=valid)
 
     def _classify_padded(self, enc: EncoderOutput) -> torch.Tensor:
         if enc.x_jagged_valid is None:
@@ -465,7 +471,7 @@ class ParticleTransformer(nn.Module):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
+        valid: list[torch.Tensor],
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
         max_len: int | None = None,
@@ -473,11 +479,13 @@ class ParticleTransformer(nn.Module):
         enc = self._encode(
             X_events,
             Xs,
-            type_tensors=type_tensors,
+            valid=valid,
             culens=culens,
             culens_perm=culens_perm,
             max_len=max_len,
         )
+        # use updated culens from encoder if valid filtering changed them
+        culens = enc.culens if enc.culens is not None else culens
         return self._classify(enc, X_events, culens=culens, max_len=max_len)
 
     def _extract_kinematics(

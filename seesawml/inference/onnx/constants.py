@@ -1,7 +1,7 @@
 """Shared constants for ONNX export."""
 
-# Type field is always the last column in jagged inputs
-TYPE_FIELD_INDEX = -1
+# Valid field is always the last column in jagged inputs
+VALID_FIELD_INDEX = -1
 
 # Default max objects when object_slices not found
 DEFAULT_MAX_OBJECTS = 10

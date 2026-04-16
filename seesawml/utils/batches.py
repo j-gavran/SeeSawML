@@ -25,13 +25,13 @@ class UnpackedDatasetBatch(NamedTuple):
 class JaggedPaddedInputs(NamedTuple):
     X_events: torch.Tensor
     Xs: list[torch.Tensor]
-    type_tensors: list[torch.Tensor | None] | None
+    valid: list[torch.Tensor]
 
 
 class JaggedVarlenInputs(NamedTuple):
     X_events: torch.Tensor
     Xs: list[torch.Tensor]
-    type_tensors: list[torch.Tensor | None] | None
+    valid: list[torch.Tensor]
     culens: torch.Tensor
     culens_perm: torch.Tensor
     max_len: int
@@ -65,11 +65,11 @@ class JaggedBatchHandler:
     @staticmethod
     def _collect_object_inputs(
         batch: FullWeightedBatchType,
-    ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor | None] | None]:
+    ) -> tuple[torch.Tensor, list[torch.Tensor], list[torch.Tensor]]:
         datasets = batch[0]
 
         Xs: list[torch.Tensor] = []
-        type_tensors: list[torch.Tensor | None] = []
+        valid_tensors: list[torch.Tensor] = []
 
         for dataset_name, ds_batch in datasets.items():
             if dataset_name == "events":
@@ -79,17 +79,18 @@ class JaggedBatchHandler:
             if X is None:
                 raise RuntimeError(f"Dataset '{dataset_name}' is missing 'X' tensor!")
 
-            type_tensor = ds_batch.get("y_aux", None)
-            if type_tensor is not None:
-                type_tensors.append(type_tensor)
+            valid_tensor = ds_batch.get("y_aux", None)
+            if valid_tensor is None:
+                raise RuntimeError(f"Dataset '{dataset_name}' is missing 'y_aux' (valid) tensor!")
 
+            valid_tensors.append(valid_tensor.bool())
             Xs.append(X)
 
         X_events = datasets["events"]["X"]
         if X_events is None:
             raise RuntimeError("Events dataset is missing 'X' tensor!")
 
-        return X_events, Xs, type_tensors if len(type_tensors) > 0 else None  # type: ignore[return-value]
+        return X_events, Xs, valid_tensors
 
     @staticmethod
     def unpack(batch: FullWeightedBatchType, ds_name: str) -> UnpackedDatasetBatch:
@@ -114,12 +115,12 @@ class JaggedBatchHandler:
         )
 
     def prepare_padded_inputs(self, batch: FullWeightedBatchType) -> JaggedPaddedInputs:
-        X_events, Xs, type_tensors = self._collect_object_inputs(batch)
+        X_events, Xs, valid = self._collect_object_inputs(batch)
 
         return JaggedPaddedInputs(
             X_events=X_events,
             Xs=Xs,
-            type_tensors=type_tensors,
+            valid=valid,
         )
 
     def prepare_varlen_inputs(self, batch: FullWeightedBatchType) -> JaggedVarlenInputs:
@@ -128,7 +129,7 @@ class JaggedBatchHandler:
         if not metadata["combine_varlen_objects"]:
             raise RuntimeError("Varlen objects must be combined by the dataloader!")
 
-        X_events, Xs, type_tensors = self._collect_object_inputs(batch)
+        X_events, Xs, valid = self._collect_object_inputs(batch)
 
         events = batch[0]["events"]
         culens = events["varlen_combined_culens"]
@@ -142,7 +143,7 @@ class JaggedBatchHandler:
         return JaggedVarlenInputs(
             X_events=X_events,
             Xs=Xs,
-            type_tensors=type_tensors,
+            valid=valid,
             culens=culens,
             culens_perm=culens_perm,
             max_len=max_len,

@@ -59,13 +59,9 @@ def _get_jagged_batch(
         varlen = _jagged_handler.prepare_varlen_inputs(batch)
         X_events = varlen.X_events.to(device)
         Xs = [x.to(device) for x in varlen.Xs]
-        type_tensors: list[torch.Tensor | None] | None = (
-            [t.to(device) if t is not None else None for t in varlen.type_tensors]
-            if varlen.type_tensors is not None
-            else None
-        )
-        model_kwargs: dict[str, list[torch.Tensor | None] | torch.Tensor | int | None] = {
-            "type_tensors": type_tensors,
+        valid = [v.to(device) for v in varlen.valid]
+        model_kwargs: dict[str, list[torch.Tensor] | torch.Tensor | int | None] = {
+            "valid": valid,
             "culens": varlen.culens.to(device),
             "culens_perm": varlen.culens_perm.to(device),
             "max_len": varlen.max_len,
@@ -74,12 +70,8 @@ def _get_jagged_batch(
         padded = _jagged_handler.prepare_padded_inputs(batch)
         X_events = padded.X_events.to(device)
         Xs = [x.to(device) for x in padded.Xs]
-        type_tensors = (
-            [t.to(device) if t is not None else None for t in padded.type_tensors]
-            if padded.type_tensors is not None
-            else None
-        )
-        model_kwargs = {"type_tensors": type_tensors}
+        valid = [v.to(device) for v in padded.valid]
+        model_kwargs = {"valid": valid}
 
     y = events.y.to(device)
     mc_weights = events.w.to(device) if events.w is not None else None

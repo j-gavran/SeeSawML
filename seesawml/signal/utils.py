@@ -11,13 +11,6 @@ from f9columnar.hdf5_dataloader import (
 from f9columnar.utils.hdf5_dataloader_helpers import remap_labels_lookup
 from omegaconf import DictConfig, ListConfig
 
-TYPE_FIELD_MAP: dict[str, str] = {
-    "electrons": "el_type",
-    "muons": "mu_type",
-    "taus": "tau_type",
-    "jets": "jet_type",
-}
-
 
 def handle_events_signal_dataset(
     stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator
@@ -75,15 +68,23 @@ class FullSignalSetupFn(DefaultSetupFn):
         return y
 
     def _extract_y_aux(self, ds_name: str, ds: StackedDataset) -> np.ndarray | None:
-        type_field_name = TYPE_FIELD_MAP.get(ds_name)
-        if type_field_name is None:
+        if ds_name == "events":
             return None
 
-        type_tensor = ds.get_extra(type_field_name)
-        if type_tensor is not None:
-            type_tensor = type_tensor.astype(np.float32)
+        valid = ds.get_extra("valid")
+        if valid is not None:
+            return valid.astype(np.bool_)
 
-        return type_tensor
+        # varlen fallback: no valid column in HDF5
+        if ds.X.ndim == 2:
+            return np.ones(ds.X.shape[0], dtype=np.bool_)  # every row is a real particle
+
+        # padded fallback: a row is valid if not all features equal the pad value
+        pad_value = self._selection[ds_name].pad_value
+        if pad_value is None:
+            raise RuntimeError(f"Pad value must be specified for dataset '{ds_name}' to determine valid entries.")
+
+        return ~np.all(ds.X == pad_value, axis=-1)
 
 
 def get_classifier_labels(

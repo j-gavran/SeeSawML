@@ -225,7 +225,7 @@ class CANDY(ParticleTransformer):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
-        type_tensors: list[torch.Tensor | None] | None = None,
+        valid: list[torch.Tensor],
         culens: torch.Tensor | None = None,
         culens_perm: torch.Tensor | None = None,
         max_len: int | None = None,
@@ -233,7 +233,7 @@ class CANDY(ParticleTransformer):
         if culens is not None or culens_perm is not None or max_len is not None:
             raise RuntimeError("CANDY does not support variable-length input (culens).")
 
-        enc = self._encode(X_events, Xs, type_tensors=type_tensors)
+        enc = self._encode(X_events, Xs, valid=valid)
 
         if self._rank3_config is not None and self._rank3_config.num_blocks > 0:
             enc = self._run_rank3(enc)

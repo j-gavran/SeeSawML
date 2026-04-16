@@ -24,7 +24,7 @@ from seesawml.signal.training.trackers import (
     SigBkgMulticlassClassifierTracker,
 )
 from seesawml.signal.utils import FullSignalSetupFn, get_classifier_labels, handle_events_signal_dataset
-from seesawml.utils.helpers import add_type_fields_to_features, get_hash_key, setup_analysis_dirs, verify_num_workers
+from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs, verify_num_workers
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import get_callbacks, get_logger, get_trainer, set_run_name
 
@@ -37,11 +37,7 @@ def get_signal_data_module(
     events_only: bool = True,
     is_calibration: bool = False,
 ) -> L.LightningDataModule:
-    # add type fields if valid_type_values is configured
-    features = add_type_fields_to_features(
-        list(dataset_conf.features),
-        model_conf.architecture_config.get("valid_type_values", None),
-    )
+    features = list(dataset_conf.features)
 
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"])
 

@@ -392,6 +392,7 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
         self,
         X_events: torch.Tensor,
         Xs: list[torch.Tensor],
+        valid: list[torch.Tensor],
         culens: torch.Tensor,
         culens_perm: torch.Tensor,
         max_len: int,
@@ -406,7 +407,13 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
         )
 
         # standard preprocessing: embed + project + reorder
-        x_jagged, _ = self.jagged_preprocessor(Xs, culens_perm=culens_perm)
+        x_jagged, culens = self.jagged_preprocessor(Xs, valid=valid, culens=culens, culens_perm=culens_perm)
+
+        # filter low-rank bias factors to match preprocessor's valid filtering
+        if p.shape[0] != x_jagged.shape[0]:
+            valid_reordered = torch.cat([v.bool() for v in valid], dim=0)[culens_perm]
+            p = p[valid_reordered]
+            r = r[valid_reordered]
 
         # fuse flat embeddings if present
         if self.flat_embeddings is not None:
@@ -423,4 +430,5 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
             particle_adjacency_mask=None,
             pairwise_bias=None,
             kinematics=None,
+            culens=culens,
         )
