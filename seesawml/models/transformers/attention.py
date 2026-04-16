@@ -240,10 +240,13 @@ class Attend(nn.Module):
 
 
 class VarlenAttend(nn.Module):
-    def __init__(self, heads: int, dim_head: int, qk_norm_type: str | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, heads: int, dim_head: int, dropout_p: float = 0.0, qk_norm_type: str | None = None, **kwargs: Any
+    ) -> None:
         super().__init__()
         self.heads = heads
         self.dim_head = dim_head
+        self.dropout_p = dropout_p
 
         self.qk_norm_type = qk_norm_type
         self.qk_norm = True if qk_norm_type is not None else False
@@ -251,6 +254,9 @@ class VarlenAttend(nn.Module):
         if self.qk_norm:
             self.q_norm, _ = select_norm(qk_norm_type, dim_head, allowed={"LayerNorm", "RMSNorm"})
             self.k_norm, _ = select_norm(qk_norm_type, dim_head, allowed={"LayerNorm", "RMSNorm"})
+
+        if self.dropout_p > 0.0:
+            self.dropout = nn.Dropout(dropout_p)
 
     def forward(
         self,
@@ -269,7 +275,7 @@ class VarlenAttend(nn.Module):
             q, k = self.q_norm(q), self.k_norm(k)
 
         # uses Flash Attention internally
-        return varlen_attn(  # type: ignore[return-value]
+        out = varlen_attn(
             q,
             k,
             v,
@@ -279,6 +285,11 @@ class VarlenAttend(nn.Module):
             max_k=max_len_k if max_len_k is not None else max_len_q,
             scale=scale,
         )
+
+        if self.dropout_p > 0.0:
+            out = self.dropout(out)
+
+        return out  # type: ignore[return-value]
 
 
 class _AttentionBase(nn.Module):

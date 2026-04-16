@@ -35,6 +35,7 @@ nav = [
   ] },
   { Evaluation = [
     { Plotting = "evaluation/plotting.md" },
+    { Discriminants = "evaluation/discriminants.md" },
     { Significance = "evaluation/significance.md" },
     { "Exporting to ONNX" = "evaluation/onnx.md" },
   ] },

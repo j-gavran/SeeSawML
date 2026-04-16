@@ -220,26 +220,19 @@ This is fully compatible with flash attention. The value tensor $V$ is zero-padd
 
 Different object types (jets, electrons, muons, ...) have different raw feature spaces $x^{(t)} \in \mathbb{R}^{d_t}$. Each type gets its own MLP pair mapping to the same $R$-dimensional output space. Cross-type interactions are naturally supported since the dot product $p_i^{(t_i)} \cdot r_j^{(t_j)}$ is well-defined for any pair of types.
 
-The bias factors are computed once from raw features and reused across all particle attention layers.
+The bias factors are computed once from raw features and shared across all particle attention layers.
 
-### Bias Gate
+### Per-Layer Bias Projections
 
-Each low-rank particle attention block has an optional learnable gate parameter `self.bias_gate` with shape `[1, H, R]`, where $H$ is the number of heads and $R$ is the low-rank dimension.
-
-In the block forward pass, only the $p$ factors are gated before attention:
+Each attention block has its own lightweight linear projections on the shared bias factors:
 
 $$
-p^{\mathrm{scaled}}_{i,l,h} = g_{h,l} \cdot p_{i,l,h}, \qquad r_{j,l,h}\ \text{unchanged}
+p^{(\ell)} = W_p^{(\ell)} p, \qquad r^{(\ell)} = W_r^{(\ell)} r
 $$
 
-so the pairwise term becomes:
+where $W_p^{(\ell)}, W_r^{(\ell)} \in \mathbb{R}^{R \times R}$ are per-layer projection matrices (no bias term). These are initialized to the identity matrix so the model starts equivalent to shared bias and learns per-layer rotations/mixing of the bias subspace during training.
 
-$$
-\sum_{l=1}^{R} p^{\mathrm{scaled}}_{i,l,h} r_{j,l,h}
-= \sum_{l=1}^{R} g_{h,l}\, p_{i,l,h} r_{j,l,h}
-$$
-
-This gives the model a per-head, per-rank control of how strongly the low-rank bias contributes relative to the content term $q_i \cdot k_j$. The gate is initialized by `bias_gate_init` (default `0.1`), so bias contribution starts small and can be increased or suppressed during training.
+This adds only $2R^2$ parameters per layer (e.g. 32 parameters for $R=4$) while allowing depth-dependent pairwise interactions — early layers can learn to emphasize locality while later layers capture global structure.
 
 ### Configuration Options
 
@@ -262,7 +255,6 @@ The Low-Rank Bias Particle Transformer shares all configuration options with the
 - `logits_norm_type: str`: Normalization type for the final logits MLP. Allowed values are `"LayerNorm"` and `"RMSNorm"`, by default `"RMSNorm"`.
 - `rank: int`: Number of low-rank factors $R$ for the pairwise bias, by default `4`. Must satisfy `dim_head + rank` being a multiple of 8 (flash attention constraint).
 - `low_rank_bias_norm_type: str`: Normalization type used inside the low-rank bias MLPs. Allowed values are `"RMSNorm"` and `"LayerNorm"`, by default `"RMSNorm"`.
-- `bias_gate_init`: float: Initial bias for the gate controlling the low-rank bias contribution, by default `0.1`. This controls the starting influence of the low-rank bias on attention scores.
 
 !!! Warning "Flash Attention Constraint"
     The effective head dimension `dim_head + rank` must be a multiple of 8 for flash attention compatibility. For example, `dim_head: 12` with `rank: 4` gives `16`, which is valid. The model raises a clear error at initialization if this constraint is violated, with suggestions for valid `rank` values.

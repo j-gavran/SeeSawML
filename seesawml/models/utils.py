@@ -639,7 +639,6 @@ def _build_jagged_network(
             attn_config=attn_config,
             rank=architecture_config.get("rank", 4),
             low_rank_bias_norm_type=architecture_config.get("low_rank_bias_norm_type", "RMSNorm"),
-            bias_gate_init=architecture_config.get("bias_gate_init", 0.1),
             numer_idx=numer_columns_idx_dct,
             categ_idx=categ_columns_idx_dct,
             categories=categories_dct,
@@ -823,24 +822,6 @@ def load_model_from_config(
             f"Loaded: {loaded_features}, Current: {config_features}"
         )
 
-    loaded_numer_scaler_type = hyper_params["dataset_conf"]["feature_scaling"].get("numer_scaler_type", None)
-    config_numer_scaler_type = config.dataset_config.feature_scaling.get("numer_scaler_type", None)
-
-    if loaded_numer_scaler_type != config_numer_scaler_type:
-        raise ValueError(
-            "Numerical feature scaling type in the loaded model does not match the current dataset configuration! "
-            f"Loaded: {loaded_numer_scaler_type}, Current: {config_numer_scaler_type}"
-        )
-
-    loaded_categ_scaler_type = hyper_params["dataset_conf"]["feature_scaling"].get("categ_scaler_type", None)
-    config_categ_scaler_type = config.dataset_config.feature_scaling.get("categ_scaler_type", None)
-
-    if loaded_categ_scaler_type != config_categ_scaler_type:
-        raise ValueError(
-            "Categorical feature scaling type in the loaded model does not match the current dataset configuration! "
-            f"Loaded: {loaded_categ_scaler_type}, Current: {config_categ_scaler_type}"
-        )
-
     # disable compilation inside build_network function
     with open_dict(hyper_params["model_conf"]):
         hyper_params["model_conf"]["architecture_config"]["compile"] = False
@@ -851,7 +832,6 @@ def load_model_from_config(
     with open_dict(model_conf):
         model_conf["architecture_config"] = hyper_params["model_conf"]["architecture_config"]
 
-    hyper_params["dataset_conf"] = config.dataset_config
     hyper_params["model_conf"] = model_conf
 
     model = model_class(**hyper_params).to(device)

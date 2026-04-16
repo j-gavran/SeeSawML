@@ -78,7 +78,7 @@ class LearnedLowRankBias(nn.Module):
             input_linear: nn.Linear = mlp[0]  # type: ignore[assignment]
             output_linear: nn.Linear = mlp[-1]  # type: ignore[assignment]
 
-            nn.init.xavier_uniform_(input_linear.weight, gain=nn.init.calculate_gain("leaky_relu", 0.1))
+            nn.init.xavier_uniform_(input_linear.weight)
             nn.init.zeros_(input_linear.bias)
 
             nn.init.normal_(output_linear.weight, std=0.02)
@@ -215,6 +215,7 @@ class VarlenLowRankBiasAttention(_AttentionBase):
     """
 
     _attend_cls: type[nn.Module] = VarlenAttend
+    attend: VarlenAttend
 
     def forward(
         self,
@@ -255,8 +256,6 @@ class VarlenLowRankBiasAttention(_AttentionBase):
             k_biased = torch.nn.functional.pad(k_biased, (0, pad))
             v = torch.nn.functional.pad(v, (0, pad))
 
-        scale = head_dim_qk**-0.5  # scale by true dim, not padded
-
         attn = varlen_attn(
             q_biased,
             k_biased,
@@ -265,8 +264,11 @@ class VarlenLowRankBiasAttention(_AttentionBase):
             cu_seq_k=culens,
             max_q=max_len,
             max_k=max_len,
-            scale=scale,
+            scale=self.scale,
         )
+
+        if self.attend.dropout_p > 0.0:
+            attn = self.attend.dropout(attn)
 
         # slice back to original v head dim
         attn = attn[:, :, :head_dim_v]  # type: ignore[call-overload]
@@ -278,24 +280,25 @@ class VarlenLowRankBiasAttention(_AttentionBase):
 class VarlenLowRankBiasAttentionBlock(_AttentionBlockBase):
     """Variable-length attention block with low-rank pairwise bias.
 
-    Includes a per-head learned gate that controls the magnitude of the
-    low-rank bias relative to content attention. Initialized small so the
-    bias starts subdominant and the model learns to scale it up.
+    Each layer gets its own lightweight linear projections on the shared
+    low-rank bias factors (p, r), allowing depth-dependent pairwise
+    interactions. Projections are initialized to identity so the model
+    starts equivalent to shared bias and learns per-layer rotations.
 
     """
 
     _attention_cls: type[_AttentionBase] = VarlenLowRankBiasAttention
     _class_attention_cls: type[_AttentionBase] = VarlenClassAttention
 
-    def __init__(self, *args: Any, rank: int = 4, bias_gate_init: float | None = 0.1, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, rank: int = 4, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if bias_gate_init is not None:
-            heads = self.attn.heads
-            # per-head learned gate for the low-rank bias subspace: [1, H, R]
-            # initialized small so pr starts subdominant to qk
-            self.bias_gate: nn.Parameter | None = nn.Parameter(torch.full((1, heads, rank), bias_gate_init))
-        else:
-            self.bias_gate = None
+        # per-layer projections on shared bias factors: [R, R]
+        # initialized to identity so layers start identical and diverge during training
+        self.p_proj = nn.Linear(rank, rank, bias=False)
+        self.r_proj = nn.Linear(rank, rank, bias=False)
+
+        nn.init.eye_(self.p_proj.weight)
+        nn.init.eye_(self.r_proj.weight)
 
     def forward(
         self,
@@ -305,9 +308,11 @@ class VarlenLowRankBiasAttentionBlock(_AttentionBlockBase):
         p: torch.Tensor,
         r: torch.Tensor,
     ) -> torch.Tensor:
-        # scale bias factors by per-head learned gate (if enabled)
-        p_scaled = self.bias_gate.to(dtype=p.dtype) * p if self.bias_gate is not None else p
-        attn_out = self.attn(x, culens_q, max_len_q, p_scaled, r)
+        # per-layer rotation/mixing of shared bias factors
+        p_layer = self.p_proj(p)
+        r_layer = self.r_proj(r)
+
+        attn_out = self.attn(x, culens_q, max_len_q, p_layer, r_layer)
 
         if self.residual:
             x = x + self.drop_path_attn(attn_out)
@@ -325,7 +330,6 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
         *args: Any,
         rank: int = 4,
         low_rank_bias_norm_type: str = "RMSNorm",
-        bias_gate_init: float = 0.1,
         **kwargs: Any,
     ) -> None:
         super().__init__(attn_config, *args, **kwargs)
@@ -382,7 +386,6 @@ class LowRankBiasParticleTransformer(ParticleTransformer):
                     drop_path_rate=attn_config.drop_path_rates[i] if attn_config.drop_path_rates is not None else 0.0,
                     sdp_backend=block_config.sdp_backend,
                     rank=rank,
-                    bias_gate_init=bias_gate_init,
                 )
                 for i in range(n_blocks)
             ]
