@@ -144,10 +144,13 @@ ignore = [
     "E203",   # whitespace before ':'
     "E402",   # module level import not at top of file
     "E712",   # comparison to True
-    "F401",   # module imported but unused
     "E501",   # line too long (handled by formatter)
     "E741",   # ambiguous variable name
     "F841",   # local variable assigned but never used
+]
+# Report, but do not auto-fix
+unfixable = [
+    "F401",   # module imported but unused
 ]
 
 [tool.ruff.lint.per-file-ignores]
