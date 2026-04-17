@@ -223,6 +223,29 @@ class BaseSigBkgNNClassifier:
 
     def on_validation_epoch_end(self):
         super().on_validation_epoch_end()
+        self._log_rel_gen_gap()
+
+    def _log_rel_gen_gap(self) -> None:
+        """Log the relative generalization gap `(val_loss - train_loss) / train_loss`.
+
+        Useful as a one-number diagnostic: flat ~= healthy, monotonically rising -> overfitting onset.
+        Interpretation is intuitive: 0.0 = val tracks train, 0.1 = val is 10% worse,
+        negative = val beats train (usually regularization/dropout effect).
+
+        """
+        metrics = self.trainer.callback_metrics  # type: ignore[attr-defined]
+        train_loss = metrics.get("train_loss")
+        val_loss = metrics.get("val_loss")
+
+        if train_loss is None or val_loss is None:
+            return None
+
+        train_val = float(train_loss)
+        if train_val == 0.0:
+            return None
+
+        rel_gen_gap = (float(val_loss) - train_val) / train_val
+        self.log("relative_generalization_gap", rel_gen_gap, prog_bar=False)  # type: ignore[attr-defined]
 
 
 class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule):
