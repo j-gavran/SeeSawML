@@ -30,7 +30,7 @@ def handle_fakes_dataset(stacked_datasets: StackedDatasets, ml_iterator: Hdf5Ite
     elif "toy_type" in particle_types:
         y_lt = events_ds.get_extra("toy_type")  # type: ignore[assignment]
     else:
-        raise RuntimeError("Events fakes dataset must contain 'el_type', 'mu_type' or 'toy_type'.")
+        raise RuntimeError("Events fakes dataset must contain 'el_type', 'mu_type', 'tau_type', or 'toy_type'.")
 
     pt_cut = ml_iterator.dataset_kwargs.get("pt_cut", None)
     if pt_cut is not None:

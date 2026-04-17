@@ -19,7 +19,7 @@ from seesawml.fakes.utils import handle_fakes_dataset
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import load_model_from_config
-from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
+from seesawml.utils.helpers import setup_analysis_dirs
 from seesawml.utils.loggers import log_hydra_config, setup_logger
 from seesawml.utils.trainer_utils import (
     get_callbacks,
@@ -58,20 +58,7 @@ def get_fakes_data_module(dataset_conf: DictConfig, dataset_name: str, model_nam
     else:
         raise ValueError(f"Model {model_name} is not supported for dataset {dataset_name}!")
 
-    feature_scaling_config = dataset_conf.get("feature_scaling", None)
-
-    if feature_scaling_config is not None:
-        feature_scaling_kwargs = {
-            "numer_scaler_type": feature_scaling_config.get("numer_scaler_type", None),
-            "categ_scaler_type": feature_scaling_config.get("categ_scaler_type", None),
-            "scaler_path": feature_scaling_config.get("save_path", None),
-            "scalers_extra_hash": get_hash_key(dataset_conf),
-        }
-    else:
-        logging.warning("Feature scaling is disabled!")
-        feature_scaling_kwargs = {}
-
-    dataset_kwargs = dataset_kwargs | feature_scaling_kwargs | dict(dataset_conf["dataset_kwargs"])
+    dataset_kwargs = dataset_kwargs | dict(dataset_conf["dataset_kwargs"])
 
     dataloader_kwargs = dict(dataset_conf.dataloader_kwargs)
 
