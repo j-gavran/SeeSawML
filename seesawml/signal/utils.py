@@ -1,90 +1,22 @@
 import numpy as np
 import torch
-from f9columnar.hdf5_dataloader import (
-    DefaultSetupFn,
-    Hdf5Iterator,
-    StackedDataset,
-    StackedDatasets,
-    WeightedBatch,
-    WeightedDatasetBatch,
-)
-from f9columnar.utils.hdf5_dataloader_helpers import remap_labels_lookup
+from f9columnar.hdf5_dataloader import DefaultSetupFn
 from omegaconf import DictConfig, ListConfig
 
-
-def handle_events_signal_dataset(
-    stacked_datasets: StackedDatasets, ml_iterator: Hdf5Iterator
-) -> WeightedDatasetBatch | None:
-    weighted_datase_batch = WeightedDatasetBatch()
-
-    events_ds = stacked_datasets["events"]
-    if events_ds.is_empty:
-        return None
-
-    X = events_ds.X
-    y: np.ndarray = events_ds.get_extra("label_type")  # type: ignore[assignment]
-    w: np.ndarray = events_ds.get_extra("weights")  # type: ignore[assignment]
-
-    imbalanced_sampler = ml_iterator.imbalanced_sampler
-    remap_labels: dict[int, int] | None = ml_iterator.dataset_kwargs.get("remap_labels", None)
-
-    shuffle = ml_iterator.dataset_kwargs.get("shuffle", False)
-
-    if remap_labels is not None:
-        max_label = ml_iterator.dataset_kwargs["max_label"]
-        y, mask_unmapped = remap_labels_lookup(y, max_label, remap_labels)
-
-        if y.shape[0] == 0:
-            return None
-
-        X, w = X[mask_unmapped], w[mask_unmapped]
-
-    X, y, w = X.astype(np.float32), y.astype(np.int64), w.astype(np.float32)
-
-    if imbalanced_sampler is not None:
-        if len(np.unique(y)) >= 2:
-            X = np.concatenate([X, w[:, None]], axis=1)
-            X, y = imbalanced_sampler.fit(X, y)
-            X, w = X[:, :-1], X[:, -1]
-        else:
-            return None
-
-    if shuffle:
-        shuffle_idx = np.random.permutation(len(y))
-        X, y, w = X[shuffle_idx], y[shuffle_idx], w[shuffle_idx]
-
-    weighted_datase_batch["events"] = WeightedBatch(X, y, w, None)
-
-    return weighted_datase_batch
-
-
-class FullSignalSetupFn(DefaultSetupFn):
-    """Pile-level transform for signal/background datasets with imbalanced sampling and type fields."""
-
-    def _remap_labels(self, y: np.ndarray | None) -> np.ndarray | None:
-        y = super()._remap_labels(y)
-        if y is not None:
-            y = y.astype(np.int64)
-        return y
-
-    def _extract_y_aux(self, ds_name: str, ds: StackedDataset) -> np.ndarray | None:
-        if ds_name == "events":
-            return None
-
-        valid = ds.get_extra("valid")
-        if valid is not None:
-            return valid.astype(np.bool_)
-
-        # varlen fallback: no valid column in HDF5
-        if ds.X.ndim == 2:
-            return np.ones(ds.X.shape[0], dtype=np.bool_)  # every row is a real particle
-
-        # padded fallback: a row is valid if not all features equal the pad value
-        pad_value = self._selection[ds_name].pad_value
-        if pad_value is None:
-            raise RuntimeError(f"Pad value must be specified for dataset '{ds_name}' to determine valid entries.")
-
-        return ~np.all(ds.X == pad_value, axis=-1)
+# Legacy signal-dataset helpers. The old ``handle_events_signal_dataset`` and
+# ``FullSignalSetupFn`` each rolled their own label-remap / imbalanced-sampling
+# / shuffling / padding-mask logic on the removed ``StackedDatasets`` container.
+# The new :class:`DefaultSetupFn` handles all of that on the per-column dict
+# batch format (and ``valid`` masks are now carried by the dataloader directly
+# rather than recomputed by a custom ``_extract_y_aux`` hook).
+#
+# Kept as aliases so existing trainer / plotting / test imports keep working:
+#   * ``handle_events_signal_dataset`` is a module-level callable instance
+#     (passed as ``setup_fn=`` to ``get_hdf5_dataloader``).
+#   * ``FullSignalSetupFn`` is a class alias so call sites using
+#     ``FullSignalSetupFn()`` continue to instantiate a fresh setup fn.
+FullSignalSetupFn = DefaultSetupFn
+handle_events_signal_dataset = DefaultSetupFn()
 
 
 def get_classifier_labels(

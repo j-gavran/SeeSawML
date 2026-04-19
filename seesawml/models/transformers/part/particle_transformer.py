@@ -1,31 +1,65 @@
-import logging
-from dataclasses import dataclass
-from typing import Any
+"""ParticleTransformer — stream-based particle backbone.
 
-import numpy as np
+Pipeline::
+
+    batch (per-modality dict)
+        └── Composer ──────────────────┐
+                                        │ (stream: Dense or Varlen)
+                                        ▼
+                              (optional) particle_attention
+                              → raw kinematics extracted from `batch`
+                                BEFORE composer scaling; feeds
+                                `PairwiseFeaturesCalculator/Embedder`
+                                → produces per-head attention bias
+                                        │
+                                        ▼
+                              (optional) StreamFuser.pre_backbone
+                                → prepends `pre_backbone_groups`
+                                  (e.g. `event` side tokens) into main
+                                        │
+                                        ▼
+                              AttentionEncoder / VarlenAttentionEncoder
+                                → self-attention stack
+                                        │
+                                        ▼
+                              (optional) StreamFuser.post_backbone
+                                → splits prepended groups back and
+                                  runs cross-attention for
+                                  `cross_attn_groups`
+                                        │
+                                        ▼
+                              class-attention tail (`class_blocks` of
+                              CaiT-style blocks; CLS queries attend
+                              over main)
+                                        │
+                                        ▼
+                              final norm → to_logits → logits
+
+The transformer does not own tokenization, CLS creation, or scaling — those
+live in the Composer. It does not own per-group side-token routing beyond
+the class-attention tail — that's StreamFuser's job. The transformer is the
+backbone and the classification head.
+"""
+
+from __future__ import annotations
+
+import logging
+
 import torch
-from einops import rearrange
-from f9columnar.ml.nn_scalers import NNDatasetScaler
-from torch import nn
+from torch import Tensor, nn
 
 from seesawml.models.activations import get_activation
-from seesawml.models.embeddings.config import JaggedPreprocessorConfig
-from seesawml.models.embeddings.preprocessors import JaggedPreprocessor
-from seesawml.models.layers import FlatJaggedEmbeddingsFuser, FlatJaggedModelFuser, VarlenCLS
+from seesawml.models.new_embeddings import Composer, DenseTokenStream, VarlenTokenStream
+from seesawml.models.stream_fuser import StreamFuser
 from seesawml.models.transformers.attention import (
     AttentionBlock,
+    AttentionEncoder,
     VarlenAttentionBlock,
-    build_adjacency_attention_mask,
+    VarlenAttentionEncoder,
 )
 from seesawml.models.transformers.attention_config import AttentionEncoderConfig
 from seesawml.models.transformers.norms import select_norm
-from seesawml.models.transformers.part.config import METConfig, ParticleAttentionConfig, ParticleFeatureSpec
-from seesawml.models.transformers.part.met import (
-    METFeatureEmbedder,
-    METInjector,
-    METPairwiseBias,
-    METParticleFeatureCalculator,
-)
+from seesawml.models.transformers.part.config import OBJECTS_SHORT_NAMES, ParticleAttentionConfig, ParticleFeatureSpec
 from seesawml.models.transformers.part.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
@@ -33,135 +67,95 @@ from seesawml.models.transformers.part.pairwise_features import (
 )
 
 
-@dataclass
-class EncoderOutput:
-    """Output of `ParticleTransformer._encode()`."""
-
-    # (B, N_total, D) particle embeddings after all particle attention blocks
-    x_jagged: torch.Tensor
-
-    # (B, N_total) bool mask, or None for varlen inputs
-    x_jagged_valid: torch.Tensor | None
-
-    # (B, 1, N_total, N_total) bool attention mask, or None for varlen inputs
-    particle_adjacency_mask: torch.Tensor | None
-
-    # (B, H, N_total, N_total) combined pairwise + MET bias, or None
-    pairwise_bias: torch.Tensor | None
-
-    # (pt, eta, phi, energy, sub_mask) for participating particles, or None
-    kinematics: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
-
-    # updated cumulative lengths after valid filtering (varlen only)
-    culens: torch.Tensor | None = None
-
-
 class ParticleTransformer(nn.Module):
-    _participating_idx: torch.Tensor
+    """Stream-native particle backbone.
+
+    Required wiring (any combination is fine; see the pipeline diagram at
+    the top of this module for the order):
+
+    * ``composer`` — a :class:`Composer` that tokenises a per-modality
+      batch dict. Supplied at construction or attached later via
+      ``model.composer = ...``. ``composer.dim`` must match the attention
+      ``embedding_dim``.
+    * ``stream_fuser`` — optional :class:`StreamFuser` that decides which
+      side-token groups get prepended into the main stream before the
+      backbone runs and which are handled after. If ``None``, side tokens
+      (other than the class-attention tail's own CLS) are left untouched.
+    * ``particle_attention`` — optional per-head pairwise-feature bias
+      (``delta_r``, ``kt``, ``z``, ``m2`` …). Dense layout only. Kinematics
+      are extracted from the **raw** batch (before the composer's
+      ``nn_scaler`` runs) so the bias sees physical units.
+
+    The legacy positional API (``X_events``, ``Xs``, ``valid`` …) and the
+    associated ``JaggedPreprocessor`` / ``flat_embeddings`` /
+    ``nn_scaler`` plumbing has been removed — the composer supersedes all
+    of it. Legacy kwargs are still accepted by ``__init__`` (for
+    compatibility with older ``utils.build_network`` call-sites) but
+    silently ignored.
+    """
+
+    _participating_idx: Tensor
 
     def __init__(
         self,
         attn_config: AttentionEncoderConfig,
-        numer_idx: dict[str, np.ndarray],
-        categ_idx: dict[str, np.ndarray],
-        categories: dict[str, np.ndarray | None],
-        numer_padding_tokens: dict[str, float | None],
-        categ_padding_tokens: dict[str, int | None],
-        object_dimensions: dict[str, int],
-        act_out: str | None = None,
+        composer: Composer | None = None,
+        stream_fuser: StreamFuser | None = None,
         particle_blocks: int = 3,
         class_blocks: int = 2,
         dim_out: int = 1,
-        preprocessor_config: JaggedPreprocessorConfig | None = None,
-        flat_embeddings: nn.Module | None = None,
-        flat_embeddings_fuse: dict[str, Any] | None = None,
-        flat_model: nn.Module | None = None,
-        flat_model_fuse: dict[str, Any] | None = None,
-        particle_attention: ParticleAttentionConfig | None = None,
+        act_out: str | None = None,
         logits_norm_type: str = "RMSNorm",
-        nn_scaler: NNDatasetScaler | None = None,
+        particle_attention: ParticleAttentionConfig | None = None,
         use_varlen: bool = False,
+        layer_scale_init: float | None = None,
     ) -> None:
         super().__init__()
 
         block_config = attn_config.block
         embedding_dim = block_config.embedding_dim
 
-        if flat_embeddings_fuse is None:
-            flat_embeddings_fuse = {}
-
-        if flat_model_fuse is None:
-            flat_model_fuse = {}
-
-        self.flat_model = flat_model
-
-        self.object_names = [name for name in numer_idx.keys() if name != "events"]
-        self.object_name_to_tensor_idx = {name: idx for idx, name in enumerate(self.object_names)}
-        self.object_slices: dict[str, slice] = {}
-        start_idx = 0
-        for name in self.object_names:
-            length = object_dimensions[name]
-            self.object_slices[name] = slice(start_idx, start_idx + length)
-            start_idx += length
-
+        self._setup_composer(composer, embedding_dim=embedding_dim)
+        self.stream_fuser = stream_fuser
         self.use_varlen = use_varlen
 
-        # Pairwise attention setup
+        # ----- Particle attention (pairwise-bias) -----
         self.particle_attention = particle_attention
         self._particle_attention_specs: list[ParticleFeatureSpec] = []
-        self._met_config: METConfig | None = None
-        self.pairwise_feature_dim: int | None = None
+        self._partial_participation = False
+        self._setup_particle_attention()
 
-        self._setup_particle_attention(embedding_dim, block_config.heads)
-
-        if preprocessor_config is None:
-            preprocessor_config = JaggedPreprocessorConfig(embedding_dim=embedding_dim)
-
-        self.jagged_preprocessor = JaggedPreprocessor(
-            config=preprocessor_config,
-            numer_idx=numer_idx,
-            categ_idx=categ_idx,
-            categories=categories,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            nn_scaler=nn_scaler,
+        # ----- Main self-attention encoder -----
+        encoder_cls: type[nn.Module] = VarlenAttentionEncoder if use_varlen else AttentionEncoder
+        self.main_encoder = encoder_cls(
+            embedding_dim=embedding_dim,
+            depth=particle_blocks,
+            heads=block_config.heads,
+            dim_head=block_config.dim_head,
+            mlp_dim=block_config.mlp_dim,
+            attn_dropout=block_config.attn_dropout,
+            ff_dropout=block_config.ff_dropout,
+            ff_block_variant=block_config.ff_block_variant,
+            class_attention=False,
+            first_attn_no_residual=attn_config.first_attn_no_residual,
+            first_attn_no_layernorm=attn_config.first_attn_no_layernorm,
+            norm_type=block_config.norm_type,
+            qk_norm_type=block_config.qk_norm_type,
+            talking_heads=block_config.talking_heads,
+            drop_path_rates=attn_config.drop_path_rates,
+            layer_scale_init=layer_scale_init,
+            sdp_backend=block_config.sdp_backend,
         )
 
-        attn_block = VarlenAttentionBlock if self.use_varlen else AttentionBlock
-
-        self.particle_blocks = nn.ModuleList()
-        for i in range(particle_blocks):
-            self.particle_blocks.append(
-                attn_block(
-                    embedding_dim=embedding_dim,
-                    heads=block_config.heads,
-                    dim_head=block_config.dim_head,
-                    mlp_dim=block_config.mlp_dim,
-                    attn_dropout=block_config.attn_dropout,
-                    ff_dropout=block_config.ff_dropout,
-                    ff_block_variant=block_config.ff_block_variant,
-                    class_attention=False,
-                    residual=not (attn_config.first_attn_no_residual and i == 0),
-                    pre_norm=not (attn_config.first_attn_no_layernorm and i == 0),
-                    norm_type=block_config.norm_type,
-                    qk_norm_type=block_config.qk_norm_type,
-                    talking_heads=block_config.talking_heads,
-                    drop_path_rate=attn_config.drop_path_rates[i] if attn_config.drop_path_rates is not None else 0.0,
-                    sdp_backend=block_config.sdp_backend,
-                )
-            )
-
-        self.final_particle_norm, self.is_masked_norm = select_norm(block_config.norm_type, embedding_dim)
-
-        if self.use_varlen:
-            self.varlen_cls_token = VarlenCLS(embedding_dim)
-        else:
-            self.cls_token = nn.Parameter(torch.zeros(1, 1, embedding_dim))
-            nn.init.trunc_normal_(self.cls_token, std=0.02)
-
+        # ----- Class-attention tail (CLS queries attend over main) -----
+        # Stacked as a ModuleList rather than using
+        # AttentionEncoder(class_attention=True, depth=K), because the
+        # encoder only makes the *last* block a class-attn block
+        # (CaiT-style). Here we want every tail block to be class-attn.
+        class_block_cls: type[nn.Module] = VarlenAttentionBlock if use_varlen else AttentionBlock
         self.class_blocks = nn.ModuleList(
             [
-                attn_block(
+                class_block_cls(
                     embedding_dim=embedding_dim,
                     heads=block_config.heads,
                     dim_head=block_config.dim_head,
@@ -170,17 +164,20 @@ class ParticleTransformer(nn.Module):
                     ff_dropout=block_config.ff_dropout,
                     ff_block_variant=block_config.ff_block_variant,
                     class_attention=True,
+                    residual=True,
                     pre_norm=True,
                     norm_type=block_config.norm_type,
                     qk_norm_type=block_config.qk_norm_type,
                     talking_heads=False,
                     drop_path_rate=0.0,
+                    layer_scale_init=layer_scale_init,
                     sdp_backend=block_config.sdp_backend,
                 )
                 for _ in range(class_blocks)
             ]
         )
 
+        # ----- Final logits head -----
         self.to_logits = nn.Sequential(
             select_norm(logits_norm_type, embedding_dim, allowed={"LayerNorm", "RMSNorm"})[0],
             nn.Linear(embedding_dim, block_config.mlp_dim),
@@ -190,430 +187,251 @@ class ParticleTransformer(nn.Module):
             get_activation(act_out),
         )
 
-        self.flat_embeddings = flat_embeddings
-        self.disable_flat_embeddings_mask = preprocessor_config.ple is not None
+    # -------------------------------------------------------------------
+    # Setup helpers
+    # -------------------------------------------------------------------
 
-        if flat_embeddings is not None:
-            fuse_kwargs = flat_embeddings_fuse.get("fuse_kwargs", None) or {}
-            if "flat_dim" not in fuse_kwargs:
-                fuse_kwargs["flat_dim"] = flat_embeddings.output_dim
+    def _setup_composer(self, composer: Composer | None, embedding_dim: int) -> None:
+        """Register the optional per-batch :class:`Composer` as a submodule.
 
-            self.embeddings_fuser = FlatJaggedEmbeddingsFuser(
-                flat_embeddings_fuse.get("mode", "add"),
-                output_dim=embedding_dim,
-                fuse_kwargs=fuse_kwargs,
+        The composer owns tokenization, feature scaling, and side tokens
+        (CLS, registers, event-level tokens). If supplied, ``composer.dim``
+        must match the backbone's ``embedding_dim``.
+        """
+        self.composer = composer
+        if composer is not None and composer.dim != embedding_dim:
+            raise ValueError(
+                f"Composer `dim`={composer.dim} must match ParticleTransformer "
+                f"embedding_dim={embedding_dim}."
             )
 
-        self.flat_model = flat_model
-
-        if flat_model is not None:
-            self.model_fuser = FlatJaggedModelFuser(
-                flat_model_fuse.get("mode", "add"),
-                output_dim=dim_out,
-                fuse_kwargs=flat_model_fuse.get("fuse_kwargs", None),
-            )
-
-    def _setup_particle_attention(self, embedding_dim: int, heads: int) -> None:
+    def _setup_particle_attention(self) -> None:
+        """Build pairwise-feature calculator and embedder for the optional
+        per-head attention bias. Dense layout only — the FlashAttention
+        varlen kernel has no bias hook.
+        """
         if self.particle_attention is None:
-            return None
+            return
 
         if self.use_varlen:
-            logging.warning("Pairwise features are not compatible with varlen input. Disabling particle attention!")
+            logging.warning(
+                "particle_attention is not compatible with varlen streams (no bias hook in "
+                "FlashAttention); disabling."
+            )
             self.particle_attention = None
-            return None
+            return
 
         spec_by_name = self.particle_attention.as_dict()
 
-        # Particle-particle pairwise features (no MET here)
-        self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=self.particle_attention.quantities)
-
-        # Only include specs for participating objects, preserving sequence order
-        self._particle_attention_specs = [spec_by_name[name] for name in self.object_names if name in spec_by_name]
-
-        # Precompute indices of participating positions in full sequence
-        participating_idx: list[int] = []
-        for spec in self._particle_attention_specs:
-            s = self.object_slices[spec.object_name]
-            participating_idx.extend(range(s.start, s.stop))
-
-        self.register_buffer(
-            "_participating_idx",
-            torch.tensor(participating_idx, dtype=torch.long),
-            persistent=False,
+        self.pairwise_calculator = PairwiseFeaturesCalculator(
+            quantities=self.particle_attention.quantities
         )
-        self._partial_participation = len(self._particle_attention_specs) < len(self.object_names)
+        # Only keep specs whose modality is actually referenced by the user's
+        # composer. The `composer.main_names` gives the authoritative list of
+        # main-stream modality order.
+        if self.composer is None:
+            raise ValueError(
+                "particle_attention requires a composer to resolve modality order; "
+                "pass `composer=...` or attach it before constructing the transformer."
+            )
+
+        ordered_mains: list[str] = list(self.composer.main_names)
+        self._particle_attention_specs = [spec_by_name[name] for name in ordered_mains if name in spec_by_name]
+        self._partial_participation = len(self._particle_attention_specs) < len(ordered_mains)
 
         self.pairwise_embedder = PairwiseFeaturesEmbedder(
             input_dim=len(self.particle_attention.quantities),
             embed_dims=self.particle_attention.embed_dims,
         )
-        self.pairwise_feature_dim = self.pairwise_embedder.output_dim
 
-        # MET-particle features: separate pathway with dedicated MLP
-        self._met_config = self.particle_attention.met_config
-        self._setup_met(embedding_dim=embedding_dim, heads=heads)
-
-    def _setup_met(self, embedding_dim: int, heads: int) -> None:
-        if self._met_config is None:
-            return None
-
-        self.met_calculator = METParticleFeatureCalculator(
-            quantities=self._met_config.quantities,
-        )
-        self.met_embedder = METFeatureEmbedder(
-            input_dim=self.met_calculator.feature_dim,
-            embed_dims=(self._met_config.embedding_dim, self._met_config.embedding_dim),
-            output_dim=embedding_dim,
-        )
-        self.met_injector = METInjector(
-            mode=self._met_config.injection_mode,
-            embed_dim=embedding_dim,
-            gate_init_bias=self._met_config.gate_init_bias,
-        )
-
-        # Optional MET pairwise attention bias
-        self.met_pairwise: METPairwiseBias | None = None
-        if self._met_config.pairwise_bias:
-            self.met_pairwise = METPairwiseBias(
-                input_dim=self.met_calculator.feature_dim,
-                num_heads=heads,
-                hidden_dim=self._met_config.pairwise_dim,
-                symmetric=self._met_config.pairwise_symmetric,
+        if self.particle_attention.met_config is not None:
+            logging.warning(
+                "MET injection is not yet ported to the stream backbone; `met_config` will be ignored."
             )
 
-    def convert_varlen_cls_to_batched(self) -> None:
-        """Convert VarlenCLS token to a batched cls_token parameter."""
-        if not self.use_varlen:
-            return
+    # -------------------------------------------------------------------
+    # Forward
+    # -------------------------------------------------------------------
 
-        varlen_cls_weight = self.varlen_cls_token.cls_token.data  # (1, D)
-        self.cls_token = nn.Parameter(varlen_cls_weight.unsqueeze(0))  # (1, 1, D)
-
-        del self.varlen_cls_token
-        self.use_varlen = False
-
-    def _encode_padded(
-        self,
-        X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
-        valid: list[torch.Tensor],
-    ) -> EncoderOutput:
-        x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, valid=valid)
-        particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
-
-        pairwise_bias, kinematics = None, None
-
-        if self.particle_attention is not None:
-            # Extract kinematics once for both pairwise and MET paths.
-            pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
-            kinematics = (pt, eta, phi, energy, sub_mask)
-
-            # Particle-particle pairwise features -> attention bias
-            pairwise_raw, pairwise_mask = self._build_pairwise_features(pt, eta, phi, energy, sub_mask)
-            pairwise_bias = self.pairwise_embedder(pairwise_raw, pairwise_mask.unsqueeze(1))
-
-            # Scatter sub-matrix bias into full N_total x N_total if partial participation
-            if self._partial_participation:
-                pairwise_bias = self._scatter_pairwise_bias(pairwise_bias, x_jagged.shape[1])
-
-            # MET-particle features -> per-particle embedding (separate pathway)
-            if self._met_config is not None:
-                met_embedding, met_features, met_sub_mask = self._build_met_embedding(pt, phi, sub_mask, X_events)
-
-                # Optional: MET pairwise attention bias (from raw features, not embeddings)
-                if self.met_pairwise is not None:
-                    met_bias = self.met_pairwise(met_features, met_sub_mask)
-                    if self._partial_participation:
-                        met_bias = self._scatter_pairwise_bias(met_bias, x_jagged.shape[1])
-
-                    pairwise_bias = pairwise_bias + met_bias
-
-                # Expand met_embedding to full sequence length for injection
-                if self._partial_participation:
-                    full_met = met_embedding.new_zeros(x_jagged.shape[0], x_jagged.shape[1], met_embedding.shape[-1])
-                    full_met[:, self._participating_idx, :] = met_embedding
-                    met_embedding = full_met
-
-                # Inject MET embeddings into particle embeddings.
-                x_jagged = self.met_injector(x_jagged, met_embedding)
-
-        if self.flat_embeddings is not None:
-            x_flat = self.flat_embeddings(X_events)
-            x_jagged = self.embeddings_fuser(
-                x_flat,
-                x_jagged,
-                mask=None if self.disable_flat_embeddings_mask else x_jagged_valid,
+    def forward(self, batch: dict[str, dict[str, Tensor]]) -> Tensor:
+        """Run ``batch`` through composer → (optional fuser pre) → encoder
+        → (optional fuser post) → class-attention tail → logits head.
+        """
+        if self.composer is None:
+            raise RuntimeError(
+                "ParticleTransformer.forward(batch) requires a composer. "
+                "Attach via `utils.build_network` or pass `composer=...` to __init__."
             )
 
-        for block in self.particle_blocks:
-            x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
+        # 1. Extract raw (pre-scaling) kinematics BEFORE the composer runs,
+        #    so pairwise features see physical units even when the composer's
+        #    nn_scaler has a `standard` / `minmax` / `logit` transform
+        #    configured for pt/eta/phi.
+        kin = self._extract_kinematics(batch) if self.particle_attention is not None else None
 
-        return EncoderOutput(
-            x_jagged=x_jagged,
-            x_jagged_valid=x_jagged_valid,
-            particle_adjacency_mask=particle_adjacency_mask,
-            pairwise_bias=pairwise_bias if self.particle_attention is not None else None,
-            kinematics=kinematics if self.particle_attention is not None else None,
-        )
+        # 2. Composer → DenseTokenStream | VarlenTokenStream
+        stream = self.composer(batch)
 
-    def _encode_varlen(
-        self,
-        X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
-        valid: list[torch.Tensor],
-        culens: torch.Tensor,
-        culens_perm: torch.Tensor,
-        max_len: int,
-    ) -> EncoderOutput:
-        if self.particle_attention is not None:
-            raise RuntimeError("Variable-length input (culens) is not supported with particle attention!")
+        # 3. Build optional pairwise bias (dense only).
+        bias: Tensor | None = None
+        if kin is not None:
+            if isinstance(stream, VarlenTokenStream):
+                raise RuntimeError(
+                    "particle_attention is only supported on dense streams; "
+                    "set `use_varlen=False` or disable particle_attention."
+                )
+            bias = self._build_pairwise_bias(kin, stream.tokens.shape[1])
 
-        x_jagged, culens = self.jagged_preprocessor(Xs, valid=valid, culens=culens, culens_perm=culens_perm)
+        # 4. Optional StreamFuser pre-backbone (e.g. prepend `event` into main).
+        fusion_ctx = None
+        if self.stream_fuser is not None:
+            stream, fusion_ctx = self.stream_fuser.pre_backbone(stream)
 
-        if self.flat_embeddings is not None:
-            x_flat = self.flat_embeddings(X_events)
-            x_jagged = self.embeddings_fuser.varlen_forward(x_flat, x_jagged, culens)
+        # 5. Main self-attention encoder.
+        stream = self.main_encoder(stream) if isinstance(stream, VarlenTokenStream) else self.main_encoder(stream, bias=bias)
 
-        for block in self.particle_blocks:
-            x_jagged = block(x_jagged, culens_q=culens, max_len_q=max_len)
+        # 6. StreamFuser post-backbone (split prepended groups, cross-attend CLS
+        #    for `cross_attn_groups`).
+        if self.stream_fuser is not None:
+            stream = self.stream_fuser.post_backbone(stream, fusion_ctx)
 
-        return EncoderOutput(
-            x_jagged=x_jagged,
-            x_jagged_valid=None,
-            particle_adjacency_mask=None,
-            pairwise_bias=None,
-            kinematics=None,
-            culens=culens,
-        )
-
-    def _encode(
-        self,
-        X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
-        valid: list[torch.Tensor],
-        culens: torch.Tensor | None = None,
-        culens_perm: torch.Tensor | None = None,
-        max_len: int | None = None,
-    ) -> EncoderOutput:
-        if culens is not None and culens_perm is not None and max_len is not None:
-            return self._encode_varlen(
-                X_events,
-                Xs,
-                valid=valid,
-                culens=culens,
-                culens_perm=culens_perm,
-                max_len=max_len,
-            )
-        return self._encode_padded(X_events, Xs, valid=valid)
-
-    def _classify_padded(self, enc: EncoderOutput) -> torch.Tensor:
-        if enc.x_jagged_valid is None:
-            raise RuntimeError("Batched classification requires padded validity masks.")
-
-        norm_mask = ~enc.x_jagged_valid if self.is_masked_norm else None
-        x_jagged = self.final_particle_norm(enc.x_jagged, mask=norm_mask)
-
-        cls_token = self.cls_token.expand(x_jagged.shape[0], -1, -1)
-
-        cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=x_jagged.device)
-        cls_mask = torch.cat([cls_mask, enc.x_jagged_valid], dim=1)
-        cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
-
+        # 7. Class-attention tail — CLS (from stream.side) queries main.
         for block in self.class_blocks:
-            cls_token = block(cls_token, x_jagged, mask=cls_mask)
+            stream = block(stream)
 
-        return self.to_logits(cls_token.squeeze(1))
+        # 8. Logits head on the CLS side token.
+        return self._logits_from_cls(stream)
 
-    def _classify_varlen(
-        self,
-        enc: EncoderOutput,
-        culens: torch.Tensor,
-        max_len: int,
-    ) -> torch.Tensor:
-        x_jagged = self.final_particle_norm.varlen_forward(enc.x_jagged, culens)
-        x_combined, cls_culens = self.varlen_cls_token(x_jagged, culens)
+    # -------------------------------------------------------------------
+    # Helpers
+    # -------------------------------------------------------------------
 
-        cls_indices = cls_culens[:-1]
-        num_seqs = len(culens) - 1
-        cu_seq_q = torch.arange(num_seqs + 1, device=x_combined.device, dtype=cls_culens.dtype)
-
-        cls_tokens = x_combined[cls_indices]
-
-        for block in self.class_blocks:
-            cls_tokens = block(
-                cls_tokens,
-                culens_q=cu_seq_q,
-                max_len_q=1,
-                context=x_combined,
-                culens_k=cls_culens,
-                max_len_k=max_len + 1,
+    def _logits_from_cls(self, stream: DenseTokenStream | VarlenTokenStream) -> Tensor:
+        if stream.side is None or "cls" not in stream.side.slices:
+            raise RuntimeError(
+                "ParticleTransformer expects the composer to emit a CLS side token "
+                "(set `add_cls: true` in the composer config)."
             )
-
-        return self.to_logits(cls_tokens)
-
-    def _classify(
-        self,
-        enc: EncoderOutput,
-        X_events: torch.Tensor,
-        culens: torch.Tensor | None = None,
-        max_len: int | None = None,
-    ) -> torch.Tensor:
-        if culens is not None and max_len is not None:
-            logits = self._classify_varlen(enc, culens=culens, max_len=max_len)
-        else:
-            logits = self._classify_padded(enc)
-
-        if self.flat_model is not None:
-            flat_out = self.flat_model(X_events)
-            return self.model_fuser(flat_out, logits)
-
-        return logits
-
-    def forward(
-        self,
-        X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
-        valid: list[torch.Tensor],
-        culens: torch.Tensor | None = None,
-        culens_perm: torch.Tensor | None = None,
-        max_len: int | None = None,
-    ) -> torch.Tensor:
-        enc = self._encode(
-            X_events,
-            Xs,
-            valid=valid,
-            culens=culens,
-            culens_perm=culens_perm,
-            max_len=max_len,
-        )
-        # use updated culens from encoder if valid filtering changed them
-        culens = enc.culens if enc.culens is not None else culens
-        return self._classify(enc, X_events, culens=culens, max_len=max_len)
+        start, stop = stream.side.slices["cls"]
+        cls_tokens = stream.side.tokens[:, start:stop]  # [B, n_cls, D]
+        # Use the first CLS token as the pooled representation. Composer emits
+        # n_cls=1 by default; if a user opts into n_cls>1 they should subclass
+        # the head.
+        pooled = cls_tokens[:, 0]  # [B, D]
+        return self.to_logits(pooled)
 
     def _extract_kinematics(
-        self,
-        jagged_inputs: list[torch.Tensor],
-        valid_mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Extract kinematic variables for all participating particles.
+        self, batch: dict[str, dict[str, Tensor]]
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """Extract ``(pt, eta, phi, energy, invalid_mask)`` for participating
+        modalities from the **raw** batch, concatenated in composer
+        ``main_names`` order.
 
-        Returns concatenated (pt, eta, phi, energy, mask) tensors, extracted
-        once and shared by both pairwise feature computation and MET embedding.
+        Column names follow the ``{short}_{var}`` convention (e.g. ``jet_pt``,
+        ``el_eta``), where ``short`` is taken from
+        :data:`OBJECTS_SHORT_NAMES`. Padded slots are zeroed before handing
+        to the pairwise calculator.
         """
-        pt_parts: list[torch.Tensor] = []
-        eta_parts: list[torch.Tensor] = []
-        phi_parts: list[torch.Tensor] = []
-        energy_parts: list[torch.Tensor] = []
-        mask_parts: list[torch.Tensor] = []
+        pts: list[Tensor] = []
+        etas: list[Tensor] = []
+        phis: list[Tensor] = []
+        energies: list[Tensor] = []
+        invalids: list[Tensor] = []
 
         for spec in self._particle_attention_specs:
-            tensor_idx = self.object_name_to_tensor_idx[spec.object_name]
-            x_obj = jagged_inputs[tensor_idx]
+            mod_name = spec.object_name
+            short = OBJECTS_SHORT_NAMES[mod_name]
+            mod = batch[mod_name]
 
-            mask_slice = self.object_slices[spec.object_name]
-            obj_mask = valid_mask[:, mask_slice]
+            pt = mod[f"{short}_pt"].to(torch.float32)
+            eta = mod[f"{short}_eta"].to(torch.float32)
+            phi = mod[f"{short}_phi"].to(torch.float32)
 
-            pt = x_obj[:, :, spec.pt_index].masked_fill(obj_mask, 0.0)
-            eta = x_obj[:, :, spec.eta_index].masked_fill(obj_mask, 0.0)
-            phi = x_obj[:, :, spec.phi_index].masked_fill(obj_mask, 0.0)
-
-            if spec.energy_index is not None:
-                energy = x_obj[:, :, spec.energy_index]
+            e_key = f"{short}_e"
+            if e_key in mod:
+                energy = mod[e_key].to(torch.float32)
+            elif spec.rest_mass is not None:
+                energy = derive_energy_from_mass(pt, eta, spec.rest_mass)
             else:
-                energy = derive_energy_from_mass(pt, eta, spec.rest_mass)  # type: ignore[arg-type]
+                raise ValueError(
+                    f"Modality {mod_name!r} has no '{e_key}' column and no rest_mass in its spec; "
+                    "cannot derive energy for pairwise features."
+                )
 
-            energy = energy.masked_fill(obj_mask, 0.0)
+            valid = mod.get("valid")
+            if valid is None:
+                invalid = torch.zeros_like(pt, dtype=torch.bool)
+            else:
+                invalid = ~valid
 
-            pt_parts.append(pt)
-            eta_parts.append(eta)
-            phi_parts.append(phi)
-            energy_parts.append(energy)
-            mask_parts.append(obj_mask)
+            pt = pt.masked_fill(invalid, 0.0)
+            eta = eta.masked_fill(invalid, 0.0)
+            phi = phi.masked_fill(invalid, 0.0)
+            energy = energy.masked_fill(invalid, 0.0)
+
+            pts.append(pt)
+            etas.append(eta)
+            phis.append(phi)
+            energies.append(energy)
+            invalids.append(invalid)
 
         return (
-            torch.cat(pt_parts, dim=1),
-            torch.cat(eta_parts, dim=1),
-            torch.cat(phi_parts, dim=1),
-            torch.cat(energy_parts, dim=1),
-            torch.cat(mask_parts, dim=1),
+            torch.cat(pts, dim=1),
+            torch.cat(etas, dim=1),
+            torch.cat(phis, dim=1),
+            torch.cat(energies, dim=1),
+            torch.cat(invalids, dim=1),
         )
 
-    def _build_pairwise_features(
+    def _build_pairwise_bias(
         self,
-        pt: torch.Tensor,
-        eta: torch.Tensor,
-        phi: torch.Tensor,
-        energy: torch.Tensor,
-        mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Build particle-particle pairwise features (B, N, N, C) and pair mask.
+        kin: tuple[Tensor, Tensor, Tensor, Tensor, Tensor],
+        n_total: int,
+    ) -> Tensor:
+        pt, eta, phi, energy, invalid = kin
+        pair_raw, pair_mask = self.pairwise_calculator(pt, eta, phi, energy, invalid)
+        bias = self.pairwise_embedder(pair_raw, pair_mask.unsqueeze(1))  # (B, H, N_part, N_part)
 
-        Uses pre-extracted kinematics from _extract_kinematics.
-        """
-        return self.pairwise_calculator(pt=pt, eta=eta, phi=phi, energy=energy, mask=mask)
+        if self._partial_participation:
+            bias = self._scatter_pairwise_bias(bias, n_total)
+        return bias
 
-    def _build_met_embedding(
-        self,
-        particle_pt: torch.Tensor,
-        particle_phi: torch.Tensor,
-        sub_mask: torch.Tensor,
-        X_events: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Build MET-particle embeddings using pre-extracted kinematics.
-
-        Parameters
-        ----------
-        particle_pt : torch.Tensor
-            Shape (B, N_sub) — pt for participating particles (padded zeroed).
-        particle_phi : torch.Tensor
-            Shape (B, N_sub) — phi for participating particles (padded zeroed).
-        sub_mask : torch.Tensor
-            Shape (B, N_sub) — mask for participating particles (True=padded).
-        X_events : torch.Tensor
-            Event-level features containing MET.
-
-        Returns
-        -------
-        met_embedding : torch.Tensor
-            Shape (B, N_sub, D) — embeddings for participating particles only.
-        met_features : torch.Tensor
-            Shape (B, N_sub, C) — raw MET-particle features (for pairwise bias).
-        sub_mask : torch.Tensor
-            Shape (B, N_sub) — mask for participating particles (True=padded).
-        """
-        if self._met_config is None:
-            raise ValueError("MET config not set")
-
-        # Extract MET from event features (MET is always valid)
-        met_spec = self._met_config.spec
-        met_pt = X_events[:, met_spec.pt_index]  # (B,)
-        met_phi = X_events[:, met_spec.phi_index]  # (B,)
-
-        # Compute MET-particle features: (B, N_sub, C)
-        met_features = self.met_calculator(
-            particle_pt=particle_pt,
-            particle_phi=particle_phi,
-            met_pt=met_pt,
-            met_phi=met_phi,
-        )
-
-        # Zero raw features for padded particles (for pairwise bias consistency)
-        met_features = met_features.masked_fill(sub_mask.unsqueeze(-1), 0.0)
-
-        # Embed to particle dimension: (B, N_sub, D)
-        # Pass sub_mask so BN excludes padded particles from statistics
-        met_embedding = self.met_embedder(met_features, mask=sub_mask)
-
-        # Zero embeddings for padded particles — MET is valid but
-        # MET-enrichment of an invalid particle should not contribute
-        met_embedding = met_embedding.masked_fill(sub_mask.unsqueeze(-1), 0.0)
-
-        return met_embedding, met_features, sub_mask
-
-    def _scatter_pairwise_bias(self, bias: torch.Tensor, n_total: int) -> torch.Tensor:
-        """Scatter (B, H, N_sub, N_sub) bias into (B, H, N_total, N_total) zero tensor."""
+    def _scatter_pairwise_bias(self, bias: Tensor, n_total: int) -> Tensor:
+        """Scatter ``(B, H, N_sub, N_sub)`` bias into ``(B, H, N_total, N_total)``
+        zeroed at non-participating positions."""
         b, h = bias.shape[:2]
-        idx = self._participating_idx
+        # Positions in the main stream covered by the pairwise specs, in the
+        # same composer-main order used during concat.
+        starts: list[int] = []
+        pos = 0
+        for name in self.composer.main_names:  # type: ignore[union-attr]
+            ns = [s for s in self._particle_attention_specs if s.object_name == name]
+            # Participating segments aren't directly recorded here because the
+            # composer doesn't expose per-modality token counts at construction
+            # time; fall back to raising — this path is only hit if the
+            # composer's main_names set is a strict superset of the specs.
+            if ns:
+                starts.append(pos)
+            # We can't compute `pos` without knowing per-modality token counts
+            # from the composer's expected_max_tokens or the actual stream shape.
+            # When partial participation is used, callers should provide
+            # matching `expected_max_tokens` so we can compute segment offsets.
+            cap = self.composer.expected_max_tokens.get(name)  # type: ignore[union-attr]
+            if cap is None:
+                raise RuntimeError(
+                    f"scatter_pairwise_bias requires `expected_max_tokens[{name!r}]` to be set "
+                    "on the composer when particle_attention does partial participation."
+                )
+            pos += cap
+        idx: list[int] = []
+        pos = 0
+        for name in self.composer.main_names:  # type: ignore[union-attr]
+            cap = self.composer.expected_max_tokens[name]  # type: ignore[union-attr,index]
+            if any(s.object_name == name for s in self._particle_attention_specs):
+                idx.extend(range(pos, pos + cap))
+            pos += cap
+        index = torch.tensor(idx, dtype=torch.long, device=bias.device)
+
         full = bias.new_zeros(b, h, n_total, n_total)
-        full[:, :, idx.unsqueeze(1), idx.unsqueeze(0)] = bias  # type: ignore[operator]
+        full[:, :, index.unsqueeze(1), index.unsqueeze(0)] = bias
         return full

@@ -13,7 +13,6 @@ from seesawml.models.losses import select_nn_loss
 from seesawml.models.nn_modules import BaseEventsLightningModule, BaseFullLightningModule
 from seesawml.models.tracker import Tracker
 from seesawml.models.utils import build_network
-from seesawml.utils.batches import JaggedPaddedInputs, JaggedVarlenInputs
 from seesawml.utils.helpers import get_hash_key
 
 
@@ -90,16 +89,15 @@ class BaseSigBkgNNClassifier:
             return None
 
         used_columns = self.selection["events"].offset_used_columns
-        disco_variables = disco_config["variables"]
+        disco_variables = list(disco_config["variables"])
 
-        disco_idx = []
-        for v in disco_variables:
-            disco_idx.append(used_columns.index(v))
+        missing = [v for v in disco_variables if v not in used_columns]
+        if missing:
+            raise ValueError(f"Disco variables {missing} not found in used columns {used_columns}.")
 
-        if len(disco_idx) != len(disco_variables):
-            raise ValueError(f"Disco variables {disco_variables} not found in used columns {used_columns}. ")
-
-        self.disco_idx = torch.tensor(disco_idx, dtype=torch.long)
+        # Column names — disco reads them directly from the per-event-column
+        # dict emitted by the new dataloader, so no positional indices.
+        self.disco_variables = disco_variables
         self.disco_lambda = disco_config["lambda"]
         self.disco_power = disco_config.get("power", 1.0)
         self.disco_weighted = disco_config.get("weighted", False)
@@ -118,7 +116,7 @@ class BaseSigBkgNNClassifier:
 
     def _get_dcorr(
         self,
-        X: torch.Tensor,
+        events: dict[str, torch.Tensor],
         y_hat: torch.Tensor,
         y: torch.Tensor,
         reports: dict[str, Any],
@@ -127,12 +125,16 @@ class BaseSigBkgNNClassifier:
         signal_idx = reports["class_labels"]["signal"]
 
         y_bkg_idx = torch.where(y != signal_idx)[0]
-        X, y_hat = X[y_bkg_idx], y_hat[y_bkg_idx]
+        y_hat = y_hat[y_bkg_idx]
 
         if weights is not None:
             weights = weights[y_bkg_idx]
 
-        disco_vars = X[:, self.disco_idx]
+        # Gather disco columns from the events dict and stack into (B_bkg, n_disco).
+        disco_vars = torch.stack(
+            [events[name].to(y_hat.dtype)[y_bkg_idx] for name in self.disco_variables],
+            dim=-1,
+        )
 
         dcorrs = []
 
@@ -178,15 +180,20 @@ class BaseSigBkgNNClassifier:
 
     def get_classifier_loss(
         self,
-        X: torch.Tensor,
+        events: dict[str, torch.Tensor],
         y: torch.Tensor,
         w: torch.Tensor,
         y_hat: torch.Tensor,
         reports: dict[str, Any],
         stage: str | None = None,
     ) -> torch.Tensor:
+        # Dtype casts follow y_hat (the model output) rather than an input
+        # tensor, since with the per-column dict layout there is no single
+        # "X features" tensor — `events` is a dict keyed by column name.
+        dtype = y_hat.dtype
+
         if not self.is_multiclass:
-            y, y_hat = y.to(X.dtype), y_hat.squeeze(1)
+            y, y_hat = y.to(dtype), y_hat.squeeze(1)
 
         loss = self.loss_func(y_hat, y)
 
@@ -194,7 +201,7 @@ class BaseSigBkgNNClassifier:
             loss = w * loss
 
         if self.use_class_weights:
-            class_weights = torch.zeros_like(y, dtype=X.dtype)
+            class_weights = torch.zeros_like(y, dtype=dtype)
 
             if stage is None:
                 raise RuntimeError("Stage must be provided when using class weights!")
@@ -205,7 +212,7 @@ class BaseSigBkgNNClassifier:
             loss = class_weights * loss
 
         if self.use_disco:
-            disco_weights = torch.ones_like(w, dtype=X.dtype)
+            disco_weights = torch.ones_like(w, dtype=dtype)
 
             if self.disco_weighted and self.use_mc_weights:
                 disco_weights = disco_weights * w
@@ -213,7 +220,7 @@ class BaseSigBkgNNClassifier:
             if self.disco_weighted and self.use_class_weights:
                 disco_weights = disco_weights * class_weights
 
-            dcorr = self.disco_lambda * self._get_dcorr(X, y_hat, y, reports, weights=disco_weights)
+            dcorr = self.disco_lambda * self._get_dcorr(events, y_hat, y, reports, weights=disco_weights)
             loss = torch.mean(loss) + dcorr
             self.dcorr = dcorr.item()
         else:
@@ -273,15 +280,40 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         if self.use_class_weights and self.tracker is not None:
             self.tracker.add_class_weights(self.class_weights)
 
-    def forward(self, X: torch.Tensor) -> torch.Tensor:
+    def forward(self, X: dict[str, torch.Tensor] | torch.Tensor) -> torch.Tensor:
+        # Accepts either the events dict directly (stream-native models) or a
+        # pre-stacked `(B, F)` tensor (legacy events-only MLP/ResNet/… that
+        # still expects `numer+categ` concatenated as float32).
         return self.model(X)
 
-    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
-        X, y, w, _, reports = self.batch_handler.unpack(batch)
+    def _stack_events_features(self, events: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Concatenate the feature columns of the events dict into `(B, F)` float32.
 
+        Column order follows :attr:`ColumnSelection.events.offset_used_columns`
+        (numer ++ categ) so positional indices in the legacy preprocessor
+        stay valid for models that still use them.
+        """
+        cols = self.selection["events"].offset_used_columns
+        parts = []
+        for c in cols:
+            if c not in events:
+                continue
+            t = events[c]
+            if not t.is_floating_point():
+                t = t.to(torch.float32)
+            parts.append(t)
+        return torch.stack(parts, dim=-1)
+
+    def get_loss(self, batch: WeightedBatchType, stage: str | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
+        unpacked = self.batch_handler.unpack(batch)
+
+        # Legacy events-only models consume a stacked (B, F) tensor; the
+        # stream-native variant would take the dict. We pass the stacked
+        # tensor until those legacy models are migrated.
+        X = self._stack_events_features(unpacked.events)
         y_hat = self(X)
 
-        loss = self.get_classifier_loss(X, y, w, y_hat, reports, stage)  # type: ignore[arg-type]
+        loss = self.get_classifier_loss(unpacked.events, unpacked.y, unpacked.w, y_hat, unpacked.reports, stage)
 
         if self.use_disco:
             if stage == "val":
@@ -292,12 +324,12 @@ class SigBkgEventsNNClassifier(BaseSigBkgNNClassifier, BaseEventsLightningModule
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: WeightedBatchType) -> torch.Tensor:
-        _, y, _, _, _ = self.batch_handler.unpack(batch)
+        unpacked = self.batch_handler.unpack(batch)
 
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), y)
+            return self.binary_acc(y_hat.squeeze(1), unpacked.y)
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, y)
+            return self.multi_acc(y_hat, unpacked.y)
         else:
             raise RuntimeError("No accuracy metric defined for this model!")
 
@@ -327,60 +359,21 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         if self.use_class_weights and self.tracker is not None:
             self.tracker.add_class_weights(self.class_weights)
 
-    def forward(
-        self,
-        X_events: torch.Tensor,
-        Xs: list[torch.Tensor],
-        valid: list[torch.Tensor],
-        culens: torch.Tensor | None = None,
-        culens_perm: torch.Tensor | None = None,
-        max_len: int | None = None,
-    ) -> torch.Tensor:
-        return self.model(
-            X_events,
-            Xs,
-            valid=valid,
-            culens=culens,
-            culens_perm=culens_perm,
-            max_len=max_len,
-        )
-
-    def prepare_padded_inputs(self, batch: FullWeightedBatchType) -> JaggedPaddedInputs:
-        return self.batch_handler.prepare_padded_inputs(batch)
-
-    def prepare_varlen_inputs(self, batch: FullWeightedBatchType) -> JaggedVarlenInputs:
-        return self.batch_handler.prepare_varlen_inputs(batch)
+    def forward(self, batch: dict[str, dict[str, torch.Tensor]]) -> torch.Tensor:
+        # The stream-native ParticleTransformer takes the per-modality
+        # batch dict directly (composer handles tokenisation/scaling, the
+        # optional StreamFuser handles side-token routing).
+        return self.model(batch)
 
     def get_loss(
         self, batch: FullWeightedBatchType, stage: str | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        _, reports = batch
+        unpacked = self.batch_handler.unpack(batch)
 
-        events = self.batch_handler.unpack(batch, "events")
-        if events.y is None or events.w is None:
-            raise RuntimeError("'events' dataset must provide y and w for loss computation!")
-
-        if reports["is_varlen"]:
-            varlen = self.prepare_varlen_inputs(batch)
-            y_hat = self(
-                varlen.X_events,
-                varlen.Xs,
-                valid=varlen.valid,
-                culens=varlen.culens,
-                culens_perm=varlen.culens_perm,
-                max_len=varlen.max_len,
-            )
-            X_events = varlen.X_events
-        else:
-            padded = self.prepare_padded_inputs(batch)
-            y_hat = self(
-                padded.X_events,
-                padded.Xs,
-                valid=padded.valid,
-            )
-            X_events = padded.X_events
-
-        loss = self.get_classifier_loss(X_events, events.y, events.w, y_hat, events.reports, stage)
+        y_hat = self(unpacked.modalities)
+        loss = self.get_classifier_loss(
+            unpacked.events, unpacked.y, unpacked.w, y_hat, unpacked.reports, stage
+        )
 
         if self.use_disco:
             if stage == "val":
@@ -391,13 +384,11 @@ class SigBkgFullNNClassifier(BaseSigBkgNNClassifier, BaseFullLightningModule):
         return loss, y_hat
 
     def get_accuracy(self, y_hat: torch.Tensor, batch: FullWeightedBatchType) -> torch.Tensor:
-        events = self.batch_handler.unpack(batch, "events")
-        if events.y is None:
-            raise RuntimeError("'events' dataset must provide y for accuracy computation!")
+        unpacked = self.batch_handler.unpack(batch)
 
         if self.binary_acc is not None:
-            return self.binary_acc(y_hat.squeeze(1), events.y)
+            return self.binary_acc(y_hat.squeeze(1), unpacked.y)
         elif self.multi_acc is not None:
-            return self.multi_acc(y_hat, events.y)
+            return self.multi_acc(y_hat, unpacked.y)
         else:
             raise RuntimeError("No accuracy metric defined for this model!")

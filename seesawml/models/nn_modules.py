@@ -321,7 +321,7 @@ class BaseEventsLightningModule(BaseLightningModule):
 
     def get_batch_size(self, batch: WeightedBatchType) -> int:
         unpacked = self.batch_handler.unpack(batch)
-        return unpacked.X.size()[0]
+        return unpacked.y.shape[0]
 
     def training_step(self, batch: WeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)
@@ -382,9 +382,8 @@ class BaseFullLightningModule(BaseLightningModule):
         return None
 
     def get_batch_size(self, batch: FullWeightedBatchType) -> int:
-        first_key = next(iter(batch[0]))
-        unpacked = self.batch_handler.unpack(batch, first_key)
-        return unpacked.X.size()[0]
+        unpacked = self.batch_handler.unpack(batch)
+        return unpacked.y.shape[0]
 
     def training_step(self, batch: FullWeightedBatchType, *args: Any) -> torch.Tensor:
         batch_size = self.get_batch_size(batch)

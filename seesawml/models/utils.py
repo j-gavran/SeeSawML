@@ -26,19 +26,31 @@ from seesawml.models.embeddings.config import (
 from seesawml.models.embeddings.preprocessors import FlatPreprocessor
 from seesawml.models.ensembles import EnsembleNet
 from seesawml.models.mlp import MLP
+from seesawml.models.new_embeddings import (
+    Composer,
+    PerFieldFeatureScaler,
+    build_composer,
+    collect_field_scaler_types,
+    numer_key,
+)
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.res_net import ResNet
+from seesawml.models.stream_fuser import StreamFuser
 from seesawml.models.transformers.attention_config import build_attention_config
 from seesawml.models.transformers.event_transformer import EventTransformer
 from seesawml.models.transformers.part.config import build_particle_attention_config
-from seesawml.models.transformers.part.low_rank_bias import LowRankBiasParticleTransformer
 from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
-from seesawml.models.transformers.rank3_attention.candy import CANDY
-from seesawml.models.transformers.rank3_attention.config import (
-    build_rank3_config_from_particle_attention,
-    build_routing_config_from_particle_attention,
-)
 from seesawml.models.transformers.set_transformer import SetTransformer
+
+# Legacy models awaiting migration to the stream-native ParticleTransformer /
+# new attention API. Re-enable once their import chains and forward signatures
+# are updated.
+# from seesawml.models.transformers.part.low_rank_bias import LowRankBiasParticleTransformer
+# from seesawml.models.transformers.rank3_attention.candy import CANDY
+# from seesawml.models.transformers.rank3_attention.config import (
+#     build_rank3_config_from_particle_attention,
+#     build_routing_config_from_particle_attention,
+# )
 from seesawml.utils.helpers import get_hash_key
 
 
@@ -103,6 +115,171 @@ def get_ple_config(embedding_config: DictConfig, dataset_conf: DictConfig) -> PL
         dropout=embeddings_ple_config.get("dropout", 0.0),
         norm_type=embeddings_ple_config.get("norm_type", None),
     )
+
+
+def _infer_composer_cardinalities(
+    selection: ColumnSelection, dataset_conf: DictConfig
+) -> dict[str, dict[str, int]]:
+    """Return ``{modality: {column: cardinality}}`` derived from fitted categorical scalers.
+
+    Used to auto-fill `cardinality` for categorical fields in the composer
+    config when it is not set inline in the YAML.
+    """
+    cardinalities: dict[str, dict[str, int]] = {}
+    for modality_name in selection.keys():
+        categ_cols = list(selection[modality_name].categ_columns)
+        if not categ_cols:
+            continue
+        try:
+            _, categories_list = get_categories(dataset_conf, categ_cols, postfix=modality_name)
+        except Exception as exc:  # scaler missing on disk, non-fatal — inline cardinality can still be used
+            logging.warning(
+                f"Could not derive categorical cardinalities for modality '{modality_name}': {exc}"
+            )
+            continue
+        if categories_list is None:
+            continue
+        cardinalities[modality_name] = {col: len(cats) for col, cats in zip(categ_cols, categories_list)}
+    return cardinalities
+
+
+def _build_per_field_feature_scaler(
+    selection: ColumnSelection,
+    dataset_conf: DictConfig,
+    field_transforms: dict[str, dict[str, str]],
+) -> PerFieldFeatureScaler | None:
+    """Load per-type numer scalers + a single categ scaler and wrap them in a
+    :class:`PerFieldFeatureScaler`.
+
+    Each distinct scaler type referenced in ``field_transforms`` triggers one
+    :class:`NumerCategDatasetScaler` load (numer-only) from disk — the user is
+    responsible for having fitted pickle files on disk for every type they
+    reference in the composer config.
+
+    The categorical scaler is loaded once (independent of numer type) and
+    always applied per-modality, mapping raw category values to sequential
+    indices.
+
+    Returns ``None`` if no NN-scaler fields are declared AND no categorical
+    scaler is configured.
+    """
+    feature_scaling = dataset_conf.get("feature_scaling", None)
+    if feature_scaling is None:
+        return None
+
+    scaler_path = feature_scaling.get("save_path", None)
+    extra_hash = get_hash_key(dataset_conf)
+    categ_scaler_type = feature_scaling.get("categ_scaler_type", None)
+
+    needed_types: set[str] = {t for ft in field_transforms.values() for t in ft.values()}
+
+    numer_modules: dict[str, nn.Module] = {}
+    for scaler_type in sorted(needed_types):
+        util = NumerCategDatasetScaler(
+            selection,
+            numer_scaler_type=scaler_type,
+            categ_scaler_type=None,
+            scaler_path=scaler_path,
+            extra_hash=extra_hash,
+        )
+        # NNDatasetScaler builds per-modality NN wrappers from `util`; we
+        # extract the numer sub-scalers and key them by (modality, type).
+        typed = NNDatasetScaler(util, selection)
+        for mod_name, sub in typed.numer_scalers.items():
+            numer_modules[numer_key(mod_name, scaler_type)] = sub
+
+    categ_modules: dict[str, nn.Module] = {}
+    if categ_scaler_type is not None:
+        categ_util = NumerCategDatasetScaler(
+            selection,
+            numer_scaler_type=None,
+            categ_scaler_type=categ_scaler_type,
+            scaler_path=scaler_path,
+            extra_hash=extra_hash,
+        )
+        categ_wrap = NNDatasetScaler(categ_util, selection)
+        for mod_name, sub in categ_wrap.categ_scalers.items():
+            categ_modules[mod_name] = sub
+
+    if not numer_modules and not categ_modules:
+        return None
+
+    logging.info(
+        f"Loaded per-field NN scalers — numer types={sorted(needed_types)} "
+        f"({len(numer_modules)} sub-scalers), categ type={categ_scaler_type} ({len(categ_modules)} sub-scalers)."
+    )
+
+    return PerFieldFeatureScaler(
+        numer_scalers=numer_modules,
+        categ_scalers=categ_modules,
+        field_transforms=field_transforms,
+    )
+
+
+def build_model_composer(
+    model_conf: DictConfig, selection: ColumnSelection, dataset_conf: DictConfig
+) -> Composer | None:
+    """Build a :class:`Composer` from top-level ``composer`` + ``embedders``
+    sections of ``model_conf``.
+
+    Returns ``None`` when ``model_conf`` has neither section. Categorical
+    cardinalities are auto-filled from fitted categorical scalers, and a
+    :class:`PerFieldFeatureScaler` is loaded with one fitted sklearn scaler
+    per ``(modality, type)`` combination declared in the embedders config's
+    ``FieldSpec.transform`` values.
+    """
+    composer_cfg = model_conf.get("composer", None)
+    embedders_cfg = model_conf.get("embedders", None)
+    if composer_cfg is None and embedders_cfg is None:
+        return None
+    if composer_cfg is None:
+        raise ValueError("Found `embedders:` at top level but no `composer:` section.")
+    if embedders_cfg is None:
+        raise ValueError("Found `composer:` at top level but no `embedders:` section.")
+
+    cardinalities = _infer_composer_cardinalities(selection, dataset_conf)
+    field_transforms = collect_field_scaler_types(embedders_cfg)
+    nn_scaler = _build_per_field_feature_scaler(selection, dataset_conf, field_transforms)
+
+    logging.info(
+        f"Building Composer (embedders={list(embedders_cfg.keys())}, "
+        f"nn_scaler={'on' if nn_scaler is not None else 'off'})."
+    )
+    return build_composer(composer_cfg, embedders_cfg, cardinalities=cardinalities, nn_scaler=nn_scaler)
+
+
+_STREAM_FUSER_LIST_KEYS = ("pre_backbone_groups", "cross_attn_groups", "pass_through_groups")
+
+
+def build_model_stream_fuser(model_conf: DictConfig) -> StreamFuser | None:
+    """Build a :class:`StreamFuser` from ``model_conf.stream_fuser``, if configured.
+
+    Returns ``None`` when the model config has no ``stream_fuser`` section.
+    The fuser sits between the composer and the backbone, routing side-token
+    groups: ``pre_backbone_groups`` get prepended into main before the
+    backbone; ``cross_attn_groups`` stay in ``side`` and run a single
+    cross-attention block after the backbone; ``pass_through_groups`` are
+    left untouched.
+    """
+    cfg = model_conf.get("stream_fuser", None)
+    if cfg is None:
+        return None
+
+    # OmegaConf ListConfig → plain list[str] for the group kwargs.
+    kwargs = dict(cfg)
+    for key in _STREAM_FUSER_LIST_KEYS:
+        if key in kwargs and kwargs[key] is not None:
+            kwargs[key] = [str(x) for x in kwargs[key]]
+    if "sdp_backend" in kwargs and kwargs["sdp_backend"] is not None:
+        kwargs["sdp_backend"] = dict(kwargs["sdp_backend"])
+
+    logging.info(
+        "Building StreamFuser ("
+        f"pre_backbone={kwargs.get('pre_backbone_groups', [])}, "
+        f"cross_attn={kwargs.get('cross_attn_groups', [])}, "
+        f"pass_through={kwargs.get('pass_through_groups', [])})."
+    )
+    return StreamFuser(**kwargs)
 
 
 def get_nn_dataset_scaler(selection: ColumnSelection, dataset_conf: DictConfig) -> NNDatasetScaler | None:
@@ -369,6 +546,8 @@ def _build_jagged_network(
     selection: ColumnSelection,
     dataset_conf: DictConfig,
     architecture_config: DictConfig,
+    composer: Composer | None = None,
+    stream_fuser: StreamFuser | None = None,
 ) -> nn.Module:
     # get model name
     model_name = architecture_config.model
@@ -568,95 +747,88 @@ def _build_jagged_network(
             attn_config.block.heads,
         )
 
+        # The slim, stream-native ParticleTransformer: tokenization + scaling
+        # live in the Composer, side-token routing lives in the optional
+        # StreamFuser. Both are passed into __init__ so the particle-attention
+        # setup can resolve modality order from `composer.main_names`.
         model = ParticleTransformer(
             attn_config=attn_config,
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dims,
+            composer=composer,
+            stream_fuser=stream_fuser,
             particle_blocks=particle_blocks,
             class_blocks=architecture_config.get("class_blocks", 2),
             dim_out=output_dim,
-            preprocessor_config=preprocessor_config,
-            flat_embeddings=flat_embeddings,
-            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+            act_out=architecture_config.get("act_out", None),
+            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
             particle_attention=particle_attention_config,
-            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            nn_scaler=nn_scaler,
             use_varlen=use_varlen,
+            layer_scale_init=architecture_config.get("layer_scale_init", None),
         )
-    elif model_name == "CANDY":
-        particle_blocks = architecture_config.get("particle_blocks", 3)
-
-        attn_config = build_attention_config(architecture_config, depth=particle_blocks)
-
-        particle_attention_config = build_particle_attention_config(
-            selection,
-            architecture_config.get("particle_attention", None),
-            attn_config.block.heads,
-        )
-
-        if use_varlen:
-            raise ValueError("CANDY does not currently support variable-length inputs.")
-
-        model = CANDY(
-            attn_config=attn_config,
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dims,
-            particle_blocks=particle_blocks,
-            class_blocks=architecture_config.get("class_blocks", 2),
-            dim_out=output_dim,
-            preprocessor_config=preprocessor_config,
-            flat_embeddings=flat_embeddings,
-            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            particle_attention=particle_attention_config,
-            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            nn_scaler=nn_scaler,
-            use_varlen=False,
-            rank3_config=build_rank3_config_from_particle_attention(
-                architecture_config.get("particle_attention", None),
-            ),
-            routing_config=build_routing_config_from_particle_attention(
-                architecture_config.get("particle_attention", None),
-            ),
-        )
-    elif model_name == "LowRankBiasParticleTransformer":
-        particle_blocks = architecture_config.get("particle_blocks", 3)
-
-        attn_config = build_attention_config(architecture_config, depth=particle_blocks)
-
-        model = LowRankBiasParticleTransformer(
-            attn_config=attn_config,
-            rank=architecture_config.get("rank", 4),
-            low_rank_bias_norm_type=architecture_config.get("low_rank_bias_norm_type", "RMSNorm"),
-            numer_idx=numer_columns_idx_dct,
-            categ_idx=categ_columns_idx_dct,
-            categories=categories_dct,
-            numer_padding_tokens=numer_padding_tokens,
-            categ_padding_tokens=categ_padding_tokens,
-            object_dimensions=object_dims,
-            particle_blocks=particle_blocks,
-            class_blocks=architecture_config.get("class_blocks", 2),
-            dim_out=output_dim,
-            preprocessor_config=preprocessor_config,
-            flat_embeddings=flat_embeddings,
-            flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
-            flat_model=events_model,
-            flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
-            logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
-            nn_scaler=nn_scaler,
-            use_varlen=use_varlen,
-        )
+    # Legacy branches — awaiting migration to the stream-native particle backbone.
+    # Re-enable alongside the `CANDY` / `LowRankBiasParticleTransformer` imports
+    # at the top once those subclasses are ported to the slim ParticleTransformer.
+    # elif model_name == "CANDY":
+    #     particle_blocks = architecture_config.get("particle_blocks", 3)
+    #     attn_config = build_attention_config(architecture_config, depth=particle_blocks)
+    #     particle_attention_config = build_particle_attention_config(
+    #         selection,
+    #         architecture_config.get("particle_attention", None),
+    #         attn_config.block.heads,
+    #     )
+    #     if use_varlen:
+    #         raise ValueError("CANDY does not currently support variable-length inputs.")
+    #     model = CANDY(
+    #         attn_config=attn_config,
+    #         numer_idx=numer_columns_idx_dct,
+    #         categ_idx=categ_columns_idx_dct,
+    #         categories=categories_dct,
+    #         numer_padding_tokens=numer_padding_tokens,
+    #         categ_padding_tokens=categ_padding_tokens,
+    #         object_dimensions=object_dims,
+    #         particle_blocks=particle_blocks,
+    #         class_blocks=architecture_config.get("class_blocks", 2),
+    #         dim_out=output_dim,
+    #         preprocessor_config=preprocessor_config,
+    #         flat_embeddings=flat_embeddings,
+    #         flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
+    #         flat_model=events_model,
+    #         flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+    #         particle_attention=particle_attention_config,
+    #         logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
+    #         nn_scaler=nn_scaler,
+    #         use_varlen=False,
+    #         rank3_config=build_rank3_config_from_particle_attention(
+    #             architecture_config.get("particle_attention", None),
+    #         ),
+    #         routing_config=build_routing_config_from_particle_attention(
+    #             architecture_config.get("particle_attention", None),
+    #         ),
+    #     )
+    # elif model_name == "LowRankBiasParticleTransformer":
+    #     particle_blocks = architecture_config.get("particle_blocks", 3)
+    #     attn_config = build_attention_config(architecture_config, depth=particle_blocks)
+    #     model = LowRankBiasParticleTransformer(
+    #         attn_config=attn_config,
+    #         rank=architecture_config.get("rank", 4),
+    #         low_rank_bias_norm_type=architecture_config.get("low_rank_bias_norm_type", "RMSNorm"),
+    #         numer_idx=numer_columns_idx_dct,
+    #         categ_idx=categ_columns_idx_dct,
+    #         categories=categories_dct,
+    #         numer_padding_tokens=numer_padding_tokens,
+    #         categ_padding_tokens=categ_padding_tokens,
+    #         object_dimensions=object_dims,
+    #         particle_blocks=particle_blocks,
+    #         class_blocks=architecture_config.get("class_blocks", 2),
+    #         dim_out=output_dim,
+    #         preprocessor_config=preprocessor_config,
+    #         flat_embeddings=flat_embeddings,
+    #         flat_embeddings_fuse=architecture_config.get("flat_embeddings_fuse", {}),
+    #         flat_model=events_model,
+    #         flat_model_fuse=architecture_config.get("flat_model_fuse", {}),
+    #         logits_norm_type=architecture_config.get("logits_norm_type", "RMSNorm"),
+    #         nn_scaler=nn_scaler,
+    #         use_varlen=use_varlen,
+    #     )
     else:
         raise NotImplementedError("The model set in the params is not yet implemented!")
 
@@ -702,10 +874,18 @@ def build_network(
     else:
         events_only = False
 
+    # Composer and StreamFuser must be built BEFORE the backbone so the
+    # ParticleTransformer's particle-attention setup can resolve modality order
+    # from `composer.main_names` during __init__.
+    composer = build_model_composer(model_conf, selection, dataset_conf)
+    stream_fuser = build_model_stream_fuser(model_conf)
+
     if events_only:
         model = _build_events_network(selection, dataset_conf, architecture_config)
     else:
-        model = _build_jagged_network(selection, dataset_conf, architecture_config)
+        model = _build_jagged_network(
+            selection, dataset_conf, architecture_config, composer=composer, stream_fuser=stream_fuser
+        )
 
     if architecture_config.get("compile", False):
         compile_kwargs = architecture_config.get("compile_kwargs", {})
