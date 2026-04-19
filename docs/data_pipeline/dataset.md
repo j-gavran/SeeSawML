@@ -11,7 +11,7 @@ Training dataset configuration options for saved HDF5 datasets are specified in 
     - `test: int | list[int]`: Number of piles or list of pile indices for the test set.
     - `calib: int | list[int]`: (Optional) Number of piles or list of pile indices for the calibration set.
 - `dataset_kwargs: dict[str, Any]`: Additional keyword arguments to be passed to the Dataset when initializing.
-    - `imbalanced_sampler: str | None`: Type of imbalanced sampler to use (`RandomUnderSampler`, `RandomOverSampler`, or `RandomResamplerToTarget`), by default `null` (no sampler).
+    - `imbalanced_sampler: str | None`: Type of imbalanced sampler to use (`RandomUnderSampler`, `RandomOverSampler`, or `RandomResampleToTarget`), by default `null` (no sampler).
     - `imbalanced_sampler_kwargs: dict[str, Any]`: Additional keyword arguments to be passed to the imbalanced sampler during initialization.
     - `drop_last: bool`: Whether to drop the last incomplete batch if the dataset size is not divisible by the batch size.
 
@@ -26,8 +26,8 @@ Training dataset configuration options for saved HDF5 datasets are specified in 
     ```
     For all alvailable options, see the [imbalanced-learn documentation](https://imbalanced-learn.org/stable/index.html).
 
-!!! Info "RandomResamplerToTarget"
-    `RandomResamplerToTarget` is a custom sampler that resamples each class to an exact target count *per pile* specified in the sampling strategy. This is particularly useful when you want precise control over class distribution in each HDF5 pile:
+!!! Info "RandomResampleToTarget"
+    `RandomResampleToTarget` is a custom sampler that resamples each class to an exact target count *per pile* specified in the sampling strategy. This is particularly useful when you want precise control over class distribution in each HDF5 pile:
 
     - If a class has *more* samples than the target count in a pile, it randomly undersamples (without replacement)
     - If a class has *fewer* samples than the target count in a pile, it randomly oversamples (with replacement)
@@ -38,7 +38,7 @@ Training dataset configuration options for saved HDF5 datasets are specified in 
     **Usage Example:**
     ```yaml
     dataset_kwargs:
-      imbalanced_sampler: RandomResamplerToTarget
+      imbalanced_sampler: RandomResampleToTarget
       imbalanced_sampler_kwargs:
         sampling_strategy:
           ttH_cc: 5000

@@ -112,7 +112,7 @@ torch = [
     { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "a381b02b82fc9667d4d76129572be72fc2444b5a" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "01b89b8bc85340f25864c80a49e8ed7263455f02" }
 
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c" }
@@ -150,7 +150,7 @@ ignore = [
 ]
 # Report, but do not auto-fix
 unfixable = [
-    "F401",   # module imported but unused
+    "F401", # module imported but unused
 ]
 
 [tool.ruff.lint.per-file-ignores]

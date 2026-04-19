@@ -301,6 +301,8 @@ class ParticleTransformer(nn.Module):
         x_jagged, x_jagged_valid = self.jagged_preprocessor(Xs, valid=valid)
         particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
 
+        pairwise_bias, kinematics = None, None
+
         if self.particle_attention is not None:
             # Extract kinematics once for both pairwise and MET paths.
             pt, eta, phi, energy, sub_mask = self._extract_kinematics(Xs, x_jagged_valid)
