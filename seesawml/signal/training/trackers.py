@@ -1,4 +1,6 @@
+import glob
 import logging
+import os
 from typing import Any
 
 import matplotlib
@@ -316,6 +318,41 @@ class SigBkgMulticlassTrackerBase(Tracker):
 
         self.current_events = 0
 
+        # Per-stage weight scale: mc_weights get multiplied by total_piles / stage_piles
+        # so that significance yields reflect the full generated sample (full lumi),
+        # not just the fraction of piles used for val/test.
+        self._stage_weight_scales = self._compute_stage_weight_scales()
+
+    @staticmethod
+    def _compute_stage_weight_scales_from(data_dir: str | None, stage_split_piles: Any) -> dict[str, float]:
+        if not data_dir:
+            logging.warning("ANALYSIS_ML_DATA_DIR not set; significance will not be pile-scaled.")
+            return {}
+
+        total_piles = len(glob.glob(os.path.join(data_dir, "**", "*.hdf5"), recursive=True))
+        if total_piles == 0:
+            logging.warning("No hdf5 piles found in %s; significance will not be pile-scaled.", data_dir)
+            return {}
+
+        scales: dict[str, float] = {}
+        for stage, n in dict(stage_split_piles).items():
+            if not isinstance(n, int) or n <= 0:
+                logging.warning("Stage '%s' has non-integer/zero piles (%r); no pile-scaling applied.", stage, n)
+                continue
+            scales[str(stage)] = total_piles / n
+        return scales
+
+    def _compute_stage_weight_scales(self) -> dict[str, float]:
+        data_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", "")
+        stage_split_piles = self.dataset_conf.get("stage_split_piles", {})
+        scales = self._compute_stage_weight_scales_from(data_dir, stage_split_piles)
+        if scales:
+            logging.info(
+                "Significance weight scales (total/stage): %s",
+                {k: round(v, 3) for k, v in scales.items()},
+            )
+        return scales
+
     def reset(self) -> None:
         self.accumulated_true.clear()
         self.accumulated_pred.clear()
@@ -362,6 +399,7 @@ class SigBkgMulticlassTrackerBase(Tracker):
         mc_weights: np.ndarray,
         stage: str,
         save_postfix: str,
+        do_plot: bool = True,
     ) -> None:
         """Compute and log significance metrics to MLflow with plots.
 
@@ -372,25 +410,22 @@ class SigBkgMulticlassTrackerBase(Tracker):
         labels : np.ndarray
             True class labels, shape `(n_events,)`.
         mc_weights : np.ndarray
-            MC weights per event, shape `(n_events,)`.
+            MC weights per event, shape `(n_events,)`. These are scaled
+            internally by `total_piles / stage_piles` so the computed Z
+            reflects the expected full-lumi yield.
         stage : str
             Training stage name (e.g., "train", "val", "test").
         save_postfix : str
             Suffix for saved plot filenames.
-
-        Notes
-        -----
-        For each significance definition in `significance_conf`, this method:
-
-        1. Maps signal/background class names to indices
-        2. Computes signal scores via `compute_signal_score`
-        3. Runs threshold scan and binned significance calculations
-        4. Logs `{stage}_significance_max_{name}` and
-           `{stage}_significance_integrated_{name}` to MLflow
-        5. Generates a summary plot saved to the significance directory
+        do_plot : bool
+            If True, also emit the significance summary plot. Scalars are
+            always logged to MLflow regardless of this flag.
         """
         if self.significance_conf is None:
             return
+
+        scale = self._stage_weight_scales.get(stage, 1.0)
+        scaled_weights = mc_weights * scale if scale != 1.0 else mc_weights
 
         for name, sig_def in self.significance_conf.items():
             sig_classes = list(sig_def.signal)
@@ -406,11 +441,14 @@ class SigBkgMulticlassTrackerBase(Tracker):
             scores = compute_signal_score(predictions, sig_indices, bkg_indices)
             is_signal = np.isin(labels, sig_indices)
 
-            scan_result = scan_significance(scores, mc_weights, is_signal)
+            scan_result = scan_significance(scores, scaled_weights, is_signal)
             self.module.log(f"{stage}_significance_max_{str(name)}", scan_result.max_significance)
 
-            binned_result = binned_significance(scores, mc_weights, is_signal, n_bins=10)
+            binned_result = binned_significance(scores, scaled_weights, is_signal, n_bins=10)
             self.module.log(f"{stage}_significance_integrated_{str(name)}", binned_result.integrated_significance)
+
+            if not do_plot:
+                continue
 
             plot_significance_summary(
                 scan_result.thresholds,
@@ -478,47 +516,55 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         return True
 
     def plot(self, stage: str) -> bool:
-        if self.validate_compute():
-            f1 = self.f1.compute()
-
-            if self.has_class_weights:
-                weights = self.get_class_weights_tensor(stage, dtype=f1.dtype).to(f1.device)
-            else:
-                weights = torch.ones_like(f1)
-
-            weighted_f1 = torch.mean(f1 * weights).item()
-
-            self.module.log(f"{stage}_F1", weighted_f1)
-
-        if not self.validate_plot():
+        if not self.validate_compute():
             self.reset()
             return False
 
-        hep.style.use(hep.style.ATLAS)
+        do_plot = self.validate_plot()
+
+        f1 = self.f1.compute()
+
+        if self.has_class_weights:
+            weights = self.get_class_weights_tensor(stage, dtype=f1.dtype).to(f1.device)
+        else:
+            weights = torch.ones_like(f1)
+
+        weighted_f1 = torch.mean(f1 * weights).item()
+
+        self.module.log(f"{stage}_F1", weighted_f1)
 
         accumulated_true = torch.cat(self.accumulated_true)
         accumulated_pred = torch.cat(self.accumulated_pred)
         np_accumulated_logits = self.to_float32_numpy(torch.cat(self.accumulated_logits))
+        np_accumulated_mc_weights = self.to_float32_numpy(torch.cat(self.accumulated_mc_weights))
+
+        np_accumulated_true = self.to_int64_numpy(accumulated_true)
+        np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
+
+        save_postfix = self.get_save_postfix(stage)
+
+        # Log significance scalars every compute epoch; plot only on plot epochs.
+        self._log_significance(
+            np_accumulated_pred,
+            np_accumulated_true,
+            np_accumulated_mc_weights,
+            stage,
+            save_postfix,
+            do_plot=do_plot,
+        )
+
+        if not do_plot:
+            self.reset()
+            return False
+
+        hep.style.use(hep.style.ATLAS)
 
         if not self.plotting_conf.get("disable_projections", True):
             tsne_pca_X = self.to_float32_numpy(torch.cat(self.tsne_pca_X))
             tsne_pca_y_true = self.to_float32_numpy(torch.cat(self.tsne_pca_y_true))
             tsne_pca_y_pred = self.to_float32_numpy(torch.cat(self.tsne_pca_y_pred))
 
-        self.accumulated_true.clear()
-        self.accumulated_pred.clear()
-        self.accumulated_logits.clear()
-        self.accumulated_mc_weights.clear()
-        self.tsne_pca_X.clear()
-        self.tsne_pca_y_true.clear()
-        self.tsne_pca_y_pred.clear()
-
         cm = self.calculate_cm(accumulated_true, accumulated_pred)
-
-        np_accumulated_true = self.to_int64_numpy(accumulated_true)
-        np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
-
-        save_postfix = self.get_save_postfix(stage)
 
         plot_multiclass_confusion_matrix(
             cm,
@@ -644,10 +690,6 @@ class SigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
                     save_path=self.plotting_dirs["scores"],
                     save_postfix=save_postfix,
                 )
-
-        # Log significance to MLflow with plots
-        np_accumulated_mc_weights = self.to_float32_numpy(torch.cat(self.accumulated_mc_weights))
-        self._log_significance(np_accumulated_pred, np_accumulated_true, np_accumulated_mc_weights, stage, save_postfix)
 
         self.log_artifacts()
         self.reset()
@@ -969,49 +1011,55 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
         return True
 
     def plot(self, stage: str) -> bool:
-        if self.validate_compute():
-            f1 = self.f1.compute()
-
-            if self.has_class_weights:
-                weights = self.get_class_weights_tensor(stage, dtype=f1.dtype).to(f1.device)
-            else:
-                weights = torch.ones_like(f1)
-
-            weighted_f1 = torch.mean(f1 * weights).item()
-
-            self.module.log(f"{stage}_F1", weighted_f1)
-
-        if not self.validate_plot():
+        if not self.validate_compute():
             self.reset()
             return False
 
-        hep.style.use(hep.style.ATLAS)
+        do_plot = self.validate_plot()
+
+        f1 = self.f1.compute()
+
+        if self.has_class_weights:
+            weights = self.get_class_weights_tensor(stage, dtype=f1.dtype).to(f1.device)
+        else:
+            weights = torch.ones_like(f1)
+
+        weighted_f1 = torch.mean(f1 * weights).item()
+
+        self.module.log(f"{stage}_F1", weighted_f1)
 
         accumulated_true = torch.cat(self.accumulated_true)
         accumulated_pred = torch.cat(self.accumulated_pred)
         np_accumulated_logits = self.to_float32_numpy(torch.cat(self.accumulated_logits))
-
         np_accumulated_mc_weights = self.to_float32_numpy(torch.cat(self.accumulated_mc_weights))
+
+        np_accumulated_true = self.to_int64_numpy(accumulated_true)
+        np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
+
+        save_postfix = self.get_save_postfix(stage)
+
+        # Log significance scalars every compute epoch; plot only on plot epochs.
+        self._log_significance(
+            np_accumulated_pred,
+            np_accumulated_true,
+            np_accumulated_mc_weights,
+            stage,
+            save_postfix,
+            do_plot=do_plot,
+        )
+
+        if not do_plot:
+            self.reset()
+            return False
+
+        hep.style.use(hep.style.ATLAS)
 
         if not self.plotting_conf.get("disable_projections", True):
             tsne_pca_X = self.to_float32_numpy(torch.cat(self.tsne_pca_X))
             tsne_pca_y_true = self.to_float32_numpy(torch.cat(self.tsne_pca_y_true))
             tsne_pca_y_pred = self.to_float32_numpy(torch.cat(self.tsne_pca_y_pred))
 
-        self.accumulated_true.clear()
-        self.accumulated_pred.clear()
-        self.accumulated_logits.clear()
-        self.accumulated_mc_weights.clear()
-        self.tsne_pca_X.clear()
-        self.tsne_pca_y_true.clear()
-        self.tsne_pca_y_pred.clear()
-
         cm = self.calculate_cm(accumulated_true, accumulated_pred)
-
-        np_accumulated_true = self.to_int64_numpy(accumulated_true)
-        np_accumulated_pred = self.to_float32_numpy(accumulated_pred)
-
-        save_postfix = self.get_save_postfix(stage)
 
         plot_multiclass_confusion_matrix(
             cm,
@@ -1106,9 +1154,6 @@ class JaggedSigBkgMulticlassClassifierTracker(SigBkgMulticlassTrackerBase):
                     save_path=self.plotting_dirs["custom_scores"],
                     save_postfix=save_postfix,
                 )
-
-        # Log significance to MLflow with plots
-        self._log_significance(np_accumulated_pred, np_accumulated_true, np_accumulated_mc_weights, stage, save_postfix)
 
         self.log_artifacts()
         self.reset()
