@@ -133,8 +133,9 @@ class TestEMAInitShadow:
 
 class TestEMAUpdate:
     def test_shadow_moves_toward_params(self) -> None:
+        # warmup_power=0 disables the ramp to exercise the pure constant-decay path.
         model = _SimpleModule()
-        cb = EMACallback(decay=0.9)
+        cb = EMACallback(decay=0.9, warmup_power=0.0)
         cb._init_shadow(model)
 
         old_shadow = {k: v.clone() for k, v in cb._shadow.items()}
@@ -153,6 +154,54 @@ class TestEMAUpdate:
                 expected = old_shadow[name] * 0.9 + param.data * 0.1
                 assert torch.allclose(cb._shadow[name], expected, atol=1e-6)
 
+    def test_warmup_ramp_tracks_model_early(self) -> None:
+        # With default warmup, step 1 uses effective decay ~ 0.37 — shadow should
+        # move substantially toward the perturbed params, not barely at all as
+        # the constant high-decay path would.
+        model = _SimpleModule()
+        cb = EMACallback(decay=0.99999)  # defaults: warmup_gamma=1, warmup_power=2/3
+        cb._init_shadow(model)
+
+        old_shadow = {k: v.clone() for k, v in cb._shadow.items()}
+        with torch.no_grad():
+            for param in model.parameters():
+                if param.requires_grad:
+                    param.add_(1.0)
+        cb._update(model)
+
+        # Effective decay at step 1 with defaults = 1 - 2^(-2/3) ≈ 0.3700
+        expected_decay = 1.0 - 2.0 ** (-2.0 / 3.0)
+        assert cb._step == 1
+        for name, param in model.named_parameters():
+            if name in cb._shadow:
+                expected = old_shadow[name] * expected_decay + param.data * (1.0 - expected_decay)
+                assert torch.allclose(cb._shadow[name], expected, atol=1e-6)
+
+    def test_effective_decay_clamps_to_target(self) -> None:
+        cb = EMACallback(decay=0.99)
+        cb._step = 10**9
+        assert cb._effective_decay() == pytest.approx(0.99)
+
+    def test_effective_decay_respects_min_decay(self) -> None:
+        cb = EMACallback(decay=0.99, min_decay=0.5)
+        cb._step = 0
+        # At step 0 the unclamped warmup value is 0; min_decay lifts it to 0.5.
+        assert cb._effective_decay() == pytest.approx(0.5)
+
+    def test_warmup_power_zero_disables_ramp(self) -> None:
+        cb = EMACallback(decay=0.9, warmup_power=0.0)
+        for step in (0, 1, 1000, 10**9):
+            cb._step = step
+            assert cb._effective_decay() == pytest.approx(0.9)
+
+    def test_invalid_warmup_args(self) -> None:
+        with pytest.raises(ValueError):
+            EMACallback(warmup_gamma=0.0)
+        with pytest.raises(ValueError):
+            EMACallback(warmup_power=-1.0)
+        with pytest.raises(ValueError):
+            EMACallback(decay=0.5, min_decay=0.9)
+
     def test_shadow_unchanged_for_frozen(self) -> None:
         model = _SimpleModule()
         cb = EMACallback(decay=0.9)
@@ -163,8 +212,9 @@ class TestEMAUpdate:
             assert name not in cb._shadow
 
     def test_high_decay_shadow_barely_moves(self) -> None:
+        # With warmup disabled the classic "high decay = barely moves" property holds.
         model = _SimpleModule()
-        cb = EMACallback(decay=0.99999)
+        cb = EMACallback(decay=0.99999, warmup_power=0.0)
         cb._init_shadow(model)
 
         old_shadow = {k: v.clone() for k, v in cb._shadow.items()}

@@ -38,22 +38,70 @@ class EMACallback(L.Callback):
         Requires ``save_weights_only=False`` in ``ModelCheckpoint`` for the
         callback state to persist across checkpoints.
 
+    Warmup:
+        Without warmup, the shadow at step t is ``decay**t * θ_init + (1-decay**t) * θ̄_train``.
+        With ``decay=0.99999``, the init component is still ~69% after one 37.8k-step epoch,
+        so early-epoch val metrics reflect a near-random model. The warmup schedule
+        (timm-style) uses a time-varying effective decay::
+
+            decay_t = 1 - (1 + step / warmup_gamma) ** (-warmup_power)
+            decay_t = clamp(decay_t, min_decay, decay)
+
+        which starts near 0 (shadow tracks the model closely) and asymptotes to ``decay``.
+        Defaults ``warmup_gamma=1, warmup_power=2/3`` reach ~0.999 by step ~31.6k
+        (roughly one epoch at typical HEP batch sizes) — set ``warmup_power=0`` to
+        disable the ramp and fall back to constant decay.
+
     Parameters
     ----------
     decay : float
-        EMA decay rate in (0, 1). Effective averaging window ~ 1/(1-decay) steps.
+        Target EMA decay rate in (0, 1). Effective averaging window ~ 1/(1-decay) steps.
         Typical values: 0.999 (short training), 0.9999 (long), 0.99999 (very long).
+    warmup_gamma : float
+        Warmup schedule γ (> 0). Controls the step scale of the ramp.
+    warmup_power : float
+        Warmup schedule power (≥ 0). 0 disables the ramp (constant decay).
+    min_decay : float
+        Floor for effective decay during warmup. Useful if you want the shadow to
+        carry at least some memory even at step 1.
 
     """
 
-    def __init__(self, decay: float = 0.9999) -> None:
+    def __init__(
+        self,
+        decay: float = 0.9999,
+        warmup_gamma: float = 1.0,
+        warmup_power: float = 2.0 / 3.0,
+        min_decay: float = 0.0,
+    ) -> None:
         super().__init__()
         if not 0.0 < decay < 1.0:
             raise ValueError(f"EMA decay must be in (0, 1), got {decay}")
+        if warmup_gamma <= 0.0:
+            raise ValueError(f"warmup_gamma must be > 0, got {warmup_gamma}")
+        if warmup_power < 0.0:
+            raise ValueError(f"warmup_power must be >= 0, got {warmup_power}")
+        if not 0.0 <= min_decay <= decay:
+            raise ValueError(f"min_decay must be in [0, decay={decay}], got {min_decay}")
         self.decay = decay
+        self.warmup_gamma = warmup_gamma
+        self.warmup_power = warmup_power
+        self.min_decay = min_decay
         self._shadow: dict[str, torch.Tensor] = {}
         self._backup: dict[str, torch.Tensor] = {}
         self._initialized = False
+        self._step: int = 0
+
+    def _effective_decay(self) -> float:
+        """Step-dependent decay (timm-style warmup).
+
+        At step 0 returns ``min_decay``; asymptotes to ``self.decay`` as step grows.
+        With ``warmup_power == 0`` returns ``self.decay`` unchanged.
+        """
+        if self.warmup_power == 0.0:
+            return self.decay
+        d = 1.0 - (1.0 + self._step / self.warmup_gamma) ** (-self.warmup_power)
+        return max(min(d, self.decay), self.min_decay)
 
     def _init_shadow(self, pl_module: L.LightningModule) -> None:
         """Initialize shadow weights as a copy of current model parameters and BN buffers."""
@@ -66,27 +114,36 @@ class EMACallback(L.Callback):
                 self._shadow[name] = buf.data.clone()
         self._initialized = True
         n_params = sum(p.numel() for p in self._shadow.values())
+        warmup_desc = (
+            "constant (warmup disabled)"
+            if self.warmup_power == 0.0
+            else f"warmup γ={self.warmup_gamma}, p={self.warmup_power:.3f}, min_decay={self.min_decay}"
+        )
         logging.info(
-            f"EMA initialized: decay={self.decay}, "
+            f"EMA initialized: target decay={self.decay}, "
             f"window~{1.0 / (1.0 - self.decay):.0f} steps, "
+            f"{warmup_desc}, "
             f"{len(self._shadow)} params ({n_params:,} elements)."
         )
 
     @torch.no_grad()
     def _update(self, pl_module: L.LightningModule) -> None:
-        """Update shadow: shadow = decay * shadow + (1-decay) * param (and BN buffers)."""
+        """Update shadow: shadow = decay_t * shadow + (1-decay_t) * param (and BN buffers)."""
+        self._step += 1
+        decay = self._effective_decay()
+        lerp_weight = 1.0 - decay
         for name, param in pl_module.named_parameters():
             if name in self._shadow:
                 # Lazy device migration (handles checkpoint loaded on CPU, model on GPU)
                 if self._shadow[name].device != param.device:
                     self._shadow[name] = self._shadow[name].to(param.device)
-                self._shadow[name].lerp_(param.data, 1.0 - self.decay)
+                self._shadow[name].lerp_(param.data, lerp_weight)
         # Update BN running stats in lockstep with parameter EMA
         for name, buf in pl_module.named_buffers():
             if name in self._shadow:
                 if self._shadow[name].device != buf.device:
                     self._shadow[name] = self._shadow[name].to(buf.device)
-                self._shadow[name].lerp_(buf.data, 1.0 - self.decay)
+                self._shadow[name].lerp_(buf.data, lerp_weight)
 
     def _swap_to_ema(self, pl_module: L.LightningModule) -> None:
         """Replace model params and BN buffers with EMA shadow, backup training state."""
@@ -179,6 +236,10 @@ class EMACallback(L.Callback):
         state: dict[str, Any] = {
             "shadow": {k: v.clone() for k, v in self._shadow.items()},
             "decay": self.decay,
+            "warmup_gamma": self.warmup_gamma,
+            "warmup_power": self.warmup_power,
+            "min_decay": self.min_decay,
+            "step": self._step,
             "training_weights": training_weights,
         }
         checkpoint["ema_callback"] = state
@@ -202,6 +263,14 @@ class EMACallback(L.Callback):
         # Clone to avoid aliasing with the checkpoint dict
         self._shadow = {k: v.clone() for k, v in state["shadow"].items()}
         self.decay = state.get("decay", self.decay)
+        self.warmup_gamma = state.get("warmup_gamma", self.warmup_gamma)
+        self.warmup_power = state.get("warmup_power", self.warmup_power)
+        self.min_decay = state.get("min_decay", self.min_decay)
+        # Older checkpoints predate the warmup step counter — default to a
+        # fully-ramped state so the shadow already lives in steady-state
+        # ``self.decay`` regime on resume.  The clamp in ``_effective_decay``
+        # turns any sufficiently large step into exactly ``self.decay``.
+        self._step = state.get("step", 10**9)
         self._initialized = bool(self._shadow)
 
         # Restore training (fast) weights if available.

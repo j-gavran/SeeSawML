@@ -72,8 +72,21 @@ def get_callbacks(
 
     if use_ema:
         ema_decay = ema_config.get("decay", 0.9999)
-        extra_callbacks.append(EMACallback(decay=ema_decay))
-        logging.info(f"EMA callback enabled (decay={ema_decay}).")
+        warmup_gamma = ema_config.get("warmup_gamma", 1.0)
+        warmup_power = ema_config.get("warmup_power", 2.0 / 3.0)
+        min_decay = ema_config.get("min_decay", 0.0)
+        extra_callbacks.append(
+            EMACallback(
+                decay=ema_decay,
+                warmup_gamma=warmup_gamma,
+                warmup_power=warmup_power,
+                min_decay=min_decay,
+            )
+        )
+        logging.info(
+            f"EMA callback enabled (decay={ema_decay}, "
+            f"warmup_gamma={warmup_gamma}, warmup_power={warmup_power}, min_decay={min_decay})."
+        )
 
     if use_schedule_free:
         extra_callbacks.append(ScheduleFreeCallback())

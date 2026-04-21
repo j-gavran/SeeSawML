@@ -90,9 +90,20 @@ Common configuration options that apply to all models are specified at the top l
 
 - `ema: dict[str | Any] | None`: Optional exponential moving average of trainable weights.
     - `enabled: bool`: Enables the EMA callback, by default `false`.
-    - `decay: float`: EMA decay, by default `0.9999`.
+    - `decay: float`: Target EMA decay, by default `0.9999`. Effective averaging window $\approx 1/(1-\mathrm{decay})$ steps.
+    - `warmup_gamma: float`: Warmup schedule $\gamma$ ($> 0$), by default `1.0`. Controls the step scale of the ramp.
+    - `warmup_power: float`: Warmup schedule power ($\geq 0$), by default `2/3`. Set to `0` to disable the ramp and use a constant decay.
+    - `min_decay: float`: Floor for the effective decay during warmup, by default `0.0`. Must satisfy $0 \leq$ `min_decay` $\leq$ `decay`.
 
 EMA keeps a shadow copy of the model weights and updates it after each training step. Validation, testing and saved checkpoints use the averaged weights, while the optimizer still trains the normal weights. For background on weight-averaged models, see [Mean teachers are better role models: Weight-averaged consistency targets improve semi-supervised deep learning results](https://proceedings.neurips.cc/paper/2017/hash/68053af2923e00204c3ca7c6a3150cf7-Abstract.html) and [Adam with model exponential moving average is effective for nonconvex optimization](https://proceedings.neurips.cc/paper_files/paper/2024/hash/ac8ec9b4d94c03f0af8c4fe3d5fad4fd-Abstract-Conference.html).
+
+#### EMA warmup
+
+With a constant decay the shadow at step $t$ equals $\mathrm{decay}^t\,\theta_{\text{init}} + (1-\mathrm{decay}^t)\,\bar{\theta}_{\text{train}}$, so a large `decay` leaks the random initialisation into validation metrics for many epochs (at `decay=0.99999` the init component is still $\sim 69\%$ after 37.8k steps). To avoid this, SeeSawML uses a [timm](https://github.com/huggingface/pytorch-image-models)-style time-varying decay:
+
+$$\mathrm{decay}_t = \mathrm{clamp}\!\left(1 - \left(1 + \tfrac{t}{\gamma}\right)^{-p},\; \text{min\_decay},\; \text{decay}\right),$$
+
+with $\gamma =$ `warmup_gamma` and $p =$ `warmup_power`. The shadow tracks the live weights almost exactly at $t=0$ and asymptotes to the target `decay`. With the defaults ($\gamma=1$, $p=2/3$) the effective decay reaches $\sim 0.999$ by step $\sim 31.6\text{k}$ — roughly one epoch at typical HEP batch sizes. Setting `warmup_power: 0` reproduces the legacy constant-decay behaviour. The step counter is checkpointed; resumes from legacy checkpoints (missing the counter) skip warmup and start immediately at the target decay.
 
 If `optimizer.optimizer_name` starts with `ScheduleFree`, SeeSawML automatically enables the schedule-free callback. During training the optimizer stays in train mode, and during validation/testing/checkpointing it switches to eval mode so metrics and checkpoints use the optimizer's averaged weights, following [The Road Less Scheduled](https://openreview.net/forum?id=0XeNkkENuI).
 
@@ -110,6 +121,10 @@ If `optimizer.optimizer_name` starts with `ScheduleFree`, SeeSawML automatically
       ema:
         enabled: true
         decay: 0.9999
+        # Warmup (optional — these are the defaults).
+        warmup_gamma: 1.0
+        warmup_power: 0.6666666666666666  # set to 0 for constant decay
+        min_decay: 0.0
     ```
 
 !!! Example "Use a schedule-free optimizer"
