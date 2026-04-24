@@ -597,6 +597,7 @@ def main(config: DictConfig) -> None:
         "key": convert_config.key,
         "num_workers": convert_config.num_workers,
         "multiprocessing_context": convert_config.get("multiprocessing_context", "forkserver"),
+        "step_size_split": convert_config.get("step_size_split", True),
     }
 
     signal_label = config.hdf5_config.get("signal_label", None)
