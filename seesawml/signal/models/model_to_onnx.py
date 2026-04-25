@@ -22,6 +22,7 @@ from seesawml.inference.wrappers import (
 )
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.utils import load_reports
+from seesawml.signal.models.ml_mass import wrap_fixed_ml_mass
 from seesawml.signal.training.sig_bkg_trainer import SigBkgEventsNNClassifier, SigBkgFullNNClassifier
 from seesawml.utils.loggers import setup_logger
 
@@ -38,6 +39,7 @@ def _save_metadata_if_success(
     output_probabilities: bool,
     collection_names: list[str] | None,
     focal_gamma: float | None,
+    ml_mass: float | None = None,
 ) -> None:
     """Save ONNX metadata only if export succeeded.
 
@@ -69,6 +71,7 @@ def _save_metadata_if_success(
             output_probabilities=output_probabilities,
             collection_names=collection_names,
             focal_gamma=focal_gamma,
+            ml_mass=ml_mass,
         )
 
 
@@ -388,6 +391,7 @@ def _export_flat_classifier(
     checkpoint_path: str,
     output_probabilities: bool,
     focal_gamma: float | None = None,
+    ml_mass: float | None = None,
 ) -> ExportResult:
     """Export flat (events-only) classifier to ONNX.
 
@@ -431,6 +435,9 @@ def _export_flat_classifier(
 
     save_path = os.path.join(onnx_dir, f"{model_save_name}.onnx")
 
+    # Pin mlmass to a fixed hypothesis (parametrized NN inference) before wrapping.
+    torch_model = wrap_fixed_ml_mass(torch_model, selection, events_only=True, ml_mass=ml_mass)
+
     # Scaling is handled by NNDatasetScaler inside the model.
     # output_probabilities controls whether to output probabilities or raw logits.
     if output_probabilities:
@@ -471,7 +478,7 @@ def _export_flat_classifier(
         )
 
     _save_metadata_if_success(
-        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, None, focal_gamma
+        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, None, focal_gamma, ml_mass=ml_mass
     )
 
     logging.info("Flat classifier export complete!")
@@ -490,6 +497,7 @@ def _export_jagged_classifier(
     output_probabilities: bool,
     focal_gamma: float | None = None,
     valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
+    ml_mass: float | None = None,
 ) -> ExportResult:
     """Export jagged (multi-collection) classifier to ONNX.
 
@@ -559,12 +567,23 @@ def _export_jagged_classifier(
     # Get object slices
     object_slices = getattr(torch_model, "object_slices", {})
 
-    # Build X_events example input if MET injection is enabled
-    # MET injection only uses 2 features: met, metphi
+    # Build X_events example input.
+    # Two ways the model can need an events tensor:
+    # - MET injection: a fixed (B, 2) tensor for [met, metphi].
+    # - Flat events features (e.g. parametrized `mlmass`): (B, n_used) where
+    #   the column count comes from the events selection.
+    # If both are configured, the flat-features shape wins — MET features are
+    # included in the events selection and the flat embedder consumes them.
+    events_used_cols = list(selection.get("events", {}).get("offset_used_columns", []))
     X_events_example: torch.Tensor | None = None
-    if model_has_met_injection:
+    if len(events_used_cols) > 0:
+        logging.info(f"  Building X_events input with {len(events_used_cols)} flat features: {events_used_cols}")
+        X_events_example = torch.zeros(1, len(events_used_cols), dtype=torch.float32)
+    elif model_has_met_injection:
         logging.info("  Building X_events input with 2 MET features: [met, metphi]")
         X_events_example = torch.zeros(1, 2, dtype=torch.float32)
+
+    has_events_input = X_events_example is not None
 
     # Scaling is handled by NNDatasetScaler inside the model.
     # output_probabilities controls whether to output probabilities or raw logits.
@@ -575,6 +594,9 @@ def _export_jagged_classifier(
     else:
         logging.info("Exporting model with logits output...")
 
+    # Pin mlmass to a fixed hypothesis (parametrized NN inference) before wrapping.
+    torch_model = wrap_fixed_ml_mass(torch_model, selection, events_only=False, ml_mass=ml_mass)
+
     # Build example inputs (raw features + type field / valid as last column)
     input_names, example_inputs, dynamic_axes = build_jagged_example_inputs(
         collection_names,
@@ -583,7 +605,7 @@ def _export_jagged_classifier(
         valid_type_fields=valid_type_fields,
     )
 
-    # Add X_events to inputs if MET injection is enabled
+    # Add X_events to inputs if any events tensor is needed (MET or flat).
     if X_events_example is not None:
         input_names = ["X_events"] + input_names
         example_inputs = [X_events_example] + example_inputs
@@ -592,7 +614,7 @@ def _export_jagged_classifier(
     wrapper = RawJaggedWrapper(
         base_model=torch_model,
         collection_names=collection_names,
-        has_events_input=model_has_met_injection,
+        has_events_input=has_events_input,
         num_classes=num_classes if output_probabilities else None,
         focal_gamma=focal_gamma if output_probabilities else None,
         valid_type_fields=valid_type_fields,
@@ -611,7 +633,14 @@ def _export_jagged_classifier(
     )
 
     _save_metadata_if_success(
-        result, checkpoint_path, model_save_name, onnx_dir, output_probabilities, collection_names, focal_gamma
+        result,
+        checkpoint_path,
+        model_save_name,
+        onnx_dir,
+        output_probabilities,
+        collection_names,
+        focal_gamma,
+        ml_mass=ml_mass,
     )
 
     logging.info("Jagged classifier export complete!")
@@ -627,6 +656,7 @@ def convert_from_checkpoint(
     output_probabilities: bool = True,
     focal_calibration: bool | None = None,
     valid_type_fields: dict[str, tuple[str, list[int]]] | None = None,
+    ml_mass: float | None = None,
 ) -> ExportResult:
     """Export model to ONNX from checkpoint path.
 
@@ -702,6 +732,7 @@ def convert_from_checkpoint(
             output_probabilities,
             focal_gamma=focal_gamma,
             valid_type_fields=valid_type_fields,
+            ml_mass=ml_mass,
         )
     else:
         return _export_flat_classifier(
@@ -713,6 +744,7 @@ def convert_from_checkpoint(
             checkpoint_path,
             output_probabilities,
             focal_gamma=focal_gamma,
+            ml_mass=ml_mass,
         )
 
 
@@ -785,6 +817,9 @@ def main(config: DictConfig) -> None:
         for obj_name, obj_cfg in vtf_cfg.items():
             valid_type_fields[obj_name] = (str(obj_cfg["type_field"]), [int(v) for v in obj_cfg["values"]])
 
+    ml_mass_cfg = onnx_cfg.get("ml_mass", None)
+    ml_mass = float(ml_mass_cfg) if ml_mass_cfg is not None else None
+
     result = convert_from_checkpoint(
         checkpoint_path=checkpoint_path,
         onnx_dir=onnx_dir,
@@ -793,6 +828,7 @@ def main(config: DictConfig) -> None:
         output_probabilities=onnx_cfg.get("output_probabilities", True),
         focal_calibration=onnx_cfg.get("focal_calibration", None),
         valid_type_fields=valid_type_fields,
+        ml_mass=ml_mass,
     )
 
     if not result.success:

@@ -64,28 +64,18 @@ class SignalMassProcessor(Processor):
         self,
         signal_label: str | None = None,
         ml_mass_branches: list[str] | None = None,
-        ml_mass_config: DictConfig | None = None,
     ) -> None:
         super().__init__(name="signalMassProcessor")
         self.signal_label = signal_label
         self.ml_mass_branches = ml_mass_branches
-        self.ml_mass_config = ml_mass_config
-
-        self.add_ml_mass = True if ml_mass_config is not None else False
 
         if signal_label is not None:
             logging.info(f"Signal name set to {signal_label}.")
 
-        if ml_mass_branches is not None and self.add_ml_mass:
-            raise ValueError("Cannot specify ml_mass_branches and add_ml_mass at the same time!")
-
-        if ml_mass_branches is not None:
+        if ml_mass_branches:
             logging.info(f"Using ML mass branches: {ml_mass_branches}.")
-
-        if self.ml_mass_config is not None:
-            logging.info("Adding ML mass to arrays with branch name 'mlmass'.")
-            self.ml_mass_names = set(self.ml_mass_config.keys())
-            self.lower_bound, self.upper_bound = self.ml_mass_config.lower_bound, self.ml_mass_config.upper_bound
+        else:
+            logging.info("No ML mass branches configured - sig_type will be set to -1.0 for all events!")
 
     def _get_ml_mass(self, arrays: ak.Array) -> float:
         for i, ml_mass_branch in enumerate(self.ml_mass_branches):  # type: ignore[arg-type]
@@ -105,28 +95,12 @@ class SignalMassProcessor(Processor):
 
         return parsed_job_info.dataset
 
-    def _add_ml_mass(self, arrays: ak.Array) -> None:
-        ml_mass: np.ndarray | float
-
-        dataset_name = self._current_dataset_name()
-        matched = next((name for name in self.ml_mass_names if name == dataset_name), None)
-        if matched is not None:
-            ml_mass = float(self.ml_mass_config[matched].mass)  # type: ignore[union-attr, index]
-            arrays["sig_type"] = ml_mass
-        else:
-            ml_mass = np.random.uniform(self.lower_bound, self.upper_bound, len(arrays))
-            arrays["sig_type"] = -1.0
-
-        arrays["mlmass"] = ml_mass
-
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        if self.add_ml_mass:
-            self._add_ml_mass(arrays)
-            return {"arrays": arrays}
-
-        if self.signal_label is None:
-            arrays["sig_type"] = -1.0
-        elif self.signal_label == self._current_dataset_name():
+        if (
+            self.signal_label is not None
+            and self.ml_mass_branches
+            and self.signal_label in self._current_dataset_name()
+        ):
             arrays["sig_type"] = self._get_ml_mass(arrays)
         else:
             arrays["sig_type"] = -1.0
@@ -309,7 +283,7 @@ def build_datasets(
     return datasets, other_label
 
 
-def build_hdf_writer_analysis(
+def build_hdf5_writer_analysis(
     input_branches: list[str],
     contents_config: DictConfig,
     output_files_path: str,
@@ -321,7 +295,6 @@ def build_hdf_writer_analysis(
     signal_label: str | None = None,
     other_label: bool = False,
     ml_mass_branches: list[str] | None = None,
-    ml_mass_config: DictConfig | None = None,
     enforced_types_dct: dict[str, str] | None = None,
     scale_dct: dict[str, float] | None = None,
     same_sign_leptons: bool = False,
@@ -347,7 +320,13 @@ def build_hdf_writer_analysis(
 
     if len(flat_branches) != 0:
         analysis_collection += WeightsProcessor()
-        analysis_collection += SignalMassProcessor(signal_label, ml_mass_branches, ml_mass_config)
+
+        if "sig_type" in flat_branches.get("extra_output", []):
+            if ml_mass_branches and signal_label is None:
+                raise ValueError("signal_label is required when specifying ml_mass_branches!")
+
+            analysis_collection += SignalMassProcessor(signal_label, ml_mass_branches)
+
         analysis_collection += LabelsProcessor(labels, other_label)
 
     # per-jagged-object (type_field, keep_values) used to build the per-slot "valid" column in the HDF5 writer
@@ -453,7 +432,6 @@ def convert_to_hdf5(
     scale_wzjets: bool = False,
     disable_other_label: bool = False,
     filter_file_name: str | None = None,
-    ml_mass_config: DictConfig | None = None,
     use_varlen: bool = False,
     enforce_varlen_max_length: bool = False,
     enable_extra_jagged_fields: bool = False,
@@ -480,13 +458,7 @@ def convert_to_hdf5(
         if "mlmass" in branch.lower():
             ml_mass_branches.append(branch)
 
-    if len(ml_mass_branches) > 0 and ml_mass_config is not None:
-        raise ValueError("Cannot specify ml_mass_branches and ml_mass_config at the same time!")
-
-    if len(ml_mass_branches) > 0 and signal_label is None:
-        raise ValueError("signal_label is required when specifying ml_mass_branches!")
-
-    analysis_collection, analysis_graph = build_hdf_writer_analysis(
+    analysis_collection, analysis_graph = build_hdf5_writer_analysis(
         input_branches,
         contents_config,
         output_files_path,
@@ -498,7 +470,6 @@ def convert_to_hdf5(
         signal_label=signal_label,
         other_label=other_label,
         ml_mass_branches=ml_mass_branches if len(ml_mass_branches) != 0 else None,
-        ml_mass_config=ml_mass_config,
         enforced_types_dct=enforced_types_dct,
         scale_dct=scale_dct,
         same_sign_leptons=same_sign_leptons,
@@ -652,7 +623,6 @@ def main(config: DictConfig) -> None:
         scale_dct=scale_dct,
         same_sign_leptons=convert_config.get("same_sign_leptons", False),
         scale_wzjets=convert_config.get("scale_wzjets", False),
-        ml_mass_config=config.hdf5_config.get("ml_mass_config", None),
         disable_other_label=convert_config.get("disable_other_label", False),
         filter_file_name=convert_config.get("filter_file_name", None),
         use_varlen=convert_config.get("use_varlen", False),

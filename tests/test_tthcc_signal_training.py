@@ -787,3 +787,34 @@ class TestSignalTrainingIntegration:
             )
 
         assert result.success, f"ONNX export failed for {train_cfg.__name__}: {result.error_message}"
+
+        if not is_events_only:
+            valid_type_fields = {k: (f"{k}_type", [1, 2]) for k in collection_names}
+
+            wrapped_jagged_typed = RawJaggedWrapper(
+                export_model,
+                collection_names=collection_names,
+                has_events_input=has_events_input,
+                num_classes=len(_CLASSES),
+                valid_type_fields=valid_type_fields,
+            )
+            wrapped_jagged_typed.eval()
+
+            typed_save_path = save_path.replace(".onnx", "_valid_type.onnx")
+            typed_result = export_onnx_model(
+                wrapped_jagged_typed,
+                tuple(example_inputs),
+                typed_save_path,
+                input_names=input_names,
+                output_names=["probabilities"],
+                dynamic_axes=dynamic_axes,
+            )
+            assert typed_result.success, (
+                f"valid_type_fields ONNX export failed for {train_cfg.__name__}: {typed_result.error_message}"
+            )
+
+            with torch.no_grad():
+                out_a = wrapped_jagged_typed(*example_inputs)
+                out_b = wrapped_jagged_typed(*example_inputs)
+            assert out_a.shape == out_b.shape
+            torch.testing.assert_close(out_a, out_b)

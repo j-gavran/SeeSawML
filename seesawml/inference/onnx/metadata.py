@@ -59,6 +59,30 @@ class METIndices:
 
 
 @dataclass
+class MlMassInfo:
+    """Audit trail: a fixed `mlmass` hypothesis is baked into the ONNX graph.
+
+    Parametrized models normally take a per-event `mlmass` feature. When the
+    export pins it to a fixed value the column in `X_events` is overwritten
+    inside the graph, so downstream code can ignore the input branch — but
+    must know that the score corresponds to a specific mass hypothesis.
+
+    Attributes
+    ----------
+    value : float
+        Mass (in GeV) constant-folded into the graph.
+    feature_idx : int
+        Column index in `X_events` that the graph overwrites.
+    applied : bool
+        Always ``True`` when this block is present.
+    """
+
+    value: float
+    feature_idx: int
+    applied: bool = True
+
+
+@dataclass
 class FocalCalibrationInfo:
     """Audit trail: Psi^gamma focal posterior correction is baked into the ONNX graph.
 
@@ -120,6 +144,7 @@ class ONNXMetadata:
     custom_groups: dict[str, list[str]] | None = None
     met_indices: METIndices | None = None
     focal_calibration: FocalCalibrationInfo | None = None
+    ml_mass: MlMassInfo | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary, excluding None values and empty dicts."""
@@ -132,6 +157,7 @@ def build_metadata(
     output_probabilities: bool,
     collection_names: list[str] | None = None,
     focal_gamma: float | None = None,
+    ml_mass: float | None = None,
 ) -> ONNXMetadata:
     """Build ONNX metadata from checkpoint.
 
@@ -233,22 +259,49 @@ def build_metadata(
         custom_groups = {str(k): list(v) for k, v in dict(raw_groups).items()}
         logging.info(f"  Found custom_groups: {list(custom_groups.keys())}")
 
-    # Check for MET injection (jagged models only)
+    # X_events resolution for jagged models. Two ways the model may need it:
+    # - Flat events features in the selection (e.g. parametrized `mlmass`) —
+    #   `feature_names["events"]` is the full ordered column list.
+    # - MET injection — `X_events` is a fixed (B, 2) [met, metphi] tensor.
+    # The flat-features path takes precedence: if both are present, the events
+    # selection already includes met/metphi and the flat embedder consumes them.
     if is_jagged:
+        events_used_cols = list(selection.get("events", {}).get("offset_used_columns", []))
         _, has_met = _extract_met_indices(loaded)
-        if has_met:
-            # MET injection only uses 2 features: met, metphi
+
+        if events_used_cols:
+            feature_names["events"] = events_used_cols
+            inputs = ["X_events"] + inputs
+            logging.info(f"  Found flat events features: X_events={events_used_cols}")
+            if has_met:
+                met_pt_idx = next((i for i, c in enumerate(events_used_cols) if c == "met"), -1)
+                met_phi_idx = next((i for i, c in enumerate(events_used_cols) if c == "metphi"), -1)
+                if met_pt_idx >= 0 and met_phi_idx >= 0:
+                    met_indices = METIndices(pt=met_pt_idx, phi=met_phi_idx)
+                    logging.info(f"  MET injection: pt idx={met_pt_idx}, phi idx={met_phi_idx}")
+                else:
+                    logging.warning("MET injection enabled but `met`/`metphi` not found in the events selection.")
+        elif has_met:
+            # MET-only path: no flat events features in the selection, only MET injection.
             feature_names["events"] = ["met", "metphi"]
             met_indices = METIndices(pt=0, phi=1)
-            logging.info("  Found MET injection: X_events=[met, metphi]")
-
-            # Add X_events to inputs (first position)
             inputs = ["X_events"] + inputs
+            logging.info("  Found MET injection: X_events=[met, metphi]")
             logging.info(f"  Added X_events to inputs: {inputs}")
 
     focal_info: FocalCalibrationInfo | None = (
         FocalCalibrationInfo(gamma=float(focal_gamma)) if focal_gamma is not None else None
     )
+
+    ml_mass_info: MlMassInfo | None = None
+    if ml_mass is not None:
+        events_cols = list(selection.get("events", {}).get("offset_used_columns", []))
+        feature_idx = next((i for i, c in enumerate(events_cols) if "mlmass" in c), -1)
+        if feature_idx < 0:
+            logging.warning("ml_mass was set but no `mlmass` column was found in the events selection.")
+        else:
+            ml_mass_info = MlMassInfo(value=float(ml_mass), feature_idx=feature_idx)
+            logging.info(f"  Recording ml_mass hypothesis in metadata: {ml_mass} GeV (events idx={feature_idx})")
 
     return ONNXMetadata(
         model_type=model_type,
@@ -261,6 +314,7 @@ def build_metadata(
         custom_groups=custom_groups,
         met_indices=met_indices,
         focal_calibration=focal_info,
+        ml_mass=ml_mass_info,
     )
 
 
@@ -305,6 +359,7 @@ def save_metadata(
     output_probabilities: bool,
     collection_names: list[str] | None = None,
     focal_gamma: float | None = None,
+    ml_mass: float | None = None,
 ) -> dict[str, Any]:
     """Build and save ONNX metadata to JSON file.
 
@@ -340,6 +395,7 @@ def save_metadata(
         output_probabilities=output_probabilities,
         collection_names=collection_names,
         focal_gamma=focal_gamma,
+        ml_mass=ml_mass,
     )
 
     metadata_dict = metadata.to_dict()

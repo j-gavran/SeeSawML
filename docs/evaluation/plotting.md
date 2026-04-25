@@ -25,70 +25,64 @@ Configuration for tracker score plots when training. Available in `score_plot.ya
 
 ### Signal plot
 
-Configuration for distribution plots of signal and background samples. Available in `signal_plot.yaml`.
+End-to-end ML closure test for the trained signal-vs-background classifier. Loads a checkpoint, runs inference on the test (or any specified) stage, computes ML discriminants, fills histograms split per label, and produces a single PDF with all configured discriminant variables.
 
-- `nbins: int`: Number of bins.
-- `scale: bool`: Whether to use feature scaling.
-- `rescale: bool`: Whether to rescale features.
-- `weighted: bool`: Whether to use MC weights.
-- `signal_name: str | None`: Name of the signal class.
-- `closure: bool`: Perform classification closure test, model must be provided in the config.
-- `cut_low: float`: Lower cut on classifier score.
-- `cut_high: float`: Upper cut on classifier score.
-- `ml_mass: list[float] | None`: list of ML mass values to set at inference for parameterized models
-- `disc: bool`: Whether to plot discriminator distributions instead of classifier score.
-- `is_multiclass: bool`: Force multiclass classification mode.
+#### Running
 
-!!! Tip "Signal vs Background Plotting"
-    Run `plot_signal` command to generate signal vs background plots after training. Class labels can be set in the `dataset_config.classes`.
+The entry point is `seesawml.signal.dataset.plot_signal:main`.
 
-!!! Note "Multi-class Classification Projections in 2D"
-    For multi-class classification, TSNE and PCA plots can be enabled with `plotting_config.disable_projections: true`. This will generate 2D projections of the feature space using TSNE and PCA algorithms during training at the end of training epochs.
+```bash
+plot_signal
+```
+
+Outputs are written under `<ANALYSIS_ML_RESULTS_DIR>/signal_closure/<checkpoint_stem>/` for a single hypothesis run, or `<...>/signal_closure/<checkpoint_stem>/mass_<m>/` for each mass when `ml_mass` is a list. Each subdir contains:
+
+- `signal_closure.pdf` — multi-page PDF, one page per discriminant variable.
+- `closure_yields.txt` — per-sample yields summary.
+- `signal_closure_merged_hists.p` — pickled merged hists usable for further analysis or replotting.
+- `analysis_graph.pdf` — visualisation of the processor graph used.
+
+#### Configuration (`signal_plot.yaml`)
+
+Top-level keys (read directly by `plot_signal`):
+
+- `weight_field: str` — name of the per-event MC weight column. Default `eventWeight`.
+- `hdf5_preselection: bool` — `true` to read pre-selected HDF5 piles from `ANALYSIS_ML_DATA_DIR`, `false` to run preselection on raw ROOT ntuples from `ANALYSIS_ML_NTUPLES_DIR`.
+- `stage: str` — pile stage to evaluate (`test`, `val`, `calib`, …). Used by both the HDF5 dataloader and the Z-scale calculator.
+- `run_inference: bool` — defaults to `true`; setting `false` skips the event loop and only re-runs the merge + plot step. Useful when iterating on plot styling.
+- `valid_type_fields: dict` — per-jagged-object filter that builds the `valid` mask from a type-field column (matches the HDF5 writer's logic). Each entry: `{type_field: <str>, values: [<int>, ...]}`. Required for ROOT inputs that didn't go through the writer; harmless and ignored when HDF5 already carries `_valid_<obj>`.
+- `ml_mass: float | list[float] | null` — parametrized-NN mass hypothesis.
+  - `null` (default) — no `mlmass` wrapping; the model uses whatever `mlmass` flows in from the input features.
+  - scalar (e.g. `1000.0`) — single hypothesis. Output dir: `<ckpt>/`. Model output remains `(B, num_classes)`.
+  - list (e.g. `[500.0, 600.0, ..., 2000.0]`) — one full closure run per mass; per-mass output dirs `<ckpt>/mass_<m>/`. A length-1 list is treated as a single iteration with the K-axis preserved (`(B, 1, num_classes)`) — useful for downstream code that always expects the K dimension.
+- `score_cut: [min, max] | null` — optional pre-cut applied to the discriminant score.
+- `mc_only: bool` — drawn through to each individual plot config; `true` produces MC-only plots (no data overlay).
+- `plot_sb: bool`, `plot_z: bool` — toggle the S/B and Asimov-Z significance panels in the plotter.
+- `sample_datasets: dict[str, list[str]]` — sample-name → dataset-name(s) mapping. Drives both the per-sample histogram merging and (on the ROOT path) the dataset filter — datasets whose `name` isn't a key here are skipped before the event loop.
+- `plot_signals: list[str]` — sample names (must be keys of `sample_datasets`) that should be overlaid as signal in the final plot. Distinct from `signal_classes`, which is the *training* class name used inside the discriminant kwargs.
+- `signal_classes`, `background_classes: list[str]` — training class names (must match `dataset_config.classes`). Referenced by YAML anchors (`&signal_classes`, `&background_classes`) inside per-discriminant `kwargs`.
+- `plotting_config: dict[str, dict]` — per-discriminant plot specs (see below).
+
+##### Per-discriminant entries (`plotting_config.<name>`)
+
+Each entry is parsed into a `PlotConfig` dataclass. The entry name is also the variable name written into the awkward array, so it's what `MLScoreProcessor` keys on. Common fields:
+
+- `var_name: str` — discriminant key from `MLDiscriminants.DISCRIMINANTS` (e.g. `one_vs_rest_log_ratio`, `groups_log_ratio`, `prior_corrected_groups_log_ratio`, `conditional_signal_probability`, `entropy`, `top1_probability`, `margin_top2`). When the variable is not a discriminant, the histogram is still filled directly from the same-named array column.
+- `hist_bins: int` and `hist_range: [lo, hi]`, or `hist_edges: [..]` — binning.
+- `xlabel`, `ylabel: str`, `xscale`, `yscale: "lin" | "log"`, `xlim`, `ylim: [lo, hi]` — axis decorations forwarded to the plotter.
+- `com: float`, `title: str`, `mc_only: bool` — typically aliased to the top-level anchors (`*com`, `*title`, `*mc_only`).
+- `kwargs: dict` — discriminant-specific. Examples:
+  - `class_name: str` (one-vs-rest discriminants).
+  - `signal_classes`, `background_classes: list[str]` (group-style discriminants).
+  - Any other field accepted by the discriminant's dataclass (see `f9columnar/ml/ml_score.py`). Class-name fields are resolved to indices via the model's `used_labels`; weight-prior fields are filled from `mc_class_weights` automatically.
+
+Discriminant kwargs reference *training* class names (matching `dataset_config.classes`), while `sample_datasets` / `plot_signals` reference *sample* names (matching the keys of `sample_datasets`). Mixing the two is a common source of "Label '...' not found in labels dictionary" / silent missing-overlay bugs.
 
 ### Pairwise Plot
 
 Pairwise features plotting. Use `plot_pairwise --help` to see available options.
 
 ## Fakes Plots
-
-### Closure Plot
-
-Configuration for closure plots available in `closure_plot.yaml`.
-
-- `closure_type: str`: Type of closure plot, can be `all`, `binned`, or `ml`.
-- `atlas_label: str | None`: ATLAS label to be used in the plot.
-- `variabels: dict[str, dict[str, Any]]`: Dictionary defining the variables to be plotted.
-    - `<variable_name>: str`: Name of the variable to plot.
-        - `x_min: float`: Minimum x-axis value.
-        - `x_max: float`: Maximum x-axis value.
-        - `nbins: int`: Number of bins.
-        - `logx: bool`: Whether to use logarithmic x-axis.
-        - `logy: bool`: Whether to use logarithmic y-axis.
-- `ff_standard_binning: dict[str, list[float]]`: Standard binning for fake factor plots.
-    - `pt_bins: list[float]`: List of $p_\mathrm{T}$ bin edges.
-    - `eta_bins: list[float]`: List of $|\eta|$ bin edges.
-    - `met_bins: list[float]`: List of $E_\mathrm{T}^\mathrm{miss}$ bin edges.
-
-### Model Fake Factor Plot
-
-Configuration for model fake factor plots available in `model_ff_plot.yaml`.
-
-- `variables: dict[str, dict[str, Any]]`: Dictionary defining the variables to be plotted.
-    - `<variable_name>: str`: Name of the variable to plot.
-        - `x_min: float`: Minimum x-axis value.
-        - `x_max: float`: Maximum x-axis value.
-        - `nbins: int`: Number of bins.
-        - `logx: bool`: Whether to use logarithmic x-axis.
-        - `log_scale: bool`: Whether to apply logarithmic scale on plot.
-        - `bins: list[float] | None`: Custom bin edges. If provided, other binning options are ignored.
-- `use_density: bool`: Whether to use density for the fake factor calculation. If `false`, will use logits.
-- `pt_eta_density_plot: bool`: Whether to plot $p_\mathrm{T}$ vs $|\eta|$ density plots.
-- `pt_met_density_plot: bool`: Whether to plot $p_\mathrm{T}$ vs $E_\mathrm{T}^\mathrm{miss}$ density plots.
-- `met_eta_density_plot: bool`: Whether to plot $E_\mathrm{T}^\mathrm{miss}$ vs $|\eta|$ density plots.
-- `crack_veto: bool`: Whether to apply crack veto in $\eta$ on the grid of points
-- `plot_crack_veto: bool`: Whether to plot the crack veto region in $\eta$.
-- `binned_ff_file_path: str | None`: Path to the binned fake factor file for comparison. If `null`, will use `ANALYSIS_ML_RESULTS_DIR/closure/binned_ff.p`.
-- `atlas_label: str | None`: ATLAS label to be used in the plot.
 
 ### Subtraction Plot
 

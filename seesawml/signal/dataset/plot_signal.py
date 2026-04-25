@@ -1,6 +1,7 @@
 import glob
 import logging
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -32,6 +33,7 @@ from f9columnar.utils.helpers import load_pickle
 from hydra.utils import to_absolute_path
 from omegaconf import DictConfig
 
+from seesawml.signal.models.ml_mass import wrap_fixed_ml_mass
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
 from seesawml.signal.utils import FullSignalSetupFn
 from seesawml.utils.helpers import setup_analysis_dirs
@@ -140,7 +142,7 @@ def _parse_score_cut(score_cut: tuple[float | None, float | None] | None) -> tup
 
 def _build_tmp_config(
     config: DictConfig,
-) -> tuple[IO[str], dict[str, Any], dict[str, PlotConfig], tuple[float, float], float | None]:
+) -> tuple[IO[str], dict[str, Any], dict[str, PlotConfig], tuple[float, float], float | list[float] | None]:
     dataloader_kwargs = config.dataset_config.dataloader_kwargs
     dataset_kwargs = config.dataset_config.dataset_kwargs
 
@@ -188,10 +190,7 @@ def _build_tmp_config(
 
     score_cut = _parse_score_cut(signal_plot_conf.get("score_cut", None))
 
-    ml_mass: float | None = signal_plot_conf.get("ml_mass", None)
-    if ml_mass is not None:
-        ml_mass = float(ml_mass)
-        logging.info(f"Using mass point {ml_mass} GeV.")
+    ml_mass: float | list[float] | None = signal_plot_conf.get("ml_mass", None)
 
     return tmp_conf_file, merged_conf, parsed_plot_configs, score_cut, ml_mass
 
@@ -224,10 +223,13 @@ def _plot_hists(
     merged_dir = Path(merged_path).parent
     save_path = merged_dir / "signal_closure.pdf"
 
+    datasets_filter = [f"^{re.escape(name)}$" for name in sample_datasets.keys()]
+
     yields = plotter.multi_plot(
         plot_configs=plot_configs,
         save_path=str(save_path),
         yields=True,
+        datasets=datasets_filter,
         plot_signals=signal_datasets,
         plot_sb=plot_sb,
         plot_z=plot_z,
@@ -286,59 +288,83 @@ def _get_z_scale(ntuple_location: str, stage_split_piles: dict[str, Any], stage:
     return scale
 
 
-@hydra.main(
-    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
-    config_name="training_config",
-    version_base=None,
-)
-def main(config: DictConfig):
-    setup_logger(config.min_logging_level)
+def _normalize_ml_mass_list(ml_mass: float | list[float] | None) -> list[float | None]:
+    if ml_mass is None:
+        return [None]
 
-    setup_analysis_dirs(config, verbose=False)
+    if isinstance(ml_mass, (int, float)):
+        return [float(ml_mass)]
 
-    torch.set_float32_matmul_precision(config.experiment_config.get("float32_matmul_precision", "high"))
+    masses: list[float | None] = [float(m) for m in ml_mass]
+    if len(masses) == 0:
+        masses = [None]
 
-    l_module, load_checkpoint = load_sig_bkg_model(config, events_only=True, device=torch.device("cpu"))
-    model_selection = l_module.selection
+    return masses
 
-    use_varlen: bool = hasattr(l_module.model, "use_varlen") and l_module.model.use_varlen  # type: ignore[assignment]
-    data_is_varlen: bool = model_selection.is_varlen()
-    varlen_to_padded: bool = data_is_varlen and config.dataset_config.get("varlen_to_padded", False)
-    combine_varlen_objects: bool = False
 
-    if use_varlen:
-        if not varlen_to_padded:
-            combine_varlen_objects = True
-            logging.info("[green]Enabled varlen data input.")
-        else:
-            logging.info("[yellow]Enabled padding of varlen objects.")
-    elif varlen_to_padded:
-        logging.info("[yellow]Enabled padding of varlen objects (model uses padded input).")
+def _save_subdir_for_mass(load_checkpoint: str, ml_mass: float | None) -> str:
+    base = os.path.join("signal_closure", Path(load_checkpoint).stem)
+    if ml_mass is None:
+        return base
+    return os.path.join(base, f"mass_{int(ml_mass)}")
 
-    tmp_conf_file, merged_conf, parsed_plot_configs, score_cut, ml_mass = _build_tmp_config(config)
 
-    all_columns, used_columns = set(), set()
-    for k in model_selection.keys():
-        all_columns.update(model_selection[k].all_columns)
-        used_columns.update(model_selection[k].used_columns)
+def _filter_event_loop_datasets(
+    analysis: PreselectionPhysicsAnalysis,
+    sample_datasets: dict[str, list[str]] | None,
+) -> None:
+    if sample_datasets is None or analysis.event_loop is None:
+        return
 
-    plotting_columns = set()
-    for plot_conf in parsed_plot_configs.values():
-        plotting_columns.add(plot_conf.var_name)
+    keep_names = set(sample_datasets.keys())
+    for attr in ("mc_datasets", "data_datasets"):
+        datasets = getattr(analysis.event_loop, attr, None)
+        if datasets is None:
+            continue
 
-    proc_columns = plotting_columns.union(used_columns)
-    proc_columns.add("valid")
+        kept = [ds for ds in datasets if ds.name in keep_names]
+        skipped = [ds.name for ds in datasets if ds.name not in keep_names]
 
-    is_hdf5_preselection = merged_conf.get("hdf5_preselection", True)
-    if is_hdf5_preselection:
-        logging.info("Running closure test with HDF5 preselection.")
-    else:
-        logging.info("Running closure test with ROOT preselection.")
+        if skipped:
+            logging.info(f"Skipping datasets not in sample_datasets: {skipped}")
+        setattr(analysis.event_loop, attr, kept if kept else None)
+
+
+def _run_one_mass(
+    *,
+    config: DictConfig,
+    base_model: torch.nn.Module,
+    model_selection: Any,
+    events_only: bool,
+    use_varlen: bool,
+    varlen_to_padded: bool,
+    combine_varlen_objects: bool,
+    tmp_conf_path: str,
+    merged_conf: dict[str, Any],
+    parsed_plot_configs: dict[str, PlotConfig],
+    score_cut: tuple[float, float],
+    all_columns: set[str],
+    proc_columns: set[str],
+    is_hdf5_preselection: bool,
+    hdf5_metadata: dict[str, Any] | None,
+    load_checkpoint: str,
+    ml_mass: float | None,
+) -> None:
+    """Run the full closure pipeline for a single mass hypothesis."""
+    if ml_mass is not None:
+        logging.info(f"[bold cyan]=== Running closure for ml_mass = {ml_mass} GeV ===[/bold cyan]")
+
+    wrapped_model = wrap_fixed_ml_mass(
+        base_model,
+        model_selection,
+        events_only=events_only,
+        ml_mass=ml_mass,
+    )
 
     analysis = PreselectionPhysicsAnalysis(
-        tmp_conf_file.name,
+        tmp_conf_path,
         local_job_name="signal_closure",
-        save_subdir=os.path.join("signal_closure", Path(load_checkpoint).stem),
+        save_subdir=_save_subdir_for_mass(load_checkpoint, ml_mass),
         is_hdf5_preselection=is_hdf5_preselection,
     )
 
@@ -351,11 +377,10 @@ def main(config: DictConfig):
             combine_varlen_objects=combine_varlen_objects,
             setup_fn=FullSignalSetupFn(),
         )
-        hdf5_metadata = get_hdf5_metadata(config.dataset_config.files, resolve_path=True)
 
     model_metadata = ModelMetadata(
         selection=model_selection,
-        events_only=l_module.events_only,
+        events_only=events_only,
         use_varlen=use_varlen,
         score_cut=score_cut,
         ml_mass=ml_mass,
@@ -369,7 +394,7 @@ def main(config: DictConfig):
     save_path.mkdir(parents=True, exist_ok=True)
 
     inference_server = InferenceServer(
-        models={"model": l_module.model},
+        models={"model": wrapped_model},
         device="cuda:0" if config.experiment_config.accelerator == "gpu" else "cpu",
         num_workers=config.dataset_config.dataloader_kwargs.get("num_workers", 0),
         server_id="signal_closure_server",
@@ -390,6 +415,7 @@ def main(config: DictConfig):
     scale_proc = ScaleJaggedBranchesHandler(to_gev_jagged=["pt", "e"] if not is_hdf5_preselection else None)
 
     if is_hdf5_preselection:
+        assert hdf5_metadata is not None
         dl_selection = get_column_selection(config.dataset_config.files, list(proc_columns))
         inputs_proc = WeightedDatasetBatchToAwkward(
             selection=dl_selection,
@@ -458,6 +484,9 @@ def main(config: DictConfig):
 
     analysis.initialize(ntuple_location=ntuple_location, draw_graph=False)
 
+    if not is_hdf5_preselection:
+        _filter_event_loop_datasets(analysis, merged_conf.get("sample_datasets", None))
+
     if merged_conf.get("run_inference", True):
         analysis.run()
 
@@ -477,11 +506,91 @@ def main(config: DictConfig):
         merged_path,
         parsed_plot_configs,
         sample_datasets=merged_conf.get("sample_datasets", None),
-        signal_datasets=merged_conf.get("signal_classes", None),
+        signal_datasets=merged_conf.get("plot_signals", None),
         plot_sb=merged_conf.get("plot_sb", False),
         plot_z=merged_conf.get("plot_z", False),
         scale_z=z_scale,
     )
+
+
+@hydra.main(
+    config_path=os.path.join(os.environ["ANALYSIS_ML_CONFIG_DIR"], "signal"),
+    config_name="training_config",
+    version_base=None,
+)
+def main(config: DictConfig):
+    setup_logger(config.min_logging_level)
+
+    setup_analysis_dirs(config, verbose=False)
+
+    torch.set_float32_matmul_precision(config.experiment_config.get("float32_matmul_precision", "high"))
+
+    l_module, load_checkpoint = load_sig_bkg_model(config, events_only=True, device=torch.device("cpu"))
+    base_model = l_module.model
+    model_selection = l_module.selection
+
+    use_varlen: bool = hasattr(l_module.model, "use_varlen") and l_module.model.use_varlen  # type: ignore[assignment]
+    data_is_varlen: bool = model_selection.is_varlen()
+    varlen_to_padded: bool = data_is_varlen and config.dataset_config.get("varlen_to_padded", False)
+    combine_varlen_objects: bool = False
+
+    if use_varlen:
+        if not varlen_to_padded:
+            combine_varlen_objects = True
+            logging.info("[green]Enabled varlen data input.")
+        else:
+            logging.info("[yellow]Enabled padding of varlen objects.")
+    elif varlen_to_padded:
+        logging.info("[yellow]Enabled padding of varlen objects (model uses padded input).")
+
+    tmp_conf_file, merged_conf, parsed_plot_configs, score_cut, ml_mass = _build_tmp_config(config)
+
+    all_columns, used_columns = set(), set()
+    for k in model_selection.keys():
+        all_columns.update(model_selection[k].all_columns)
+        used_columns.update(model_selection[k].used_columns)
+
+    plotting_columns = set()
+    for plot_conf in parsed_plot_configs.values():
+        plotting_columns.add(plot_conf.var_name)
+
+    proc_columns = plotting_columns.union(used_columns)
+    proc_columns.add("valid")
+
+    is_hdf5_preselection = merged_conf.get("hdf5_preselection", True)
+    if is_hdf5_preselection:
+        logging.info("Running closure test with HDF5 preselection.")
+    else:
+        logging.info("Running closure test with ROOT preselection.")
+
+    hdf5_metadata: dict[str, Any] | None = None
+    if is_hdf5_preselection:
+        hdf5_metadata = get_hdf5_metadata(config.dataset_config.files, resolve_path=True)
+
+    ml_mass_list = _normalize_ml_mass_list(ml_mass)
+    if len(ml_mass_list) > 1:
+        logging.info(f"Looping over {len(ml_mass_list)} mass hypotheses: {ml_mass_list}")
+
+    for m in ml_mass_list:
+        _run_one_mass(
+            config=config,
+            base_model=base_model,
+            model_selection=model_selection,
+            events_only=l_module.events_only,
+            use_varlen=use_varlen,
+            varlen_to_padded=varlen_to_padded,
+            combine_varlen_objects=combine_varlen_objects,
+            tmp_conf_path=tmp_conf_file.name,
+            merged_conf=merged_conf,
+            parsed_plot_configs=parsed_plot_configs,
+            score_cut=score_cut,
+            all_columns=all_columns,
+            proc_columns=proc_columns,
+            is_hdf5_preselection=is_hdf5_preselection,
+            hdf5_metadata=hdf5_metadata,
+            load_checkpoint=load_checkpoint,
+            ml_mass=m,
+        )
 
 
 if __name__ == "__main__":
