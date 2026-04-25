@@ -75,16 +75,7 @@ class FullSignalSetupFn(DefaultSetupFn):
         if valid is not None:
             return valid.astype(np.bool_)
 
-        # varlen fallback: no valid column in HDF5
-        if ds.X.ndim == 2:
-            return np.ones(ds.X.shape[0], dtype=np.bool_)  # every row is a real particle
-
-        # padded fallback: a row is valid if not all features equal the pad value
-        pad_value = self._selection[ds_name].pad_value
-        if pad_value is None:
-            raise RuntimeError(f"Pad value must be specified for dataset '{ds_name}' to determine valid entries.")
-
-        return ~np.all(ds.X == pad_value, axis=-1)
+        raise RuntimeError(f"Missing 'valid' auxiliary data for dataset '{ds_name}'!")
 
 
 def get_classifier_labels(

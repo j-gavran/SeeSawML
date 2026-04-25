@@ -1,15 +1,3 @@
-"""Standalone CLI script for pairwise feature plotting.
-
-Computes and plots ParT-style pairwise features (delta_r, kt, z, m2) directly from HDF5 data.
-Optionally computes attention gradient importance if a model checkpoint is provided.
-
-Usage:
-    plot_pairwise
-    plot_pairwise 50000
-    plot_pairwise -c signal/2L -n 100000
-    plot_pairwise -c signal/2L -m /path/to/model.ckpt
-"""
-
 import argparse
 import copy
 import logging
@@ -24,11 +12,11 @@ import torch
 from einops import rearrange
 from f9columnar.hdf5_dataloader import full_collate_fn, get_hdf5_dataloader
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata
+from f9columnar.utils.loggers import get_progress_events
 from matplotlib.lines import Line2D
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig, OmegaConf, open_dict
 from omegaconf import DictConfig as OmegaDictConfig
 from scipy.ndimage import gaussian_filter
-from tqdm import tqdm
 
 from seesawml.models.nn_modules import BaseLightningModule
 from seesawml.models.transformers.attention import build_adjacency_attention_mask
@@ -36,9 +24,8 @@ from seesawml.models.transformers.part.config import DEFAULT_PARTICLE_MASSES, OB
 from seesawml.models.transformers.part.pairwise_features import PairwiseFeaturesCalculator, derive_energy_from_mass
 from seesawml.models.transformers.part.particle_transformer import ParticleTransformer
 from seesawml.signal.training.sig_bkg_trainer import load_sig_bkg_model
-from seesawml.signal.utils import get_classifier_labels
-from seesawml.utils.helpers import get_hash_key, setup_analysis_dirs
-from seesawml.utils.hydra_initialize import get_hydra_config
+from seesawml.signal.utils import FullSignalSetupFn, get_classifier_labels
+from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.loggers import setup_logger
 from seesawml.utils.plots_utils import save_plot
 
@@ -58,13 +45,7 @@ QUANTITY_UNITS = {
     "m2": r"[GeV$^2$]",
 }
 
-OBJECT_LABEL_PREFIX = {"jets": "j", "electrons": "e", "muons": "μ", "taus": "τ"}
-
-DATASET_SHORTHAND = {
-    "0L": "ttHcc_0L_flat",
-    "1L": "ttHcc_1L_flat",
-    "2L": "ttHcc_2L_jagged",
-}
+OBJECT_LABEL_PREFIX = {"jets": r"$j$", "electrons": r"$e$", "muons": r"$\mu$", "taus": r"$\tau$"}
 
 
 @dataclass
@@ -916,11 +897,14 @@ def build_object_specs(selection) -> list[ObjectSpec]:
             logging.warning(f"Skipping {obj_name}: missing pt/eta/phi columns")
             continue
 
+        sel = selection[obj_name]
+        n_objects = sel.max_length if sel.is_varlen and sel.max_length else sel.n_objects
+
         specs.append(
             ObjectSpec(
                 name=obj_name,
-                n_objects=selection[obj_name].n_objects,
-                pad_value=selection[obj_name].pad_value,
+                n_objects=n_objects,
+                pad_value=sel.pad_value,
                 rest_mass=DEFAULT_PARTICLE_MASSES.get(short_name),
                 pt_idx=idx["pt"],
                 eta_idx=idx["eta"],
@@ -956,15 +940,15 @@ def extract_kinematics(
     pt_parts, eta_parts, phi_parts, energy_parts, mask_parts = [], [], [], [], []
 
     for spec in specs:
-        X_obj = batch_data[spec.name][0][indices]
+        X_obj = batch_data[spec.name]["X"][indices]
         pt = X_obj[:, :, spec.pt_idx]
         eta = X_obj[:, :, spec.eta_idx]
         phi = X_obj[:, :, spec.phi_idx]
 
-        if spec.pad_value is not None:
-            obj_mask = pt == spec.pad_value
-        else:
-            obj_mask = torch.zeros_like(pt, dtype=torch.bool)
+        y_aux = batch_data[spec.name].get("y_aux")
+        if y_aux is None:
+            raise RuntimeError(f"Missing y_aux (validity mask) for {spec.name}.")
+        obj_mask = ~y_aux[indices].bool()
 
         pt = pt.masked_fill(obj_mask, 0.0)
         eta = eta.masked_fill(obj_mask, 0.0)
@@ -1009,123 +993,140 @@ def compute_attention_gradients(
         logging.error("Model does not have pairwise attention. Cannot compute gradients.")
         return accumulator
 
-    pbar = tqdm(desc="Computing attention gradients", leave=False)
+    progress = get_progress_events()
+    total = len(class_labels) * n_events_per_class
+    with progress:
+        task = progress.add_task("Computing attention gradients", total=total)
 
-    for batch in dataloader:
-        batch_data, _ = batch
-        y_true = batch_data["events"][1]
+        for batch in dataloader:
+            batch_data, _ = batch
+            y_true = batch_data["events"]["y"]
 
-        if y_true is None:
-            continue
+            if y_true is None:
+                continue
 
-        y_np = y_true.cpu().numpy()
-        batch_size = len(y_np)
+            y_np = y_true.cpu().numpy()
+            batch_size = len(y_np)
 
-        if accumulator.is_done(class_labels, n_events_per_class):
-            break
+            if accumulator.is_done(class_labels, n_events_per_class):
+                break
 
-        need_more = any(
-            accumulator.get_count(label_to_name.get(int(idx), f"class_{idx}")) < n_events_per_class
-            for idx in np.unique(y_np)
-        )
-
-        if not need_more:
-            pbar.update(batch_size)
-            continue
-
-        X_events = batch_data["events"][0].to(device)
-        Xs = list(batch_data[spec.name][0].to(device) for spec in specs)
-        y_true = y_true.to(device)
-
-        part_model: ParticleTransformer = model.model  # type: ignore[assignment]
-
-        x_jagged, x_jagged_valid = part_model.jagged_preprocessor(Xs)
-
-        # Build pairwise features manually for gradient tracking
-        pt_parts, eta_parts, phi_parts, energy_parts, mask_parts = [], [], [], [], []
-
-        for spec_model in part_model._particle_attention_specs:
-            tensor_idx = part_model.object_name_to_tensor_idx[spec_model.object_name]
-            x_obj = Xs[tensor_idx]
-            mask_slice = part_model.object_slices[spec_model.object_name]
-            obj_mask = x_jagged_valid[:, mask_slice]
-
-            pt = x_obj[:, :, spec_model.pt_index].masked_fill(obj_mask, 0.0)
-            eta = x_obj[:, :, spec_model.eta_index].masked_fill(obj_mask, 0.0)
-            phi = x_obj[:, :, spec_model.phi_index].masked_fill(obj_mask, 0.0)
-
-            if spec_model.energy_index is not None:
-                energy = x_obj[:, :, spec_model.energy_index]
-            else:
-                energy = derive_energy_from_mass(pt, eta, spec_model.rest_mass)  # type: ignore[arg-type]
-            energy = energy.masked_fill(obj_mask, 0.0)
-
-            pt_parts.append(pt)
-            eta_parts.append(eta)
-            phi_parts.append(phi)
-            energy_parts.append(energy)
-            mask_parts.append(obj_mask)
-
-        pt_all = torch.cat(pt_parts, dim=1)
-        eta_all = torch.cat(eta_parts, dim=1)
-        phi_all = torch.cat(phi_parts, dim=1)
-        energy_all = torch.cat(energy_parts, dim=1)
-        mask_all = torch.cat(mask_parts, dim=1)
-
-        pairwise_raw, pairwise_mask = part_model.pairwise_calculator(pt_all, eta_all, phi_all, energy_all, mask_all)
-        pairwise_raw = pairwise_raw.detach().requires_grad_(True)
-
-        pairwise_bias = part_model.pairwise_embedder(pairwise_raw, pairwise_mask.unsqueeze(1))
-        particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
-
-        if part_model.flat_embeddings is not None:
-            x_flat = part_model.flat_embeddings(X_events)
-            x_jagged = part_model.embeddings_fuser(
-                x_flat,
-                x_jagged,
-                mask=None if part_model.disable_flat_embeddings_mask else x_jagged_valid,
+            need_more = any(
+                accumulator.get_count(label_to_name.get(int(idx), f"class_{idx}")) < n_events_per_class
+                for idx in np.unique(y_np)
             )
 
-        for block in part_model.particle_blocks:
-            x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
+            if not need_more:
+                progress.update(task, advance=batch_size)
+                continue
 
-        x_jagged = part_model.final_particle_norm(x_jagged)
+            X_events = batch_data["events"]["X"].to(device)
+            Xs = list(batch_data[spec.name]["X"].to(device) for spec in specs)
+            y_true = y_true.to(device)
 
-        cls_token = part_model.cls_token.expand(x_jagged.shape[0], -1, -1)
-        cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=device)
-        cls_mask = torch.cat([cls_mask, x_jagged_valid], dim=1)
-        cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
+            part_model: ParticleTransformer = model.model  # type: ignore[assignment]
 
-        for block in part_model.class_blocks:
-            cls_token = block(cls_token, x_jagged, mask=cls_mask)
+            x_jagged, x_jagged_valid = part_model.jagged_preprocessor(Xs)
 
-        logits = part_model.to_logits(cls_token.squeeze(1))
-        logits.abs().sum().backward()
+            # Build pairwise features manually for gradient tracking
+            pt_parts, eta_parts, phi_parts, energy_parts, mask_parts = [], [], [], [], []
 
-        if pairwise_raw.grad is not None:
-            grads = pairwise_raw.grad.detach().cpu().numpy()
+            for spec_model in part_model._particle_attention_specs:
+                tensor_idx = part_model.object_name_to_tensor_idx[spec_model.object_name]
+                x_obj = Xs[tensor_idx]
+                mask_slice = part_model.object_slices[spec_model.object_name]
+                obj_mask = x_jagged_valid[:, mask_slice]
 
-            for label_idx in np.unique(y_np):
-                class_name = label_to_name.get(int(label_idx), f"class_{label_idx}")
-                if accumulator.get_count(class_name) >= n_events_per_class:
-                    continue
+                pt = x_obj[:, :, spec_model.pt_index].masked_fill(obj_mask, 0.0)
+                eta = x_obj[:, :, spec_model.eta_index].masked_fill(obj_mask, 0.0)
+                phi = x_obj[:, :, spec_model.phi_index].masked_fill(obj_mask, 0.0)
 
-                cls_mask_np = y_np == label_idx
-                n_to_add = min(
-                    int(cls_mask_np.sum()),
-                    n_events_per_class - accumulator.get_count(class_name),
+                if spec_model.energy_index is not None:
+                    energy = x_obj[:, :, spec_model.energy_index]
+                else:
+                    energy = derive_energy_from_mass(pt, eta, spec_model.rest_mass)  # type: ignore[arg-type]
+                energy = energy.masked_fill(obj_mask, 0.0)
+
+                pt_parts.append(pt)
+                eta_parts.append(eta)
+                phi_parts.append(phi)
+                energy_parts.append(energy)
+                mask_parts.append(obj_mask)
+
+            pt_all = torch.cat(pt_parts, dim=1)
+            eta_all = torch.cat(eta_parts, dim=1)
+            phi_all = torch.cat(phi_parts, dim=1)
+            energy_all = torch.cat(energy_parts, dim=1)
+            mask_all = torch.cat(mask_parts, dim=1)
+
+            pairwise_raw, pairwise_mask = part_model.pairwise_calculator(pt_all, eta_all, phi_all, energy_all, mask_all)
+            pairwise_raw = pairwise_raw.detach().requires_grad_(True)
+
+            pairwise_bias = part_model.pairwise_embedder(pairwise_raw, pairwise_mask.unsqueeze(1))
+            particle_adjacency_mask = build_adjacency_attention_mask(x_jagged_valid)
+
+            if part_model.flat_embeddings is not None:
+                x_flat = part_model.flat_embeddings(X_events)
+                x_jagged = part_model.embeddings_fuser(
+                    x_flat,
+                    x_jagged,
+                    mask=None if part_model.disable_flat_embeddings_mask else x_jagged_valid,
                 )
 
-                if n_to_add > 0:
-                    sel = np.flatnonzero(cls_mask_np)[:n_to_add]
-                    accumulator.add_batch(class_name, grads[sel].mean(axis=0), n_to_add)
+            for block in part_model.particle_blocks:
+                x_jagged = block(x_jagged, mask=particle_adjacency_mask, bias=pairwise_bias)
 
-            pairwise_raw.grad = None
+            x_jagged = part_model.final_particle_norm(x_jagged)
 
-        pbar.update(batch_size)
+            cls_token = part_model.cls_token.expand(x_jagged.shape[0], -1, -1)
+            cls_mask = torch.zeros(x_jagged.shape[0], 1, dtype=torch.bool, device=device)
+            cls_mask = torch.cat([cls_mask, x_jagged_valid], dim=1)
+            cls_mask = rearrange(cls_mask, "b n -> b 1 1 n")
 
-    pbar.close()
+            for block in part_model.class_blocks:
+                cls_token = block(cls_token, x_jagged, mask=cls_mask)
+
+            logits = part_model.to_logits(cls_token.squeeze(1))
+            logits.abs().sum().backward()
+
+            if pairwise_raw.grad is not None:
+                grads = pairwise_raw.grad.detach().cpu().numpy()
+
+                for label_idx in np.unique(y_np):
+                    class_name = label_to_name.get(int(label_idx), f"class_{label_idx}")
+                    if accumulator.get_count(class_name) >= n_events_per_class:
+                        continue
+
+                    cls_mask_np = y_np == label_idx
+                    n_to_add = min(
+                        int(cls_mask_np.sum()),
+                        n_events_per_class - accumulator.get_count(class_name),
+                    )
+
+                    if n_to_add > 0:
+                        sel = np.flatnonzero(cls_mask_np)[:n_to_add]
+                        accumulator.add_batch(class_name, grads[sel].mean(axis=0), n_to_add)
+
+                pairwise_raw.grad = None
+
+            progress.update(task, advance=batch_size)
+
     return accumulator
+
+
+def _compact_valid_slots(batch_data: dict, specs: list[ObjectSpec]) -> None:
+    """Per-event reorder: move `valid=True` slots to the front so slot index = i-th valid particle."""
+    for spec in specs:
+        ds = batch_data[spec.name]
+        y_aux = ds.get("y_aux")
+        if y_aux is None:
+            raise RuntimeError(f"Missing y_aux (validity mask) for {spec.name}!")
+
+        valid = y_aux.bool()
+        order = valid.int().argsort(dim=1, descending=True, stable=True)
+        X = ds["X"]
+        ds["X"] = torch.gather(X, 1, order.unsqueeze(-1).expand_as(X))
+        ds["y_aux"] = torch.gather(valid, 1, order)
 
 
 def _process_batch(
@@ -1137,7 +1138,7 @@ def _process_batch(
     n_events_per_class: int,
 ) -> bool:
     """Process a single batch. Returns True if done collecting."""
-    y_true = batch_data["events"][1]
+    y_true = batch_data["events"]["y"]
     if y_true is None:
         return False
 
@@ -1160,6 +1161,7 @@ def _process_batch(
     keep_t = torch.as_tensor(keep_indices, dtype=torch.long, device=y_true.device)
     y_sel = y_true[keep_t].cpu().numpy()
 
+    _compact_valid_slots(batch_data, specs)
     pt, eta, phi, energy, mask = extract_kinematics(batch_data, specs, keep_t)
 
     with torch.no_grad():
@@ -1211,6 +1213,7 @@ def run_plot_pairwise(
         column_names=column_names,
         step_size=dataloader_kwargs.pop("step_size", None),
         collate_fn=full_collate_fn,
+        setup_fn=FullSignalSetupFn(),
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dataloader_kwargs,
     )
@@ -1236,21 +1239,21 @@ def run_plot_pairwise(
             logging.error("No class labels available.")
             return
 
-    pbar = tqdm(desc="Processing events", total=num_entries, leave=False)
+    progress = get_progress_events()
+    with progress:
+        task = progress.add_task("Processing events", total=num_entries)
 
-    for batch in dataloader:
-        batch_data, _ = batch
-        batch_size = batch_data["events"][0].shape[0]
+        for batch in dataloader:
+            batch_data, _ = batch
+            batch_size = batch_data["events"]["X"].shape[0]
 
-        done = _process_batch(batch_data, specs, calculator, accumulator, class_labels, n_events_per_class)
+            done = _process_batch(batch_data, specs, calculator, accumulator, class_labels, n_events_per_class)
 
-        pbar.update(batch_size)
+            progress.update(task, advance=batch_size)
 
-        if done:
-            logging.info(f"Reached {n_events_per_class} events per class.")
-            break
-
-    pbar.close()
+            if done:
+                logging.info(f"Reached {n_events_per_class} events per class.")
+                break
 
     pairwise_avg, presence, samples, counts = accumulator.finalize()
 
@@ -1363,6 +1366,7 @@ def _run_attention_gradient_analysis(
             files=files,
             column_names=column_names,
             collate_fn=full_collate_fn,
+            setup_fn=FullSignalSetupFn(),
             dataset_kwargs=grad_kwargs,
             dataloader_kwargs=dataloader_kwargs or {},
         )
@@ -1394,71 +1398,6 @@ def _run_attention_gradient_analysis(
         logging.error(f"Attention gradient analysis failed: {e}")
 
         traceback.print_exc()
-
-
-def _resolve_config(config_arg: str) -> tuple[str, list[str] | None]:
-    """Resolve CLI config argument to (config_dir, overrides)."""
-    base = os.environ["ANALYSIS_ML_CONFIG_DIR"]
-    cfg_dir = os.path.join(base, config_arg)
-
-    def has_config(path: str) -> bool:
-        return os.path.isfile(os.path.join(path, "training_config.yaml"))
-
-    if os.path.isdir(cfg_dir) and has_config(cfg_dir):
-        return cfg_dir, None
-
-    if "/" not in config_arg:
-        raise RuntimeError(f"Config not found: {cfg_dir}")
-
-    cfg_name, dataset_token = config_arg.split("/", 1)
-    cfg_dir = os.path.join(base, cfg_name)
-
-    if not (os.path.isdir(cfg_dir) and has_config(cfg_dir)):
-        raise RuntimeError(f"Config not found: {cfg_dir}")
-
-    ds_dir = os.path.join(cfg_dir, "dataset_config")
-    if not os.path.isdir(ds_dir):
-        return cfg_dir, None
-
-    # Try exact match
-    if os.path.isfile(os.path.join(ds_dir, f"{dataset_token}.yaml")):
-        return cfg_dir, [f"dataset_config={dataset_token}"]
-
-    # Try shorthand
-    if dataset_token in DATASET_SHORTHAND:
-        shorthand = DATASET_SHORTHAND[dataset_token]
-        if os.path.isfile(os.path.join(ds_dir, f"{shorthand}.yaml")):
-            return cfg_dir, [f"dataset_config={shorthand}"]
-
-    # Fuzzy match
-    try:
-        available = [f[:-5] for f in os.listdir(ds_dir) if f.endswith(".yaml")]
-    except OSError:
-        return cfg_dir, None
-
-    matches = [n for n in available if dataset_token in n]
-    if not matches:
-        return cfg_dir, None
-
-    prefs = ["jagged", "flat"] if dataset_token == "2L" else ["flat", "jagged"]
-    for p in prefs:
-        hit = next((m for m in matches if p in m), None)
-        if hit:
-            return cfg_dir, [f"dataset_config={hit}"]
-
-    return cfg_dir, [f"dataset_config={matches[0]}"]
-
-
-def _infer_default_config() -> str:
-    """Infer default config from ANALYSIS_ML_DATA_DIR."""
-    data_dir = os.environ.get("ANALYSIS_ML_DATA_DIR", "")
-    base = os.path.basename(os.path.normpath(data_dir)) if data_dir else ""
-
-    for ch in ("0L", "1L", "2L"):
-        if ch in base:
-            return f"signal/{ch}"
-
-    return "signal"
 
 
 def _parse_class_labels(config: DictConfig, labels: dict | None) -> tuple[dict[str, int], dict]:
@@ -1511,47 +1450,53 @@ def main() -> None:
         description="Plot ParT-style pairwise features from HDF5 data.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Computes and plots ParT-style pairwise features (delta_r, kt, z, m2) directly from HDF5 data.
+Optionally computes attention gradient importance if a model checkpoint is provided.
+
 Examples:
-    plot_pairwise
-    plot_pairwise 50000
-    plot_pairwise -c signal/2L
-    plot_pairwise -c signal/2L -n 10000
-    plot_pairwise -c signal/2L -m /path/to/model.ckpt
+    plot_pairwise --dataset-config /path/to/dataset_config.yaml
+    plot_pairwise --dataset-config /path/to/dataset_config.yaml --data-dir /path/to/hdf5
+    plot_pairwise --dataset-config /path/to/dataset_config.yaml -n 50000
         """,
     )
-    parser.add_argument("n_events_positional", nargs="?", type=int, help="Max events per class")
-    parser.add_argument("-c", "--config", type=str, help="Config path (e.g., signal/2L)")
+    parser.add_argument("--dataset-config", type=str, required=True, help="Path to dataset config YAML")
+    parser.add_argument(
+        "--data-dir",
+        type=str,
+        default=None,
+        help="Path to HDF5 ntuples directory (default: $ANALYSIS_ML_DATA_DIR)",
+    )
     parser.add_argument("-n", "--n_events", type=int, default=100_000, help="Max events per class")
-    parser.add_argument("-s", "--scale", action="store_true", help="Use scaled features")
     parser.add_argument("-m", "--model", type=str, help="Model checkpoint for gradient analysis")
 
     args = parser.parse_args()
 
-    if args.n_events_positional is not None:
-        args.n_events = args.n_events_positional
+    if args.data_dir:
+        os.environ["ANALYSIS_ML_DATA_DIR"] = args.data_dir
 
-    config_arg = args.config or _infer_default_config()
-    cfg_dir, overrides = _resolve_config(config_arg)
+    data_dir = os.environ.get("ANALYSIS_ML_DATA_DIR")
+    if not data_dir:
+        raise RuntimeError("No data directory set. Pass --data-dir or export ANALYSIS_ML_DATA_DIR.")
 
-    config = get_hydra_config(cfg_dir, "training_config", overrides=overrides)
+    dataset_config = OmegaConf.load(args.dataset_config)
+    config = OmegaConf.create({"dataset_config": dataset_config, "min_logging_level": "info"})
+
     setup_logger(config.min_logging_level)
-    setup_analysis_dirs(config, verbose=False)
+
+    files_pattern = os.path.join(data_dir, config.dataset_config.files)
 
     dataset_kwargs = dict(config.dataset_config.dataset_kwargs)
+    dataset_kwargs.pop("imbalanced_sampler", None)
+    dataset_kwargs.pop("imbalanced_sampler_kwargs", None)
 
-    if args.scale:
-        logging.info("Using feature scaling.")
-        fs = config.dataset_config.feature_scaling
-        dataset_kwargs.update(
-            {
-                "numer_scaler_type": fs.get("numer_scaler_type"),
-                "categ_scaler_type": fs.get("categ_scaler_type"),
-                "scaler_path": fs.get("save_path"),
-                "scalers_extra_hash": get_hash_key(config.dataset_config),
-            }
-        )
+    metadata = get_hdf5_metadata(files_pattern, resolve_path=True)
 
-    metadata = get_hdf5_metadata(config.dataset_config.files, resolve_path=True)
+    if metadata.get("varlen", False):
+        varlen_to_padded = config.dataset_config.get("varlen_to_padded", False)
+        dataset_kwargs["varlen_to_padded"] = varlen_to_padded
+        if not varlen_to_padded:
+            dataset_kwargs["combine_varlen_objects"] = True
+
     labels = metadata.get("labels")
 
     class_labels, label_kwargs = _parse_class_labels(config, labels)
@@ -1559,11 +1504,16 @@ Examples:
 
     custom_groups = _get_custom_groups(config)
 
+    logging.info(f"Using HDF5 data from {files_pattern}.")
     logging.info(f"Processing up to {args.n_events} events per class...")
 
+    column_names = list(config.dataset_config.features)
+    if "valid" not in column_names:
+        column_names.append("valid")
+
     run_plot_pairwise(
-        files=config.dataset_config.files,
-        column_names=config.dataset_config.features,
+        files=files_pattern,
+        column_names=column_names,
         n_events_per_class=args.n_events,
         dataset_kwargs=dataset_kwargs,
         dataloader_kwargs=dict(config.dataset_config.dataloader_kwargs),

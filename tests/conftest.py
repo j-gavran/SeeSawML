@@ -23,8 +23,8 @@ for key, value in _env_defaults.items():
     os.environ.setdefault(key, value)
 
 TAR_URLS = [
-    "https://cernbox.cern.ch/s/3dKLM6wM28YUjGs/download",
-    "https://unilj-my.sharepoint.com/personal/jg14501_student_uni-lj_si/_layouts/15/download.aspx?share=IQC968uPTJZXQ6OJPP5BLUirAeP0PJ8UstwxsUzsO-Lge-k",
+    "https://cernbox.cern.ch/s/BKMojNxpXCI8hy5/download",
+    "https://unilj-my.sharepoint.com/personal/jg14501_student_uni-lj_si/_layouts/15/download.aspx?share=IQAynOh5piIqSolg7A07l1POAWIyYtONcSVz45EuEVrbR8s",
 ]
 DATA_DIR = _tests_dir / "data"
 
@@ -37,13 +37,15 @@ class TestData:
     def __init__(self) -> None:
         self.root_data_dir = DATA_DIR / self.TAR_PREFIX / "root"
         self.hdf5_data_dir = DATA_DIR / self.TAR_PREFIX / "hdf5"
+        self.hdf5_varlen_data_dir = DATA_DIR / self.TAR_PREFIX / "hdf5_varlen"
 
     def _download_and_extract(self) -> None:
         if self.root_data_dir.exists() and self.hdf5_data_dir.exists():
             print("Test data already extracted. No download needed.")
             return
 
-        tar_path = _tests_dir / "seesawml_test_files.tar"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        tar_path = DATA_DIR / "seesawml_test_files.tar"
         if not tar_path.exists():
             for url in TAR_URLS:
                 try:
@@ -55,7 +57,7 @@ class TestData:
                 except urllib.error.URLError as e:
                     print(f"  Failed: {e}")
             else:
-                raise RuntimeError("All download URLs failed")
+                raise RuntimeError("All download URLs failed!")
         else:
             print(f"\nTar already exists at {tar_path}, skipping download.")
 
@@ -82,6 +84,9 @@ class TestData:
 
     def hdf5_file(self, name: str) -> Path:
         return self.hdf5_data_dir / name
+
+    def hdf5_varlen_file(self, name: str) -> Path:
+        return self.hdf5_varlen_data_dir / name
 
 
 class ttHcc2L(TestData):

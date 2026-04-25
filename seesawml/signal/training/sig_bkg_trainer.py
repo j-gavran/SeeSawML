@@ -38,6 +38,8 @@ def get_signal_data_module(
     is_calibration: bool = False,
 ) -> L.LightningDataModule:
     features = list(dataset_conf.features)
+    if not events_only and "valid" not in features:
+        features.append("valid")
 
     dataset_kwargs = dict(dataset_conf["dataset_kwargs"])
 

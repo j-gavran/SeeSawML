@@ -327,6 +327,7 @@ def main(config: DictConfig):
         plotting_columns.add(plot_conf.var_name)
 
     proc_columns = plotting_columns.union(used_columns)
+    proc_columns.add("valid")
 
     is_hdf5_preselection = merged_conf.get("hdf5_preselection", True)
     if is_hdf5_preselection:

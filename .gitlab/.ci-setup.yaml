@@ -6,7 +6,7 @@ download-test-data:
     - job: build-image
       optional: true
   cache:
-    key: test-data-tar-v1
+    key: test-data-tar-v3
     paths:
       - tests/seesawml_test_files.tar
   script:

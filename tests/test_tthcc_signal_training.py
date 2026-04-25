@@ -34,10 +34,12 @@ _CLASSES = [
 _FLAT_FEATURES = [
     "met",
     "metphi",
-    "metsig",
     "nbjets",
     "ncjets",
     "nlightjets",
+    "mll",
+    "mbb",
+    "mcc",
     "weights",
     "sig_type",
     "label_type",
@@ -668,6 +670,7 @@ class TestSignalTrainingIntegration:
         train_cfg: type[TrainConfig],
         tthcc_2l: ttHcc2L,
         scaler_path: str,
+        tmp_path: Path,
     ) -> None:
 
         dataset_conf = train_cfg.dataset_config(tthcc_2l.hdf5_data_dir)
@@ -677,7 +680,9 @@ class TestSignalTrainingIntegration:
 
         dataset_conf.feature_scaling.save_path = scaler_path
 
-        model_conf.training_config.model_save_path = str(artifacts_dir)
+        # use tmp_path for model_save_path to avoid stale selection JSON across runs;
+        # artifacts_dir only persists the .onnx output for inspection
+        model_conf.training_config.model_save_path = str(tmp_path)
 
         model = build_sig_bkg_model(
             model_conf,
