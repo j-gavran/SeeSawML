@@ -1,65 +1,185 @@
-After sourcing the setup script and setting all the environment variables correctly, you can start using SeeSawML in your analysis.
-The workflow typically involves creating (or changing) configuration files in YAML format to define your machine learning tasks, datasets, and model parameters. You can then run analysis scripts that utilize SeeSawML functionalities by typing commands in your terminal.
+# Command reference
 
-## List of Available Commands
+All commands are accessed through the `seesawml` CLI:
 
-SeeSawML provides several command-line tools to facilitate different tasks. They are defined in the [`pyproject.toml`](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/pyproject.toml?ref_type=heads) file under the `[project.scripts]` section. A comprehensive list of available commands is listed below split into different categories.
+```shell
+seesawml [global flags] <command> [command flags] [overrides ...]
+```
 
-### Setup and Submission
+## Global flags
 
-- `seesaw_ml_setup`: Sets up the environment for SeeSawML package.
-- `condor_ml_sub`: Submits ML training jobs to the HTCondor batch system from `lxplus`.
-- `download_open_data`: Downloads public ATLAS Open Data for testing and development.
+| Flag | Default | Description |
+|---|---|---|
+| `--config-dir DIR` | `$ANALYSIS_ML_CONFIG_DIR` | Directory containing the entry-point YAML. |
+| `--config-name NAME` | `config` | Stem of the entry-point YAML to load. |
+| `--log-level LEVEL` | `info` | One of `debug`, `info`, `warning`, `error`. |
 
-### General Utilities
+## Hydra overrides
 
-- `pile_stats`: Computes and saves statistics about the HDF5 dataset.
-- `plot_piles`: Plot all distributions of features in the HDF5 dataset.
+Positional `key=value` arguments after the command override any config field without editing the YAML:
 
-!!! Tip "Verifying Dataset Quality"
-    It is good practice to run `pile_stats` and `plot_piles` after data conversion to verify the dataset quality.
+| Syntax | Effect |
+|---|---|
+| `key=value` | Override an existing key. |
+| `+key=value` | Add a key that is not present in the YAML. |
+| `~key` | Remove a key. |
 
-### Signal vs Background Classification
-
-- `plot_signal`: Plot signal vs background distributions. Can also plot model output distributions.
-- `plot_pairwise`: Plot pairwise feature distributionss.
-- `convert_signal`: Convert ROOT files to HDF5 format for signal vs background dataset.
-- `scale_signal`: Feature scaling.
-- `calculate_class_weights`: Calculate class weights for imbalanced datasets.
-- `calculate_quantiles`: Calculate feature quantiles for feature transformation.
-- `train_signal`: Train signal vs background classification model.
-- `calibrate_signal`: Perform post-hoc calibration of the trained model.
-- `onnx_signal`: Export trained model and metadata to ONNX format.
-
-!!! Example "A Typical Workflow"
-    A common workflow for training a signal vs background classification model would involve running the following commands in sequence:
+!!! example "Override config values"
     ```shell
-    convert_signal
-    scale_signal
-    calculate_class_weights
-    train_signal
-    plot_signal
-    onnx_signal
+    seesawml train model_config.training.max_epochs=50
+    seesawml train +experiment_config.run_name=my_run
+    seesawml train ~experiment_config.comet_api_key
     ```
 
-!!! Note "Using Commands"
-    Each command reads its configuration from a YAML file using [Hydra](https://hydra.cc/docs/intro/) so you can customize the behavior of each step by modifying the corresponding configuration file, usually located in the directory specified by the `ANALYSIS_ML_CONFIG_DIR` environment variable.
+---
 
-!!! Tip "Overriding Configuration from Command Line"
-    You can also change the configuration directly from the command line without modifying the YAML files. For example, to change the number of training epochs you can run: `train_signal model_config.training_config.max_epochs=50`.
+## Preprocessing
 
-### Fakes Estimation
+`scale`, `quantiles`, and `weights` all accept `--merge-source-ids`: pool sources that share a `source_id` and write the same result under each member name. Use when multiple source names represent the same physics (e.g. different run periods).
 
-- `plot_fakes`: Plot fake lepton estimation distributions.
-- `convert_fakes`: Convert ROOT files to HDF5 format for fake lepton estimation dataset.
-- `convert_toy_fakes`: Make toy fake lepton dataset.
-- `plot_toy_fakes`: Plot toy fake lepton dataset distributions.
-- `scale_fakes`: Feature scaling.
-- `train_fakes_model`: Train a single model.
-- `train_fakes`: Train numerator, denominator and ratio models in sequence.
-- `train_pt_sliced_fakes`: Same as `train_fakes` but trains models in pT slices.
-- `fakes_closure`: Perform closure test for fake lepton estimation.
-- `plot_fakes_model_ff`: Plot fake factors.
-- `plot_fakes_density_ratio`: Plot density ratios.
-- `fakes_opendata_SR`: Perform fake lepton estimation on ATLAS Open Data.
-- `onnx_fakes`: Export trained model and metadata to ONNX format.
+### `seesawml convert`
+
+Convert ROOT ntuples to HDF5 piles via a per-source processors graph.
+
+Reads ntuples from `ANALYSIS_ML_NTUPLES_DIR` (or the per-source `ntuples_dir` in the dataset config) and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Optional - direct ROOT loading is also supported without this step.
+
+### `seesawml scale`
+
+Fit per-source feature scalers (numerical and categorical).
+
+Reads the HDF5 files (or ROOT files if using direct loading) and writes per-source scaler pickles to `ANALYSIS_ML_RESULTS_DIR`. Optional - only needed when any field uses a data-fitted transform such as `standard` (mean/std) or `minmax` (min/max). Fixed transforms like `log` do not require a scaler.
+
+### `seesawml quantiles`
+
+Calculate quantile bins for each source.
+
+Required when any field uses a `piecewise` transform. Writes per-source bin arrays alongside the scalers.
+
+### `seesawml weights`
+
+Cache per-source class counts and/or compute MC sum-of-weights.
+
+| Flag | Description |
+|---|---|
+| `--class` | Cache per-source class counts. Required when `class_weights: auto` is set on a task. |
+| `--mc` | Compute per-source MC sum-of-weights and per-class normalization statistics. Required when `use_mc_weights: true` and `mc_weight_normalization: true` is set on a task. Required for some discriminant variables. |
+
+`--class` and `--mc` can be passed together. Writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
+
+---
+
+## Training
+
+### `seesawml train`
+
+Fit the model on the configured data sources.
+
+Checkpoint behaviour is controlled by `backbone_config.checkpoint`:
+
+| Config | Effect |
+|---|---|
+| `checkpoint` not set | Fresh training run. |
+| `checkpoint.load` set, `continue_training: false` | Load weights only, start a fresh run. |
+| `checkpoint.load` set, `continue_training: true` | Resume from checkpoint (restores optimizer, scheduler, and step count). |
+
+Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`.
+
+### `seesawml validate`
+
+Run the validation loop only. Requires `backbone_config.checkpoint.load`.
+
+### `seesawml test`
+
+Run the test loop only. Requires `backbone_config.checkpoint.load`.
+
+---
+
+## Calibration
+
+### `seesawml calibrate`
+
+Record the focal-loss posterior correction `gamma` into a `*_calib.ckpt` next to the source checkpoint.
+
+Reads the checkpoint specified by `backbone_config.checkpoint.load` (or `load_checkpoint` override) and writes a calibrated copy with `calibration.gamma` embedded. The calibrated checkpoint is consumed by `onnx-export` to apply the $\Psi^\gamma$ correction during inference. Only `method: focal` is supported.
+
+`gamma` resolution priority:
+
+1. `calibration_config.gamma` (explicit override in config)
+2. `gamma` already embedded in the checkpoint (re-calibration guard)
+3. `training.loss.loss_params.gamma` (only when `focal_calibration: true`)
+4. Built-in default (`DEFAULT_FOCAL_GAMMA`)
+
+!!! warning "Re-calibration guard"
+    Passing an already-calibrated `*_calib.ckpt` as input raises an error. Pass the original `*.ckpt` instead.
+
+---
+
+## Inference
+
+### `seesawml onnx-export`
+
+Export a trained model as a single-source, single-task ONNX graph.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-o` / `--output-dir` | `<checkpoint.save_path>/onnx` | Directory to write the `.onnx` file and metadata `.json`. |
+| `-n` / `--name` | `experiment_config.run_name` or checkpoint stem | Base name for the exported files. |
+| `--opset` | `17` | ONNX opset version. |
+
+Writes `<name>.onnx` and `<name>_metadata.json` (class labels, feature names).
+
+### `seesawml closure`
+
+Run a trained model over ROOT files and plot closure discriminants.
+
+Runs inference over a ROOT ntuple (single source, single task), fills discriminant histograms, and saves validation plots to `ANALYSIS_ML_RESULTS_DIR`.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--run-name RUN_NAME` | Auto-generated `<experiment>_<model>_<timestamp>` | Overrides `experiment_config.run_name`. Closure outputs land at `<ANALYSIS_ML_RESULTS_DIR>/signal_closure/<RUN_NAME>/<source>/`. Use this on the first run to give the directory a stable name. |
+| `--plot-only` | off | Skip the inference event loop and re-render the closure PDF from the merged hist pickle of a previous run. Requires `--run-name` to point at the existing directory. |
+
+!!! tip "Re-plotting an existing run"
+    Inference is expensive, plotting is cheap. Name the run on the first invocation, then re-plot as many times as you like without re-running inference.
+
+    ```bash
+    # initial run, stable directory name
+    seesawml closure --run-name my_closure_v1
+
+    # tweak the plot config, then re-plot
+    seesawml closure --plot-only --run-name my_closure_v1
+    ```
+
+    `--plot-only` reads `<save_path>/merged/signal_closure_merged_hists.p` directly and errors out if it is missing. Run the full closure first.
+
+---
+
+## Utilities
+
+### `seesawml hdf5-content`
+
+Histogram every column in every HDF5 pile under a source directory.
+
+### `seesawml hdf5-statistics`
+
+Compute pile-level shape statistics for one HDF5 source directory.
+
+### `seesawml download-open-data`
+
+Download ATLAS Open Data ROOT files for a given release and skim.
+
+### `seesawml info`
+
+Print all populated registries: backbones, tasks, trackers, source processors, and commands (including any loaded plugins).
+
+### `seesawml yaml-config`
+
+Save the fully-resolved Hydra config to a YAML file.
+
+| Flag | Description |
+|---|---|
+| `--save-path PATH` | Destination `.yaml` file (required). |
+
+### `seesawml condor`
+
+Submit any `seesawml` subcommand as an HTCondor job. See the [lxplus guide](lxplus.md) for full flag reference and examples.

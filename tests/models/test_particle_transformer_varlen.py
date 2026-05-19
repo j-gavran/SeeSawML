@@ -1,0 +1,494 @@
+"""Unit tests for the varlen path in :class:`ParticleTransformer`.
+
+Exercises the data flow that ``use_varlen=True`` uses without MET:
+
+* ``_extract_kinematics`` dispatches on the presence of per-modality
+  ``cu_seqlens``. The varlen path densifies packed inputs into a
+  ``(B, max_combined)`` compact layout following the dataloader's
+  ``combined_perm``; the dense path stacks per-modality dense tensors
+  into ``(B, sum_caps)``.
+* ``_varlen_scatter_index`` returns ``[n_pre, n_pre + max_combined)`` so
+  the pairwise bias scatters into the same positions the
+  ``LayoutConverter`` will place the compact particle tokens at.
+* ``_build_pairwise_bias`` scatters per-event pair features into the
+  full ``(B, H, N, N)`` stream bias with zeros outside the scatter
+  window.
+* The varlen path raises a clear error when the dataloader did not
+  emit the combined-reorder metadata.
+
+A CUDA-gated end-to-end test exercises the full forward through
+``flex_attention``; CPU runs only the data-plane methods.
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+import torch
+from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
+from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
+from seesawml.models.attention.particle_attention.config import (
+    ParticleAttentionConfig,
+    ParticleFeatureSpec,
+    ParticleTransformerConfig,
+)
+from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.embeddings.composer import Composer
+from seesawml.models.embeddings.config import FieldSpec
+from seesawml.models.embeddings.embedders import ParticleEmbedder
+from seesawml.models.tasks.classification import ClassificationTask
+
+CAPS = {"jets": 5, "electrons": 2, "muons": 2}
+FIELDS_PER_OBJ = {"jets": "jet", "electrons": "el", "muons": "mu"}
+
+
+# ---------------------------------------------------------------------------
+# Construction helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_particle_embedder(short: str, dim: int) -> ParticleEmbedder:
+    fields = [
+        FieldSpec(name=f"{short}_pt", kind="continuous", transform="none"),
+        FieldSpec(name=f"{short}_eta", kind="continuous", transform="none"),
+        FieldSpec(name=f"{short}_phi", kind="continuous", transform="none"),
+        FieldSpec(name=f"{short}_e", kind="continuous", transform="none"),
+    ]
+    return ParticleEmbedder(fields=fields, dim=dim, modality_name=short)
+
+
+def _make_specs(only_modalities: list[str] | None = None) -> ParticleAttentionConfig:
+    """Build a `ParticleAttentionConfig` with no MET, full or partial participation."""
+    if only_modalities is None:
+        only_modalities = list(FIELDS_PER_OBJ.keys())
+    specs = [
+        ParticleFeatureSpec(
+            object_name=name,
+            pt=f"{short}_pt",
+            eta=f"{short}_eta",
+            phi=f"{short}_phi",
+            energy=f"{short}_e",
+            quantities=("delta_r", "kt", "z", "m2"),
+        )
+        for name, short in FIELDS_PER_OBJ.items()
+        if name in only_modalities
+    ]
+    return ParticleAttentionConfig(specs=specs, met_config=None, per_layer_bias=False)
+
+
+def _make_model(
+    *,
+    use_varlen: bool = True,
+    only_modalities: list[str] | None = None,
+    dim: int = 16,
+    heads: int = 2,
+    dim_head: int = 8,
+    n_classes: int = 3,
+) -> ParticleTransformer:
+    embedders: dict[str, torch.nn.Module] = {
+        name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()
+    }
+
+    composer = Composer(
+        embedders=embedders,
+        dim=dim,
+        expected_max_tokens=dict(CAPS),
+        add_cls=True,
+        n_registers=0,
+        needs_kinematics=False,
+    )
+
+    model_config = ParticleTransformerConfig(particle_attention=_make_specs(only_modalities))
+
+    attn_block = AttentionBlockConfig(
+        embedding_dim=dim,
+        heads=heads,
+        dim_head=dim_head,
+        attn_dropout=0.0,
+        ff_hidden_mult=2,
+        ff_dropout=0.0,
+        ff_block_variant="SwiGLU",
+        norm_type="RMSNorm",
+        qk_norm_type="RMSNorm",
+        talking_heads=False,
+        sdp_backend={"enable_math": True},
+    )
+    attn_config = AttentionEncoderConfig(block=attn_block, depth=1)
+
+    task = ClassificationTask(n_classes=n_classes)
+
+    model = ParticleTransformer(
+        attn_config=attn_config,
+        tasks=[task],
+        model_config=model_config,
+        composer=composer,
+        stream_fuser=None,
+        use_varlen=use_varlen,
+        modality_dropout_p=0.0,
+    )
+    model.eval()
+    return model
+
+
+# ---------------------------------------------------------------------------
+# Synthetic varlen batch
+# ---------------------------------------------------------------------------
+
+
+def _lengths_to_culens(lengths: list[int]) -> torch.Tensor:
+    out = torch.zeros(len(lengths) + 1, dtype=torch.int32)
+    out[1:] = torch.tensor(lengths, dtype=torch.int32).cumsum(0)
+    return out
+
+
+def _make_varlen_batch(
+    jet_lens: list[int],
+    el_lens: list[int],
+    mu_lens: list[int],
+    seed: int = 0,
+) -> dict[str, dict[str, torch.Tensor]]:
+    """Build a varlen batch matching the shape the dataloader emits.
+
+    Each modality carries 1D packed `pt / eta / phi / e`, its own
+    `cu_seqlens` + `max_seqlen`. `batch['metadata']` contains the
+    combined reorder info produced by `combine_varlen_objects`
+    (`combined_perm`, `combined_cu_seqlens`, `combined_max_seqlen`,
+    `combined_modality_ids`, `combined_modality_names`).
+    """
+    torch.manual_seed(seed)
+    B = len(jet_lens)
+    assert len(el_lens) == B and len(mu_lens) == B
+
+    culens = {
+        "jets": _lengths_to_culens(jet_lens),
+        "electrons": _lengths_to_culens(el_lens),
+        "muons": _lengths_to_culens(mu_lens),
+    }
+    lens = {"jets": jet_lens, "electrons": el_lens, "muons": mu_lens}
+
+    batch: dict[str, dict[str, torch.Tensor]] = {}
+    for name, short in FIELDS_PER_OBJ.items():
+        T = int(culens[name][-1].item())
+        pt = torch.rand(T) * 100.0 + 1.0
+        eta = torch.randn(T) * 2.0
+        phi = torch.rand(T) * 2.0 * math.pi - math.pi
+        energy = pt * torch.cosh(eta)
+
+        batch[name] = {
+            f"{short}_pt": pt,
+            f"{short}_eta": eta,
+            f"{short}_phi": phi,
+            f"{short}_e": energy,
+            "cu_seqlens": culens[name],
+            "max_seqlen": torch.tensor(max(lens[name]) if lens[name] else 0, dtype=torch.int32),
+        }
+
+    # Dataloader-side combined reorder: same routine the dataloader uses.
+    perm, combined_culens = torch_compute_varlen_reorder_perm([culens["jets"], culens["electrons"], culens["muons"]])
+    combined_lens = combined_culens[1:] - combined_culens[:-1]
+    combined_max_seqlen = int(combined_lens.max().item()) if combined_lens.numel() > 0 else 0
+
+    # Mirror what `ak_collate_fn._apply_combine_varlen_objects` emits:
+    # per-position modality id (in combined-perm order) and the modality-name
+    # lookup for that index space.
+    modality_names = ["jets", "electrons", "muons"]
+    sizes_t = torch.tensor([int(culens[name][-1].item()) for name in modality_names], dtype=torch.int64)
+    src_modality = torch.repeat_interleave(torch.arange(len(modality_names), dtype=torch.int32), sizes_t)
+    combined_modality_ids = src_modality[perm]
+
+    batch["metadata"] = {
+        "combined_perm": perm,
+        "combined_cu_seqlens": combined_culens,
+        "combined_max_seqlen": torch.tensor(combined_max_seqlen, dtype=torch.int32),
+        "combined_modality_ids": combined_modality_ids,
+        "combined_modality_names": modality_names,  # type: ignore[dict-item]  # list[str], not Tensor
+    }
+    return batch
+
+
+def _batch_to_device(batch: dict, device: torch.device) -> dict:
+    out: dict = {}
+    for k, v in batch.items():
+        if isinstance(v, dict):
+            out[k] = {ik: (iv.to(device) if isinstance(iv, torch.Tensor) else iv) for ik, iv in v.items()}
+        elif isinstance(v, torch.Tensor):
+            out[k] = v.to(device)
+        else:
+            out[k] = v
+    return out
+
+
+def _expected_compact_kin(
+    batch: dict[str, dict[str, torch.Tensor]],
+    jet_lens: list[int],
+    el_lens: list[int],
+    mu_lens: list[int],
+) -> dict[str, torch.Tensor]:
+    """Build the expected `(B, max_combined)` compact kinematics directly
+    from the per-modality packed tensors, in `[jets | electrons | muons]`
+    modality-major-within-event order that the dataloader perm produces.
+    """
+    B = len(jet_lens)
+    combined_lens = [jet_lens[b] + el_lens[b] + mu_lens[b] for b in range(B)]
+    N = max(combined_lens) if combined_lens else 0
+
+    pt = torch.zeros(B, N)
+    eta = torch.zeros(B, N)
+    phi = torch.zeros(B, N)
+    energy = torch.zeros(B, N)
+    invalid = torch.ones(B, N, dtype=torch.bool)
+
+    for b in range(B):
+        pos = 0
+        for name, lens_list in (("jets", jet_lens), ("electrons", el_lens), ("muons", mu_lens)):
+            short = FIELDS_PER_OBJ[name]
+            culens = batch[name]["cu_seqlens"]
+            start = int(culens[b].item())
+            n = lens_list[b]
+            if n == 0:
+                continue
+            pt[b, pos : pos + n] = batch[name][f"{short}_pt"][start : start + n]
+            eta[b, pos : pos + n] = batch[name][f"{short}_eta"][start : start + n]
+            phi[b, pos : pos + n] = batch[name][f"{short}_phi"][start : start + n]
+            energy[b, pos : pos + n] = batch[name][f"{short}_e"][start : start + n]
+            invalid[b, pos : pos + n] = False
+            pos += n
+
+    return {"pt": pt, "eta": eta, "phi": phi, "energy": energy, "invalid": invalid}
+
+
+# ---------------------------------------------------------------------------
+# Unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_varlen_extract_kinematics_matches_compact_layout() -> None:
+    """Varlen kinematics densify into the `(B, max_combined)` per-event-compact
+    layout that the dataloader perm produces — modality-major within event.
+    """
+    jet_lens = [3, 1, 4, 2]
+    el_lens = [1, 2, 0, 1]
+    mu_lens = [0, 1, 2, 2]
+
+    model = _make_model(use_varlen=True)
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=7)
+
+    kin = model._extract_kinematics(batch)
+    pt_d, eta_d, phi_d, energy_d, invalid_d, modality_ids_d = kin
+
+    expected = _expected_compact_kin(batch, jet_lens, el_lens, mu_lens)
+    B = len(jet_lens)
+    N = max(jl + el + ml for jl, el, ml in zip(jet_lens, el_lens, mu_lens))
+
+    assert pt_d.shape == (B, N)
+    assert invalid_d.dtype == torch.bool
+    assert modality_ids_d.shape == (B, N)
+    assert modality_ids_d.dtype == torch.long
+
+    torch.testing.assert_close(pt_d, expected["pt"])
+    torch.testing.assert_close(eta_d, expected["eta"])
+    torch.testing.assert_close(phi_d, expected["phi"])
+    torch.testing.assert_close(energy_d, expected["energy"])
+    assert torch.equal(invalid_d, expected["invalid"])
+
+
+def test_varlen_scatter_index_is_contiguous_arange_from_n_pre() -> None:
+    """`_varlen_scatter_index` returns `[n_pre, n_pre + max_combined)` so the
+    pairwise bias scatters into the same positions the LayoutConverter places
+    compact particle tokens at after varlen→dense conversion.
+    """
+    model = _make_model(use_varlen=True)
+    # No stream_fuser → n_pre == 0
+    assert model._n_pre == 0
+
+    jet_lens = [2, 3]
+    el_lens = [1, 0]
+    mu_lens = [0, 1]
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens)
+    kin = model._extract_kinematics(batch)
+    idx = model._varlen_scatter_index(kin)
+
+    n = kin[0].shape[1]
+    expected = torch.arange(model._n_pre, model._n_pre + n, dtype=torch.long)
+    assert torch.equal(idx, expected)
+    assert idx.device == kin[0].device
+
+
+def test_dense_extract_kinematics_dispatches_on_cu_seqlens() -> None:
+    """A dense batch (no `cu_seqlens`) routes through the dense path and
+    produces `(B, sum_caps)` kinematics matching `self._scatter_index`.
+    """
+    model = _make_model(use_varlen=False)
+    B = 2
+    caps = CAPS
+    batch: dict[str, dict[str, torch.Tensor]] = {}
+    for name, short in FIELDS_PER_OBJ.items():
+        cap = caps[name]
+        batch[name] = {
+            f"{short}_pt": torch.rand(B, cap) * 100 + 1.0,
+            f"{short}_eta": torch.randn(B, cap) * 2.0,
+            f"{short}_phi": torch.rand(B, cap) * 2.0 * math.pi - math.pi,
+            f"{short}_e": torch.rand(B, cap) * 100 + 1.0,
+            "valid": torch.ones(B, cap, dtype=torch.bool),
+        }
+
+    kin = model._extract_kinematics(batch)
+    sum_caps = sum(caps.values())
+    pt, eta, phi, energy, invalid, modality_ids = kin
+    assert pt.shape == (B, sum_caps)
+    assert invalid.dtype == torch.bool
+    assert modality_ids.shape == (B, sum_caps)
+
+
+# ---------------------------------------------------------------------------
+# Pairwise bias scatter (CPU-safe)
+# ---------------------------------------------------------------------------
+
+
+def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
+    """End-to-end exercise of the varlen pairwise-bias data flow without
+    running the flex-attention encoder: extract varlen kinematics, build
+    the pairwise bias, and verify it scatters onto the main-stream positions
+    (`n_pre..n_pre + max_combined`) with zeros outside — matching the
+    per-event compact layout that `LayoutConverter._varlen_to_dense` produces.
+    """
+    jet_lens = [3, 1, 4, 2]
+    el_lens = [1, 2, 0, 1]
+    mu_lens = [0, 1, 2, 2]
+
+    model = _make_model(use_varlen=True)
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=3)
+
+    B = len(jet_lens)
+    max_combined = max(j + e + m for j, e, m in zip(jet_lens, el_lens, mu_lens))
+    n_pre = model._n_pre
+    N = n_pre + max_combined
+    H = model.pairwise_embedder.output_dim
+
+    # `_build_pairwise_bias` only reads `stream.tokens.shape[1]` from the
+    # second argument; build a minimal stand-in to avoid running the
+    # full composer.
+    class _FakeStream:
+        def __init__(self, B: int, N: int, D: int) -> None:
+            self.tokens = torch.zeros(B, N, D)
+
+    assert model.composer is not None
+    fake_stream = _FakeStream(B=B, N=N, D=model.composer.dim)  # type: ignore[arg-type]
+
+    with torch.no_grad():
+        kin = model._extract_kinematics(batch)
+        scatter_index = model._varlen_scatter_index(kin)
+        bias = model._build_pairwise_bias(kin, fake_stream, scatter_index=scatter_index)  # type: ignore[arg-type]
+
+    assert isinstance(bias, torch.Tensor)
+    assert bias.shape == (B, H, N, N)
+
+    # `n_pre` columns / rows at the front are prepended-token slots —
+    # nothing should be scattered into them. Here `n_pre == 0` so this
+    # is vacuous but kept for documentation.
+    if n_pre > 0:
+        assert torch.all(bias[:, :, :n_pre, :] == 0.0)
+        assert torch.all(bias[:, :, :, :n_pre] == 0.0)
+
+    # The scattered block should equal the un-scattered raw bias.
+    pair_raw, _ = model.pairwise_calculator(*kin[:5])
+    pair_raw = model._apply_quantity_modality_gate(pair_raw, kin[5])
+    expected_core = model.pairwise_embedder(pair_raw)
+    torch.testing.assert_close(bias[:, :, n_pre : n_pre + max_combined, n_pre : n_pre + max_combined], expected_core)
+
+
+# ---------------------------------------------------------------------------
+# Error paths
+# ---------------------------------------------------------------------------
+
+
+def test_varlen_extract_kinematics_rejects_missing_metadata() -> None:
+    """Without `batch['metadata']`, the varlen path raises before the encoder
+    runs — so the diagnostic is on CPU and doesn't need flex_attention.
+    """
+    model = _make_model(use_varlen=True)
+    batch = _make_varlen_batch([2, 1], [1, 0], [0, 1])
+    batch.pop("metadata")
+
+    with pytest.raises(RuntimeError, match="metadata"):
+        model._extract_kinematics(batch)
+
+
+def test_varlen_extract_kinematics_rejects_missing_combined_perm() -> None:
+    """When `metadata` is present but `combined_perm` / `combined_cu_seqlens`
+    are missing, the varlen path raises a targeted error.
+    """
+    model = _make_model(use_varlen=True)
+    batch = _make_varlen_batch([2, 1], [1, 0], [0, 1])
+    batch["metadata"].pop("combined_perm")
+
+    with pytest.raises(RuntimeError, match="combined_perm"):
+        model._extract_kinematics(batch)
+
+
+# ---------------------------------------------------------------------------
+# Partial participation now supported on varlen (was previously rejected
+# at __init__ — this test enshrines the new behavior).
+# ---------------------------------------------------------------------------
+
+
+def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
+    """`use_varlen=True` + partial participation no longer raises.
+
+    Supported via the dataloader's `combined_modality_ids` /
+    `combined_modality_names` metadata — the kinematics extractor
+    iterates *all* combined modalities, zero-fills non-participating
+    positions, and marks them invalid so they contribute zero to the
+    pairwise bias.
+    """
+    model = _make_model(use_varlen=True, only_modalities=["jets"])
+    assert model._partial_participation is True
+    assert [s.object_name for s in model._particle_attention_specs] == ["jets"]
+
+    batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=99)
+    pt, eta, phi, energy, invalid, modality_ids = model._extract_kinematics(batch)
+
+    # Every non-invalid position must be a jet (modality_index["jets"] == 0).
+    jet_idx = model._modality_index["jets"]
+    valid_mask = ~invalid
+    valid_modalities = modality_ids[valid_mask]
+    assert (valid_modalities == jet_idx).all(), "non-jet positions leaked into the kinematics with valid=True"
+
+    # Each event has the expected number of valid jet positions.
+    n_valid_per_event = valid_mask.sum(dim=1)
+    assert torch.equal(n_valid_per_event, torch.tensor([3, 4]))
+
+
+# ---------------------------------------------------------------------------
+# End-to-end forward (CUDA-only)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="varlen flex_attention requires CUDA")
+def test_varlen_forward_end_to_end_flex_attention() -> None:
+    """Full forward on a varlen batch through the flex_attention encoder."""
+    jet_lens = [3, 1, 4, 2]
+    el_lens = [1, 2, 0, 1]
+    mu_lens = [0, 1, 2, 2]
+
+    device = torch.device("cuda")
+    model = _make_model(use_varlen=True, dim=32, heads=2, dim_head=16).to(device)
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=11)
+    batch = _batch_to_device(batch, device)
+
+    try:
+        with torch.no_grad():
+            out = model(batch)
+    except Exception as exc:
+        msg = str(exc)
+        if "Inductor" in type(exc).__name__ or "flex_attention" in msg or "inductor" in msg:
+            pytest.skip(f"flex_attention compile failed in this env: {type(exc).__name__}")
+        raise
+
+    assert isinstance(out, dict)
+    # Single ClassificationTask -> single per-task entry. n_classes=3.
+    primary = next(iter(out))
+    logits = out[primary]
+    assert logits.shape == (len(jet_lens), 3)
+    assert torch.isfinite(logits).all()

@@ -10,12 +10,8 @@ from pathlib import Path
 from typing import Any, Deque
 
 from lightning.pytorch.callbacks import RichProgressBar
-from omegaconf import DictConfig, OmegaConf
-from pytorch_lightning.callbacks.progress.rich_progress import (
-    ProcessingSpeedColumn,
-    RichProgressBarTheme,
-)
-from pytorch_lightning.trainer import Trainer
+from lightning.pytorch.callbacks.progress.rich_progress import ProcessingSpeedColumn, RichProgressBarTheme
+from lightning.pytorch.trainer import Trainer
 from rich.console import RenderableType
 from rich.highlighter import ReprHighlighter
 from rich.logging import RichHandler
@@ -159,6 +155,26 @@ def setup_logger(
     ignore_lightning_warnings: bool = True,
     **kwargs: Any,
 ) -> None:
+    """Configure the root logger with a Rich console handler and a rotating file handler.
+
+    Parameters
+    ----------
+    min_level : str
+        Minimum log level. One of `"debug"`, `"info"`, `"warning"`,
+        `"error"`, `"critical"`. Default is `"info"`.
+    override : bool
+        If `True`, replace the handlers on Lightning's loggers so their
+        output goes through the same Rich/file pipeline. Default is `True`.
+    only_logger : bool
+        If `True`, clear all existing root-logger handlers before adding
+        the new ones. Default is `True`.
+    ignore_lightning_warnings : bool
+        If `True`, suppress known noisy Lightning `UserWarning` categories.
+        Default is `True`.
+    **kwargs
+        Extra keyword arguments forwarded to `get_logger_config` and from
+        there to `RichHandler`.
+    """
     if only_logger:
         reset_loggers()
 
@@ -186,25 +202,16 @@ def setup_logger(
     _rz_module._info = _filtered_info
 
 
-def log_hydra_config(config: DictConfig) -> None:
-    try:
-        log_file = logging.getLogger().handlers[1].baseFilename  # type: ignore
-
-        log_dir, log_name = os.path.dirname(log_file), os.path.basename(log_file).split(".")[0]
-
-        hydra_dir = os.path.join("/".join(log_dir.split("/")[:-1]), "hydra")
-        os.makedirs(hydra_dir, exist_ok=True)
-
-        hydra_yaml = os.path.join(hydra_dir, f"{log_name}.yaml")
-
-        with open(hydra_yaml, "w") as f:
-            OmegaConf.save(config, f)
-
-    except Exception as e:
-        logging.info(f"Could not save hydra config, error {e}.")
-
-
 def get_batch_progress() -> Progress:
+    """Build a Rich `Progress` bar showing spinner, description, batch count, and elapsed time.
+
+    Returns
+    -------
+    Progress
+        A configured `rich.progress.Progress` instance. Call
+        `progress.start()` / `progress.stop()` or use it as a context
+        manager.
+    """
     progress_columns = (
         SpinnerColumn(spinner_name="aesthetic", speed=1.0, style="bold green"),
         TextColumn("[progress.description]{task.description} |"),

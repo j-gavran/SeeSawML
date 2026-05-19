@@ -18,38 +18,7 @@ After this is done, you can start using the package in your project by writing Y
 
 ## Setting up the Environment
 
-SeeSawML uses environment variables to set up paths for models and data. You can set the environment variables by sourcing
-a setup script in every terminal session before using the package:
-
-```shell
-source <name_of_your_setup>.sh
-```
-
-An example is provided in the [`config.sh`](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/blob/main/config.sh?ref_type=heads) file in the root of the repository. You can modify it to fit your needs.
-
-It should set the following environment variables:
-
-- `ANALYSIS_ML_OUTPUT_DIR`: Path to the directory where output files (e.g. model weights, logs, plots) will be stored.
-- `ANALYSIS_ML_CONFIG_DIR`: Path to the directory where configuration files are stored. This is usually a subdirectory in the code directory, e.g. `"${ANALYSIS_ML_CODE_DIR}/ml_config"`
-- `ANALYSIS_ML_DATA_DIR`: Path to the directory where input data files (e.g. ROOT files, HDF5 files) are stored.
-- `ANALYSIS_ML_RESULTS_DIR`: Path to the directory where results (e.g. plots, evaluation metrics) will be stored.
-- `ANALYSIS_ML_MODELS_DIR`: Path to the directory where model weights (checkpoints) will be stored.
-- `ANALYSIS_ML_LOGS_DIR`: Path to the directory where log files will be stored (`hydra`, `mlflow` and `stdout` logs).
-
-Optionally, you can also set the following environment variables:
-
-- `ANALYSIS_ML_VENV_PATH`: Path to the Python virtual environment to be used with the package. If not set, a new virtual environment will be created in the SeeSawML directory as `.venv` and the package will be installed there.
-- `ANALYSIS_ML_USE_TMP`: If set to `"1"`, the package will use `/tmp` for staging files (it will copy files to `/tmp` before processing). This can help speed up file access if the data is stored on a remote filesystem (e.g. `eos`) and the local disk has enough space to store the staged files. If not set, files will be accessed directly from their original location.
-- `ANALYSIS_ML_NTUPLES_DIR`: Path to the directory where ntuples (starting ROOT files) will be stored. This can also be set in the YAML configuration files directly.
-- `ANALYSIS_ML_PYTHON`: Python version to be used with the package, e.g. `3.11` or `3.12` (default).
-- `ANALYSIS_ML_TORCH`: PyTorch installation to be used with the package, e.g. `cpu`, `cu127`, `cu128` (default) or `cu130`.
-- `ANALYSIS_COLUMNAR_DEV`: Path to the [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) repository clone. This is optional and only needed if you want to develop the columnar analysis code. If not set, the package will use the git version specified in the `pyproject.toml` file.
-
-!!! Note "Setting Up Virtual Environment"
-    It is recommended to set up `ANALYSIS_ML_VENV_PATH`. For example: `export ANALYSIS_ML_VENV_PATH="/data0/jang/analysis/seesawml_venv"`. If not set, `uv` will create a new virtual environment in the SeeSawML directory and install the package there.
-
-!!! Tip
-    If running on lxplus, it is recommended to set `ANALYSIS_ML_USE_TMP="1"` to speed up file access when working with data stored on `eos`.
+Before installing, configure the [environment variables](environment.md). All paths SeeSawML needs are read from those variables, and the setup script below won't run correctly without them.
 
 ## Installing Dependencies
 
@@ -62,7 +31,7 @@ Once the environment variables are set, the virtual environment is created autom
     source "${ANALYSIS_ML_CODE_DIR}/modules/SeeSawML/seesawml/utils/setup/setup.sh"
     ```
 
-!!! Warning
+!!! warning "Do not activate the venv manually"
     Virtual environment creation and activation is done automatically and it is **not** recommended to do this step manually.
 
 After successfully setting all the environment variables, you should get the following output every time you source the setup script:
@@ -117,7 +86,7 @@ Images are built in GitLab CI using Buildah (defined in `.ci-build.yaml`) and pu
 
 ### Singularity Images
 
-The containers are available at:
+Pre-built SIF images are available at:
 
 - `/ceph/grid/home/atlas/jang/containers/seesawml.sif` (IJS Ljubljana cluster)
 - `/eos/user/j/jgavrano/containers/seesawml.sif` (CERN lxplus)
@@ -125,17 +94,39 @@ The containers are available at:
 The easiest way to run it is to setup an alias in `.bashrc`:
 
 ```shell
-alias seesawml="apptainer shell --nv --writable-tmpfs /ceph/grid/home/atlas/jang/containers/seesawml.sif"
+alias seesawml_singularity="apptainer shell --nv --writable-tmpfs /ceph/grid/home/atlas/jang/containers/seesawml.sif"
 ```
 
 Or on lxplus:
 
 ```shell
-alias seesawml="apptainer shell --nv --writable-tmpfs --bind /eos,/afs,/cvmfs /eos/user/j/jgavrano/containers/seesawml.sif"
+alias seesawml_singularity="apptainer shell --nv --writable-tmpfs --bind /eos,/afs,/cvmfs /eos/user/j/jgavrano/containers/seesawml.sif"
 ```
 
-Running `seesawml` in the terminal will open an interactive shell session inside the container. The flags serve the following purposes:
+Running `seesawml_singularity` in the terminal will open an interactive shell session inside the container. The flags serve the following purposes:
 
 - `--nv`: enables NVIDIA GPU passthrough.
 - `--writable-tmpfs`: allows write access to the container's filesystem via a temporary in-memory overlay. Singularity images are read-only by default, so this flag is needed for any operation that writes to paths inside the container.
 - `--bind`: mounts host directories (`/eos`, `/afs`, `/cvmfs`) into the container, granting access to shared filesystems on lxplus.
+
+### Pulling the image
+
+The image is built automatically by GitLab CI and pushed to the CERN container registry. Pull and run it directly with Singularity/Apptainer:
+
+```shell
+singularity exec --nv docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/SeeSawML:latest bash
+```
+
+To build a local SIF file for offline use:
+
+```shell
+singularity pull seesawml.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/SeeSawML:latest
+```
+
+By default Singularity stores its cache in your home directory, which can quickly exhaust quota. Redirect it before pulling:
+
+```shell
+export SINGULARITY_CACHEDIR=/path/to/large/directory
+export SINGULARITY_TMPDIR=/tmp/$USER/singularity
+mkdir -p "${SINGULARITY_TMPDIR}"
+```

@@ -1,0 +1,282 @@
+import logging
+
+import torch
+import torch.nn.functional as F
+from pytorch_optimizer import get_supported_loss_functions
+from pytorch_optimizer.loss import LOSS_FUNCTIONS
+from torch import nn
+
+
+def sigmoid_focal_loss(
+    output: torch.Tensor,
+    target: torch.Tensor,
+    gamma: float = 2.0,
+    smoothing: float = 0.0,
+    weight: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Focal loss for imbalanced binary classification.
+
+    See: https://arxiv.org/abs/1708.02002
+
+    Parameters
+    ----------
+    output : torch.Tensor
+        The output tensor from the model.
+    target : torch.Tensor
+        The target tensor.
+    gamma : float, optional
+        The gamma value for the focal loss, by default 2.
+    smoothing : float, optional
+        The label smoothing value, by default 0.0.
+    weight : torch.Tensor | None, optional
+        Per-class manual rescaling weight, shape `(2,)` ordered as
+        `[w_neg, w_pos]`. Each per-sample loss is multiplied by
+        `weight[target.long()]`. Default None (no class weighting).
+    reduction : str, optional
+        The reduction method for the loss, by default "mean".
+
+    Returns
+    -------
+    torch.Tensor
+        The computed focal loss.
+
+    References
+    ----------
+    - Focal Loss for Dense Object Detection: https://arxiv.org/abs/1708.02002
+
+    """
+    hard_target = target.long().view_as(output) if weight is not None else None
+
+    if smoothing > 0.0:
+        target = target * (1 - smoothing) + 0.5 * smoothing
+
+    ce_loss = F.binary_cross_entropy_with_logits(output, target.view_as(output), reduction="none")
+    p = torch.sigmoid(output)
+    p_t = p * target + (1 - p) * (1 - target)
+    loss = ce_loss * ((1 - p_t) ** gamma)
+
+    if weight is not None:
+        loss = loss * weight.to(loss.dtype)[hard_target]
+
+    if reduction == "mean":
+        return loss.mean()
+    if reduction == "sum":
+        return loss.sum()
+    if reduction == "none":
+        return loss
+    raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
+
+
+def _smooth_labels(num_classes: int, target: torch.Tensor, smoothing: float = 0.1) -> torch.Tensor:
+    if target.dim() != 1:
+        raise ValueError(
+            f"_smooth_labels expects 1D integer class indices, got shape {target.shape}. "
+            "Pass class indices (shape [B]), not one-hot targets (shape [B, C]).",
+        )
+    with torch.no_grad():
+        smoothing_value = smoothing / num_classes
+        confidence = 1.0 - smoothing + smoothing_value
+
+        true_dist = torch.full((target.size(0), num_classes), smoothing_value, device=target.device)
+        true_dist.scatter_(1, target.unsqueeze(1), confidence)
+
+    return true_dist
+
+
+def multiclass_focal_loss(
+    output: torch.Tensor,
+    target: torch.Tensor,
+    gamma: float = 2.0,
+    smoothing: float = 0.0,
+    weight: torch.Tensor | None = None,
+    reduction: str = "mean",
+) -> torch.Tensor:
+    """Multiclass focal loss for imbalanced multi-class classification.
+
+    Parameters
+    ----------
+    output : torch.Tensor
+        The output tensor from the model.
+    target : torch.Tensor
+        The target tensor.
+    gamma : float, optional
+        The gamma value for the focal loss, by default 2.0.
+    smoothing : float, optional
+        The label smoothing value, by default 0.0.
+    weight : torch.Tensor | None, optional
+        Per-class manual rescaling weight, shape `(C,)`. Each per-sample
+        loss is multiplied by `weight[target[i]]` (using the hard target,
+        regardless of label smoothing). Default None (no class weighting).
+    reduction : str, optional
+        The reduction method for the loss, by default "mean".
+
+    Returns
+    -------
+    torch.Tensor
+        The computed multiclass focal loss.
+
+    References
+    ----------
+    - Multi-class Focal Loss: https://github.com/AdeelH/pytorch-multi-class-focal-loss
+
+    """
+    log_p = F.log_softmax(output, dim=-1)
+
+    all_rows = torch.arange(len(output), device=output.device)
+    pt = log_p[all_rows, target].exp()
+
+    if smoothing > 0.0:
+        smooth_target = _smooth_labels(output.size(1), target, smoothing)
+        # per-sample CE with soft targets: -sum(target_dist * log_p, dim=-1)
+        ce = -(smooth_target * log_p).sum(dim=-1)
+    else:
+        # per-sample CE with hard targets
+        ce = F.nll_loss(log_p, target, reduction="none")
+
+    # compute focal term: (1 - pt)^gamma
+    focal_term = (1 - pt) ** gamma
+
+    # the full loss: ((1 - pt)^gamma) * ce
+    loss = focal_term * ce
+
+    if weight is not None:
+        loss = loss * weight.to(loss.dtype)[target]
+
+    if reduction == "mean":
+        return loss.mean()
+    if reduction == "sum":
+        return loss.sum()
+    if reduction == "none":
+        return loss
+    raise ValueError(f"Invalid reduction method: {reduction}. Choose from 'mean', 'sum', or 'none'.")
+
+
+class FocalLoss(nn.Module):
+    """Wrapper for sigmoid focal loss."""
+
+    weight: torch.Tensor | None
+
+    def __init__(
+        self,
+        gamma: float = 2.0,
+        smoothing: float = 0.0,
+        weight: torch.Tensor | list[float] | None = None,
+        reduction: str = "mean",
+    ) -> None:
+        super().__init__()
+        self.gamma = gamma
+        self.smoothing = smoothing
+        self.reduction = reduction
+
+        if weight is None:
+            self.register_buffer("weight", None, persistent=False)
+        else:
+            w = weight if isinstance(weight, torch.Tensor) else torch.tensor(list(weight), dtype=torch.float32)
+            self.register_buffer("weight", w, persistent=False)
+
+    def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        return sigmoid_focal_loss(
+            inputs,
+            targets,
+            gamma=self.gamma,
+            smoothing=self.smoothing,
+            weight=self.weight,
+            reduction=self.reduction,
+        )
+
+
+class MulticlassFocalLoss(nn.Module):
+    """Wrapper for multiclass focal loss."""
+
+    weight: torch.Tensor | None
+
+    def __init__(
+        self,
+        gamma: float = 2.0,
+        smoothing: float = 0.0,
+        weight: torch.Tensor | list[float] | None = None,
+        reduction: str = "mean",
+    ) -> None:
+        super().__init__()
+        self.gamma = gamma
+        self.smoothing = smoothing
+        self.reduction = reduction
+
+        if weight is None:
+            self.register_buffer("weight", None, persistent=False)
+        else:
+            w = weight if isinstance(weight, torch.Tensor) else torch.tensor(list(weight), dtype=torch.float32)
+            self.register_buffer("weight", w, persistent=False)
+
+    def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        return multiclass_focal_loss(
+            inputs,
+            targets,
+            gamma=self.gamma,
+            smoothing=self.smoothing,
+            weight=self.weight,
+            reduction=self.reduction,
+        )
+
+
+def load_loss_function(loss_name: str) -> type[nn.Module]:
+    if loss_name.lower() in LOSS_FUNCTIONS:
+        return LOSS_FUNCTIONS[loss_name.lower()]  # type: ignore[return-value]
+    raise ValueError(f"Loss function {loss_name} not supported!")
+
+
+class SmoothedWeightedCrossEntropy(nn.Module):
+    """CE with class `weight` applied on the HARD target after label smoothing.
+
+    This module computes the smoothed CE first, then multiplies by `W[hard_target]`.
+    """
+
+    weight: torch.Tensor
+
+    def __init__(self, weight: torch.Tensor | list[float], label_smoothing: float, reduction: str = "none") -> None:
+        super().__init__()
+        self.smoothing = float(label_smoothing)
+        self.reduction = reduction
+        w = weight if isinstance(weight, torch.Tensor) else torch.tensor(list(weight), dtype=torch.float32)
+        self.register_buffer("weight", w, persistent=False)
+
+    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        log_p = F.log_softmax(logits, dim=-1)
+        nll = F.nll_loss(log_p, target, reduction="none")
+
+        if self.smoothing > 0.0:
+            smooth_loss = -log_p.mean(dim=-1)
+            ce = (1.0 - self.smoothing) * nll + self.smoothing * smooth_loss
+        else:
+            ce = nll
+
+        loss = ce * self.weight.to(ce.dtype)[target]
+        if self.reduction == "mean":
+            return loss.mean()
+
+        if self.reduction == "sum":
+            return loss.sum()
+
+        return loss
+
+
+def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
+    if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
+        return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
+    if loss_name == "mse" or loss_name == "MSELoss":
+        return torch.nn.MSELoss(reduction=reduction, **kwargs)
+    if loss_name == "ce" or loss_name == "CrossEntropyLoss":
+        weight = kwargs.get("weight")
+        smoothing = float(kwargs.get("label_smoothing", 0.0))
+        if weight is not None and smoothing > 0.0:
+            return SmoothedWeightedCrossEntropy(weight=weight, label_smoothing=smoothing, reduction=reduction)
+        return torch.nn.CrossEntropyLoss(reduction=reduction, **kwargs)
+    if loss_name == "sigmoid_focal" or loss_name == "SigmoidFocalLoss":
+        return FocalLoss(reduction=reduction, **kwargs)
+    if loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
+        return MulticlassFocalLoss(reduction=reduction, **kwargs)
+    if loss_name.lower() in get_supported_loss_functions():
+        return load_loss_function(loss_name)(reduction=reduction, **kwargs)
+    logging.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
+    raise ValueError(f"Loss function {loss_name} not supported!")

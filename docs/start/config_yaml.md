@@ -1,115 +1,99 @@
-The package is configured using multiple YAML files that define various settings and options. The final configuration is
-a combination of these files handled by [Hydra](https://hydra.cc/docs/intro/), allowing for flexible and composable configurations.
+# YAML configuration
 
-## Configuration File Structure
+SeeSawML uses [Hydra](https://hydra.cc/docs/intro/) to compose its configuration from multiple YAML files. All config files live under `ANALYSIS_ML_CONFIG_DIR`.
 
-The configuration files are located in the `ANALYSIS_ML_CONFIG_DIR` directory. There are two top level folders available
-in this directory: `signal/` and `fakes/`. Each folder contains YAML files that define specific configurations for different aspects of the package.
-`signal/` contains configurations related to signal vs background classification, while `fakes/` contains configurations for fake lepton estimation.
+## Entry-point file
 
-Main entry point configuration files for both `signal/` and `fakes/` are `convert_config.yaml` and `training_config.yaml`.
-First one is used for data conversion and preprocessing, while the second one is used for model training and evaluation.
+Each analysis has one top-level entry-point YAML (e.g. `config.yaml`). It declares a Hydra `defaults` list that selects one file from each config group subdirectory, and sets `experiment_config` inline:
 
-HDF5 dataset configuration is imported from `hdf5_config/` folder into the `convert_config.yaml` files. This folder contains YAML files that define the structure and features for HDF5 datasets used in the analysis.
+```yaml
+hydra:
+  output_subdir: null
+  run:
+    dir: .
 
-Model, training dataset, plotting and tuning configuration are imported from `model_config/`, `dataset_config/`, `plotting_config/` and `tuning_config/` folders into the `training_config.yaml` files.
+defaults:
+  - _self_
+  - hdf5_config: my_hdf5
+  - dataset_config: my_dataset
+  - features_config: my_features
+  - backbone_config: particle_transformer
+  - tasks_config: my_tasks
+  - training_config: my_training
+  - trackers_config: my_trackers
+  - inference_config: closure
+  - override hydra/hydra_logging: disabled
 
-!!! Info "Importing Configurations"
-    In the `convert_config.yaml` file located in `signal/` or `fakes/`, the HDF5 dataset configuration is imported as follows:
+min_logging_level: info
 
-    ```yaml
-    defaults:
-      - _self_
-      - hdf5_config: ... # HDF5 config to use, set to one from hdf5_config directory
+experiment_config:
+  experiment_name: my_analysis
+  run_name: null
+  ...
+```
 
-      - override hydra/hydra_logging: disabled # disabled by default
-      - override hydra/job_logging: disabled # disabled by default
-    ```
+Pass `--config-name <stem>` to `seesawml` to select a different entry-point file from `ANALYSIS_ML_CONFIG_DIR`.
 
-    Similarly, in the `training_config.yaml` file, model, dataset, and plotting configurations are imported:
+## Config groups
 
-    ```yaml
-    defaults:
-      - _self_
-      - dataset_config: ... # change to training dataset from dataset_config directory
-      - model_config: ... # change to model config from model_config directory
-      - plotting_config: plotting_config # there is only one plotting config for now
+Each entry in `defaults` maps to a subdirectory of `ANALYSIS_ML_CONFIG_DIR`. The value is the file stem to load from that subdirectory:
 
-      - override hydra/hydra_logging: disabled
-      - override hydra/job_logging: disabled
-    ```
+| Group | Subdirectory | Contents | Used by |
+|---|---|---|---|
+| `experiment_config` | inline in entry-point | Trainer settings, logging, checkpointing | all commands |
+| `hdf5_config` | `hdf5_config/` | Source processors, feature definitions for HDF5 conversion | `convert` |
+| `dataset_config` | `dataset_config/` | Sources, data paths, feature scaling references | `scale`, `quantiles`, `weights`, `train`, `validate`, `test` |
+| `features_config` | `features_config/` | Embedders, composer, stream fuser | `train`, `validate`, `test`, `onnx-export` |
+| `backbone_config` | `backbone_config/` | Backbone architecture, checkpoint path | `train`, `validate`, `test`, `onnx-export` |
+| `tasks_config` | `tasks_config/` | Task definitions, class list | `train`, `validate`, `test`, `onnx-export` |
+| `training_config` | `training_config/` | Optimizer, scheduler, EMA, loss settings | `train` |
+| `trackers_config` | `trackers_config/` | Monitoring tracker definitions | `train`, `validate`, `test` |
+| `inference_config` | `inference_config/` | Source name, discriminant config for inference | `closure` |
 
-!!! Note "Base Configuration"
-    Each main configuration file (`convert_config.yaml` and `training_config.yaml`) should start with:
-    ```yaml
-    min_logging_level: info
+`hdf5_config` and `inference_config` are optional. Omit them from `defaults` if the command does not need them.
 
-    # this should not be changed
-    hydra:
-      output_subdir: null
-      run:
-        dir: .
-    ```
-    The `min_logging_level` sets the minimum logging level for the package, while the `hydra` section configures Hydra to output logs and results in the current working directory.
+## Switching config groups
 
-!!! Example "Example Directory Structure"
-    Example directory structure from the [SeeSawAnalysis](https://gitlab.cern.ch/atlas-dch-seesaw-analyses/SeeSawAnalysis/-/tree/main/ml_config?ref_type=heads) of the configuration files:
-    ```
-    |   ├── fakes
-    │   ├── convert_config.yaml
-    │   ├── dataset_config
-    │   │   ├── opendata_electrons.yaml
-    │   │   ├── seesaw_electrons.yaml
-    │   │   ├── seesaw_muons.yaml
-    │   │   └── toy_dataset.yaml
-    │   ├── hdf5_config
-    │   │   ├── opendata_electrons.yaml
-    │   │   ├── seesaw_electrons.yaml
-    │   │   ├── seesaw_muons.yaml
-    │   │   └── toy_dataset.yaml
-    │   ├── model_config
-    │   │   ├── den.yaml
-    │   │   ├── num.yaml
-    │   │   └── ratio.yaml
-    │   ├── opendata_SR.yaml
-    │   ├── plotting_config
-    │   │   ├── closure_plot.yaml
-    │   │   ├── density_plot.yaml
-    │   │   ├── model_ff_plot.yaml
-    │   │   ├── plotting_config.yaml
-    │   │   ├── subtraction_plot.yaml
-    │   │   └── toy_plot.yaml
-    │   ├── training_config.yaml
-    │   └── tuning_config
-    │       └── optuna.yaml
-    └── signal
-        ├── convert_config.yaml
-        ├── dataset_config
-        │   ├── lrsm.yaml
-        │   ├── ttHcc_2L.yaml
-        │   ├── typeIIIseesaw.yaml
-        │   ├── typeIIseesaw_2L.yaml
-        │   ├── typeIIseesaw_3L.yaml
-        │   └── typeIIseesaw_4L.yaml
-        ├── hdf5_config
-        │   ├── lrsm.yaml
-        │   ├── ttHcc_2L.yaml
-        │   ├── typeIIIseesaw.yaml
-        │   ├── typeIIseesaw_2L.yaml
-        │   ├── typeIIseesaw_3L.yaml
-        │   └── typeIIseesaw_4L.yaml
-        ├── model_config
-        │   ├── event_transformer.yaml
-        │   ├── jagged_transformer.yaml
-        │   ├── mlp.yaml
-        │   └── resnet.yaml
-        ├── plotting_config
-        │   ├── plotting_config.yaml
-        │   ├── score_plot.yaml
-        │   └── signal_plot.yaml
-        └── training_config.yaml
-    ```
-    As depicted above, each main folder contains its respective configuration files and subdirectories for different configuration aspects.
+Override a whole group from the command line without editing the entry-point file:
 
-!!! Warning "Hyperparameter Tuning Support"
-    Hyperparameter tuning with [Optuna](https://optuna.org/) is currently only supported for fakes analyses and not for signal vs background classification. See issue [here](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/work_items/1).
+```shell
+seesawml train --config-name config backbone_config=deep_sets
+```
+
+Override individual fields with `key=value`:
+
+```shell
+seesawml train model_config.training.max_epochs=100
+seesawml train +experiment_config.run_name=my_run
+```
+
+## `experiment_config` reference
+
+`experiment_config` is the only group defined in the entry-point. Key fields:
+
+| Key | Default | Description |
+|---|---|---|
+| `experiment_name` | (required) | Name shown in MLflow / Comet and used to build the auto run name. |
+| `run_name` | `null` | Run identifier for log subdirs and plot names. `null` auto-generates `<experiment_name>_<model>_<timestamp>`. Prefix with `+` to append a suffix to the auto-generated name. |
+| `save_dir` | `ANALYSIS_ML_LOGS_DIR/mlruns` | Directory for MLflow / Comet logs. |
+| `tracker_path` | `ANALYSIS_ML_RESULTS_DIR/metrics` | Directory for tracker metric outputs. |
+| `accelerator` | `gpu` | PyTorch Lightning accelerator (`gpu`, `cpu`). |
+| `devices` | `auto` | Number of devices. |
+| `precision` | `32-true` | Training precision. Common values: `32-true`, `16-mixed`, `bf16-mixed`. |
+| `float32_matmul_precision` | `high` | PyTorch float32 matmul precision (`highest`, `high`, `medium`). |
+| `seed` | `0` | Global random seed. |
+| `check_eval_n_epoch` | `1` | Run validation every N epochs. |
+| `val_check_interval` | `null` | Step-based validation interval. When set, overrides `check_eval_n_epoch`. |
+| `num_sanity_val_steps` | `0` | Number of sanity validation steps before training starts. |
+| `log_every_n_steps` | `null` | Log metrics to MLflow / Comet every N steps. When `null`, Lightning's default applies. |
+| `check_metrics_n_epoch` | `1` | Compute tracker metrics every N epochs. |
+| `plot_metrics_n_epoch` | `1` | Plot tracker metrics every N epochs. |
+| `limit_train_batches` | `null` | Cap training batches per epoch - useful for quick iteration. |
+| `limit_val_batches` | `null` | Cap validation batches per epoch. |
+| `profiler` | `null` | Lightning profiler: `simple`, `advanced`, `pytorch`, or `null`. |
+| `comet_api_key` | `null` | Set to enable Comet logging (MLflow is the default and is unavailable on lxplus). |
+| `comet_project_name` | `null` | Comet project name. Only used when `comet_api_key` is set. |
+| `mlflow_tracking_uri` | SQLite under `save_dir` | Override the MLflow tracking URI. |
+
+!!! note "Checkpoint paths"
+    `backbone_config.checkpoint.save_path` defaults to `ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>` when not set. `backbone_config.checkpoint.load` is the filename relative to `save_path` (or an absolute path) of the checkpoint to load.

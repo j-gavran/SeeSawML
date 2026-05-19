@@ -56,7 +56,7 @@ else
     fi
 fi
 
-seesaw_ml_setup
+seesawml_setup
 
 if [ -n "$ANALYSIS_ML_LOGS_DIR" ]; then
     function track {

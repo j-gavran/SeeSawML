@@ -23,9 +23,8 @@ class CondorHandler:
 
         References
         ----------
-        [1] - https://gitlab.cern.ch/aft/algorithms/salt/-/tree/main/salt/submit?ref_type=heads
-        [2] - https://htcondor.readthedocs.io/en/latest/
-        [3] - https://batchdocs.web.cern.ch/index.html
+        [1] - https://htcondor.readthedocs.io/en/latest/
+        [2] - https://batchdocs.web.cern.ch/index.html
 
         """
         self.batch_path = Path(batch_path)

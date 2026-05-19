@@ -13,68 +13,122 @@ nav = [
   { Home = "index.md" },
   { "Getting Started" = [
     { Installation = "start/install.md" },
-    { "Running the Code" = "start/run.md" },
+    { "Environment Variables" = "start/environment.md" },
+    { Quickstart = "start/quickstart.md" },
     { "YAML Configuration" = "start/config_yaml.md" },
     { lxplus = "start/lxplus.md" },
+    { "Command Reference" = "start/run.md" },
     { "Documentation Guide" = "start/docs.md" },
   ] },
-  { "Data Pipeline" = [
-    { "HDF5 Conversion" = "data_pipeline/hdf5_conversion.md" },
-    { "Type-Based Masking" = "data_pipeline/type_masking.md" },
-    { Datasets = "data_pipeline/dataset.md" },
-  ] },
-  { Training = [
-    { Training = "training/training.md" },
-  ] },
   { Models = [
-    { General = "models/models.md" },
-    { Embeddings = "models/embeddings.md" },
-    { "Feedforward Neural Networks" = "models/mlp.md" },
     { "Deep Sets" = "models/deep_sets.md" },
-    { Transformers = "models/transformers.md" },
+    { "Particle Transformer" = "models/particle_transformer.md" },
+    { "Rank-3 Attention (CANDY)" = "models/rank3_attention.md" },
   ] },
   { Evaluation = [
-    { Plotting = "evaluation/plotting.md" },
     { Discriminants = "evaluation/discriminants.md" },
     { Significance = "evaluation/significance.md" },
     { "Exporting to ONNX" = "evaluation/onnx.md" },
   ] },
-  { Examples = [
-    { "Model Configuration Examples" = "examples/model_configs.md" },
-    { "TNAnalysis Jobs" = "examples/tnanalysis.md" },
+  { "Config Reference" = [
+    { Overview = "config/index.md" },
+    { "Backbone Config" = [
+      { Overview = "config/backbone.md" },
+      { "Deep Sets" = "config/deep_sets.md" },
+      { "Particle Transformer" = "config/particle_transformer.md" },
+      { CANDY = "config/candy.md" },
+    ] },
+    { "Dataset Config" = [
+      { Overview = "config/dataset.md" },
+    ] },
+    { "Features Config" = [
+      { Overview = "config/features.md" },
+    ] },
+    { "Tasks Config" = [
+      { Overview = "config/tasks.md" },
+    ] },
+    { "Training Config" = [
+      { Overview = "config/training.md" },
+    ] },
+    { "Trackers Config" = [
+      { Overview = "config/trackers.md" },
+    ] },
+    { "Inference Config" = [
+      { Overview = "config/inference.md" },
+    ] },
+    { "HDF5 Config" = [
+      { Overview = "config/hdf5.md" },
+    ] },
   ] },
   { "API Reference" = [
-    { Models = [
-      { Training = "api/models/training.md" },
-      { Preprocessing = "api/models/preprocessing.md" },
-      { "Linear Layers" = "api/models/linear_models.md" },
-      { "Deep Sets" = "api/models/deep_sets.md" },
-      { Transformers = [
-        { Attention = "api/models/transformers/attention.md" },
-        { Models = "api/models/transformers/transformer_models.md" },
-      ] },
+    { Analysis = [
+      { Significance = "api/analysis/significance.md" },
     ] },
-    { Classification = [
-      { Preparation = "api/signal/preperation.md" },
-      { Plotting = "api/signal/plotting.md" },
-      { Models = "api/signal/models.md" },
-      { Training = "api/signal/training.md" },
+    { Calibration = [
+      { Calibrate = "api/calibration/calibrate.md" },
+      { "Focal Calibration" = "api/calibration/focal_calibration.md" },
+      { Gamma = "api/calibration/gamma.md" },
     ] },
-    { "Fake Estimation" = [
-      { Preparation = "api/fakes/preparation.md" },
-      { Models = "api/fakes/models.md" },
-      { Training = "api/fakes/training.md" },
-      { "Fake Factor Analysis" = "api/fakes/analysis.md" },
-      { "Fake Toys" = "api/fakes/toys.md" },
-    ] },
-    { Utilities = [
-      { "lxplus Condor" = "api/utils/lxplus_condor.md" },
-      { Plotting = "api/utils/plotting.md" },
-      { Helpers = "api/utils/helpers.md" },
-      { Other = "api/utils/other.md" },
+    { Configuration = [
+      { CLI = "api/configuration/cli.md" },
+      { Commands = "api/configuration/commands.md" },
+      { Configuration = "api/configuration/configuration.md" },
+      { Registry = "api/configuration/registry.md" },
     ] },
     { Inference = [
-      { "ONNX Export" = "api/inference/onnx.md" },
+      { Closure = "api/inference/closure.md" },
+      { "ML Mass" = "api/inference/ml_mass.md" },
+      { "ONNX Export" = "api/inference/onnx_export.md" },
+      { Wrapper = "api/inference/wrapper.md" },
+    ] },
+    { Models = [
+      { Attention = "api/models/attention.md" },
+      { Backbone = "api/models/backbone.md" },
+      { Components = "api/models/components.md" },
+      { "Deep Sets" = "api/models/sets.md" },
+      { Embeddings = "api/models/embeddings.md" },
+      { "Particle Attention" = "api/models/particle_attention.md" },
+      { "Rank-3 Attention" = "api/models/rank3.md" },
+      { Tasks = "api/models/tasks.md" },
+    ] },
+    { Monitoring = [
+      { "Tracker Plotting" = "api/monitoring/tracker_plotting.md" },
+      { "Tracker Tasks" = "api/monitoring/tracker_tasks.md" },
+      { Trackers = "api/monitoring/trackers.md" },
+    ] },
+    { Preprocessing = [
+      { "Dataset Scaling" = "api/preprocessing/dataset_scaling.md" },
+      { "HDF5 Converter" = "api/preprocessing/hdf5_converter.md" },
+      { Quantiles = "api/preprocessing/quantiles.md" },
+      { "Source Groups" = "api/preprocessing/source_groups.md" },
+      { "Source Processors" = "api/preprocessing/source_processors.md" },
+      { Weights = "api/preprocessing/weights.md" },
+    ] },
+    { Scripts = [
+      { "Download Open Data" = "api/scripts/download_open_data.md" },
+      { "HDF5 Content" = "api/scripts/hdf5_content.md" },
+      { "HDF5 Statistics" = "api/scripts/hdf5_statistics.md" },
+    ] },
+    { Training = [
+      { "Class Weights" = "api/training/class_weights.md" },
+      { EMA = "api/training/ema.md" },
+      { Losses = "api/training/losses.md" },
+      { "LR Schedulers" = "api/training/lr_schedulers.md" },
+      { "MC Weights" = "api/training/mc_weights.md" },
+      { Optimizers = "api/training/optimizers.md" },
+      { "Source Weights" = "api/training/source_weights.md" },
+      { Train = "api/training/train.md" },
+      { "Trainer Utils" = "api/training/trainer_utils.md" },
+      { "Unified Module" = "api/training/unified.md" },
+    ] },
+    { Utilities = [
+      { "Condor Handler" = "api/utils/condor_handler.md" },
+      { "Condor Submit" = "api/utils/condor_submit.md" },
+      { Constants = "api/utils/constants.md" },
+      { Helpers = "api/utils/helpers.md" },
+      { Loggers = "api/utils/loggers.md" },
+      { "Run Setup" = "api/utils/run_setup.md" },
+      { Tuning = "api/utils/tuning.md" },
     ] },
   ] },
 ]
@@ -151,6 +205,8 @@ generic = true
 [project.markdown_extensions.pymdownx.mark]
 [project.markdown_extensions.attr_list]
 [project.markdown_extensions.md_in_html]
+[project.markdown_extensions.tables]
+[project.markdown_extensions.pymdownx.emoji]
 [project.markdown_extensions.toc]
 
 permalink = true

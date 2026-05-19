@@ -11,23 +11,64 @@ test:
   parallel:
     matrix:
       - TEST_FILE:
-        - tests/test_calibration.py
-        - tests/rank3_attention/test_integration.py
-        - tests/rank3_attention/test_config_build.py
-        - tests/rank3_attention/test_onnx.py
-        - tests/rank3_attention/test_rank3.py
-        - tests/rank3_attention/test_rank3_attention.py
-        - tests/rank3_attention/test_rank3_class_attention.py
-        - tests/rank3_attention/test_routing.py
-        - tests/rank3_attention/test_triplet_features.py
-        - tests/test_ema_schedulefree.py
-        - tests/test_focal_calibration.py
-        - tests/test_onnx_padding.py
-        - tests/test_pairwise_features.py
-        - tests/test_preprocessing.py
-        - tests/test_varlen_valid_filtering.py
-        - tests/test_tthcc_signal_converter.py
-        - tests/test_tthcc_signal_training.py
+        # attention tests
+        - tests/attention/test_attend.py
+        - tests/attention/test_blocks.py
+        - tests/attention/test_flex_varlen.py
+        - tests/attention/test_flex_varlen_parity.py
+        - tests/attention/test_layers.py
+        - tests/attention/test_pooling.py
+        - tests/attention/test_residual_mods.py
+        # rank-3 attention tests
+        - tests/attention/rank3_attention/test_candy.py
+        - tests/attention/rank3_attention/test_rank3.py
+        - tests/attention/rank3_attention/test_rank3_attention.py
+        - tests/attention/rank3_attention/test_rank3_block_install.py
+        - tests/attention/rank3_attention/test_rank3_class_attention.py
+        - tests/attention/rank3_attention/test_rank3_matrix.py
+        - tests/attention/rank3_attention/test_rank3_onnx.py
+        - tests/attention/rank3_attention/test_routing.py
+        - tests/attention/rank3_attention/test_triplet_features.py
+        # inference tests
+        - tests/inference/test_focal_gamma_auto_load.py
+        - tests/inference/test_focal_wrapper_integration.py
+        - tests/inference/test_inference_config.py
+        - tests/inference/test_ml_score_wrapper_integration.py
+        - tests/inference/test_onnx_export.py
+        - tests/inference/test_valid_mask_filter.py
+        # model tests
+        - tests/models/test_backbone.py
+        - tests/models/test_categorical.py
+        - tests/models/test_composer.py
+        - tests/models/test_deep_sets.py
+        - tests/models/test_embedders.py
+        - tests/models/test_embedding_config.py
+        - tests/models/test_layout_converter.py
+        - tests/models/test_moe.py
+        - tests/models/test_pairwise_features.py
+        - tests/models/test_particle_transformer_met_varlen.py
+        - tests/models/test_particle_transformer_varlen.py
+        - tests/models/test_periodic.py
+        - tests/models/test_piecewise.py
+        - tests/models/test_scaler.py
+        - tests/models/test_token_conditioning.py
+        - tests/models/test_field_attention_pool.py
+        # task tests
+        - tests/tasks/test_aux_task_augmentation.py
+        - tests/tasks/test_aux_task_energy_momentum.py
+        - tests/tasks/test_aux_task_resonance.py
+        - tests/tasks/test_aux_task_symmetry.py
+        - tests/tasks/test_aux_task_unified_integration.py
+        - tests/tasks/test_aux_task_weight.py
+        - tests/tasks/test_tasks.py
+        # training tests
+        - tests/training/test_ema.py
+        - tests/training/test_tracker_tasks.py
+        # dataset tests
+        - tests/dataset/test_tthcc_signal_converter.py
+        # pipeline integration tests
+        - tests/training/test_tthcc_signal_training.py
+        - tests/training/test_e2e_pipeline.py
   artifacts:
     when: always
     reports:

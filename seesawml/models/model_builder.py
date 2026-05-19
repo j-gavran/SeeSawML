@@ -1,0 +1,157 @@
+import logging
+from typing import TYPE_CHECKING
+
+import torch
+from f9columnar.ml.sources import SourcesConfig
+from omegaconf import DictConfig, OmegaConf
+from torch import nn
+
+from seesawml.models.attention.config import build_attention_config
+from seesawml.models.attention.pooling import PoolingConfig
+from seesawml.models.backbone import BACKBONE_REGISTRY
+from seesawml.models.components.moe import MoEConfig
+from seesawml.models.components.source_film import SourceFiLMConfig
+from seesawml.models.components.stream_fuser import StreamFuser, build_model_stream_fuser
+from seesawml.models.embeddings.composer import Composer, ComposerAux, build_model_composer
+from seesawml.models.embeddings.embedders import SourceConditioningConfig
+
+if TYPE_CHECKING:
+    from seesawml.models.tasks.base import Task
+
+
+def _uses_varlen(sources_conf: SourcesConfig) -> bool:
+    return any(s.collate_config is not None and s.collate_config.layout == "varlen" for s in sources_conf.sources)
+
+
+def build_backbone(
+    model_conf: DictConfig,
+    sources_conf: SourcesConfig,
+    tasks: Task | list[Task],
+    dataset_conf: DictConfig,
+    composer_aux: ComposerAux | None = None,
+) -> tuple[nn.Module, Composer | None, ComposerAux]:
+    """Build `(backbone, composer, composer_aux)` from configs - backbone-agnostic.
+
+    Pass a non-None `composer_aux` to rebuild the composer from a previously
+    captured payload (e.g. from a checkpoint), bypassing all per-source disk
+    reads. The returned aux is always populated and is what the caller
+    should persist into the checkpoint.
+    """
+    if "embedders" not in model_conf:
+        raise ValueError("model_conf.embedders is required for the unified flow!")
+
+    backbone_cfg = model_conf.backbone
+    model_name = str(backbone_cfg.model)
+
+    if model_name not in BACKBONE_REGISTRY:
+        raise ValueError(
+            f"Unknown backbone {model_name!r}; registered: {sorted(BACKBONE_REGISTRY)}. "
+            "Use `register_backbone` to add new ones."
+        )
+
+    backbone_cls = BACKBONE_REGISTRY[model_name]
+
+    embedders_cfg = OmegaConf.to_container(model_conf.embedders, resolve=True)
+
+    composer, composer_aux = build_model_composer(
+        model_conf, sources_conf, dataset_conf=dataset_conf, composer_aux=composer_aux
+    )
+    stream_fuser: StreamFuser | None = build_model_stream_fuser(model_conf)
+
+    if backbone_cfg.get("attention", None) is not None:
+        attn_config = build_attention_config(backbone_cfg, depth=int(backbone_cfg.get("depth", 3)))
+    else:
+        attn_config = None
+
+    sc_mode = backbone_cfg.get("source_conditioning_mode", "additive")
+
+    # unique names in yaml order with their parallel source_ids
+    _seen_names: set[str] = set()
+    source_names: list[str] = []
+    name_source_ids: list[int] = []
+    for s in sources_conf.sources:
+        if s.name in _seen_names:
+            continue
+
+        _seen_names.add(s.name)
+        source_names.append(s.name)
+        name_source_ids.append(int(s.source_id))
+
+    source_conditioning_config = SourceConditioningConfig(
+        n_sources=max((s.source_id for s in sources_conf.sources), default=-1) + 1,
+        mode=None if sc_mode is None else str(sc_mode),
+        source_names=tuple(source_names),
+        source_ids=tuple(name_source_ids),
+    )
+
+    moe_cfg_raw = backbone_cfg.get("moe", None)
+    if moe_cfg_raw is not None and OmegaConf.is_config(moe_cfg_raw):
+        moe_cfg_raw = OmegaConf.to_container(moe_cfg_raw, resolve=True)
+    moe_cfg = MoEConfig.from_yaml(moe_cfg_raw)
+
+    source_film_raw = backbone_cfg.get("source_film", None)
+    if source_film_raw is not None and OmegaConf.is_config(source_film_raw):
+        source_film_raw = OmegaConf.to_container(source_film_raw, resolve=True)
+
+    if source_film_raw is not None:
+        source_film_raw = dict(source_film_raw)
+        source_film_raw.setdefault("n_sources", source_conditioning_config.n_sources)
+
+    source_film_config = SourceFiLMConfig.from_yaml(source_film_raw)
+
+    # per-backbone extras
+    if backbone_cls.model_config_cls is None:
+        raise ValueError(
+            f"Backbone {model_name!r} did not set `model_config_cls` - every "
+            "registered backbone must declare its `ModelConfig` subclass!"
+        )
+    model_config = backbone_cls.model_config_cls.from_yaml(backbone_cfg, embedders_cfg, attn_config)  # type: ignore[arg-type]
+
+    backbone = backbone_cls(
+        attn_config=attn_config,
+        composer=composer,
+        stream_fuser=stream_fuser,
+        tasks=tasks,
+        model_config=model_config,
+        use_varlen=_uses_varlen(sources_conf),
+        modality_dropout_p=float(backbone_cfg.get("modality_dropout_p", 0.0)),
+        source_conditioning_config=source_conditioning_config,
+        moe_config=moe_cfg,
+        source_film_config=source_film_config,
+        pooling_config=PoolingConfig.from_yaml(backbone_cfg.get("pooling", None)),
+    )
+
+    if backbone_cfg.get("compile", False):
+        compile_kwargs = OmegaConf.to_container(backbone_cfg.get("compile_kwargs", {}), resolve=True) or {}
+        if getattr(backbone, "use_varlen", False):
+            import torch._inductor.config as _inductor_cfg
+
+            # hack to make varlen models compile without triton errors
+            _inductor_cfg.triton.coalesce_tiling_analysis = False
+
+        recompile_limit = int(backbone_cfg.get("recompile_limit", 8))
+        torch._dynamo.config.recompile_limit = recompile_limit
+
+        logging.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
+        backbone.compile(**compile_kwargs)  # type: ignore[arg-type]
+
+    return backbone, composer, composer_aux
+
+
+def load_model_state_dict(
+    module: nn.Module,
+    checkpoint_path: str,
+    device: torch.device | str = "cpu",
+    strict: bool = True,
+) -> nn.Module:
+    """Load a Lightning-style checkpoint `state_dict` into `module`.
+
+    Lightning `.ckpt` files are dicts with `state_dict` and
+    `hyper_parameters` keys. We trust the caller to have rebuilt the same
+    architecture (via `build_backbone` etc.) from the same configs.
+    """
+    blob = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    state_dict = blob.get("state_dict", blob)
+    module.load_state_dict(state_dict, strict=strict)
+    module.eval()
+    return module

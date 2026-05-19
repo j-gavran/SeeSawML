@@ -1,0 +1,113 @@
+import argparse
+import logging
+from dataclasses import replace
+
+from f9columnar.ml.dataset_scaling import DatasetScaler, MultiSourceDatasetScaler
+from omegaconf import DictConfig, OmegaConf
+
+from seesawml.commands import Command
+from seesawml.configuration import Configuration
+from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
+from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.utils.helpers import get_hash_key
+
+
+def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+    config = Configuration.from_omegaconf(cfg)
+    config.setup_dirs(verbose=False)
+
+    dataset_config = config.dataset_config
+
+    if "sources" not in dataset_config:
+        raise RuntimeError(
+            "dataset_scaling expects a multi-source `dataset_config` (with `sources:` and `mixing:`). "
+            "Migrate your dataset YAML to the SourcesConfig schema."
+        )
+
+    sources_yaml = OmegaConf.to_container(dataset_config, resolve=True)
+    extra_hash = get_hash_key(dataset_config)
+
+    ms_scaler = MultiSourceDatasetScaler(
+        config=sources_yaml,  # type: ignore[arg-type]
+        extra_hash=extra_hash,
+        extra_processors=list(PROCESSORS_REGISTRY.values()),
+    )
+
+    if not bool(getattr(args, "merge_source_ids", False)):
+        # default per-source path: one DatasetScaler per source name.
+        logging.info("Fitting per-source scalers.")
+        ms_scaler.feature_scale()
+        return None
+
+    # `--merge-source-ids`: pool sources sharing a `source_id`, fit one
+    # `DatasetScaler` per group against the union of member paths, then re-save the
+    # same fit state under each member's name
+    logging.info("Fitting per-source scalers with --merge-source-ids: pooling sources by `source_id`.")
+    groups = group_sources_by_id(ms_scaler.sources_config.sources, merge=True)
+    log_group_summary(groups, action="scale")
+
+    for group in groups:
+        primary = group[0]
+        if primary.feature_scaling is None or primary.collate_config is None:
+            raise ValueError(
+                f"Group source_id={primary.source_id}: primary source {primary.name!r} "
+                "missing `feature_scaling` or `collate` block."
+            )
+
+        # union of paths across the group, in yaml order
+        merged_paths: list[str] = []
+        seen_paths: set[str] = set()
+        for src in group:
+            for p in src.data.paths:
+                if p not in seen_paths:
+                    seen_paths.add(p)
+                    merged_paths.append(p)
+
+        merged_source = replace(primary, data=replace(primary.data, paths=merged_paths))
+
+        member_names = [s.name for s in group]
+        logging.info(
+            f"[green]MultiSourceDatasetScaler: fitting group source_id={primary.source_id}, "
+            f"members={member_names}, primary={primary.name!r}.[/green]"
+        )
+
+        dl = ms_scaler.build_source_dataloader(merged_source)
+        scaler = DatasetScaler(
+            dataloader=dl,
+            modalities=primary.collate_config.modalities,
+            numer_scaler_type=primary.feature_scaling.numer_scaler_type,
+            categ_scaler_type=primary.feature_scaling.categ_scaler_type,
+            scaler_save_path=primary.feature_scaling.save_path,
+            n_max=primary.feature_scaling.n_max,
+            extra_hash=extra_hash,
+            postfix_prefix=primary.name,
+            scaler_kwargs=primary.feature_scaling.scaler_params,
+            modalities_metadata=primary.collate_config.modalities_metadata,
+        )
+        scaler.feature_scale()  # fits + saves under primary.name
+
+        for member in group[1:]:
+            for scalers in scaler.scalers.values():
+                categ = scalers.get("categ")
+                if categ is not None:
+                    categ.inverse_categories = []  # type: ignore[attr-defined]
+
+            scaler.postfix_prefix = member.name
+            logging.info(f"Replicating fitted scalers under member name {member.name!r}.")
+            scaler._save_all()
+
+    logging.info("[green]MultiSourceDatasetScaler: done.[/green]")
+
+    return None
+
+
+def _add_scale_args(parser: argparse.ArgumentParser) -> None:
+    add_merge_source_ids_arg(parser)
+
+
+scale = Command(
+    name="scale",
+    help="Fit per-source feature scalers (numerical + categorical).",
+    run=_scale_run,
+    add_args=_add_scale_args,
+)

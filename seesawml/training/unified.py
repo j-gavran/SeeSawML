@@ -1,0 +1,863 @@
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+import lightning as L
+import torch
+from f9columnar.ml.sources import SourcesConfig, parse_sources_config
+from lightning.pytorch.utilities.types import OptimizerLRScheduler
+from omegaconf import DictConfig, OmegaConf
+from torch import nn
+
+from seesawml.models.components.moe import MoEFFN
+from seesawml.models.embeddings.composer import ComposerAux
+from seesawml.models.embeddings.embedders import FieldEmbedder
+from seesawml.models.model_builder import build_backbone
+from seesawml.models.tasks.auxiliary import ConsistencyTask
+from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
+from seesawml.monitoring.trackers import TrackerTask, build_trackers
+from seesawml.training.class_weights import add_class_weights
+from seesawml.training.lr_schedulers import select_nn_lr_scheduler
+from seesawml.training.mc_weights import add_mc_weight_normalization
+from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_param_groups
+from seesawml.training.source_weights import add_source_weights
+from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
+
+
+@dataclass(slots=True)
+class SourceBatchView:
+    """Flat-dict view of one source's batch.
+
+    `inputs` is the model-facing dict-of-dicts (columns + layout siblings).
+    `metadata` collects the per-modality metadata (`y`/`w`/`source_id`).
+
+    Per-source identity uses three parallel keys:
+    - `source_id` (int) / `source_ids` ([B] tensor): id-keyed model params
+      (FiLM, additive `source_table`, `source_loss`/source_weights buffer).
+    - `source_name` (str): per-name composer dispatch (scalers, per-source PLE
+      bins, per-source categorical embeddings) and name-keyed logging.
+    - `source_name_indices` ([B] tensor): per-NAME index into the
+      `[n_source_names, ...]` axis of name-keyed buffers — class_weights
+      (each name gets its own inverse-frequency vector) and MoE diagnostics.
+    """
+
+    inputs: dict[str, dict[str, torch.Tensor]]
+    metadata: dict[str, torch.Tensor]
+    reports: Any
+    y: torch.Tensor
+    w: torch.Tensor
+    source_id: int
+    source_ids: torch.Tensor
+    source_name: str
+    source_name_indices: torch.Tensor
+
+
+def _flatten_modality(triple: tuple[Mapping, Mapping, Mapping]) -> dict[str, torch.Tensor]:
+    columns, layout, _ = triple
+    out: dict[str, torch.Tensor] = dict(columns)
+    if layout:
+        for key in LAYOUT_KEYS:
+            if key in layout:
+                out[key] = layout[key]
+    return out
+
+
+def unpack_source_batch(
+    source_batch: tuple[Mapping[str, Any], dict],
+    source_name: str,
+    source_id: int,
+    source_name_index: int,
+) -> SourceBatchView:
+    """Convert one source's collate output to a model-ready view.
+
+    Expects the per-source tuple `(modalities_dict, reports)` produced by
+    `AwkwardCollate`. Pulls `y`/`w`/`source_id` out of metadata. The
+    `source_name` is the per-source CombinedLoader key (one batch -> one source).
+    """
+    modalities, reports = source_batch
+
+    inputs: dict[str, dict[str, torch.Tensor]] = {}
+    flat_meta: dict[str, torch.Tensor] = {}
+
+    for name, item in modalities.items():
+        if name == METADATA_MODALITY:
+            inputs[name] = dict(item[1])
+            continue
+
+        columns, layout, meta = item
+        inputs[name] = _flatten_modality((columns, layout, meta))
+        if meta:
+            flat_meta.update(meta)
+
+    for required in ("y", "w", "source_id"):
+        if required not in flat_meta:
+            raise RuntimeError(
+                f"Source batch metadata is missing {required!r}. "
+                "Declare it in the source's `collate.modalities_metadata.events` block "
+                "(SourceIdProcessor is auto-injected. LabelProcessor/WeightsProcessor must be wired)."
+            )
+
+    src_id = flat_meta["source_id"]
+    if src_id.numel() == 0:
+        raise RuntimeError("Empty source_id tensor - got an empty batch.")
+
+    source_ids = src_id.to(torch.long)
+
+    return SourceBatchView(
+        inputs=inputs,
+        metadata=flat_meta,
+        reports=reports,
+        y=flat_meta["y"].to(torch.long),
+        w=flat_meta["w"].to(torch.float32),
+        source_id=source_id,
+        source_ids=source_ids,
+        source_name=source_name,
+        source_name_indices=source_ids.new_full(source_ids.shape, int(source_name_index)),
+    )
+
+
+def iter_combined_batch(batch: Any) -> list[tuple[str, tuple[Mapping[str, Any], dict]]]:
+    """Normalize a CombinedLoader payload into `(source_name, source_batch)` pairs.
+
+    Lightning passes whatever the dataloader yields. `CombinedLoader` over a
+    `{name: DataLoader}` map yields `dict[name, (modalities, reports)]`, the dict
+    key is the authoritative per-batch source name (multiple sources may share
+    `source_id` but names are unique).
+    """
+    if isinstance(batch, dict) and batch:
+        out: list[tuple[str, tuple[Mapping[str, Any], dict]]] = []
+        for name, v in batch.items():
+            if v is None:
+                continue
+
+            if not isinstance(v, tuple):
+                raise RuntimeError(f"Unexpected per-source payload type {type(v).__name__}!")
+
+            out.append((str(name), v))
+
+        if out:
+            return out
+
+    if isinstance(batch, tuple) and len(batch) == 2:
+        return [("", batch)]
+
+    raise RuntimeError(f"Unexpected batch payload type {type(batch).__name__}!")
+
+
+class UnifiedLightningModule(L.LightningModule):
+    """Unified training loop for source-config CombinedLoader batches.
+
+    For every iteration it splits the payload into per-source batches
+    (see `iter_combined_batch`), runs the model once per source,
+    and averages losses weighted by event count.
+    """
+
+    def __init__(
+        self,
+        model_conf: DictConfig,
+        sources_conf: SourcesConfig | DictConfig | dict[str, Any],
+        tasks: Task | list[Task],
+        dataset_conf: DictConfig,
+        run_name: str | None = None,
+        trackers: list[TrackerTask] | None = None,
+        plot_dir: str | None = None,
+        composer_aux: ComposerAux | None = None,
+    ) -> None:
+        super().__init__()
+        self.save_hyperparameters(ignore=["tasks", "trackers", "composer_aux"])
+
+        self.model_conf = model_conf
+        self.training_conf = model_conf.training
+        self.run_name = run_name
+
+        if not isinstance(sources_conf, SourcesConfig):
+            if isinstance(sources_conf, DictConfig):
+                sources_conf = OmegaConf.to_container(sources_conf, resolve=True)  # type: ignore[assignment]
+            sources_conf = parse_sources_config(sources_conf)  # type: ignore[arg-type]
+
+        self.sources_conf: SourcesConfig = sources_conf
+
+        # source_id -> [source_names] (multiple names may share an id when
+        # they are meant to share id-keyed parameters)
+        self.source_id_to_names: dict[int, list[str]] = {}
+        for s in self.sources_conf.sources:
+            self.source_id_to_names.setdefault(s.source_id, []).append(s.name)
+
+        # combined training loss is `sum_t lambda_t x loss_t` where each `lambda_t` is
+        # set on the task instance via `Task.loss_lambda`
+        self._tasks: list[Task] = [tasks] if isinstance(tasks, Task) else list(tasks)
+        if not self._tasks:
+            raise ValueError("UnifiedLightningModule requires at least one Task!")
+
+        self.tasks = nn.ModuleList(self._tasks)  # every task carries its own head and loss
+
+        # `source_loss` rebalances gradient mass across sources
+        sw_cfg = self.training_conf.get("source_weights", None) if hasattr(self.training_conf, "get") else None
+        if sw_cfg is not None:
+            if isinstance(sw_cfg, str):
+                raise ValueError(
+                    f"training.source_weights={sw_cfg!r} not resolved. "
+                    "`auto` is resolved by `add_source_weights` before module construction."
+                )
+            sw_dict = {int(k): float(v) for k, v in dict(sw_cfg).items()}
+            self.source_loss: WeightedLossBuffer | None = WeightedLossBuffer(sw_dict)
+        else:
+            self.source_loss = None
+
+        self.model, _, self._composer_aux = build_backbone(
+            model_conf, self.sources_conf, self._tasks, dataset_conf, composer_aux=composer_aux
+        )
+
+        self.trackers: list[TrackerTask] = list(trackers or [])
+        self.plot_dir = plot_dir
+
+        # composer-derived modality_id -> name map
+        composer = getattr(self.model, "composer", None)
+        modality_registry: dict[str, int] = (
+            dict(composer.modality_registry) if composer is not None and hasattr(composer, "modality_registry") else {}
+        )
+        modality_id_to_name: dict[int, str] = {idx: name for name, idx in modality_registry.items()}
+
+        # trackers that need a backbone handle and/or source/modality-name maps
+        for tracker in self.trackers:
+            if hasattr(tracker, "bind_model"):
+                tracker.bind_model(self.model)
+            if hasattr(tracker, "bind_source_names"):
+                tracker.bind_source_names(self.source_id_to_names)
+            if hasattr(tracker, "bind_modality_names"):
+                tracker.bind_modality_names(modality_id_to_name)
+
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        # persist disk-loaded composer aux so any user can rebuild it
+        checkpoint["composer_aux"] = self._composer_aux
+
+    def forward(
+        self,
+        batch: dict[str, dict[str, torch.Tensor]],
+        source_ids: torch.Tensor | None = None,
+        source_name: str | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Return `per_task_logits` keyed by `task.name`."""
+        return self.model(batch, source_ids=source_ids, source_name=source_name)
+
+    def _multitask_loss(
+        self,
+        per_task_logits: dict[str, torch.Tensor],
+        view: SourceBatchView,
+        stage: str,
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        """Sum per-task losses weighted by each task's `loss_lambda`.
+
+        Tasks marked with `requires_aux_pass = True` (see
+        `ConsistencyTask`) trigger a second model forward over augmented inputs.
+        Their loss compares the original and augmented head outputs via
+        `consistency_loss`.
+        """
+        terms: list[torch.Tensor] = []
+        aug_cache: dict[str, dict[str, torch.Tensor]] = {}
+        aug_logits_per_task: dict[str, torch.Tensor] = {}
+        raw_loss_per_task: dict[str, torch.Tensor] = {}
+
+        for task in self._tasks:
+            logits = per_task_logits[task.name]
+
+            if isinstance(task, ConsistencyTask):
+                aug_inputs = task.augment_inputs(view.inputs)
+                aug_logits_dict = aug_cache.get(task.name, None)
+
+                if aug_logits_dict is None:
+                    aug_logits_dict = self.forward(
+                        aug_inputs,
+                        source_ids=view.source_ids,
+                        source_name=view.source_name,
+                    )
+                    aug_cache[task.name] = aug_logits_dict
+
+                aug_logits = aug_logits_dict[task.name]
+                aug_logits_per_task[task.name] = aug_logits.detach()
+
+                term = task.consistency_loss(logits, aug_logits, view, stage=stage)
+            else:
+                term = task.loss(logits, view, stage=stage)
+
+            raw_loss_per_task[task.name] = term.detach()
+            terms.append(self._weight_task_term(task, term, stage, batch_size=view.y.shape[0]))
+
+        return torch.stack(terms).sum(), aug_logits_per_task, raw_loss_per_task
+
+    def _weight_task_term(
+        self,
+        task: Task,
+        term: torch.Tensor,
+        stage: str,
+        batch_size: int,
+    ) -> torch.Tensor:
+        """Combine a task's raw loss term with its per-task weight.
+
+        Two regimes:
+
+        * `task.learnable_weight = True` -> uncertainty weighting
+          (Kendall et al. 2018): `weighted = exp(-s) * term + 0.5 * s`
+          where `s = log(sigma^2)` is a learnable scalar. The
+          `loss_lambda` is *additionally* applied as a constant prior
+          on top, so users can still globally up/down-weight a task.
+        * `learnable_weight = False` -> the classic fixed-lambda path
+          `weighted = loss_lambda * term`.
+        """
+        if task.learnable_weight and task.log_sigma_sq is not None:
+            s = task.log_sigma_sq
+            weighted = task.loss_lambda * (torch.exp(-s) * term + 0.5 * s)
+            if stage == "train":
+                self.log(
+                    f"{stage}_metrics/{task.name}_log_sigma_sq",
+                    s.detach(),
+                    on_step=False,
+                    on_epoch=True,
+                    batch_size=batch_size,
+                )
+                self.log(
+                    f"{stage}_metrics/{task.name}_effective_weight",
+                    torch.exp(-s.detach()),
+                    on_step=False,
+                    on_epoch=True,
+                    batch_size=batch_size,
+                )
+            return weighted
+
+        return task.loss_lambda * term
+
+    def _step(self, batch: Any, stage: str) -> torch.Tensor:
+        per_source = iter_combined_batch(batch)
+
+        loss_terms: list[torch.Tensor] = []
+        weights: list[int] = []
+        # per-source effective weight = `bs * src_w` for the cross-source weighted mean
+        loss_norms: list[torch.Tensor] = []
+
+        all_logits: list[dict[str, torch.Tensor]] = []
+        all_aug_logits: list[dict[str, torch.Tensor]] = []
+        all_views: list[SourceBatchView] = []
+        all_raw_losses: list[dict[str, torch.Tensor]] = []
+
+        name_to_sid = getattr(self.model, "source_name_to_source_id", {})
+        name_to_idx = getattr(self.model, "source_name_to_index", {})
+
+        for src_name, src_batch in per_source:
+            view = unpack_source_batch(
+                src_batch,
+                source_name=src_name,
+                source_id=int(name_to_sid.get(src_name, -1)),
+                source_name_index=int(name_to_idx.get(src_name, -1)),
+            )
+
+            logits_dict = self.forward(
+                view.inputs,
+                source_ids=view.source_ids,
+                source_name=view.source_name,
+            )
+
+            moe_aux_main = getattr(self.model, "last_moe_aux_loss", None)
+            buf_main = getattr(self.model, "_moe_aux_buffer", None)
+
+            total, aug_logits_per_task, raw_loss_per_task = self._multitask_loss(logits_dict, view, stage)
+
+            buf_after = getattr(self.model, "_moe_aux_buffer", None)
+            moe_aux_aug = getattr(self.model, "last_moe_aux_loss", None) if buf_after is not buf_main else None
+
+            moe_aux: torch.Tensor | None = None
+            if moe_aux_main is not None and moe_aux_aug is not None:
+                moe_aux = moe_aux_main + moe_aux_aug
+            elif moe_aux_main is not None:
+                moe_aux = moe_aux_main
+            elif moe_aux_aug is not None:
+                moe_aux = moe_aux_aug
+
+            if moe_aux is not None:
+                if stage == "train":
+                    total = total + moe_aux
+
+                self.log(
+                    f"{stage}_moe/aux_loss_total",
+                    moe_aux.detach(),
+                    on_step=False,
+                    on_epoch=True,
+                    batch_size=view.y.shape[0],
+                )
+
+            bs = view.y.shape[0]
+
+            if self.source_loss is not None:
+                src_w = self.source_loss.weights[view.source_name_indices[0]].to(total.dtype)
+                norm = src_w * bs
+            else:
+                norm = total.new_tensor(float(bs))
+
+            loss_terms.append(total * norm)
+            loss_norms.append(norm)
+            weights.append(bs)
+
+            all_logits.append({k: v.detach() for k, v in logits_dict.items()})
+            all_aug_logits.append(aug_logits_per_task)
+            all_views.append(view)
+            all_raw_losses.append(raw_loss_per_task)
+
+        total_bs = sum(weights)
+        norm_sum = torch.stack(loss_norms).sum().clamp_min(torch.finfo(loss_norms[0].dtype).eps)
+        loss = torch.stack(loss_terms).sum() / norm_sum
+
+        if stage == "train":
+            self.log(
+                "train_metrics/loss",
+                loss.detach(),
+                on_step=False,
+                on_epoch=True,
+                prog_bar=True,
+                batch_size=total_bs,
+            )
+            self._log_per_task_losses(stage, all_raw_losses, weights)
+        elif stage == "val":
+            self.log("val_metrics/loss", loss, batch_size=total_bs, on_step=False, on_epoch=True, prog_bar=True)
+            self._log_per_task_losses(stage, all_raw_losses, weights)
+
+            for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
+                self._log_task_metrics("val", logits_dict, aug_logits_per_task, view)
+                self._update_trackers(logits_dict, view)
+        elif stage == "test":
+            self.log("test_metrics/loss", loss, batch_size=total_bs)
+            self._log_per_task_losses(stage, all_raw_losses, weights)
+
+            for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
+                self._log_task_metrics("test", logits_dict, aug_logits_per_task, view)
+                self._update_trackers(logits_dict, view)
+
+        return loss
+
+    def _log_task_metrics(
+        self,
+        stage: str,
+        logits_dict: dict[str, torch.Tensor],
+        aug_logits_per_task: dict[str, torch.Tensor],
+        view: SourceBatchView,
+    ) -> None:
+        """Dispatch each task to its appropriate metrics method."""
+        bs = view.y.shape[0]
+
+        on_step = False if stage == "val" else True
+        on_epoch = True
+
+        for task in self._tasks:
+            logits = logits_dict[task.name]
+
+            if isinstance(task, ConsistencyTask):
+                aug_logits = aug_logits_per_task.get(task.name, None)
+                if aug_logits is None:
+                    continue
+                values = task.consistency_metrics(logits, aug_logits, view)
+            else:
+                values = task.metrics(logits, view)
+
+            for k, v in values.items():
+                if stage == "val":
+                    self.log(
+                        f"val_metrics/{task.name}_{k}",
+                        v,
+                        batch_size=bs,
+                        on_step=on_step,
+                        on_epoch=on_epoch,
+                    )
+                else:
+                    self.log(f"test_metrics/{task.name}_{k}", v, batch_size=bs)
+
+    def _log_per_task_losses(
+        self,
+        stage: str,
+        all_raw_losses: list[dict[str, torch.Tensor]],
+        weights: list[int],
+    ) -> None:
+        """Log each task's individual (unweighted) loss term, averaged over events across sources."""
+        if not self._tasks or not all_raw_losses:
+            return None
+
+        total_bs = sum(weights)
+        if total_bs <= 0:
+            return None
+
+        for task in self._tasks:
+            per_source: list[torch.Tensor] = []
+            for raw_losses, bs in zip(all_raw_losses, weights):
+                if task.name not in raw_losses:
+                    continue
+                per_source.append(raw_losses[task.name] * bs)
+
+            if not per_source:
+                continue
+
+            avg = torch.stack(per_source).sum() / max(total_bs, 1)
+
+            self.log(
+                f"{stage}_metrics/{task.name}_loss",
+                avg,
+                batch_size=total_bs,
+                on_step=False,
+                on_epoch=True,
+            )
+
+    def _resolve_tracker_task_name(self, tracker: Any) -> str:
+        """Pick which model task's logits feed `tracker`."""
+        bound = getattr(tracker, "bound_task", None)
+        if bound is None:
+            return self._tasks[0].name
+
+        if bound not in {t.name for t in self._tasks}:
+            raise ValueError(
+                f"Tracker {tracker.task_name!r}: bound_task {bound!r} not in registered "
+                f"tasks {[t.name for t in self._tasks]}."
+            )
+
+        return bound
+
+    def _update_trackers(
+        self,
+        logits: torch.Tensor | dict[str, torch.Tensor],
+        view: SourceBatchView,
+    ) -> None:
+        if isinstance(logits, torch.Tensor):
+            for tracker in self.trackers:
+                tracker.update(logits, view)
+
+            return None
+
+        for tracker in self.trackers:
+            task_name = self._resolve_tracker_task_name(tracker)
+            tracker.update(logits[task_name], view)
+
+    def _flush_trackers(self, stage: str) -> None:
+        if not self.trackers:
+            return None
+
+        for tracker in self.trackers:
+            metrics = tracker.compute()
+
+            single = len(metrics) == 1
+            for metric_name, value in metrics.items():
+                if single:
+                    key = f"{stage}_metrics/{tracker.task_name}"
+                else:
+                    key = f"{stage}_metrics/{tracker.task_name}_{metric_name}"
+
+                self.log(key, value, on_epoch=True)
+
+            if tracker.plot_enabled and self.plot_dir is not None:
+                save_dir = os.path.join(self.plot_dir, tracker.task_name)
+                os.makedirs(save_dir, exist_ok=True)
+
+                postfix = f"{stage}_epoch_{self.current_epoch}_step_{self.global_step}"
+                tracker.plot(save_dir, postfix=postfix)
+
+                self._log_tracker_artifact(tracker, save_dir, postfix)
+
+            tracker.reset()
+
+    def _log_tracker_artifact(self, tracker: Any, save_dir: str, postfix: str) -> None:
+        experiment = getattr(self.logger, "experiment", None)
+        run_id = getattr(self.logger, "run_id", None)
+        if experiment is None:
+            return None
+
+        for d in [save_dir, *tracker.extra_save_dirs(save_dir)]:
+            if not os.path.isdir(d):
+                continue
+
+            files = [os.path.join(d, f) for f in os.listdir(d) if postfix in f and f.endswith((".png", ".pdf"))]
+            if not files:
+                continue
+
+            artifact_path = f"plots/{os.path.basename(d)}"
+            for path in files:
+                try:
+                    # MLflow: experiment.log_artifact(run_id, local_path, artifact_path)
+                    if run_id is not None and hasattr(experiment, "log_artifact"):
+                        try:
+                            experiment.log_artifact(run_id, path, artifact_path)
+                            continue
+                        except TypeError:
+                            experiment.log_artifact(path, artifact_path)
+                            continue
+
+                    # Comet: experiment.log_image(local_path, name=...)
+                    if hasattr(experiment, "log_image"):
+                        experiment.log_image(path, name=f"{os.path.basename(d)}/{os.path.basename(path)}")
+                        continue
+
+                except Exception as exc:
+                    logging.warning(f"Tracker {tracker.task_name!r}: failed to upload {path} ({exc})")
+
+    def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # type: ignore[override]
+        return self._step(batch, "train")
+
+    def validation_step(self, batch: Any, batch_idx: int) -> None:  # type: ignore[override]
+        self._step(batch, "val")
+
+    def test_step(self, batch: Any, batch_idx: int) -> None:  # type: ignore[override]
+        self._step(batch, "test")
+
+    def on_validation_start(self) -> None:
+        for tracker in self.trackers:
+            tracker.reset()
+
+        self._flush_moe_block_metrics("train")
+        self._reset_moe_block_metrics()
+        self._log_field_embedder_alphas("train")
+
+    def _iter_moe_modules(self) -> Any:
+        for name, module in self.model.named_modules():
+            if isinstance(module, MoEFFN):
+                yield name, module
+
+    def _flush_moe_block_metrics(self, stage: str) -> None:
+        """Log per-MoE-block running aux loss + util min/max scalars."""
+        for name, moe in self._iter_moe_modules():
+            if int(moe._aux_loss_count.item()) == 0:
+                continue
+
+            parts = name.split(".")
+            if "layers" in parts:
+                pos = parts.index("layers") + 1
+                idx_str = parts[pos] if pos < len(parts) and parts[pos].isdigit() else parts[pos]
+            else:
+                idx_str = name.replace(".", "_")
+
+            tag = f"L{idx_str}"
+
+            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True)
+
+            util = moe.get_expert_utilization().detach()
+
+            # quick collapse-detection summaries:
+            # healthy reference: with n_experts=8, top_k=2, expected per-expert
+            # util ~ 2/8 = 0.25. Watch util/min - if it heads toward 0 while util/max rises,
+            # your router is collapsing onto a few experts and the aux-loss term
+            # isn't strong enough - bump aux_loss_coef per-block in YAML
+            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True)
+            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True)
+
+            # per-source per-expert utilization (diagnostic):
+            # each row sums to top_k (per-source normalization), so balanced
+            # within a source means every expert ~ top_k/n_experts, if
+            # global util/min is low but per-source rows are uniform,
+            # the router has actually learned content-relevant routing
+            # and the global metric is just an artifact of val batch
+            # composition
+            util_ps = moe.get_expert_utilization_per_source().detach()
+            if util_ps.numel() > 0:
+                for source_idx in range(util_ps.shape[0]):
+                    row = util_ps[source_idx]
+                    self.log(
+                        f"{stage}_moe/{tag}_src{source_idx}_util_max",
+                        float(row.max().item()),
+                        on_epoch=True,
+                    )
+                    self.log(
+                        f"{stage}_moe/{tag}_src{source_idx}_util_min",
+                        float(row.min().item()),
+                        on_epoch=True,
+                    )
+
+    def _reset_moe_block_metrics(self) -> None:
+        for _, moe in self._iter_moe_modules():
+            moe.reset_aux()
+
+    def _log_field_embedder_alphas(self, stage: str) -> None:
+        """Log learnable per-field scalar weights from every `FieldEmbedder`."""
+        for name, module in self.model.named_modules():
+            if not isinstance(module, FieldEmbedder):
+                continue
+
+            if module.per_field_weight is None:
+                continue
+
+            modality = module.modality_name or name
+            for field_name, alpha in module.per_field_weight.items():
+                self.log(
+                    f"{stage}_field_alpha/{field_name}",
+                    float(alpha.detach().item()),
+                    on_step=False,
+                    on_epoch=True,
+                )
+
+    def on_train_start(self) -> None:
+        self._log_model_str_artifact()
+
+    def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
+        # Compare against the clip: values above it mean the clipper is firing and
+        # lr / init / loss-scale likely need attention
+        grads = [p.grad for p in self.parameters() if p.grad is not None]
+        if not grads:
+            return None
+
+        total_norm = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g.detach(), 2) for g in grads]))
+
+        self.log("train_metrics/grad_norm", total_norm, on_step=True, on_epoch=False)
+
+    def on_test_start(self) -> None:
+        self._log_model_str_artifact()
+
+    def _log_model_str_artifact(self) -> None:
+        try:
+            self.logger.experiment.log_text(  # type: ignore[union-attr]
+                self.logger.run_id,  # type: ignore[union-attr]
+                str(self),
+                "model_str.txt",
+            )
+        except AttributeError:
+            pass
+
+    def on_validation_epoch_end(self) -> None:
+        self._flush_trackers("val")
+        self._flush_moe_block_metrics("val")
+        self._reset_moe_block_metrics()
+        self._log_rel_gen_gap()
+
+    def _log_rel_gen_gap(self) -> None:
+        """Log the relative generalization gap `(val_loss - train_loss) / train_loss`.
+
+        One-number overfitting diagnostic: 0 = val tracks train, 0.1 = val
+        is 10% worse, negative = val beats train (typically a regulariser
+        Logged once per validation epoch; skipped when either loss is missing or
+        train_loss is exactly zero.
+        """
+        metrics = self.trainer.callback_metrics
+        train_loss = metrics.get("train_metrics/loss")
+        val_loss = metrics.get("val_metrics/loss")
+
+        if train_loss is None or val_loss is None:
+            return None
+
+        train_val = float(train_loss)
+        if train_val == 0.0:
+            return None
+
+        rel_gen_gap = (float(val_loss) - train_val) / train_val
+        self.log("val_metrics/relative_generalization_gap", rel_gen_gap, prog_bar=False)
+
+    def on_test_epoch_start(self) -> None:
+        for tracker in self.trackers:
+            tracker.reset()
+
+    def on_test_epoch_end(self) -> None:
+        self._flush_trackers("test")
+
+    def configure_optimizers(self) -> OptimizerLRScheduler:
+        opt_cfg = self.training_conf.optimizer
+
+        optimizer_params_src = opt_cfg.get("optimizer_params", None)
+        optimizer_params: dict[str, Any] | None = None
+        if optimizer_params_src is not None:
+            optimizer_params = OmegaConf.to_container(optimizer_params_src, resolve=True)  # type: ignore[assignment]
+
+        no_decay_1d = bool(opt_cfg.get("no_decay_1d", False))
+        if optimizer_params is not None and "no_decay_1d" in optimizer_params:
+            no_decay_1d = bool(optimizer_params.pop("no_decay_1d")) or no_decay_1d
+
+        params_or_groups: Any
+        if no_decay_1d:
+            wd = float(optimizer_params.get("weight_decay", 0.0)) if optimizer_params else 0.0
+            params_or_groups = split_no_decay_param_groups(self, weight_decay=wd)
+        else:
+            params_or_groups = self.parameters()
+
+        optimizer = select_nn_optimizer(
+            opt_cfg.optimizer_name,
+            params_or_groups,
+            optimizer_params,
+        )
+
+        scheduler_cfg = self.training_conf.get("scheduler", None)
+        if scheduler_cfg is None:
+            return {"optimizer": optimizer}
+
+        scheduler = select_nn_lr_scheduler(
+            scheduler_cfg.scheduler_name,
+            optimizer,
+            scheduler_cfg.get("scheduler_params", None),
+        )
+
+        interval = scheduler_cfg.get("interval", "step")
+
+        required_unit = getattr(scheduler, "STEP_UNIT", None)
+        if required_unit is not None and interval != required_unit:
+            raise ValueError(
+                f"Scheduler {type(scheduler).__name__} declares STEP_UNIT={required_unit!r} "
+                f"but Lightning lr_scheduler config has interval={interval!r}. Set "
+                f"`scheduler.interval: {required_unit}` in the training YAML."
+            )
+
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": scheduler,
+                "monitor": scheduler_cfg.get("monitor", "val_metrics/loss"),
+                "interval": interval,
+            },
+        }
+
+
+def build_unified_module(
+    model_conf: DictConfig,
+    sources_conf: SourcesConfig | DictConfig | dict[str, Any],
+    dataset_conf: DictConfig,
+    run_name: str | None = None,
+    plot_dir: str | None = None,
+    shared_task_kwargs: Mapping[str, Any] | None = None,
+    extra_tasks: list[type[Task]] | None = None,
+    extra_trackers: list[type[TrackerTask]] | None = None,
+    composer_aux: ComposerAux | None = None,
+) -> UnifiedLightningModule:
+    """Build a (general, multi-task) `UnifiedLightningModule` from configs.
+
+    When `composer_aux` is supplied (e.g. by `load_checkpoint`) the composer
+    is rebuilt from its captured state instead of re-reading per-source
+    pickles, allowing any user to load a checkpoint without access
+    to the training host's auxiliary files.
+    """
+    add_class_weights(model_conf, dataset_conf)
+    add_source_weights(model_conf, dataset_conf)
+    add_mc_weight_normalization(model_conf, dataset_conf)
+
+    builder = TasksBuilder.from_model_conf(model_conf)
+    if extra_tasks:
+        builder.add_tasks(*extra_tasks)
+
+    shared: dict[str, Any] = dict(shared_task_kwargs or {})
+
+    if "loss" not in shared and hasattr(model_conf, "training"):
+        global_loss = model_conf.training.get("loss", None)
+        if global_loss is not None:
+            shared["loss"] = global_loss
+
+    if "classes" not in shared:
+        global_classes = model_conf.get("classes", None)
+        if global_classes is not None:
+            if OmegaConf.is_config(global_classes):
+                global_classes = OmegaConf.to_container(global_classes, resolve=True)
+            shared["classes"] = list(global_classes)
+
+    tasks = builder.build(**shared)
+
+    trackers_cfg = model_conf.get("trackers", None)
+    if trackers_cfg is not None and OmegaConf.is_config(trackers_cfg):
+        trackers_cfg = OmegaConf.to_container(trackers_cfg, resolve=True)
+
+    trackers = build_trackers(trackers_cfg, extra_trackers=extra_trackers) if trackers_cfg else []
+
+    return UnifiedLightningModule(
+        model_conf=model_conf,
+        sources_conf=sources_conf,
+        tasks=tasks,
+        dataset_conf=dataset_conf,
+        run_name=run_name,
+        trackers=trackers,
+        plot_dir=plot_dir,
+        composer_aux=composer_aux,
+    )

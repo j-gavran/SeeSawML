@@ -1,32 +1,129 @@
 # Welcome to SeeSawML documentation
 
-SeeSawML is a modular Python ML-toolkit for HEP ML analyses based on PyTorch Lightning. It was developed for the LRSM
-and SeeSaw Type-II/III ATLAS Exotics analysis, but can be used for any ML-based HEP analysis. It includes a complete ML
-pipeline from data loading and preprocessing to model training, evaluation, visualization, hyperparameter optimization,
-and exporting to ONNX format. The package is focused on signal vs background classification and fake lepton estimation tasks.
+A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal, multi-task training that runs end-to-end from raw ROOT or converted HDF5 inputs to an exported ONNX model, with every step driven by YAML.
 
-The package workflow is:
+---
 
-1. **HDF5 conversion**: Convert ROOT dataset into HDF5 format using the provided data converter pipeline.
-2. **Preprocessing**: Apply feature scaling, calculate class weights and other preprocessing steps to prepare data for training.
-3. **Model training**: Train ML models using PyTorch Lightning with configurable architectures and training parameters.
-4. **Evaluation and visualization**: Evaluate trained models on validation/test datasets and generate performance plots.
-5. **Hyperparameter optimization**: Optimize model hyperparameters using Optuna integration.
-6. **ONNX export**: Export trained models to ONNX format for deployment.
+## Start here
 
-Every step of the workflow is configurable via YAML configuration files, making it easy to adapt to different datasets and analysis needs.
+<div class="grid cards" markdown>
 
-![workflow](images/workflow.svg)
+-   :rocket: **New to SeeSawML?**
 
-Data conversion, loading, and preprocessing are handled by the [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar)
-library, while model architectures and training logic are implemented in SeeSawML.
+    ---
+
+    Install the package, set the [environment variables](start/environment.md), then walk through the quickstart to run the full pipeline on your dataset.
+
+    [Install](start/install.md) · [Quickstart](start/quickstart.md)
+
+-   :cloud: **Running on lxplus?**
+
+    ---
+
+    Follow the lxplus-specific notes for EOS staging, condor submission, and the singularity environment.
+
+    [lxplus guide](start/lxplus.md)
+
+-   :gear: **YAML configuration**
+
+    ---
+
+    Every command is driven by a YAML config. The reference covers each block, its defaults, and worked examples.
+
+    [Config reference](config/index.md) · [YAML](start/config_yaml.md)
+
+-   :computer: **Command reference**
+
+    ---
+
+    Prepare: `convert` · `scale` · `quantiles` · `weights`<br>
+    Train & evaluate: `train` · `test` · `closure`<br>
+    Export: `onnx-export`
+
+    [Reference](start/run.md)
+
+</div>
+
+---
+
+## Highlights
+
+<div class="grid cards" markdown>
+
+-   :busts_in_silhouette: **Multi-source training**
+
+    Mix run periods, and analysis channels in one optimizer step. Per-source feature scalers, optional source conditioning, per-source class weighting, and per-source gradient rebalancing.
+
+-   :link: **Multi-modal inputs**
+
+    Particle (jet, leptons, ...), and event-level features each get their own embedder and modality ID. Optional field-attention pool for "what matters per object kind".
+
+-   :dart: **Multi-task heads**
+
+    Classification plus optional auxiliary objectives: 4-momentum regression, resonance mass regression, MC-weight regression, and more.
+
+-   :wrench: **Backbones**
+
+    [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface.
+
+-   :package: **Data loading**
+
+    Direct ROOT loading via uproot, or pre-converted HDF5 piles for faster I/O. Variable-length packing or padded dense layout, both end-to-end.
+
+-   :chart_with_upwards_trend: **Deployment & tracking**
+
+    ONNX export with closure plotting, MLflow / Comet logging, HTCondor job submission, and a Hydra-style overridable config tree.
+
+</div>
+
+---
+
+## Documentation map
+
+<div class="grid cards" markdown>
+
+-   :seedling: **Getting Started**
+
+    Install, environment variables, quickstart, lxplus notes, the YAML model.
+
+    [Open](start/install.md)
+
+-   :microscope: **Models**
+
+    Per-backbone architecture notes (Deep Sets, Particle Transformer, and more).
+
+    [Open](models/deep_sets.md)
+
+-   :bar_chart: **Evaluation**
+
+    Discriminants, significance, ONNX export pipeline.
+
+    [Open](evaluation/discriminants.md)
+
+-   :notebook_with_decorative_cover: **Config Reference**
+
+    Per-section YAML options, defaults, and worked examples.
+
+    [Open](config/index.md)
+
+-   :books: **API Reference**
+
+    Auto-generated module documentation from the source.
+
+    [Open](api/training/train.md)
+
+</div>
+
+---
 
 ## Contributing
 
-All contributions are welcome! If you find a bug or have a feature request, please open an issue on the [GitLab repository](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/issues/). If you would like to contribute code, please fork the repository and submit a merge request with your changes. Please make sure to follow the existing code style and run pre-commit hooks before submitting your changes. If you add new features, please also update the documentation accordingly on [this](https://gitlab.cern.ch/ijs-f9-ljubljana/seesaw-ml-docs) site.
+All contributions are welcome. If you find a bug or have a feature request, please open an issue on the [GitLab repository](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/issues/). If you would like to contribute code, fork the repository and submit a merge request. Please follow the existing code style, run the pre-commit hooks before submitting, and update the documentation when you add new features.
 
 ## Releases
 
-Tags are labeled as `vX.Y.Z`. Release will be made only for major (`X`) and minor version (`Y`) updates. Patch updates will be merged to the `main` branch without a formal release. Before starting a new study, make sure that you are using the latest release version for the most up-to-date features and fixes. Documentation follows `main` branch and may include features not yet available in the latest release. Features under development (not yet in a release) are flaged as such in the documentation.
+Tags follow `vX.Y.Z`. Releases are made only for major (`X`) and minor (`Y`) updates - patch updates go to `main` without a formal release. Before starting a new study, check that you're on the latest release. The docs follow `main`, so some pages may describe features not yet in a tagged release. Those are flagged where applicable.
 
-**Contact**: [jan.gavranovic@cern.ch](mailto:jan.gavranovic@cern.ch)
+## Contact
+
+[jan.gavranovic@cern.ch](mailto:jan.gavranovic@cern.ch)

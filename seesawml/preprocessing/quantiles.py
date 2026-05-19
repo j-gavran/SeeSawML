@@ -1,0 +1,180 @@
+import argparse
+import logging
+import os
+
+import numpy as np
+from f9columnar.ml.sources import StaticCombinedSourcesBuilder, parse_sources_config
+from f9columnar.utils.helpers import dump_pickle
+from omegaconf import DictConfig, OmegaConf
+from pytdigest import TDigest
+
+from seesawml.commands import Command
+from seesawml.configuration import Configuration
+from seesawml.models.embeddings.scaler import get_quantile_bins_path
+from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
+from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.loggers import get_batch_progress
+
+
+def _quantile_fields_per_modality(embedders_cfg: dict[str, dict]) -> dict[str, list[str]]:
+    """Return `{modality: [field_name, ...]}` for fields with `transform=quantile_piecewise`."""
+    out: dict[str, list[str]] = {}
+
+    for mod_name, emb_cfg in embedders_cfg.items():
+        names: list[str] = []
+        for f in emb_cfg.get("fields", []):
+            if str(f.get("transform", "")) != "quantile_piecewise":
+                continue
+            names.append(str(f["name"]))
+
+        if names:
+            out[mod_name] = names
+
+    return out
+
+
+def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+    config = Configuration.from_omegaconf(cfg)
+    config.setup_dirs(verbose=False)
+
+    dataset_conf = config.dataset_config
+
+    if "sources" not in dataset_conf:
+        raise RuntimeError("quantiles expects a multi-source `dataset_config`!")
+
+    sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
+    sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+
+    embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
+
+    extra_hash = get_hash_key(dataset_conf)
+
+    builder = StaticCombinedSourcesBuilder(
+        config=sources_conf,
+        extra_hash=extra_hash,
+        extra_processors=list(PROCESSORS_REGISTRY.values()),
+    )
+
+    targets = _quantile_fields_per_modality(embedders_cfg)  # type: ignore[arg-type]
+    if not targets:
+        logging.info("No `quantile_piecewise` fields configured — nothing to fit.")
+        return None
+
+    # group sources for the optional `--merge-source-ids` pooling - without the flag,
+    # each source is its own group
+    groups = group_sources_by_id(sources_conf.sources, merge=bool(getattr(args, "merge_source_ids", False)))
+    log_group_summary(groups, action="quantiles")
+
+    for group in groups:
+        primary = group[0]
+        fs = primary.feature_scaling
+
+        if fs is None or fs.quantile_bins is None:
+            for src in group:
+                logging.warning(
+                    f"Source {src.name!r}: skipping quantile fit "
+                    "(`feature_scaling.quantile_bins` not set on the group's primary source)."
+                )
+            continue
+
+        quantile_bins = int(fs.quantile_bins)
+        save_path = fs.save_path
+        if save_path is None:
+            save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
+
+        if primary.collate_config is None:
+            raise ValueError(f"Source {primary.name!r}: missing `collate` block — cannot fit quantiles.")
+
+        member_names = [s.name for s in group]
+        logging.info(
+            f"Fitting quantiles for group source_id={primary.source_id}, "
+            f"members={member_names} (n_bins={quantile_bins}, modalities={sorted(targets)})."
+        )
+
+        # one shared digest set per group; every member's dataloader pushes into it
+        digests: dict[str, dict[str, TDigest]] = {}
+
+        for src in group:
+            dl = builder.build_source_dataloader(src)
+
+            progress = get_batch_progress()
+            progress.start()
+            bar = progress.add_task(f"Quantiles ({src.name})", total=None)
+
+            for batch in dl:
+                mods_dict, _ = batch
+
+                for modality, fields in targets.items():
+                    if modality not in mods_dict:
+                        continue
+
+                    cols, layout, _ = mods_dict[modality]
+
+                    valid = layout.get("valid", None)
+
+                    for field in fields:
+                        tensor = cols.get(field, None)
+                        if tensor is None or not tensor.is_floating_point():
+                            continue
+
+                        if valid is not None:
+                            x = tensor[valid.bool()].numpy()
+                        else:
+                            x = tensor.numpy()
+
+                        x = x[np.isfinite(x)]
+                        if x.size == 0:
+                            continue
+
+                        digest = digests.setdefault(modality, {}).setdefault(field, TDigest())
+                        if x.size == 1:
+                            # pytdigest bug: float() fails for 1-element arrays in numpy 2.x.
+                            digest.update(x.item())
+                        else:
+                            digest.update(x)
+
+                progress.update(bar, advance=1)
+
+            progress.stop()
+
+        # `quantile_clip = (lo, hi)` ignores the bottom `lo` and top `1-hi` of the data
+        qc_lo, qc_hi = fs.quantile_clip
+        bins_range = np.linspace(qc_lo, qc_hi, quantile_bins + 1)
+        if (qc_lo, qc_hi) != (0.0, 1.0):
+            logging.info(
+                f"Group source_id={primary.source_id}: clipping quantile-bin edges to [{qc_lo}, {qc_hi}] "
+                "before fitting (`feature_scaling.quantile_clip`)."
+            )
+
+        quantile_bins_dct: dict[str, dict[str, np.ndarray]] = {}
+        for modality, field_digests in digests.items():
+            quantile_bins_dct[modality] = {}
+            for field, digest in field_digests.items():
+                bins = digest.inverse_cdf(bins_range).astype(np.float32)
+                quantile_bins_dct[modality][field] = np.sort(bins)
+
+        for modality, field_bins in quantile_bins_dct.items():
+            log_str = f"[{primary.source_id}] {modality!r}:\n"
+            for field, bins in field_bins.items():
+                round_bins = [float(f"{b:.2e}") for b in bins]
+                log_str += f"  {field}: {round_bins} (n_edges={len(bins)})\n"
+            logging.info(log_str.rstrip())
+
+        os.makedirs(save_path, exist_ok=True)
+        for src in group:
+            out_path = get_quantile_bins_path(save_path, src.name, extra_hash, quantile_bins)
+            logging.info(f"Saving quantile bins for source {src.name!r} to {out_path}.")
+            dump_pickle(out_path, quantile_bins_dct)
+
+
+def _add_quantiles_args(parser: argparse.ArgumentParser) -> None:
+    add_merge_source_ids_arg(parser)
+
+
+quantiles = Command(
+    name="quantiles",
+    help="Calculate quantile bins for each source.",
+    run=_quantiles_run,
+    add_args=_add_quantiles_args,
+)

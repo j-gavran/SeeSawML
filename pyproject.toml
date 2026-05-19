@@ -1,6 +1,6 @@
 [project]
 name = "SeeSawML"
-version = "1.4.0"
+version = "2.0.0"
 description = "Machine learning for the SeeSaw analysis"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
@@ -36,6 +36,7 @@ dependencies = [
     "pytorch-optimizer>=3.7.0,<4",
     "pytdigest>=0.1.4,<1",
     "hydra-core>=1.3.2",
+    "bitsandbytes>=0.49.2,<1",
 ]
 
 [project.urls]
@@ -112,7 +113,7 @@ torch = [
     { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "dac41aa54b3c1657f54bd8a62fb9e165e52bce97" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "9e74366d66243853a06ef41795185cae49bb5a4e" }
 
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c" }
@@ -182,26 +183,21 @@ quote_basic_values = true
 quote_representation = "'"
 
 [project.scripts]
-seesaw_ml_setup = "seesawml.utils.setup.run_setup:main"
-condor_ml_sub = "seesawml.utils.submit.condor_submit:main"
-pile_stats = "seesawml.utils.pile_statistics:main"
-plot_piles = "seesawml.utils.plot_piles:main"
-plot_fakes = "seesawml.fakes.dataset.plot_fakes:main"
-plot_signal = "seesawml.signal.dataset.plot_signal:main"
-plot_toy_fakes = "seesawml.fakes.toys.plotting:main"
-convert_toy_fakes = "seesawml.fakes.toys.make_dataset:main"
-convert_fakes = "seesawml.fakes.dataset.hdf5_converter:main"
-convert_open_data = "seesawml.fakes.dataset.hdf5_opendata_converter:main"
-scale_fakes = "seesawml.fakes.dataset.dataset_scaling:main"
-train_fakes_model = "seesawml.fakes.training.fakes_trainer:main"
-train_fakes = "seesawml.fakes.training.run_training:main"
-onnx_fakes = "seesawml.fakes.models.model_to_onnx:main"
-convert_signal = "seesawml.signal.dataset.hdf5_converter:main"
-calculate_class_weights = "seesawml.signal.dataset.class_weights:main"
-calculate_quantiles = "seesawml.signal.dataset.quantiles:main"
-scale_signal = "seesawml.signal.dataset.dataset_scaling:main"
-train_signal = "seesawml.signal.training.sig_bkg_trainer:main"
-calibrate_signal = "seesawml.signal.training.calibrate:main"
-plot_pairwise = "seesawml.signal.dataset.plot_pairwise:main"
-onnx_signal = "seesawml.signal.models.model_to_onnx:main"
-download_open_data = "seesawml.utils.download_open_data:main"
+seesawml = "seesawml.cli:main"
+seesawml_setup = "seesawml.utils.setup.run_setup:main"
+
+[project.entry-points."seesawml.commands"]
+train = "seesawml.training.train:train"
+validate = "seesawml.training.train:validate"
+test = "seesawml.training.train:test"
+convert = "seesawml.preprocessing.hdf5_converter:convert"
+scale = "seesawml.preprocessing.dataset_scaling:scale"
+quantiles = "seesawml.preprocessing.quantiles:quantiles"
+weights = "seesawml.preprocessing.weights:weights"
+hdf5-statistics = "seesawml.scripts.hdf5_statistics:hdf5_statistics"
+hdf5-content = "seesawml.scripts.hdf5_content:hdf5_content"
+download-open-data = "seesawml.scripts.download_open_data:download_open_data_cmd"
+condor = "seesawml.utils.submit.condor_submit:condor"
+onnx-export = "seesawml.inference.onnx_export:onnx_export"
+closure = "seesawml.inference.closure:closure"
+calibrate = "seesawml.calibration.calibrate:calibrate"

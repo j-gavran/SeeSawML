@@ -19,8 +19,11 @@ zensical build
 and to serve the documentation locally, run:
 
 ```bash
-zensical serve
+zensical serve -a localhost:8000
 ```
+
+!!! note "Zensical cache"
+    You may need to clear Zensical's cache under `.cache` to see changes to the documentation. If you see stale content, try deleting the `.cache` directory and rebuilding.
 
 ### Deployment
 
