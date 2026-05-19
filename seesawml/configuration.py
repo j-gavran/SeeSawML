@@ -59,6 +59,13 @@ class Configuration:
         """Convert a DictConfig branch into a plain (resolved) Python container."""
         return OmegaConf.to_container(node, resolve=True) if node is not None else None
 
+    @staticmethod
+    def _get_stager(d: str, stagers: dict[str, TmpStager]) -> TmpStager:
+        key = os.path.abspath(d)
+        if key not in stagers:
+            stagers[key] = TmpStager(input_dir=d, tag=TmpStager.make_tag(d))
+        return stagers[key]
+
     def to_unified(self) -> DictConfig:
         """Merge the split groups into the single dict shape that
         `build_backbone` and `build_unified_module` expect.
@@ -154,7 +161,8 @@ class Configuration:
                     fs.save_path = default_scaler_dir
 
             data_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
-            stager = TmpStager(input_dir=data_dir, tag=TmpStager.make_tag(data_dir))
+            stagers: dict[str, TmpStager] = {}
+
             for source in self.dataset_config.sources:
                 paths = source.get("data", {}).get("paths", None)
                 if paths is None:
@@ -163,17 +171,12 @@ class Configuration:
                 resolved: list[str] = []
                 for p in paths:
                     if os.path.isabs(p):
-                        if stager.use_tmp:
-                            raise ValueError(
-                                f"Source {source.get('name', '?')!r}: data.paths entry {p!r} is absolute "
-                                f"but ANALYSIS_ML_USE_TMP=1. Absolute paths bypass the /tmp staging copy "
-                                f"({stager.input_dir!r}) and produce inconsistent reads. Use paths relative "
-                                f"to ANALYSIS_ML_DATA_DIR ({data_dir!r}) so they get rebased under the "
-                                f"staging directory."
-                            )
-                        resolved.append(p)
-                        continue
-                    resolved.append(os.path.join(stager.input_dir, p))
+                        src_dir = os.path.dirname(p)
+                        basename = os.path.basename(p)
+                        resolved.append(os.path.join(self._get_stager(src_dir, stagers).input_dir, basename))
+                    else:
+                        resolved.append(os.path.join(self._get_stager(data_dir, stagers).input_dir, p))
+
                 source.data.paths = resolved
 
         if verbose:
