@@ -1,6 +1,7 @@
 import argparse
 import logging
 import os
+import sys
 from pathlib import Path
 
 from omegaconf import DictConfig
@@ -76,6 +77,27 @@ def _condor_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _recover_top_level_flags() -> list[str]:
+    """Recover top-level `seesawml` flags (e.g. `--config-name`) that the parent
+    CLI consumed before dispatching to `condor`, so we can re-emit them on the
+    remote worker. Keeps non-default values only.
+    """
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config-dir", default=None)
+    pre.add_argument("--config-name", default=None)
+    pre.add_argument("--log-level", default=None)
+    parsed, _ = pre.parse_known_args(sys.argv[1:])
+
+    flags: list[str] = []
+    if parsed.config_name is not None:
+        flags += ["--config-name", parsed.config_name]
+
+    if parsed.log_level is not None:
+        flags += ["--log-level", parsed.log_level]
+
+    return flags
+
+
 def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
 
@@ -100,9 +122,11 @@ def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool) ->
         command += 'echo "Checking CUDA version..."\n'
         command += "(nvcc --version || nvidia-smi)\n"
 
+    top_flags = " ".join(_recover_top_level_flags())
     forwarded = " ".join(subargs)
+    cli_invocation = " ".join(p for p in ("python -m seesawml.cli", top_flags, subcommand, forwarded) if p)
     command += 'echo "Running seesawml job"\n'
-    command += f"python -m seesawml.cli {subcommand} {forwarded}\n".rstrip() + "\n"
+    command += f"{cli_invocation}\n"
     command += 'echo "Job done"\n'
 
     command += "cd ${CURRENT_DIR}"
