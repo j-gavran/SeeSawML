@@ -41,6 +41,8 @@ class CondorHandler:
             "maxruntime": "+MaxRuntime",
             "cpu": "Request_CPUs",
             "gpu": "Request_GPUs",
+            "memory": "Request_Memory",
+            "disk": "Request_Disk",
             "requirements": "Requirements",
             "container": "MY.SingularityImage",
             "containerargs": "MY.SingularityArgs",

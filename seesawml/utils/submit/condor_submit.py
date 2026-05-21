@@ -43,6 +43,26 @@ def _condor_add_args(parser: argparse.ArgumentParser) -> None:
         help="Number of GPUs to request.",
     )
     parser.add_argument(
+        "--min-cuda-capability",
+        default=7.5,
+        type=float,
+        help="Minimum CUDA compute capability required (only applied when --gpu is set). "
+        "Default 7.5 excludes Volta V100 (CC 7.0), whose kernels are not shipped in "
+        "modern PyTorch CUDA wheels.",
+    )
+    parser.add_argument(
+        "--memory",
+        default=None,
+        type=int,
+        help="RAM to request in GB (overrides the per-core default).",
+    )
+    parser.add_argument(
+        "--disk",
+        default=None,
+        type=int,
+        help="Scratch disk to request in GB (overrides the per-core default).",
+    )
+    parser.add_argument(
         "-f",
         "--jobflavour",
         default=None,
@@ -100,6 +120,8 @@ def _recover_top_level_flags() -> list[str]:
 
 def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
+    command += 'export TMPDIR="${CURRENT_DIR}/tmp"\n'
+    command += 'mkdir -p "${TMPDIR}"\n'
 
     for export_name in EXPORTED.keys():
         value = os.environ.get(export_name)
@@ -107,8 +129,7 @@ def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool) ->
             command += f"\nexport {export_name}={value}"
 
     seesawml_dir = Path(os.path.dirname(os.path.abspath(__file__))).parents[2]
-    username = os.environ.get("USER") or os.getlogin()
-    site_packages = f"/tmp/{username}/site-packages"
+    site_packages = "${TMPDIR}/site-packages"
 
     command += '\necho "Installing SeeSawML..."\n'
     command += f"uv pip install --system {seesawml_dir} --no-deps --no-cache --target={site_packages}\n"
@@ -157,12 +178,21 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["universe"] = args.universe
     handler["cpu"] = args.cpu
     handler["gpu"] = args.gpu
+    handler["memory"] = args.memory * 1024 if args.memory else None
+    handler["disk"] = args.disk * 1024 * 1024 if args.disk else None
     handler["jobflavour"] = args.jobflavour
     handler["runtime"] = args.runtime
     handler["maxruntime"] = args.maxruntime
 
+    requirement_exprs: list[str] = []
     if args.requirements:
-        handler["requirements"] = f'OpSysAndVer == "{args.requirements}"'
+        requirement_exprs.append(f'OpSysAndVer == "{args.requirements}"')
+
+    if args.gpu:
+        requirement_exprs.append(f"GPUs_Capability >= {args.min_cuda_capability}")
+
+    if requirement_exprs:
+        handler["requirements"] = " && ".join(f"({expr})" for expr in requirement_exprs)
 
     handler["container"] = args.container
     nv_flag = "--nv " if args.gpu else ""
