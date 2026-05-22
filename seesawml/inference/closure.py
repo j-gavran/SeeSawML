@@ -475,6 +475,7 @@ def _plot_merged_hists(
     plot_z: bool,
     z_mode: ZMode,
     z_scale: float | None,
+    neff_threshold: float | None,
     stage: str | None,
 ) -> str:
     # build the plotter on top of the merged store
@@ -508,6 +509,7 @@ def _plot_merged_hists(
         plot_z=plot_z,
         z_mode=z_mode,
         scale_z=scale_z,
+        neff_threshold=neff_threshold,
     )
 
     # promote the PDF + yields out of the per-source subdir to the run root
@@ -607,6 +609,9 @@ def _closure_plot_only(cfg: DictConfig, config: Configuration) -> None:
         logging.info("Z-scaling disabled via inference_config.apply_z_scale=false.")
         z_scale = None
 
+    neff_threshold_raw = cfg.inference_config.get("neff_threshold", None)
+    neff_threshold = float(neff_threshold_raw) if neff_threshold_raw is not None else None
+
     _plot_merged_hists(
         save_path=save_path,
         merged_path=merged_path,
@@ -617,6 +622,7 @@ def _closure_plot_only(cfg: DictConfig, config: Configuration) -> None:
         plot_z=bool(cfg.inference_config.get("plot_z", False)),
         z_mode=str(cfg.inference_config.get("z_mode", "per_bin")),  # type: ignore[arg-type]
         z_scale=z_scale,
+        neff_threshold=neff_threshold,
         stage=stage,
     )
 
@@ -928,6 +934,9 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         logging.info("Z-scaling disabled via inference_config.apply_z_scale=false.")
         z_scale = None
 
+    neff_threshold_raw = cfg.inference_config.get("neff_threshold", None)
+    neff_threshold = float(neff_threshold_raw) if neff_threshold_raw is not None else None
+
     # merge the per-dataset hist pickles and render the closure PDF
     save_path = Path(analysis._save_path)
     merged_path = _merge_hists(save_path)
@@ -941,6 +950,7 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         plot_z=bool(cfg.inference_config.get("plot_z", False)),
         z_mode=str(cfg.inference_config.get("z_mode", "per_bin")),  # type: ignore[arg-type]
         z_scale=z_scale,
+        neff_threshold=neff_threshold,
         stage=stage,
     )
 

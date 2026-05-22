@@ -40,9 +40,47 @@ The closure command produces one PDF page per `plotting_config` entry, optionall
 | `plot_sb` | `false` | Render the signal-over-background panel under each discriminant. Requires `plot_signals`. |
 | `plot_z` | `false` | Render the per-bin and integrated Asimov significance panel. Requires `plot_signals`. |
 | `apply_z_scale` | `true` | When `true`, derive `z_scale = divisor / len(stage_residues)` from the `StageSplitProcessor` block under `processors` and scale the displayed $Z$ to full-stats. Set `false` to display the raw test-fold $Z$ unscaled. Has no effect when `StageSplitProcessor.stage: none`. |
+| `neff_threshold` | `null` | Adaptive rebinning. A number (e.g. `25`) merges adjacent bins of the already-transformed histograms until every output bin has effective background entries $N_{\text{eff},b} = (\sum w_b)^2 / \sum w_b^2 \ge$ `neff_threshold`. The same merged axis is then applied to data, MC, and every signal histogram. `null` disables the rebinning. |
 
 !!! tip "Why `z_scale` exists"
     Closure usually runs on a fraction of the dataset (the held-out test fold). The Asimov formula gives $Z \propto \sqrt{w}$ in the event weight, so a test fold that holds $1/k$ of the events yields a $Z$ smaller than the full-stats expectation by a factor of $\sqrt{k}$. With `apply_z_scale: true` the closure plot multiplies $Z$ by $\sqrt{k}$ using `k = divisor / len(stage_residues)`, projecting back to what the full dataset would show. Disable it when you want the raw test-fold number, or when `StageSplitProcessor.stage: none` (no fold reduction in play).
+
+!!! tip "How `neff_threshold` works"
+    `hist_bins` in `plotting_config` is the **input** binning. With `neff_threshold` enabled, the plotter walks the summed-background histogram right-to-left and merges adjacent bins until the running cluster has $N_{\text{eff},b} \ge$ `neff_threshold`. Only the contiguous range of populated bins (where the background has nonzero content) participates - empty tails on either side keep their original edges, so the visible axis range is unchanged. Any leftover at the leftmost edge of the populated range is folded into the last closed bin. The resulting axis is then applied uniformly to data, MC, and signal histograms, so the S/B and $Z$ panels read off the same merged bins as the main panel.
+
+!!! example "Picking a value"
+    A threshold of `10` is a soft lower bound (one bin's $N_{\text{eff},b} \ge 10$ means $\sqrt{N_{\text{eff},b}} \le 32\%$ relative MC-stat uncertainty in that bin). For closure plots that feed analysis-style discriminants, `25` is a more conservative starting point. Increase it when the high-score tail still looks ragged in the $Z$ panel, decrease it when too many bins get merged and the discriminant shape is lost.
+
+!!! note "Effective sample size"
+    Effective sample size, computed per bin from the per-event weights of MC events falling in that bin:
+
+    $$
+    N_{\text{eff},b} = \frac{\left( \sum_{j \in b} w_j^2 \right)^2}{\sum_{j \in b} w_j^2}
+    $$
+
+    If all weights in the bin are equal, $N_{\text{eff},b}$ equals the raw count.
+
+    The weighted sum estimator
+
+    $$
+    b_b = \sum_{j \in b} w_j
+    $$
+
+    has variance
+
+    $$
+    \text{Var}(b_b) = \sum_{j \in b} w_j^2
+    $$
+
+    so
+
+    $$
+    \frac{\sigma_{b_b}}{b_b} = \frac{1}{\sqrt{N_{\text{eff},b}}}
+    $$
+
+    is the relative (fractional) uncertainty on the background prediction in that bin - how well you know the expected rate, not how much actual counts fluctuate.
+
+    For unweighted Poisson, $w_j=1$, $\sum_j w_j=N$, $\sum_j w_j^2 = N$, so $N_\text{eff}=N$ and $\sigma/b = 1 / \sqrt{N}$.
 
 ### Sample datasets
 
