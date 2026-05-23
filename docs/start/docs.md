@@ -28,3 +28,7 @@ zensical serve -a localhost:8000
 ### Deployment
 
 The documentation is deployed to GitLab Pages with the configuration in `.gitlab-ci.yml`. Deployment is triggered on every push to any branch. More information can be found [here](https://how-to.docs.cern.ch/).
+
+### Analytics
+
+This site uses [GoatCounter](https://www.goatcounter.com/) for anonymous, cookie‑free analytics.

@@ -7,7 +7,10 @@ site_description = "Documentation for the SeeSawML package"
 
 repo_url = "https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML"
 
-extra_javascript = ["https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js"]
+extra_javascript = [
+  "https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js",
+  "javascripts/analytics.js",
+]
 
 nav = [
   { Home = "index.md" },
