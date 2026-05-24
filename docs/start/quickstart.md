@@ -22,7 +22,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 seesawml convert
 ```
 
-Reads ROOT ntuples from `ANALYSIS_ML_NTUPLES_DIR` (or the per-source `ntuples_dir` in the dataset config) and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`.
+Reads the ROOT files listed under each `hdf5_config.sources[*].data.paths` and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Relative source paths are resolved against `ANALYSIS_ML_NTUPLES_DIR`.
 
 ### 2. Compute feature scalers (optional)
 

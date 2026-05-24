@@ -41,7 +41,7 @@ Positional `key=value` arguments after the command override any config field wit
 
 Convert ROOT ntuples to HDF5 piles via a per-source processors graph.
 
-Reads ntuples from `ANALYSIS_ML_NTUPLES_DIR` (or the per-source `ntuples_dir` in the dataset config) and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Optional - direct ROOT loading is also supported without this step.
+Reads the ROOT files listed under each `hdf5_config.sources[*].data.paths` and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Relative source paths are resolved against `ANALYSIS_ML_NTUPLES_DIR`. Optional - direct ROOT loading is also supported without this step.
 
 ### `seesawml scale`
 

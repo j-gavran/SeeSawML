@@ -11,8 +11,9 @@ export ANALYSIS_ML_RESULTS_DIR="${ANALYSIS_ML_OUTPUT_DIR}/results"
 export ANALYSIS_ML_MODELS_DIR="${ANALYSIS_ML_RESULTS_DIR}/models"
 export ANALYSIS_ML_LOGS_DIR="${ANALYSIS_ML_RESULTS_DIR}/logs"
 
-# Directory for HDF5 converter input, if not set will be ANALYSIS_ML_DATA_DIR, use eos if running on lxplus
-export ANALYSIS_ML_NTUPLES_DIR="path/to/your/ntuples"
+# Base directory used to resolve relative paths in `hdf5_config.sources` during
+# `seesawml convert`. Not needed if every source uses absolute paths.
+# export ANALYSIS_ML_NTUPLES_DIR="path/to/your/ntuples"
 
 # Python version (default: 3.12)
 export ANALYSIS_ML_PYTHON="3.12"

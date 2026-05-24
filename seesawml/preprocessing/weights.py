@@ -10,6 +10,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
+from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.utils.constants import METADATA_MODALITY
@@ -303,6 +304,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
     sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+    apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     extra_hash = get_hash_key(dataset_conf, to_hash=True)
 

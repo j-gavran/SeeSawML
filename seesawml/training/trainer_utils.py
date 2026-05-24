@@ -7,6 +7,7 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
+from lightning.pytorch.plugins.io import AsyncCheckpointIO
 from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback, LitEMACallback
@@ -219,6 +220,12 @@ def get_trainer(
     if profiler is not None and str(profiler).lower() in ("none", "null", ""):
         profiler = None
 
+    # background-thread checkpoint writes
+    plugins: list = []
+    if bool(experiment_conf.get("async_checkpointing", True)):
+        logging.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
+        plugins.append(AsyncCheckpointIO())
+
     trainer = L.Trainer(
         max_epochs=training_conf.max_epochs,
         accelerator=experiment_conf.accelerator,
@@ -229,6 +236,7 @@ def get_trainer(
         val_check_interval=val_check_interval,
         logger=logger,
         callbacks=callbacks,
+        plugins=plugins or None,
         precision=precision,
         gradient_clip_val=training_conf.get("gradient_clip_val", None),
         accumulate_grad_batches=training_conf.get("accumulate_grad_batches", 1),

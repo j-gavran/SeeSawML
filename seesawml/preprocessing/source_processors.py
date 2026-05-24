@@ -398,6 +398,11 @@ class StageSplitProcessor(Processor):
 
         self.stage_residues = np.asarray(sorted(resolved_splits[stage]), dtype=np.int64)
 
+        # precomputed bool LUT indexed by `branch % divisor` — turns the per-event
+        # filter into a single modulo + gather
+        self._residue_lookup = np.zeros(self.divisor, dtype=bool)
+        self._residue_lookup[self.stage_residues] = True
+
         logging.info(
             f"[StageSplitProcessor] Keeping events for {stage} where {branch} % {divisor} "
             f"in {self.stage_residues.tolist()}."
@@ -412,11 +417,8 @@ class StageSplitProcessor(Processor):
                 f"StageSplitProcessor: branch {self.branch!r} not in arrays (available: {sorted(arrays.fields)})."
             )
 
-        residue = arrays[self.branch] % self.divisor
-
-        mask = residue == self.stage_residues[0]
-        for r in self.stage_residues[1:]:
-            mask = mask | (residue == r)
+        residue = np.asarray(ak.to_numpy(arrays[self.branch])) % self.divisor
+        mask = self._residue_lookup[residue]
 
         return {"arrays": arrays[mask]}
 

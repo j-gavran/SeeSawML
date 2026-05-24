@@ -8,7 +8,7 @@ from typing import Any
 
 from omegaconf import DictConfig, OmegaConf, open_dict
 
-from seesawml.utils.helpers import TmpStager
+from seesawml.utils.helpers import stage_source_paths
 
 
 @dataclass
@@ -58,13 +58,6 @@ class Configuration:
     def _resolved(node: Any) -> Any:
         """Convert a DictConfig branch into a plain (resolved) Python container."""
         return OmegaConf.to_container(node, resolve=True) if node is not None else None
-
-    @staticmethod
-    def _get_stager(d: str, stagers: dict[str, TmpStager]) -> TmpStager:
-        key = os.path.abspath(d)
-        if key not in stagers:
-            stagers[key] = TmpStager(input_dir=d, tag=TmpStager.make_tag(d))
-        return stagers[key]
 
     def to_unified(self) -> DictConfig:
         """Merge the split groups into the single dict shape that
@@ -160,24 +153,7 @@ class Configuration:
                 if fs is not None and fs.get("save_path", None) is None:
                     fs.save_path = default_scaler_dir
 
-            data_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
-            stagers: dict[str, TmpStager] = {}
-
-            for source in self.dataset_config.sources:
-                paths = source.get("data", {}).get("paths", None)
-                if paths is None:
-                    continue
-
-                resolved: list[str] = []
-                for p in paths:
-                    if os.path.isabs(p):
-                        src_dir = os.path.dirname(p)
-                        basename = os.path.basename(p)
-                        resolved.append(os.path.join(self._get_stager(src_dir, stagers).input_dir, basename))
-                    else:
-                        resolved.append(os.path.join(self._get_stager(data_dir, stagers).input_dir, p))
-
-                source.data.paths = resolved
+            stage_source_paths(self.dataset_config.sources, fallback_dir=os.environ["ANALYSIS_ML_DATA_DIR"])
 
         if verbose:
             logging.info(f"Saving mlflow logs in {self.experiment_config.save_dir}.")

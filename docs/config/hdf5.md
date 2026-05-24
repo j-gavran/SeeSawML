@@ -6,7 +6,6 @@ Used by: `convert`. Optional — omit from `defaults` if using direct ROOT loadi
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `ntuples_dir` | `null` | Override `ANALYSIS_ML_NTUPLES_DIR` for this source. |
 | `output_dir` | `null` | Override `ANALYSIS_ML_DATA_DIR` for this source. |
 | `step_size` | `4096` | Events per read step from the ROOT file. |
 | `num_workers` | `-1` | Worker processes for parallel conversion. `-1` = all available cores. |
@@ -19,9 +18,36 @@ Used by: `convert`. Optional — omit from `defaults` if using direct ROOT loadi
 | `filter_file_name` | `null` | Regex pattern to select a subset of input files. `null` processes all. |
 | `step_size_split` | `true` | Split each step across worker processes. |
 
+## Preprocessing overrides
+
+`preprocessing_overrides` is an optional top-level block that patches the `convert_config` keys that drive the conversion run. It exists so the same dataloader-style override block can be shared with `dataset_config` (see [Preprocessing overrides in dataset_config](dataset.md#preprocessing-overrides)) without forking the YAML.
+
+Only the three keys that the converter actually reads are honored. Anything else in the block (for example `batch_size`, `pin_memory`) is silently ignored, since the converter is not a PyTorch DataLoader path.
+
+| Key | Patches |
+|-----|---------|
+| `num_workers` | `convert_config.num_workers`. |
+| `step_size` | `convert_config.step_size`. |
+| `multiprocessing_context` | `convert_config.multiprocessing_context`. |
+
+!!! example "Override worker count for conversion"
+    ```yaml
+    preprocessing_overrides:
+      num_workers: 8
+      step_size: 2048
+    ```
+    With this block, `seesawml convert` runs with 8 workers and a 2048-event step regardless of the values declared in `convert_config`.
+
 ## `key`
 
 TTree key inside the ROOT files, e.g. `NOSYS/physics`.
+
+## `sources`
+
+Same structure as `dataset_config.sources` — each source declares `data.paths` (absolute or relative) plus an optional `partitioned` and `processors` block. Relative paths are resolved against `ANALYSIS_ML_NTUPLES_DIR`.
+
+!!! tip "TMP staging"
+    When `ANALYSIS_ML_USE_TMP=1`, every source's input directory is staged to `/tmp` independently. Sources that share a directory share a stager, so files are copied only once.
 
 ## `partitions`
 
@@ -52,6 +78,3 @@ jagged:
     - el_eta
     - el_phi
 ```
-
-!!! danger "Prefer using ROOT direct loading over HDF5 conversion"
-    The HDF5 data loading step is still in development and may not be fully stable or performant. It is still in the legacy state for now.

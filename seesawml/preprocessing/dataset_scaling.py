@@ -3,10 +3,12 @@ import logging
 from dataclasses import replace
 
 from f9columnar.ml.dataset_scaling import DatasetScaler, MultiSourceDatasetScaler
+from f9columnar.ml.sources import parse_sources_config
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
+from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.utils.helpers import get_hash_key
@@ -27,8 +29,11 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_yaml = OmegaConf.to_container(dataset_config, resolve=True)
     extra_hash = get_hash_key(dataset_config)
 
+    sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+    apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
+
     ms_scaler = MultiSourceDatasetScaler(
-        config=sources_yaml,  # type: ignore[arg-type]
+        config=sources_conf,
         extra_hash=extra_hash,
         extra_processors=list(PROCESSORS_REGISTRY.values()),
     )

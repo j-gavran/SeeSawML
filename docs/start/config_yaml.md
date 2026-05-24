@@ -91,6 +91,7 @@ seesawml train +experiment_config.run_name=my_run
 | `limit_train_batches` | `null` | Cap training batches per epoch - useful for quick iteration. |
 | `limit_val_batches` | `null` | Cap validation batches per epoch. |
 | `profiler` | `null` | Lightning profiler: `simple`, `advanced`, `pytorch`, or `null`. |
+| `async_checkpointing` | `true` | When `true`, checkpoint writes run on a background thread via Lightning's `AsyncCheckpointIO` so the end-of-epoch save does not block the next training step. Set to `false` to fall back to synchronous saves. |
 | `comet_api_key` | `null` | Set to enable Comet logging (MLflow is the default and is unavailable on lxplus). |
 | `comet_project_name` | `null` | Comet project name. Only used when `comet_api_key` is set. |
 | `mlflow_tracking_uri` | SQLite under `save_dir` | Override the MLflow tracking URI. |

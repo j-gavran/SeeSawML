@@ -55,7 +55,7 @@ The closure command produces one PDF page per `plotting_config` entry, optionall
     Effective sample size, computed per bin from the per-event weights of MC events falling in that bin:
 
     $$
-    N_{\text{eff},b} = \frac{\left( \sum_{j \in b} w_j^2 \right)^2}{\sum_{j \in b} w_j^2}
+    N_{\text{eff},b} = \frac{\left( \sum_{j \in b} w_j \right)^2}{\sum_{j \in b} w_j^2}
     $$
 
     If all weights in the bin are equal, $N_{\text{eff},b}$ equals the raw count.

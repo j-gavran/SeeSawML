@@ -26,7 +26,7 @@ These six variables must be set. The setup script will print an error and abort 
 | Variable | Default | Description |
 |---|---|---|
 | `ANALYSIS_ML_VENV_PATH` | `.venv` inside the SeeSawML directory | Path to the Python virtual environment. Set this to keep the venv outside the repository tree. |
-| `ANALYSIS_ML_NTUPLES_DIR` |  | Directory containing input ROOT ntuples for `seesawml convert`. Can also be set per-source in the YAML config. |
+| `ANALYSIS_ML_NTUPLES_DIR` |  | Base directory used by `seesawml convert` to resolve relative paths in `hdf5_config.sources[*].data.paths`. Not needed if every source uses absolute paths. |
 | `ANALYSIS_ML_USE_TMP` | unset | Set to `"1"` to stage ROOT and HDF5 files to `/tmp` before processing. Useful when data lives on a slow remote filesystem such as EOS. |
 | `ANALYSIS_ML_PYTHON` | `3.12` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
 | `ANALYSIS_ML_TORCH` | `cu128` | PyTorch variant, e.g. `cpu`, `cu126`, `cu128`, or `cu130`. |

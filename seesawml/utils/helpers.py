@@ -67,7 +67,12 @@ def _copy_with_retry(src: str, dst: str, retries: int = 3, delay: float = 5.0) -
 
 
 class TmpStager:
-    def __init__(self, input_dir: str, output_dir: str | None = None, tag: str | None = None) -> None:
+    def __init__(
+        self,
+        input_dir: str | None = None,
+        output_dir: str | None = None,
+        tag: str | None = None,
+    ) -> None:
         """Manages staging files to/from a local /tmp directory.
 
         When `ANALYSIS_ML_USE_TMP=1` is set, input files are staged to /tmp
@@ -76,8 +81,9 @@ class TmpStager:
 
         Parameters
         ----------
-        input_dir : str
-            Directory to read input files from.
+        input_dir : str, optional
+            Directory to read input files from. If None, no input staging
+            is performed (e.g. when only output staging is needed).
         output_dir : str, optional
             Directory to write output files to. If None, no output staging
             is performed (e.g. during training).
@@ -90,9 +96,11 @@ class TmpStager:
         self.tag = tag
         self._final_output_dir: str | None = output_dir
         self.output_dir: str | None = None
+        self.input_dir: str | None = None
 
         if self.use_tmp:
-            self.input_dir = self._stage_input(input_dir)
+            if input_dir is not None:
+                self.input_dir = self._stage_input(input_dir)
             if output_dir is not None:
                 self.output_dir = self._make_tmp_output_dir()
                 logging.info(
@@ -182,3 +190,69 @@ class TmpStager:
         if remove_output and self.use_tmp:
             logging.info("Removing tmp output dir...")
             shutil.rmtree(self.output_dir)
+
+
+def _get_stager(d: str, stagers: dict[str, "TmpStager"]) -> "TmpStager":
+    key = os.path.abspath(d)
+    if key not in stagers:
+        stagers[key] = TmpStager(input_dir=d, tag=TmpStager.make_tag(d))
+    return stagers[key]
+
+
+def _stager_input(stager: "TmpStager") -> str:
+    if stager.input_dir is None:
+        raise RuntimeError("TmpStager.input_dir is None; cannot resolve source paths through it.")
+    return stager.input_dir
+
+
+def stage_source_paths(
+    sources: Any,
+    fallback_dir: str | None = None,
+) -> dict[str, "TmpStager"]:
+    """Rewrite each source's `data.paths` in-place so that, when
+    `ANALYSIS_ML_USE_TMP=1`, the paths point at the staged /tmp copies.
+
+    Absolute paths are staged per parent directory (one stager per dirname).
+    Relative paths are resolved against `fallback_dir`. When `USE_TMP=0` the
+    rewrite is a no-op for absolute paths and a plain `os.path.join` for
+    relative ones.
+
+    Parameters
+    ----------
+    sources : Any
+        Iterable of source DictConfig entries (each exposing `data.paths`).
+    fallback_dir : str, optional
+        Base directory used to resolve relative paths. Required only when at
+        least one source path is relative.
+
+    Returns
+    -------
+    dict[str, TmpStager]
+        The stagers keyed by absolute source directory, for reuse by callers
+        that want to share staging across multiple invocations.
+    """
+    stagers: dict[str, TmpStager] = {}
+
+    for source in sources:
+        paths = source.get("data", {}).get("paths", None)
+        if paths is None:
+            continue
+
+        resolved: list[str] = []
+        for p in paths:
+            if os.path.isabs(p):
+                src_dir = os.path.dirname(p)
+                basename = os.path.basename(p)
+                resolved.append(os.path.join(_stager_input(_get_stager(src_dir, stagers)), basename))
+            else:
+                if fallback_dir is None:
+                    raise RuntimeError(
+                        f"Relative source path {p!r} requires a fallback directory, "
+                        "but none was provided (set ANALYSIS_ML_NTUPLES_DIR or "
+                        "ANALYSIS_ML_DATA_DIR depending on the command)."
+                    )
+                resolved.append(os.path.join(_stager_input(_get_stager(fallback_dir, stagers)), p))
+
+        source.data.paths = resolved
+
+    return stagers

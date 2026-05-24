@@ -8,16 +8,22 @@ from typing import Any
 
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
 from f9columnar.dataset_builder import RootPhysicsDataset
-from f9columnar.ml.sources import SourceConfig, SourcesConfig, parse_sources_config
+from f9columnar.ml.sources import (
+    PartitionedRootConfig,
+    SourceConfig,
+    SourcesConfig,
+    filter_chain_by_reader,
+    parse_sources_config,
+)
 from f9columnar.processors import ProcessorsGraph
 from f9columnar.processors_collection import BranchFilter
 from f9columnar.run import ColumnarEventLoop
 from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_writer_branches
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
-from seesawml.utils.helpers import TmpStager
+from seesawml.utils.helpers import TmpStager, stage_source_paths
 
 
 def _filter_files(paths: list[str], filter_file_name: str | None) -> list[str]:
@@ -46,7 +52,7 @@ def _split_data_mc(paths: list[str]) -> tuple[list[str], list[str]]:
 
 
 def _group_files_by_partition(
-    partitioned_config: Any | None,
+    partitioned_config: PartitionedRootConfig | None,
     paths: list[str],
 ) -> dict[str, list[str]]:
     """Group `paths` into partitions for per-class dataset construction.
@@ -215,7 +221,8 @@ def _build_processors_graph(source: SourceConfig, writer_kwargs: dict[str, Any])
     if source.processors_config is None:
         raise ValueError(f"Source {source.name!r}: `processors:` block is required.")
 
-    cfg = _inject_into_processors_cfg(source.processors_config, source.source_id, source.name, writer_kwargs)
+    cfg = filter_chain_by_reader(source.processors_config, "root")
+    cfg = _inject_into_processors_cfg(cfg, source.source_id, source.name, writer_kwargs)
 
     builder = AnalysisBuilder(cfg)
     builder.add_processors(*PROCESSORS_REGISTRY.values())
@@ -243,6 +250,12 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
         hdf5_dct = dict(hdf5_cfg)
 
     convert_config = dict(hdf5_dct.get("convert_config", {}) or {})
+
+    overrides = dict(hdf5_dct.get("preprocessing_overrides") or {})
+    if overrides:
+        for key in ("num_workers", "step_size", "multiprocessing_context"):
+            if key in overrides:
+                convert_config[key] = overrides[key]
 
     contents_config: dict[str, Any] = {
         "flat": hdf5_dct.get("flat", {}),
@@ -355,13 +368,6 @@ def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     hdf5_cfg = cfg.hdf5_config
     convert_config = hdf5_cfg.convert_config
 
-    ntuples_dir = convert_config.get("ntuples_dir")
-    if ntuples_dir is None:
-        ntuples_dir = os.environ["ANALYSIS_ML_NTUPLES_DIR"]
-        logging.info(f"Using environment ntuples dir: {ntuples_dir}.")
-    else:
-        logging.info(f"Using ntuples dir from config: {ntuples_dir}.")
-
     output_dir = convert_config.get("output_dir")
     if output_dir is None:
         output_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
@@ -369,7 +375,10 @@ def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     else:
         logging.info(f"Using output dir from config: {output_dir}.")
 
-    stager = TmpStager(input_dir=ntuples_dir, output_dir=output_dir, tag=TmpStager.make_tag(output_dir) + "_hdf5")
+    with open_dict(hdf5_cfg):
+        stage_source_paths(hdf5_cfg.sources, fallback_dir=os.environ.get("ANALYSIS_ML_NTUPLES_DIR"))
+
+    stager = TmpStager(output_dir=output_dir, tag=TmpStager.make_tag(output_dir) + "_hdf5")
 
     if stager.output_dir is None:
         raise RuntimeError("TmpStager output_dir is None, but output_dir is required for conversion.")

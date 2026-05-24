@@ -10,6 +10,7 @@ Used by: `scale`, `quantiles`, `weights`, `train`, `validate`, `test`.
 | `sources` | (required) | List of source entries (see [Sources](#sources)). |
 | `mixing` | (required) | How batches are assembled across sources (see [Mixing](#mixing)). |
 | `weights_calc` | `null` | Settings for `seesawml weights` (see [Weights calculation](#weights-calculation)). |
+| `preprocessing_overrides` | `null` | Optional dataloader overrides used only by `scale`, `quantiles`, and `weights` (see [Preprocessing overrides](#preprocessing-overrides)). |
 
 ## Sources
 
@@ -132,6 +133,34 @@ Casts branches to explicit dtypes. Useful for integer count branches that arrive
 |-----|---------|-------------|
 | `dtype_dct` | (required) | Dict mapping branch name to target dtype string (e.g. `int64`, `float32`). |
 
+### Reader-gated processors
+
+By default every entry in `chain` runs for both ROOT and HDF5 readers. Two optional sibling keys next to `chain` filter that list by reader.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `root_processors` | `null` | Entries that run **only** when `data.reader: root`. They are dropped from the chain for HDF5 sources. |
+| `hdf5_processors` | `null` | Entries that run **only** when `data.reader: hdf5`. They are dropped from the chain for ROOT sources. |
+
+The lists must reference processor names already present in `chain`. An entry that appears in both lists is rejected as a contradiction. Anything not listed in either runs for both readers.
+
+!!! example "Same `processors:` block for ROOT and HDF5"
+    ```yaml
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+          - StageSplitProcessor
+          - LabelProcessor
+          - WeightsProcessor
+          - RemoveInvalidParticlesProcessor
+        root_processors:
+          - LabelProcessor
+          - WeightsProcessor
+          - RemoveInvalidParticlesProcessor
+    ```
+    For a `data.reader: root` source the chain is the full list. For a `data.reader: hdf5` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
+
 ### Example
 
 !!! example "Full processor graph for a ROOT-based source"
@@ -213,6 +242,38 @@ Casts branches to explicit dtypes. Useful for integer count branches that arrive
 | `quantile_clip` | `[0.0, 0.999]` | Clip range for quantile computation. |
 | `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
 | `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
+
+## Preprocessing overrides
+
+`preprocessing_overrides` is a single optional top-level block that patches per-source dataloader fields only during offline preprocessing. Training, validation, and test runs ignore it. The three commands that honor it are `scale`, `quantiles`, and `weights`.
+
+The block exists so that training stays pinned to its tuned `data:` defaults while preprocessing can use, say, fewer workers and a smaller batch size on a busy machine without forking the dataset YAML.
+
+| Key | Patches |
+|-----|---------|
+| `num_workers` | `data.num_workers` on every source. |
+| `prefetch_factor` | `data.prefetch_factor` on every source. |
+| `step_size` | `data.step_size` on every source. |
+| `multiprocessing_context` | `data.multiprocessing_context` on every source. |
+| `pin_memory` | `data.pin_memory` on every source. |
+| `persistent_workers` | `data.persistent_workers` on every source. |
+| `batch_size` | `sampling.batch_size` on every source. |
+
+Unknown keys are rejected. Omitted keys leave the source's value untouched.
+
+!!! example "Lighter dataloader settings for preprocessing"
+    ```yaml
+    preprocessing_overrides:
+      num_workers: 4
+      prefetch_factor: 2
+      pin_memory: false
+      persistent_workers: false
+      batch_size: 8192
+    ```
+    With this block, `seesawml scale`, `seesawml quantiles`, and `seesawml weights` build dataloaders with these values. `seesawml train` keeps using the per-source `data:` defaults.
+
+!!! note "HDF5 converter has its own override block"
+    The `convert` command reads `hdf5_config`, not `dataset_config`, so it picks up its own `preprocessing_overrides` block. See [HDF5 config — Preprocessing overrides](hdf5.md#preprocessing-overrides).
 
 ## Mixing
 
