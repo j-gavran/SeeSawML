@@ -37,6 +37,7 @@ dependencies = [
     "pytdigest>=0.1.4,<1",
     "hydra-core>=1.3.2",
     "bitsandbytes>=0.49.2,<1",
+    "nvidia-ml-py==13.595.45",
 ]
 
 [project.urls]

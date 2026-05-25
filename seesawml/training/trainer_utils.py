@@ -2,12 +2,14 @@ import logging
 import os
 
 import lightning as L
+import mlflow
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
 from lightning.pytorch.plugins.io import AsyncCheckpointIO
+from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback, LitEMACallback
@@ -128,6 +130,30 @@ def disable_mlflow_tracking() -> None:
     os.environ["DO_NOT_TRACK"] = "true"
 
 
+def start_mlflow_system_metrics_monitor(
+    mlf_logger: MLFlowLogger,
+    sampling_interval: float = 10.0,
+    samples_before_logging: int = 1,
+) -> None:
+    mlflow.enable_system_metrics_logging()
+    mlflow.set_system_metrics_sampling_interval(sampling_interval)
+    mlflow.set_system_metrics_samples_before_logging(samples_before_logging)
+
+    _ = mlf_logger.experiment  # force lazy run creation so run_id is populated
+    run_id = mlf_logger.run_id
+    if run_id is None:
+        logging.warning("MLflow run_id is None after experiment access. System metrics not started.")
+        return None
+
+    monitor = SystemMetricsMonitor(
+        run_id,
+        sampling_interval=sampling_interval,
+        samples_before_logging=samples_before_logging,
+        tracking_uri=mlf_logger._tracking_uri,
+    )
+    monitor.start()
+
+
 def get_logger(
     experiment_name: str,
     run_name: str,
@@ -173,6 +199,8 @@ def get_logger(
 
         root_logger.handlers = saved_handlers
         root_logger.setLevel(saved_level)
+
+        start_mlflow_system_metrics_monitor(mlf_logger)
 
         return mlf_logger
 
