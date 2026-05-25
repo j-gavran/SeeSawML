@@ -95,6 +95,11 @@ def _condor_add_args(parser: argparse.ArgumentParser) -> None:
         type=str,
         help="Singularity container path (quoted).",
     )
+    parser.add_argument(
+        "--in-memory",
+        action="store_true",
+        help="Stage TMPDIR on tmpfs (/dev/shm) instead of the condor scratch disk. Sized against --memory, not --disk.",
+    )
 
 
 def _recover_top_level_flags() -> list[str]:
@@ -118,9 +123,13 @@ def _recover_top_level_flags() -> list[str]:
     return flags
 
 
-def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool) -> str:
+def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool, in_memory: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
-    command += 'export TMPDIR="${CURRENT_DIR}/tmp"\n'
+    if in_memory:
+        command += 'export TMPDIR="/dev/shm/seesawml-${USER:-job}-$$"\n'
+    else:
+        command += 'export TMPDIR="${CURRENT_DIR}/tmp"\n'
+
     command += 'mkdir -p "${TMPDIR}"\n'
 
     for export_name in EXPORTED.keys():
@@ -200,7 +209,12 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
 
-    command = _build_remote_command(args.subcommand, forwarded_args, use_gpu=bool(args.gpu))
+    command = _build_remote_command(
+        args.subcommand,
+        forwarded_args,
+        use_gpu=bool(args.gpu),
+        in_memory=args.in_memory,
+    )
 
     tag = args.tag or f"seesawml_{args.subcommand}"
     logging.info(f"[condor] submitting `{args.subcommand} {' '.join(forwarded_args)}` as tag {tag!r}")

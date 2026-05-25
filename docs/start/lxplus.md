@@ -11,8 +11,32 @@ GPU support on lxplus is available through `ssh <user>@lxplus-gpu.cern.ch`.
 
 Jobs can be submitted with `seesawml condor <subcommand> [condor flags] [-- hydra overrides]`. Use `--` to separate condor flags from Hydra config overrides forwarded to the remote job. To get help for all available arguments, use `seesawml condor --help`.
 
+### Condor flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `subcommand` | _(required)_ | The `seesawml` subcommand to run on the worker (positional). |
+| `-t` / `--tag` | `seesawml_<subcommand>` | Condor job tag used in batch/log filenames. |
+| `--universe` | `vanilla` | Condor universe. |
+| `--cpu` | `1` | Number of CPUs to request. |
+| `--gpu` | `None` | Number of GPUs to request. |
+| `--min-cuda-capability` | `7.5` | Minimum CUDA compute capability (only applied when `--gpu` is set). Default excludes Volta V100 (CC 7.0), whose kernels are not shipped in modern PyTorch CUDA wheels. |
+| `--memory` | per-core default | RAM to request in GB (overrides the 3 GB-per-core default). |
+| `--disk` | per-core default | Scratch disk to request in GB (overrides the 20 GB-per-core default). |
+| `-f` / `--jobflavour` | `None` | Condor job flavour. One of `espresso`, `microcentury`, `longlunch`, `workday`, `tomorrow`, `testmatch`, `nextweek`. |
+| `--runtime` | `None` | Runtime in seconds. |
+| `--maxruntime` | `None` | Max runtime in seconds. |
+| `--requirements` | _(any)_ | OS requirement. One of `AlmaLinux9`, `CentOS7`. |
+| `--container` | `/eos/user/j/jgavrano/containers/seesawml.sif` | Singularity container path (quoted). |
+| `--in-memory` | off | Stage `TMPDIR` on tmpfs (`/dev/shm`) instead of the condor scratch disk. Sized against `--memory`, not `--disk`. |
+
+One of `--jobflavour`, `--runtime`, or `--maxruntime` must be specified.
+
 !!! tip "Requesting resources"
     Resources scale automatically by CPU count (3 GB RAM + 20 GB disk per core). Make sure to request reasonable amount of resources for your job, otherwise it might get stuck in the queue for a long time waiting for resources to become available. For example, if you want to request 4 CPUs, use `--cpu 4`. If you need a GPU, use `--gpu 1` to request 1 GPU.
+
+!!! tip "Staging TMPDIR in memory"
+    Pass `--in-memory` to put `TMPDIR` on `/dev/shm` (tmpfs) instead of the condor scratch disk. This is useful for I/O-heavy workloads (e.g. HDF5 staging) but counts against `--memory`, so bump RAM accordingly and leave `--disk` at the default.
 
 To monitor a running job, you can use `condor_q` to check its status. Additionally, if you want to access the terminal of the machine where the job is currently executing, use the following command:
 
