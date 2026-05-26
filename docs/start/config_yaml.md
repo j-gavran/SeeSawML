@@ -78,9 +78,12 @@ seesawml train +experiment_config.run_name=my_run
 | `save_dir` | `ANALYSIS_ML_LOGS_DIR/mlruns` | Directory for MLflow / Comet logs. |
 | `tracker_path` | `ANALYSIS_ML_RESULTS_DIR/metrics` | Directory for tracker metric outputs. |
 | `accelerator` | `gpu` | PyTorch Lightning accelerator (`gpu`, `cpu`). |
-| `devices` | `auto` | Number of devices. |
+| `devices` | `auto` | Number of devices. Bump to `2` or more to enable multi-GPU training. |
 | `precision` | `32-true` | Training precision. Common values: `32-true`, `16-mixed`, `bf16-mixed`. |
 | `float32_matmul_precision` | `high` | PyTorch float32 matmul precision (`highest`, `high`, `medium`). |
+| `strategy` | `auto` | Lightning training strategy. `auto` picks DDP automatically when `devices > 1`. Set to `ddp` to force it. See [Multi-GPU Training](ddp.md). |
+| `num_nodes` | `1` | Number of machines in the training job. Increase for multi-node DDP. |
+| `sync_batchnorm` | `false` | Replace `BatchNorm` layers with `SyncBatchNorm` under DDP so running statistics are averaged across ranks each step. |
 | `seed` | `0` | Global random seed. |
 | `check_eval_n_epoch` | `1` | Run validation every N epochs. |
 | `val_check_interval` | `null` | Step-based validation interval. When set, overrides `check_eval_n_epoch`. |
@@ -98,3 +101,42 @@ seesawml train +experiment_config.run_name=my_run
 
 !!! note "Checkpoint paths"
     `backbone_config.checkpoint.save_path` defaults to `ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>` when not set. `backbone_config.checkpoint.load` is the filename relative to `save_path` (or an absolute path) of the checkpoint to load.
+
+## Multi-GPU Training (DDP)
+
+SeeSawML supports PyTorch Lightning's `DistributedDataParallel` (DDP) for multi-GPU
+and multi-node training.
+
+### Enabling DDP
+
+Bump `devices` in `experiment_config` to the number of GPUs you want, optionally
+forcing the strategy:
+
+```yaml
+experiment_config:
+  accelerator: gpu
+  devices: 2          # number of GPUs on this node
+  strategy: ddp       # optional - `auto` will pick DDP when devices > 1
+  num_nodes: 1        # multi-node: bump and launch with torchrun
+  sync_batchnorm: false
+```
+
+### Testing without multiple GPUs
+
+DDP does not actually require GPUs. PyTorch's `gloo` backend runs DDP across CPU
+processes, and Lightning treats this identically to GPU DDP.
+
+Override the entry-point YAML on the command line:
+
+```bash
+seesawml train \
+  experiment_config.accelerator=cpu \
+  experiment_config.devices=2 \
+  +experiment_config.strategy=ddp \
+  experiment_config.precision=32-true \
+  +experiment_config.limit_train_batches=50 \
+  +experiment_config.limit_val_batches=20
+```
+
+Lightning spawns two worker processes, initialises a `gloo` process group, wraps the
+model in `DistributedDataParallel`, and runs both ranks on CPU.

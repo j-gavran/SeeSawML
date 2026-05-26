@@ -56,29 +56,38 @@ class BinaryROCTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.auroc = BinaryAUROC()
         self.roc = BinaryROC(thresholds=None)
+        self._plot_cache: tuple[np.ndarray, np.ndarray, float] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.sigmoid(logits.detach().squeeze(-1)).cpu()
-        target = view.y.detach().cpu().long()
+        probs = torch.sigmoid(logits.detach().squeeze(-1))
+        target = view.y.detach().long()
+
         self.auroc.update(probs, target)
         self.roc.update(probs, target)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        return {"auroc": self.auroc.compute()}
+        auroc_value = self.auroc.compute()
+        if self.plot_enabled:
+            fpr, tpr, _ = self.roc.compute()
+            self._plot_cache = (
+                fpr.detach().cpu().numpy(),
+                tpr.detach().cpu().numpy(),
+                float(auroc_value),
+            )
+
+        return {"auroc": auroc_value}
 
     def reset(self) -> None:
+        super().reset()
         self.auroc.reset()
         self.roc.reset()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled:
+        if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        fpr, tpr, _ = self.roc.compute()
-        fpr_np = fpr.cpu().numpy()
-        tpr_np = tpr.cpu().numpy()
-        au_roc = float(self.auroc.compute())
-
+        fpr_np, tpr_np, au_roc = self._plot_cache
         plot_binary_roc(fpr_np, tpr_np, au_roc, save_dir, postfix)
         plot_binary_bkg_rej_vs_sig_eff(fpr_np, tpr_np, save_dir, postfix)
 
@@ -100,25 +109,30 @@ class BinaryConfusionMatrixTrackerTask(TrackerTask):
         self.cm = BinaryConfusionMatrix()
         self.sig_label = int(sig_label)
         self.bkg_label = int(bkg_label)
+        self._plot_cache: np.ndarray | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.sigmoid(logits.detach().squeeze(-1)).cpu()
-        self.cm.update(probs, view.y.detach().cpu().long())
+        probs = torch.sigmoid(logits.detach().squeeze(-1))
+        self.cm.update(probs, view.y.detach().long())
 
     def compute(self) -> dict[str, torch.Tensor]:
         cm = self.cm.compute().to(torch.float32)
+        if self.plot_enabled:
+            self._plot_cache = cm.detach().cpu().numpy().astype(np.int64)
+
         total = cm.sum().clamp_min(1.0)
         return {"accuracy": (cm[0, 0] + cm[1, 1]) / total}
 
     def reset(self) -> None:
+        super().reset()
         self.cm.reset()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled:
+        if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        bcm = self.cm.compute().cpu().numpy().astype(np.int64)
-        plot_binary_confusion_matrix(bcm, self.sig_label, self.bkg_label, save_dir, postfix)
+        plot_binary_confusion_matrix(self._plot_cache, self.sig_label, self.bkg_label, save_dir, postfix)
 
 
 @register_tracker
@@ -132,13 +146,14 @@ class BinaryF1ScoreTrackerTask(TrackerTask):
         self.f1 = BinaryF1Score()
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.sigmoid(logits.detach().squeeze(-1)).cpu()
-        self.f1.update(probs, view.y.detach().cpu().long())
+        probs = torch.sigmoid(logits.detach().squeeze(-1))
+        self.f1.update(probs, view.y.detach().long())
 
     def compute(self) -> dict[str, torch.Tensor]:
         return {"f1": self.f1.compute()}
 
     def reset(self) -> None:
+        super().reset()
         self.f1.reset()
 
 
@@ -154,12 +169,13 @@ class MulticlassAccuracyTrackerTask(TrackerTask):
         self.acc = MulticlassAccuracy(num_classes=self.n_classes)
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        self.acc.update(logits.detach().cpu(), view.y.detach().cpu().long())
+        self.acc.update(logits.detach(), view.y.detach().long())
 
     def compute(self) -> dict[str, torch.Tensor]:
         return {"accuracy": self.acc.compute()}
 
     def reset(self) -> None:
+        super().reset()
         self.acc.reset()
 
 
@@ -186,11 +202,11 @@ class MulticlassF1ScoreTrackerTask(TrackerTask):
         self.f1_per_class = MulticlassF1Score(num_classes=self.n_classes, average=None) if per_class else None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        logits_cpu = logits.detach().cpu()
-        target = view.y.detach().cpu().long()
-        self.f1.update(logits_cpu, target)
+        logits_d = logits.detach()
+        target = view.y.detach().long()
+        self.f1.update(logits_d, target)
         if self.f1_per_class is not None:
-            self.f1_per_class.update(logits_cpu, target)
+            self.f1_per_class.update(logits_d, target)
 
     def compute(self) -> dict[str, torch.Tensor]:
         out: dict[str, torch.Tensor] = {"f1": self.f1.compute()}
@@ -201,6 +217,7 @@ class MulticlassF1ScoreTrackerTask(TrackerTask):
         return out
 
     def reset(self) -> None:
+        super().reset()
         self.f1.reset()
         if self.f1_per_class is not None:
             self.f1_per_class.reset()
@@ -229,43 +246,65 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
         self.average = average
         self.per_class = bool(per_class)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
+        self._source_id_to_name: dict[int, str] | None = None
 
-        self._f1s: dict[str, MulticlassF1Score] = {}
-        self._f1s_per_class: dict[str, MulticlassF1Score] = {}
+        # gathered across ranks at compute time
+        self.add_state("_logits_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-    def _get_f1(self, key: str) -> MulticlassF1Score:
-        if key not in self._f1s:
-            self._f1s[key] = MulticlassF1Score(num_classes=self.n_classes, average=self.average)  # type: ignore[arg-type]
-        return self._f1s[key]
+    def bind_source_names(self, mapping: dict[int, str]) -> None:
+        self._source_id_to_name = dict(mapping)
 
-    def _get_f1_per_class(self, key: str) -> MulticlassF1Score:
-        if key not in self._f1s_per_class:
-            self._f1s_per_class[key] = MulticlassF1Score(num_classes=self.n_classes, average=None)
-        return self._f1s_per_class[key]
+    def _key_for(self, source_id: int) -> str:
+        if self._source_id_to_name and source_id in self._source_id_to_name:
+            return self._source_id_to_name[source_id]
+
+        return f"source_{source_id}"
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        logits_cpu = logits.detach().cpu()
-        target = view.y.detach().cpu().long()
+        logits_d = logits.detach()
+        target = view.y.detach().long()
+        sid = int(view.source_id)
+        n = logits_d.shape[0]
+        sids = torch.full((n,), sid, dtype=torch.long, device=logits_d.device)
 
-        key = view.source_name or f"source_{view.source_id}"
-        self._get_f1(key).update(logits_cpu, target)
-        if self.per_class:
-            self._get_f1_per_class(key).update(logits_cpu, target)
+        self._logits_chunks.append(logits_d)
+        self._target_chunks.append(target)
+        self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        out: dict[str, torch.Tensor] = {key: m.compute() for key, m in self._f1s.items()}
-        if self.per_class:
-            for key, m in self._f1s_per_class.items():
-                per = m.compute()
+        if not self._logits_chunks:
+            return {}
+
+        logits_all = torch.cat(self._logits_chunks, dim=0)
+        target_all = torch.cat(self._target_chunks, dim=0)
+        sids_all = torch.cat(self._source_ids, dim=0)
+
+        out: dict[str, torch.Tensor] = {}
+        for sid in torch.unique(sids_all).tolist():
+            mask = sids_all == sid
+            key = self._key_for(int(sid))
+
+            f1 = MulticlassF1Score(num_classes=self.n_classes, average=self.average, sync_on_compute=False).to(
+                logits_all.device
+            )  # type: ignore[arg-type]
+            f1.update(logits_all[mask], target_all[mask])
+            out[key] = f1.compute()
+
+            if self.per_class:
+                f1_pc = MulticlassF1Score(num_classes=self.n_classes, average=None, sync_on_compute=False).to(
+                    logits_all.device
+                )
+                f1_pc.update(logits_all[mask], target_all[mask])
+                pc = f1_pc.compute()
                 for cname, idx in self.class_labels.items():
-                    out[f"{cname}_{key}"] = per[idx]
+                    out[f"{cname}_{key}"] = pc[idx]
+
         return out
 
     def reset(self) -> None:
-        for m in self._f1s.values():
-            m.reset()
-        for m in self._f1s_per_class.values():
-            m.reset()
+        super().reset()
 
 
 @register_tracker
@@ -286,12 +325,15 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         self.auroc = MulticlassAUROC(num_classes=self.n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
 
-        self._probs_chunks: list[torch.Tensor] = []
-        self._target_chunks: list[torch.Tensor] = []
+        # gathered across ranks at compute time
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+
+        self._plot_cache: tuple[np.ndarray, np.ndarray] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1).cpu()
-        target = view.y.detach().cpu().long()
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
         self.auroc.update(probs, target)
 
         if self.plot_enabled:
@@ -299,19 +341,23 @@ class MulticlassAUROCTrackerTask(TrackerTask):
             self._target_chunks.append(target)
 
     def compute(self) -> dict[str, torch.Tensor]:
+        if self.plot_enabled and self._probs_chunks:
+            # state is gathered across ranks here
+            y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
+            y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+            self._plot_cache = (y_pred, y_true)
         return {"auroc": self.auroc.compute()}
 
     def reset(self) -> None:
+        super().reset()
         self.auroc.reset()
-        self._probs_chunks.clear()
-        self._target_chunks.clear()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled or not self._probs_chunks:
+        if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        y_pred = torch.cat(self._probs_chunks, dim=0).numpy()
-        y_true = torch.cat(self._target_chunks, dim=0).numpy()
+        y_pred, y_true = self._plot_cache
 
         parent = os.path.dirname(save_dir) or "."
         score_dir = os.path.join(parent, "multiclass_score")
@@ -351,56 +397,69 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.cm = MulticlassConfusionMatrix(num_classes=self.n_classes)
-        self._weighted_cm = torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64)
-        self._weighted_seen = False
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
 
+        # sum-of-MC-weights confusion matrix, summed across ranks
+        self.add_state(
+            "_weighted_cm",
+            default=torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64),
+            dist_reduce_fx="sum",
+        )
+        # 0/1 flag - any rank seeing weights flips it, max acts as logical OR
+        self.add_state("_weighted_seen", default=torch.tensor(0, dtype=torch.int64), dist_reduce_fx="max")
+
+        self._plot_cache: tuple[np.ndarray, np.ndarray | None] | None = None
+
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        logits_cpu = logits.detach().cpu()
-        target = view.y.detach().cpu().long()
-        self.cm.update(logits_cpu, target)
+        logits_d = logits.detach()
+        target = view.y.detach().long()
+        self.cm.update(logits_d, target)
 
         w = getattr(view, "w", None)
         if w is None:
             return None
 
-        preds = logits_cpu.argmax(dim=-1).long()
-        w_cpu = w.detach().cpu().to(torch.float64).view(-1)
+        preds = logits_d.argmax(dim=-1).long()
+        w_d = w.detach().to(torch.float64).view(-1)
         valid = (target >= 0) & (target < self.n_classes) & (preds >= 0) & (preds < self.n_classes)
 
         if not valid.any():
             return None
 
-        self._weighted_cm.index_put_(
-            (target[valid], preds[valid]),
-            w_cpu[valid],
-            accumulate=True,
-        )
-        self._weighted_seen = True
+        target_v = target[valid].to(self._weighted_cm.device)
+        preds_v = preds[valid].to(self._weighted_cm.device)
+        w_v = w_d[valid].to(self._weighted_cm.device)
+
+        self._weighted_cm.index_put_((target_v, preds_v), w_v, accumulate=True)
+        self._weighted_seen.fill_(1)
 
     def compute(self) -> dict[str, torch.Tensor]:
         cm = self.cm.compute().to(torch.float32)
+        if self.plot_enabled:
+            cm_np = cm.detach().cpu().numpy().astype(np.int64)
+            weighted_np = self._weighted_cm.detach().cpu().numpy() if int(self._weighted_seen.item()) > 0 else None
+            self._plot_cache = (cm_np, weighted_np)
+
         diag = torch.diagonal(cm).sum()
         total = cm.sum().clamp_min(1.0)
         return {"accuracy": diag / total}
 
     def reset(self) -> None:
+        super().reset()
         self.cm.reset()
-        self._weighted_cm.zero_()
-        self._weighted_seen = False
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled:
+        if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        cm = self.cm.compute().cpu().numpy().astype(np.int64)
-        plot_multiclass_confusion_matrix(cm, self.class_labels, save_dir, postfix)
+        cm_np, weighted_np = self._plot_cache
+        plot_multiclass_confusion_matrix(cm_np, self.class_labels, save_dir, postfix)
 
-        if self._weighted_seen:
+        if weighted_np is not None:
             weighted_dir = self._weighted_dir(save_dir)
             os.makedirs(weighted_dir, exist_ok=True)
-            cm_w = self._weighted_cm.cpu().numpy()
-            plot_multiclass_confusion_matrix(cm_w, self.class_labels, weighted_dir, postfix, is_weighted=True)
+            plot_multiclass_confusion_matrix(weighted_np, self.class_labels, weighted_dir, postfix, is_weighted=True)
 
     @staticmethod
     def _weighted_dir(save_dir: str) -> str:
@@ -443,37 +502,69 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
+        self._source_id_to_name: dict[int, str] | None = None
 
-        self._aurocs: dict[str, MulticlassAUROC] = {}
-        self._probs: dict[str, list[torch.Tensor]] = {}
-        self._targets: dict[str, list[torch.Tensor]] = {}
+        # gathered across ranks at compute time
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-    def _get_auroc(self, key: str) -> MulticlassAUROC:
-        if key not in self._aurocs:
-            self._aurocs[key] = MulticlassAUROC(num_classes=self.n_classes)
-        return self._aurocs[key]
+        self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+
+    def bind_source_names(self, mapping: dict[int, str]) -> None:
+        self._source_id_to_name = dict(mapping)
+
+    def _key_for(self, source_id: int) -> str:
+        if self._source_id_to_name and source_id in self._source_id_to_name:
+            return self._source_id_to_name[source_id]
+        return f"source_{source_id}"
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1).cpu()
-        target = view.y.detach().cpu().long()
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
+        sid = int(view.source_id)
+        n = probs.shape[0]
+        sids = torch.full((n,), sid, dtype=torch.long, device=probs.device)
 
-        key = view.source_name or f"source_{view.source_id}"
-        self._get_auroc(key).update(probs, target)
-        if self.plot_enabled:
-            self._probs.setdefault(key, []).append(probs)
-            self._targets.setdefault(key, []).append(target)
+        self._probs_chunks.append(probs)
+        self._target_chunks.append(target)
+        self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        return {key: m.compute() for key, m in self._aurocs.items()}
+        if not self._probs_chunks:
+            return {}
+
+        probs_all = torch.cat(self._probs_chunks, dim=0)
+        target_all = torch.cat(self._target_chunks, dim=0)
+        sids_all = torch.cat(self._source_ids, dim=0)
+
+        out: dict[str, torch.Tensor] = {}
+        plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        for sid in torch.unique(sids_all).tolist():
+            mask = sids_all == sid
+            key = self._key_for(int(sid))
+
+            auroc = MulticlassAUROC(num_classes=self.n_classes, sync_on_compute=False).to(probs_all.device)
+            auroc.update(probs_all[mask], target_all[mask])
+            out[key] = auroc.compute()
+
+            if self.plot_enabled:
+                plot_cache[key] = (
+                    probs_all[mask].detach().cpu().numpy(),
+                    target_all[mask].detach().cpu().numpy(),
+                )
+
+        if self.plot_enabled:
+            self._plot_cache = plot_cache
+
+        return out
 
     def reset(self) -> None:
-        for m in self._aurocs.values():
-            m.reset()
-        self._probs.clear()
-        self._targets.clear()
+        super().reset()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled or not self._probs:
+        if not self.plot_enabled or not self._plot_cache:
             return None
 
         parent = os.path.dirname(save_dir) or "."
@@ -482,12 +573,7 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         os.makedirs(score_dir, exist_ok=True)
         os.makedirs(ovr_dir, exist_ok=True)
 
-        for label, chunks in self._probs.items():
-            if not chunks:
-                continue
-
-            y_pred = torch.cat(chunks, dim=0).numpy()
-            y_true = torch.cat(self._targets[label], dim=0).numpy()
+        for label, (y_pred, y_true) in self._plot_cache.items():
             source_postfix = f"{label}_{postfix}" if postfix else label
 
             plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, source_postfix)
@@ -530,73 +616,107 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
+        self._source_id_to_name: dict[int, str] | None = None
 
-        self._cms: dict[str, MulticlassConfusionMatrix] = {}
-        self._weighted_cms: dict[str, torch.Tensor] = {}
+        # gathered across ranks at compute time, per-source slicing inside compute()
+        self.add_state("_logits_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_has_weight_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-    def _get_cm(self, key: str) -> MulticlassConfusionMatrix:
-        if key not in self._cms:
-            self._cms[key] = MulticlassConfusionMatrix(num_classes=self.n_classes)
-        return self._cms[key]
+        self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray | None]] | None = None
 
-    def _get_weighted_cm(self, key: str) -> torch.Tensor:
-        if key not in self._weighted_cms:
-            self._weighted_cms[key] = torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64)
-        return self._weighted_cms[key]
+    def bind_source_names(self, mapping: dict[int, str]) -> None:
+        self._source_id_to_name = dict(mapping)
+
+    def _key_for(self, source_id: int) -> str:
+        if self._source_id_to_name and source_id in self._source_id_to_name:
+            return self._source_id_to_name[source_id]
+        return f"source_{source_id}"
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        logits_cpu = logits.detach().cpu()
-        target = view.y.detach().cpu().long()
-
-        key = view.source_name or f"source_{view.source_id}"
-        self._get_cm(key).update(logits_cpu, target)
+        logits_d = logits.detach()
+        target = view.y.detach().long()
+        sid = int(view.source_id)
+        n = logits_d.shape[0]
+        sids = torch.full((n,), sid, dtype=torch.long, device=logits_d.device)
 
         w = getattr(view, "w", None)
         if w is None:
-            return
+            weights = torch.zeros(n, dtype=torch.float64, device=logits_d.device)
+            has_w = torch.zeros(n, dtype=torch.int64, device=logits_d.device)
+        else:
+            weights = w.detach().to(torch.float64).view(-1)
+            has_w = torch.ones(n, dtype=torch.int64, device=logits_d.device)
 
-        w_cpu = w.detach().cpu().to(torch.float64).view(-1)
-        preds = logits_cpu.argmax(dim=-1).long()
-        valid = (target >= 0) & (target < self.n_classes) & (preds >= 0) & (preds < self.n_classes)
-        if not valid.any():
-            return
-
-        self._get_weighted_cm(key).index_put_(
-            (target[valid], preds[valid]),
-            w_cpu[valid],
-            accumulate=True,
-        )
+        self._logits_chunks.append(logits_d)
+        self._target_chunks.append(target)
+        self._weight_chunks.append(weights)
+        self._has_weight_chunks.append(has_w)
+        self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
+        if not self._logits_chunks:
+            return {}
+
+        logits_all = torch.cat(self._logits_chunks, dim=0)
+        target_all = torch.cat(self._target_chunks, dim=0)
+        weights_all = torch.cat(self._weight_chunks, dim=0)
+        has_w_all = torch.cat(self._has_weight_chunks, dim=0)
+        sids_all = torch.cat(self._source_ids, dim=0)
+
         out: dict[str, torch.Tensor] = {}
-        for label, cm_t in self._cms.items():
-            cm = cm_t.compute().to(torch.float32)
-            diag = torch.diagonal(cm).sum()
-            total = cm.sum().clamp_min(1.0)
-            out[f"accuracy_{label}"] = diag / total
+        plot_cache: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
+
+        for sid in torch.unique(sids_all).tolist():
+            mask = sids_all == sid
+            key = self._key_for(int(sid))
+
+            cm = MulticlassConfusionMatrix(num_classes=self.n_classes, sync_on_compute=False).to(logits_all.device)
+            cm.update(logits_all[mask], target_all[mask])
+            cm_result = cm.compute().to(torch.float32)
+
+            diag = torch.diagonal(cm_result).sum()
+            total = cm_result.sum().clamp_min(1.0)
+            out[f"accuracy_{key}"] = diag / total
+
+            if self.plot_enabled:
+                cm_np = cm_result.detach().cpu().numpy().astype(np.int64)
+                weighted_np: np.ndarray | None = None
+                if int(has_w_all[mask].max().item()) > 0:
+                    weighted_cm = torch.zeros(
+                        self.n_classes, self.n_classes, dtype=torch.float64, device=logits_all.device
+                    )
+                    preds = logits_all[mask].argmax(dim=-1).long()
+                    t = target_all[mask]
+                    valid = (t >= 0) & (t < self.n_classes) & (preds >= 0) & (preds < self.n_classes)
+                    if valid.any():
+                        weighted_cm.index_put_((t[valid], preds[valid]), weights_all[mask][valid], accumulate=True)
+                        weighted_np = weighted_cm.detach().cpu().numpy()
+                plot_cache[key] = (cm_np, weighted_np)
+
+        if self.plot_enabled:
+            self._plot_cache = plot_cache
+
         return out
 
     def reset(self) -> None:
-        for cm in self._cms.values():
-            cm.reset()
-
-        for cm_w in self._weighted_cms.values():
-            cm_w.zero_()
+        super().reset()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled or not self._cms:
+        if not self.plot_enabled or not self._plot_cache:
             return None
 
         weighted_dir = self._weighted_dir(save_dir)
         weighted_dir_made = False
 
-        for label, cm_t in self._cms.items():
-            cm = cm_t.compute().cpu().numpy().astype(np.int64)
+        for label, (cm_np, weighted_np) in self._plot_cache.items():
             source_postfix = f"{label}_{postfix}" if postfix else label
-            plot_multiclass_confusion_matrix(cm, self.class_labels, save_dir, source_postfix)
+            plot_multiclass_confusion_matrix(cm_np, self.class_labels, save_dir, source_postfix)
 
-            cm_w_t = self._weighted_cms.get(label)
-            if cm_w_t is None or torch.count_nonzero(cm_w_t).item() == 0:
+            if weighted_np is None:
                 continue
 
             if not weighted_dir_made:
@@ -604,7 +724,7 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
                 weighted_dir_made = True
 
             plot_multiclass_confusion_matrix(
-                cm_w_t.cpu().numpy(),
+                weighted_np,
                 self.class_labels,
                 weighted_dir,
                 source_postfix,
@@ -709,16 +829,17 @@ class SignificanceTrackerTask(TrackerTask):
         self.n_bins = int(n_bins)
         self.weight_scale = float(weight_scale)
 
+        # gathered across ranks at compute time
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
+
         self._cached: dict[str, tuple[Any, Any]] = {}
 
-        self._probs_chunks: list[torch.Tensor] = []
-        self._target_chunks: list[torch.Tensor] = []
-        self._weight_chunks: list[torch.Tensor] = []
-
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1).cpu()
-        target = view.y.detach().cpu().long()
-        weights = view.w.detach().cpu().to(torch.float32)
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
+        weights = view.w.detach().to(torch.float32)
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
@@ -728,9 +849,9 @@ class SignificanceTrackerTask(TrackerTask):
         if not self._probs_chunks:
             return {}
 
-        y_pred = torch.cat(self._probs_chunks, dim=0).numpy()
-        y_true = torch.cat(self._target_chunks, dim=0).numpy()
-        weights = torch.cat(self._weight_chunks, dim=0).numpy() * self.weight_scale
+        y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
+        y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+        weights = torch.cat(self._weight_chunks, dim=0).detach().cpu().numpy() * self.weight_scale
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
@@ -753,9 +874,7 @@ class SignificanceTrackerTask(TrackerTask):
         return out
 
     def reset(self) -> None:
-        self._probs_chunks.clear()
-        self._target_chunks.clear()
-        self._weight_chunks.clear()
+        super().reset()
         self._cached.clear()
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
@@ -834,33 +953,56 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
         self.n_bins = int(n_bins)
         self.weight_scale = float(weight_scale)
+        self._source_id_to_name: dict[int, str] | None = None
 
-        self._probs: dict[str, list[torch.Tensor]] = {}
-        self._targets: dict[str, list[torch.Tensor]] = {}
-        self._weights: dict[str, list[torch.Tensor]] = {}
+        # gathered across ranks at compute time; per-source slicing inside compute()
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
+
         self._cached: dict[str, dict[str, tuple[Any, Any]]] = {}
 
-    def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1).cpu()
-        target = view.y.detach().cpu().long()
-        weights = view.w.detach().cpu().to(torch.float32)
+    def bind_source_names(self, mapping: dict[int, str]) -> None:
+        self._source_id_to_name = dict(mapping)
 
-        key = view.source_name or f"source_{view.source_id}"
-        self._probs.setdefault(key, []).append(probs)
-        self._targets.setdefault(key, []).append(target)
-        self._weights.setdefault(key, []).append(weights)
+    def _key_for(self, source_id: int) -> str:
+        if self._source_id_to_name and source_id in self._source_id_to_name:
+            return self._source_id_to_name[source_id]
+        return f"source_{source_id}"
+
+    def update(self, logits: torch.Tensor, view: Any) -> None:
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
+        weights = view.w.detach().to(torch.float32)
+        sid = int(view.source_id)
+        n = probs.shape[0]
+        sids = torch.full((n,), sid, dtype=torch.long, device=probs.device)
+
+        self._probs_chunks.append(probs)
+        self._target_chunks.append(target)
+        self._weight_chunks.append(weights)
+        self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._probs:
+        if not self._probs_chunks:
             return {}
+
+        probs_all = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
+        target_all = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+        weights_all = torch.cat(self._weight_chunks, dim=0).detach().cpu().numpy() * self.weight_scale
+        sids_all = torch.cat(self._source_ids, dim=0).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
 
-        for label, probs_chunks in self._probs.items():
-            y_pred = torch.cat(probs_chunks, dim=0).numpy()
-            y_true = torch.cat(self._targets[label], dim=0).numpy()
-            w = torch.cat(self._weights[label], dim=0).numpy() * self.weight_scale
+        for sid in np.unique(sids_all).tolist():
+            label = self._key_for(int(sid))
+            mask = sids_all == sid
+
+            y_pred = probs_all[mask]
+            y_true = target_all[mask]
+            w = weights_all[mask]
 
             per_group: dict[str, tuple[Any, Any]] = {}
             for group_name, idx in self.signal_groups.items():
@@ -883,9 +1025,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         return out
 
     def reset(self) -> None:
-        self._probs.clear()
-        self._targets.clear()
-        self._weights.clear()
+        super().reset()
         self._cached.clear()
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
@@ -981,31 +1121,37 @@ class GroupedMulticlassScoresTrackerTask(TrackerTask):
 
         self.nbins = int(nbins)
 
-        self._probs_chunks: list[torch.Tensor] = []
-        self._target_chunks: list[torch.Tensor] = []
+        # gathered across ranks at compute time
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+
+        self._plot_cache: tuple[np.ndarray, np.ndarray] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         if not self.plot_enabled:
             return
 
-        probs = torch.softmax(logits.detach(), dim=-1).cpu()
-        target = view.y.detach().cpu().long()
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
 
     def compute(self) -> dict[str, torch.Tensor]:
+        if self.plot_enabled and self._probs_chunks:
+            y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
+            y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+            self._plot_cache = (y_pred, y_true)
         return {}
 
     def reset(self) -> None:
-        self._probs_chunks.clear()
-        self._target_chunks.clear()
+        super().reset()
+        self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
-        if not self.plot_enabled or not self._probs_chunks:
+        if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        y_pred = torch.cat(self._probs_chunks, dim=0).numpy()
-        y_true = torch.cat(self._target_chunks, dim=0).numpy()
+        y_pred, y_true = self._plot_cache
 
         plot_grouped_multiclass_score(y_pred, y_true, self.signal_groups, save_dir, postfix, nbins=self.nbins)
         plot_grouped_multiclass_discriminant(y_pred, y_true, self.signal_groups, save_dir, postfix, nbins=self.nbins)
@@ -1061,7 +1207,7 @@ class MoEExpertTokenFractionHistogramTrackerTask(TrackerTask):
         return {}
 
     def reset(self) -> None:
-        return None
+        super().reset()
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
         if not self.plot_enabled or self._model_ref is None:

@@ -209,7 +209,7 @@ class UnifiedLightningModule(L.LightningModule):
             model_conf, self.sources_conf, self._tasks, dataset_conf, composer_aux=composer_aux
         )
 
-        self.trackers: list[TrackerTask] = list(trackers or [])
+        self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
 
         # composer-derived modality_id -> name map
@@ -275,7 +275,7 @@ class UnifiedLightningModule(L.LightningModule):
                     aug_cache[task.name] = aug_logits_dict
 
                 aug_logits = aug_logits_dict[task.name]
-                aug_logits_per_task[task.name] = aug_logits.detach()
+                aug_logits_per_task[task.name] = aug_logits.detach().clone()
 
                 term = task.consistency_loss(logits, aug_logits, view, stage=stage)
             else:
@@ -397,7 +397,7 @@ class UnifiedLightningModule(L.LightningModule):
             loss_norms.append(norm)
             weights.append(bs)
 
-            all_logits.append({k: v.detach() for k, v in logits_dict.items()})
+            all_logits.append({k: v.detach().clone() for k, v in logits_dict.items()})
             all_aug_logits.append(aug_logits_per_task)
             all_views.append(view)
             all_raw_losses.append(raw_loss_per_task)
@@ -536,6 +536,8 @@ class UnifiedLightningModule(L.LightningModule):
         if not self.trackers:
             return None
 
+        is_rank_zero = bool(getattr(self.trainer, "is_global_zero", True))
+
         for tracker in self.trackers:
             metrics = tracker.compute()
 
@@ -548,7 +550,7 @@ class UnifiedLightningModule(L.LightningModule):
 
                 self.log(key, value, on_epoch=True)
 
-            if tracker.plot_enabled and self.plot_dir is not None:
+            if tracker.plot_enabled and self.plot_dir is not None and is_rank_zero:
                 save_dir = os.path.join(self.plot_dir, tracker.task_name)
                 os.makedirs(save_dir, exist_ok=True)
 

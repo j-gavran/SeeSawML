@@ -1,14 +1,20 @@
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from typing import Any, Mapping
 
 import torch
+from torchmetrics import Metric
 
 
-class TrackerTask(ABC):
+class TrackerTask(Metric):
     """Base class for one metric / one plot.
 
     Lifecycle per stage (train/val/test):
         `reset() -> update(...) -> compute() -> plot(save_dir)`
+
+    Subclasses declare any extra accumulator state in `__init__` via
+    `self.add_state(name, default, dist_reduce_fx=...)`. Plot data that
+    should reflect the global (gathered) view is computed inside `compute()`
+    and cached into a plain instance attribute (`self._plot_cache`).
     """
 
     # registry key - overridden by subclasses
@@ -17,29 +23,28 @@ class TrackerTask(ABC):
     # multi-task trainings set this per-tracker so each tracker reads the correct head
     bound_task: str | None = None
 
+    full_state_update: bool = False
+
     def __init__(self, name: str, plot: bool = False) -> None:
+        super().__init__()
         self.task_name = name
         self.plot_enabled = bool(plot)
 
     @abstractmethod
     def update(self, logits: torch.Tensor, view: Any) -> None:
         """Accumulate one batch of predictions into the metric state."""
-        pass
 
     @abstractmethod
     def compute(self) -> dict[str, torch.Tensor]:
         """Return scalar metrics keyed by short name (e.g. `{"auroc": tensor}`)."""
         pass
 
-    @abstractmethod
-    def reset(self) -> None:
-        """Clear accumulated state. Called between epochs."""
-
     def plot(self, save_dir: str, postfix: str = "") -> None:
         """Render any plots associated with this tracker.
 
-        Default no-op. Override to draw into `save_dir` (which is created
-        for you by TrackerBuilder per task).
+        The trainer only invokes this on rank 0 under DDP. Plot data must
+        come from `self._plot_cache` (populated inside compute) if it
+        should reflect the global gathered state.
         """
         return None
 

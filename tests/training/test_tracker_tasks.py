@@ -131,6 +131,7 @@ def test_plot_writes_file_when_enabled(tmp_path) -> None:
 
     tracker.reset()
     tracker.update(logits, view)
+    tracker.compute()  # populates the synced plot cache
     tracker.plot(str(tmp_path), postfix="test")
 
     assert any(p.name.startswith("roc_") for p in tmp_path.iterdir())
@@ -143,6 +144,7 @@ def test_plot_disabled_writes_nothing(tmp_path) -> None:
 
     tracker.reset()
     tracker.update(logits, view)
+    tracker.compute()
     tracker.plot(str(tmp_path), postfix="test")
 
     assert not list(tmp_path.iterdir()), "plot=False must not write any files"

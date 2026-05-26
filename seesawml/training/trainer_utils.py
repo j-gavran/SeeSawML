@@ -258,6 +258,10 @@ def get_trainer(
         max_epochs=training_conf.max_epochs,
         accelerator=experiment_conf.accelerator,
         devices=experiment_conf.devices,
+        strategy=experiment_conf.get("strategy", "auto"),  # lets Lightning pick DDP automatically when devices>1
+        num_nodes=experiment_conf.get("num_nodes", 1),
+        sync_batchnorm=experiment_conf.get("sync_batchnorm", False),
+        use_distributed_sampler=False,
         check_val_every_n_epoch=check_val_every_n_epoch,
         log_every_n_steps=experiment_conf.log_every_n_steps,
         num_sanity_val_steps=experiment_conf.num_sanity_val_steps,

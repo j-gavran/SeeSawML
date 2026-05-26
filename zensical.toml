@@ -19,6 +19,7 @@ nav = [
     { "Environment Variables" = "start/environment.md" },
     { Quickstart = "start/quickstart.md" },
     { "YAML Configuration" = "start/config_yaml.md" },
+    { "Multi-GPU Training (DDP)" = "start/ddp.md" },
     { lxplus = "start/lxplus.md" },
     { "Command Reference" = "start/run.md" },
     { "Documentation Guide" = "start/docs.md" },
