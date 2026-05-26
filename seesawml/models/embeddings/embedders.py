@@ -143,6 +143,8 @@ class FieldEmbedder(nn.Module):
             elif f.transform == "log1p":
                 # clamp guards against tiny negatives from fp noise in upstream ops
                 out = torch.log1p(x.clamp(min=0.0)).unsqueeze(-1)
+            elif f.transform == "tanh":
+                out = torch.tanh(x).unsqueeze(-1)
             elif f.transform == "periodic":
                 # angles: stack [sin, cos] as the last dim
                 out = torch.stack([torch.sin(x), torch.cos(x)], dim=-1)

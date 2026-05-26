@@ -59,7 +59,7 @@ Each entry in `fields` defines one input feature.
 
 #### Field kinds
 
-- **`continuous`** - scalar floating-point features. Goes through `transform` and then a per-field encoder (a 2-layer MLP for `none`/`log`/`log1p`/`standard`/`minmax`/`periodic`, or one of the learned encoders for the piecewise / learnable-periodic transforms).
+- **`continuous`** - scalar floating-point features. Goes through `transform` and then a per-field encoder (a 2-layer MLP for `none`/`log`/`log1p`/`tanh`/`standard`/`minmax`/`periodic`, or one of the learned encoders for the piecewise / learnable-periodic transforms).
 - **`categorical`** - integer category IDs. Goes through a per-source [`PerSourceCategoricalEmbedding`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalEmbedding) table whose size per source is auto-derived from the fitted categorical scalers. **Requires** `seesawml scale` to have been run for every source - the composer will refuse to build otherwise.
 
 ### Transforms
@@ -71,6 +71,7 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
 | `none` | no | Identity. Passes the raw scalar to the encoder. |
 | `log` | no | $\ln(\max(x, 10^{-6}))$. The clamp keeps the log finite at zero. |
 | `log1p` | no | $\ln(1 + \max(x, 0))$. The clamp guards against tiny negative values from upstream floating-point noise. |
+| `tanh` | no | $\tanh(x)$. Bounded squashing to $(-1, 1)$. Use for signed heavy-tailed features (e.g. transverse / longitudinal impact parameters in mm). |
 | `periodic` | no | Stack $[\sin(x), \cos(x)]$ - closed-form, no learnable parameters. Use for $\phi$ and other true angular features. |
 | `standard` | `seesawml scale` | Z-score normalization $(x - \mu) / \sigma$ from the fitted [`PerFieldFeatureScaler`](../api/models/embeddings/#seesawml.models.embeddings.scaler.PerFieldFeatureScaler). |
 | `minmax` | `seesawml scale` | Min-max normalization to $[0, 1]$ from the same fitted scaler. |

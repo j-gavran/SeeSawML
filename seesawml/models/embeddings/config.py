@@ -16,6 +16,7 @@ TransformKind = Literal[
     "none",
     "log",
     "log1p",
+    "tanh",
     "standard",
     "minmax",
     "logit",

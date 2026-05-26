@@ -235,7 +235,7 @@ def test_build_field_spec_unknown_kind_raises() -> None:
 
 def test_build_field_spec_unknown_transform_raises() -> None:
     with pytest.raises(ValueError, match="unsupported transform"):
-        build_field_spec({"name": "x", "kind": "continuous", "transform": "tanh"})
+        build_field_spec({"name": "x", "kind": "continuous", "transform": "bogus_transform"})
 
 
 def test_build_field_spec_categorical_requires_cardinalities() -> None:

@@ -204,6 +204,23 @@ def test_apply_transform_log1p() -> None:
     torch.testing.assert_close(out, expected, atol=1e-5, rtol=0.0)
 
 
+def test_apply_transform_tanh() -> None:
+    """`tanh` squashes to (-1, 1); odd-symmetric, saturating in the tails."""
+    fe = FieldEmbedder(fields=[_continuous_field("x", transform="tanh")], dim=4)
+    f = fe.fields[0]
+    out = fe._apply_transform(torch.tensor([0.0, 1.0, -1.0, 10.0, -10.0]), f)
+    expected = torch.tensor(
+        [
+            [0.0],
+            [math.tanh(1.0)],
+            [math.tanh(-1.0)],
+            [math.tanh(10.0)],
+            [math.tanh(-10.0)],
+        ]
+    )
+    torch.testing.assert_close(out, expected, atol=1e-6, rtol=0.0)
+
+
 def test_apply_transform_periodic_concats_sin_cos() -> None:
     fe = FieldEmbedder(fields=[_continuous_field("phi", transform="periodic")], dim=4)
     f = fe.fields[0]
