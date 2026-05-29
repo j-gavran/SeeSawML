@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -179,7 +180,7 @@ class UnifiedLightningModule(L.LightningModule):
         self.sources_conf: SourcesConfig = sources_conf
 
         # source_id -> [source_names] (multiple names may share an id when
-        # they are meant to share id-keyed parameters)
+        # they are meant to share id-keyed parameters, e.g. 2L_Run2 / 2L_Run3)
         self.source_id_to_names: dict[int, list[str]] = {}
         for s in self.sources_conf.sources:
             self.source_id_to_names.setdefault(s.source_id, []).append(s.name)
@@ -315,6 +316,7 @@ class UnifiedLightningModule(L.LightningModule):
                     on_step=False,
                     on_epoch=True,
                     batch_size=batch_size,
+                    sync_dist=True,
                 )
                 self.log(
                     f"{stage}_metrics/{task.name}_effective_weight",
@@ -322,6 +324,7 @@ class UnifiedLightningModule(L.LightningModule):
                     on_step=False,
                     on_epoch=True,
                     batch_size=batch_size,
+                    sync_dist=True,
                 )
             return weighted
 
@@ -383,6 +386,7 @@ class UnifiedLightningModule(L.LightningModule):
                     on_step=False,
                     on_epoch=True,
                     batch_size=view.y.shape[0],
+                    sync_dist=True,
                 )
 
             bs = view.y.shape[0]
@@ -414,17 +418,26 @@ class UnifiedLightningModule(L.LightningModule):
                 on_epoch=True,
                 prog_bar=True,
                 batch_size=total_bs,
+                sync_dist=True,
             )
             self._log_per_task_losses(stage, all_raw_losses, weights)
         elif stage == "val":
-            self.log("val_metrics/loss", loss, batch_size=total_bs, on_step=False, on_epoch=True, prog_bar=True)
+            self.log(
+                "val_metrics/loss",
+                loss,
+                batch_size=total_bs,
+                on_step=False,
+                on_epoch=True,
+                prog_bar=True,
+                sync_dist=True,
+            )
             self._log_per_task_losses(stage, all_raw_losses, weights)
 
             for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
                 self._log_task_metrics("val", logits_dict, aug_logits_per_task, view)
                 self._update_trackers(logits_dict, view)
         elif stage == "test":
-            self.log("test_metrics/loss", loss, batch_size=total_bs)
+            self.log("test_metrics/loss", loss, batch_size=total_bs, sync_dist=True)
             self._log_per_task_losses(stage, all_raw_losses, weights)
 
             for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
@@ -465,9 +478,10 @@ class UnifiedLightningModule(L.LightningModule):
                         batch_size=bs,
                         on_step=on_step,
                         on_epoch=on_epoch,
+                        sync_dist=True,
                     )
                 else:
-                    self.log(f"test_metrics/{task.name}_{k}", v, batch_size=bs)
+                    self.log(f"test_metrics/{task.name}_{k}", v, batch_size=bs, sync_dist=True)
 
     def _log_per_task_losses(
         self,
@@ -501,6 +515,7 @@ class UnifiedLightningModule(L.LightningModule):
                 batch_size=total_bs,
                 on_step=False,
                 on_epoch=True,
+                sync_dist=True,
             )
 
     def _resolve_tracker_task_name(self, tracker: Any) -> str:
@@ -548,7 +563,7 @@ class UnifiedLightningModule(L.LightningModule):
                 else:
                     key = f"{stage}_metrics/{tracker.task_name}_{metric_name}"
 
-                self.log(key, value, on_epoch=True)
+                self.log(key, value, on_epoch=True, sync_dist=True)
 
             if tracker.plot_enabled and self.plot_dir is not None and is_rank_zero:
                 save_dir = os.path.join(self.plot_dir, tracker.task_name)
@@ -560,6 +575,20 @@ class UnifiedLightningModule(L.LightningModule):
                 self._log_tracker_artifact(tracker, save_dir, postfix)
 
             tracker.reset()
+
+    @staticmethod
+    def _comet_artifact_name(d: str, path: str, limit: int = 100) -> str:
+        """Comet rejects artifact names longer than 100 chars."""
+        name = f"{os.path.basename(d)}/{os.path.basename(path)}"
+        if len(name) <= limit:
+            return name
+
+        name = re.sub(r"_step_\d+", "", name)
+        if len(name) <= limit:
+            return name
+
+        stem, ext = os.path.splitext(name)
+        return stem[: limit - len(ext)] + ext
 
     def _log_tracker_artifact(self, tracker: Any, save_dir: str, postfix: str) -> None:
         experiment = getattr(self.logger, "experiment", None)
@@ -589,7 +618,7 @@ class UnifiedLightningModule(L.LightningModule):
 
                     # Comet: experiment.log_image(local_path, name=...)
                     if hasattr(experiment, "log_image"):
-                        experiment.log_image(path, name=f"{os.path.basename(d)}/{os.path.basename(path)}")
+                        experiment.log_image(path, name=self._comet_artifact_name(d, path))
                         continue
 
                 except Exception as exc:
@@ -632,8 +661,7 @@ class UnifiedLightningModule(L.LightningModule):
 
             tag = f"L{idx_str}"
 
-            # rank_zero_only
-            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True, rank_zero_only=True)
+            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True, sync_dist=True)
 
             util = moe.get_expert_utilization().detach()
 
@@ -642,8 +670,8 @@ class UnifiedLightningModule(L.LightningModule):
             # util ~ 2/8 = 0.25. Watch util/min - if it heads toward 0 while util/max rises,
             # your router is collapsing onto a few experts and the aux-loss term
             # isn't strong enough - bump aux_loss_coef per-block in YAML
-            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True, rank_zero_only=True)
-            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True, rank_zero_only=True)
+            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True, sync_dist=True)
+            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True, sync_dist=True)
 
             # per-source per-expert utilization (diagnostic):
             # each row sums to top_k (per-source normalization), so balanced
@@ -660,13 +688,13 @@ class UnifiedLightningModule(L.LightningModule):
                         f"{stage}_moe/{tag}_src{source_idx}_util_max",
                         float(row.max().item()),
                         on_epoch=True,
-                        rank_zero_only=True,
+                        sync_dist=True,
                     )
                     self.log(
                         f"{stage}_moe/{tag}_src{source_idx}_util_min",
                         float(row.min().item()),
                         on_epoch=True,
-                        rank_zero_only=True,
+                        sync_dist=True,
                     )
 
     def _reset_moe_block_metrics(self) -> None:
@@ -688,14 +716,14 @@ class UnifiedLightningModule(L.LightningModule):
                     float(alpha.detach().item()),
                     on_step=False,
                     on_epoch=True,
-                    rank_zero_only=True,
+                    sync_dist=True,
                 )
 
     def on_train_start(self) -> None:
         self._log_model_str_artifact()
 
     def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
-        # Compare against the clip: values above it mean the clipper is firing and
+        # compare against the clip: values above it mean the clipper is firing and
         # lr / init / loss-scale likely need attention
         grads = [p.grad for p in self.parameters() if p.grad is not None]
         if not grads:
@@ -744,7 +772,7 @@ class UnifiedLightningModule(L.LightningModule):
             return None
 
         rel_gen_gap = (float(val_loss) - train_val) / train_val
-        self.log("val_metrics/relative_generalization_gap", rel_gen_gap, prog_bar=False)
+        self.log("val_metrics/relative_generalization_gap", rel_gen_gap, prog_bar=False, sync_dist=True)
 
     def on_test_epoch_start(self) -> None:
         for tracker in self.trackers:

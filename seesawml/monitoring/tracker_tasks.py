@@ -13,6 +13,7 @@ from torchmetrics.classification import (
     MulticlassConfusionMatrix,
     MulticlassF1Score,
 )
+from torchmetrics.utilities import dim_zero_cat
 
 from seesawml.analysis.significance import binned_significance, compute_signal_score, scan_significance
 from seesawml.models.components.moe import MoEFFN
@@ -33,6 +34,13 @@ from seesawml.monitoring.tracker_plotting import (
     plot_significance_summary,
 )
 from seesawml.monitoring.trackers import TrackerTask, register_tracker
+
+
+def _state_is_empty(state: Any) -> bool:
+    """True if a `cat` list-state holds no samples."""
+    if isinstance(state, torch.Tensor):
+        return state.numel() == 0
+    return len(state) == 0
 
 
 def _resolve_class_labels(class_labels: Mapping[str, int] | list[str] | None, n_classes: int) -> dict[str, int]:
@@ -246,40 +254,28 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
         self.average = average
         self.per_class = bool(per_class)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
-        self._source_id_to_name: dict[int, str] | None = None
 
         # gathered across ranks at compute time
         self.add_state("_logits_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-    def bind_source_names(self, mapping: dict[int, str]) -> None:
-        self._source_id_to_name = dict(mapping)
-
-    def _key_for(self, source_id: int) -> str:
-        if self._source_id_to_name and source_id in self._source_id_to_name:
-            return self._source_id_to_name[source_id]
-
-        return f"source_{source_id}"
-
     def update(self, logits: torch.Tensor, view: Any) -> None:
         logits_d = logits.detach()
         target = view.y.detach().long()
-        sid = int(view.source_id)
-        n = logits_d.shape[0]
-        sids = torch.full((n,), sid, dtype=torch.long, device=logits_d.device)
+        sids = view.source_name_indices.detach().to(device=logits_d.device, dtype=torch.long)
 
         self._logits_chunks.append(logits_d)
         self._target_chunks.append(target)
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._logits_chunks:
+        if _state_is_empty(self._logits_chunks):
             return {}
 
-        logits_all = torch.cat(self._logits_chunks, dim=0)
-        target_all = torch.cat(self._target_chunks, dim=0)
-        sids_all = torch.cat(self._source_ids, dim=0)
+        logits_all = dim_zero_cat(self._logits_chunks)
+        target_all = dim_zero_cat(self._target_chunks)
+        sids_all = dim_zero_cat(self._source_ids)
 
         out: dict[str, torch.Tensor] = {}
         for sid in torch.unique(sids_all).tolist():
@@ -341,10 +337,10 @@ class MulticlassAUROCTrackerTask(TrackerTask):
             self._target_chunks.append(target)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if self.plot_enabled and self._probs_chunks:
+        if self.plot_enabled and not _state_is_empty(self._probs_chunks):
             # state is gathered across ranks here
-            y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
-            y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+            y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+            y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
             self._plot_cache = (y_pred, y_true)
         return {"auroc": self.auroc.compute()}
 
@@ -502,7 +498,6 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
-        self._source_id_to_name: dict[int, str] | None = None
 
         # gathered across ranks at compute time
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
@@ -511,32 +506,22 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
 
         self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
 
-    def bind_source_names(self, mapping: dict[int, str]) -> None:
-        self._source_id_to_name = dict(mapping)
-
-    def _key_for(self, source_id: int) -> str:
-        if self._source_id_to_name and source_id in self._source_id_to_name:
-            return self._source_id_to_name[source_id]
-        return f"source_{source_id}"
-
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
         target = view.y.detach().long()
-        sid = int(view.source_id)
-        n = probs.shape[0]
-        sids = torch.full((n,), sid, dtype=torch.long, device=probs.device)
+        sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._probs_chunks:
+        if _state_is_empty(self._probs_chunks):
             return {}
 
-        probs_all = torch.cat(self._probs_chunks, dim=0)
-        target_all = torch.cat(self._target_chunks, dim=0)
-        sids_all = torch.cat(self._source_ids, dim=0)
+        probs_all = dim_zero_cat(self._probs_chunks)
+        target_all = dim_zero_cat(self._target_chunks)
+        sids_all = dim_zero_cat(self._source_ids)
 
         out: dict[str, torch.Tensor] = {}
         plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -616,7 +601,6 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
-        self._source_id_to_name: dict[int, str] | None = None
 
         # gathered across ranks at compute time, per-source slicing inside compute()
         self.add_state("_logits_chunks", default=[], dist_reduce_fx="cat")
@@ -627,20 +611,11 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
 
         self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray | None]] | None = None
 
-    def bind_source_names(self, mapping: dict[int, str]) -> None:
-        self._source_id_to_name = dict(mapping)
-
-    def _key_for(self, source_id: int) -> str:
-        if self._source_id_to_name and source_id in self._source_id_to_name:
-            return self._source_id_to_name[source_id]
-        return f"source_{source_id}"
-
     def update(self, logits: torch.Tensor, view: Any) -> None:
         logits_d = logits.detach()
         target = view.y.detach().long()
-        sid = int(view.source_id)
         n = logits_d.shape[0]
-        sids = torch.full((n,), sid, dtype=torch.long, device=logits_d.device)
+        sids = view.source_name_indices.detach().to(device=logits_d.device, dtype=torch.long)
 
         w = getattr(view, "w", None)
         if w is None:
@@ -657,14 +632,14 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._logits_chunks:
+        if _state_is_empty(self._logits_chunks):
             return {}
 
-        logits_all = torch.cat(self._logits_chunks, dim=0)
-        target_all = torch.cat(self._target_chunks, dim=0)
-        weights_all = torch.cat(self._weight_chunks, dim=0)
-        has_w_all = torch.cat(self._has_weight_chunks, dim=0)
-        sids_all = torch.cat(self._source_ids, dim=0)
+        logits_all = dim_zero_cat(self._logits_chunks)
+        target_all = dim_zero_cat(self._target_chunks)
+        weights_all = dim_zero_cat(self._weight_chunks)
+        has_w_all = dim_zero_cat(self._has_weight_chunks)
+        sids_all = dim_zero_cat(self._source_ids)
 
         out: dict[str, torch.Tensor] = {}
         plot_cache: dict[str, tuple[np.ndarray, np.ndarray | None]] = {}
@@ -846,12 +821,12 @@ class SignificanceTrackerTask(TrackerTask):
         self._weight_chunks.append(weights)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._probs_chunks:
+        if _state_is_empty(self._probs_chunks):
             return {}
 
-        y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
-        y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
-        weights = torch.cat(self._weight_chunks, dim=0).detach().cpu().numpy() * self.weight_scale
+        y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        weights = dim_zero_cat(self._weight_chunks).detach().cpu().numpy() * self.weight_scale
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
@@ -953,7 +928,6 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
         self.n_bins = int(n_bins)
         self.weight_scale = float(weight_scale)
-        self._source_id_to_name: dict[int, str] | None = None
 
         # gathered across ranks at compute time; per-source slicing inside compute()
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
@@ -963,21 +937,11 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
         self._cached: dict[str, dict[str, tuple[Any, Any]]] = {}
 
-    def bind_source_names(self, mapping: dict[int, str]) -> None:
-        self._source_id_to_name = dict(mapping)
-
-    def _key_for(self, source_id: int) -> str:
-        if self._source_id_to_name and source_id in self._source_id_to_name:
-            return self._source_id_to_name[source_id]
-        return f"source_{source_id}"
-
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
         target = view.y.detach().long()
         weights = view.w.detach().to(torch.float32)
-        sid = int(view.source_id)
-        n = probs.shape[0]
-        sids = torch.full((n,), sid, dtype=torch.long, device=probs.device)
+        sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
@@ -985,13 +949,13 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if not self._probs_chunks:
+        if _state_is_empty(self._probs_chunks):
             return {}
 
-        probs_all = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
-        target_all = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
-        weights_all = torch.cat(self._weight_chunks, dim=0).detach().cpu().numpy() * self.weight_scale
-        sids_all = torch.cat(self._source_ids, dim=0).detach().cpu().numpy()
+        probs_all = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        target_all = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        weights_all = dim_zero_cat(self._weight_chunks).detach().cpu().numpy() * self.weight_scale
+        sids_all = dim_zero_cat(self._source_ids).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
@@ -1137,9 +1101,9 @@ class GroupedMulticlassScoresTrackerTask(TrackerTask):
         self._target_chunks.append(target)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if self.plot_enabled and self._probs_chunks:
-            y_pred = torch.cat(self._probs_chunks, dim=0).detach().cpu().numpy()
-            y_true = torch.cat(self._target_chunks, dim=0).detach().cpu().numpy()
+        if self.plot_enabled and not _state_is_empty(self._probs_chunks):
+            y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+            y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
             self._plot_cache = (y_pred, y_true)
         return {}
 

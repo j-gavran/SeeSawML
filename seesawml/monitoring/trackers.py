@@ -29,6 +29,22 @@ class TrackerTask(Metric):
         super().__init__()
         self.task_name = name
         self.plot_enabled = bool(plot)
+        self._source_id_to_name: dict[int, str] | None = None
+
+    def bind_source_names(self, mapping: dict[int, str | list[str]]) -> None:
+        """Map source ids to display labels.
+
+        Accepts source_id -> name or source_id -> [names]. Names sharing an id
+        are joined into one label.
+        """
+        self._source_id_to_name = {
+            sid: "plus".join(names) if isinstance(names, (list, tuple)) else names for sid, names in mapping.items()
+        }
+
+    def _key_for(self, source_id: int) -> str:
+        if self._source_id_to_name and source_id in self._source_id_to_name:
+            return self._source_id_to_name[source_id]
+        return f"source_{source_id}"
 
     @abstractmethod
     def update(self, logits: torch.Tensor, view: Any) -> None:
