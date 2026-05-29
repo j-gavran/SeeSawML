@@ -38,7 +38,7 @@ class TrackerTask(Metric):
         are joined into one label.
         """
         self._source_id_to_name = {
-            sid: "plus".join(names) if isinstance(names, (list, tuple)) else names for sid, names in mapping.items()
+            sid: "_plus_".join(names) if isinstance(names, (list, tuple)) else names for sid, names in mapping.items()
         }
 
     def _key_for(self, source_id: int) -> str:

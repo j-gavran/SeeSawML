@@ -220,12 +220,15 @@ class UnifiedLightningModule(L.LightningModule):
         )
         modality_id_to_name: dict[int, str] = {idx: name for name, idx in modality_registry.items()}
 
+        # per-name index -> source name
+        source_index_to_name = {idx: name for name, idx in getattr(self.model, "source_name_to_index", {}).items()}
+
         # trackers that need a backbone handle and/or source/modality-name maps
         for tracker in self.trackers:
             if hasattr(tracker, "bind_model"):
                 tracker.bind_model(self.model)
             if hasattr(tracker, "bind_source_names"):
-                tracker.bind_source_names(self.source_id_to_names)
+                tracker.bind_source_names(source_index_to_name)
             if hasattr(tracker, "bind_modality_names"):
                 tracker.bind_modality_names(modality_id_to_name)
 
