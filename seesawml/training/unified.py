@@ -632,7 +632,8 @@ class UnifiedLightningModule(L.LightningModule):
 
             tag = f"L{idx_str}"
 
-            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True)
+            # rank_zero_only
+            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True, rank_zero_only=True)
 
             util = moe.get_expert_utilization().detach()
 
@@ -641,8 +642,8 @@ class UnifiedLightningModule(L.LightningModule):
             # util ~ 2/8 = 0.25. Watch util/min - if it heads toward 0 while util/max rises,
             # your router is collapsing onto a few experts and the aux-loss term
             # isn't strong enough - bump aux_loss_coef per-block in YAML
-            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True)
-            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True)
+            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True, rank_zero_only=True)
+            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True, rank_zero_only=True)
 
             # per-source per-expert utilization (diagnostic):
             # each row sums to top_k (per-source normalization), so balanced
@@ -659,11 +660,13 @@ class UnifiedLightningModule(L.LightningModule):
                         f"{stage}_moe/{tag}_src{source_idx}_util_max",
                         float(row.max().item()),
                         on_epoch=True,
+                        rank_zero_only=True,
                     )
                     self.log(
                         f"{stage}_moe/{tag}_src{source_idx}_util_min",
                         float(row.min().item()),
                         on_epoch=True,
+                        rank_zero_only=True,
                     )
 
     def _reset_moe_block_metrics(self) -> None:
@@ -672,20 +675,20 @@ class UnifiedLightningModule(L.LightningModule):
 
     def _log_field_embedder_alphas(self, stage: str) -> None:
         """Log learnable per-field scalar weights from every `FieldEmbedder`."""
-        for name, module in self.model.named_modules():
+        for _, module in self.model.named_modules():
             if not isinstance(module, FieldEmbedder):
                 continue
 
             if module.per_field_weight is None:
                 continue
 
-            modality = module.modality_name or name
             for field_name, alpha in module.per_field_weight.items():
                 self.log(
                     f"{stage}_field_alpha/{field_name}",
                     float(alpha.detach().item()),
                     on_step=False,
                     on_epoch=True,
+                    rank_zero_only=True,
                 )
 
     def on_train_start(self) -> None:

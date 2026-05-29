@@ -1,0 +1,330 @@
+import argparse
+import logging
+import os
+from pathlib import Path
+
+from omegaconf import DictConfig
+
+from seesawml.commands import Command
+from seesawml.utils.setup.run_setup import EXPORTED
+from seesawml.utils.submit.condor_submit import _recover_top_level_flags
+from seesawml.utils.submit.slurm_handler import SlurmHandler
+
+# subcommands whose Trainer reads `experiment_config.{devices,num_nodes}`
+_TRAINING_SUBCOMMANDS = frozenset({"train", "validate", "test"})
+
+_DEFAULT_IMAGE = "gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:latest"
+
+# perlmutter GPU node: 4 x A100, 64 physical cores / 128 logical CPUs defaults
+_LOGICAL_CPUS_PER_NODE = 128
+_LOGICAL_CPUS_PER_GPU = _LOGICAL_CPUS_PER_NODE // 4
+
+
+def _slurm_add_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "subcommand",
+        type=str,
+        help="seesawml subcommand to run on the worker.",
+    )
+    parser.add_argument(
+        "-t",
+        "--tag",
+        default=None,
+        type=str,
+        help="Slurm job tag / name (default: seesawml_<subcommand>).",
+    )
+    parser.add_argument(
+        "-A",
+        "--account",
+        default="m2616",
+        type=str,
+        help="NERSC project to charge (e.g. m2616). GPU jobs use the project's _g GPU "
+        "allocation automatically (m2616 -> m2616_g).",
+    )
+    parser.add_argument(
+        "-C",
+        "--constraint",
+        default=None,
+        type=str,
+        help="Node type constraint (default: 'gpu' when --gpus-per-node > 0, else 'cpu').",
+    )
+    parser.add_argument(
+        "-q",
+        "--qos",
+        default="regular",
+        type=str,
+        help="Quality of service / queue: a plain name like regular, preempt, debug.",
+    )
+    parser.add_argument(
+        "-N",
+        "--nodes",
+        default=1,
+        type=int,
+        help="Number of nodes (== Lightning num_nodes).",
+    )
+    parser.add_argument(
+        "-g",
+        "--gpus-per-node",
+        default=1,
+        type=int,
+        help="GPUs per node (== Lightning devices, torchrun forks one rank per GPU). 0 for a CPU job.",
+    )
+    parser.add_argument(
+        "-c",
+        "--cpus-per-task",
+        default=None,
+        type=int,
+        help=f"Logical CPUs for the per-node container (default: {_LOGICAL_CPUS_PER_GPU} x GPUs, "
+        f"else {_LOGICAL_CPUS_PER_NODE} for a CPU job).",
+    )
+    parser.add_argument(
+        "--time",
+        default="01:00:00",
+        type=str,
+        help="Walltime limit HH:MM:SS.",
+    )
+    parser.add_argument(
+        "--image",
+        default=_DEFAULT_IMAGE,
+        type=str,
+        help=f"podman-hpc image (pull it first: `podman-hpc pull <image>`). Default: {_DEFAULT_IMAGE}.",
+    )
+    parser.add_argument(
+        "-b",
+        "--bind",
+        action="append",
+        default=None,
+        metavar="SRC[:DST]",
+        help="Extra path to bind into the container (repeatable). Identity-mounted if no ':DST'. "
+        "The directories named by the ANALYSIS_ML_*_DIR env vars are bound automatically. Example: "
+        "--bind /pscratch/sd/j/jgavrano/data:/data",
+    )
+    parser.add_argument(
+        "--requeue",
+        action="store_true",
+        help="Allow Slurm to requeue the job and forward --signal so Lightning can checkpoint first.",
+    )
+    parser.add_argument(
+        "--signal",
+        default="SIGUSR1@90",
+        type=str,
+        help="Signal Slurm sends before preemption (used with --requeue).",
+    )
+    parser.add_argument(
+        "--in-memory",
+        action="store_true",
+        help="Put TMPDIR on /dev/shm (node-RAM tmpfs) instead of the scratch filesystem, "
+        "binding the host /dev/shm into the container. Use when a dataset fits in node memory.",
+    )
+
+
+def _collect_binds(extra: list[str] | None, seesawml_dir: str) -> list[tuple[str, str]]:
+    """Directories to bind into the container, mapped to the same path inside so
+    the forwarded ANALYSIS_ML_* paths resolve identically on the worker.
+    """
+    binds: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    if seesawml_dir and seesawml_dir not in seen and Path(seesawml_dir).exists():
+        seen.add(seesawml_dir)
+        binds.append((seesawml_dir, seesawml_dir))
+
+    for var in EXPORTED:
+        if not var.endswith("_DIR"):
+            continue
+        value = os.environ.get(var)
+        if value and value not in seen and Path(value).exists():
+            seen.add(value)
+            binds.append((value, value))
+
+    for entry in extra or []:
+        src, _, dst = entry.partition(":")
+        dst = dst or src
+        if (src, dst) not in binds:
+            binds.append((src, dst))
+
+    return binds
+
+
+def _inject_trainer_overrides(
+    subcommand: str,
+    overrides: list[str],
+    nodes: int,
+    gpus_per_node: int,
+    use_gpu: bool,
+) -> list[str]:
+    if subcommand not in _TRAINING_SUBCOMMANDS or not use_gpu:
+        return overrides
+
+    keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
+    injected = list(overrides)
+    if "experiment_config.devices" not in keys:
+        injected.append(f"++experiment_config.devices={gpus_per_node}")
+    if "experiment_config.num_nodes" not in keys:
+        injected.append(f"++experiment_config.num_nodes={nodes}")
+
+    return injected
+
+
+def _build_cli_invocation(subcommand: str, overrides: list[str], use_gpu: bool, gpus_per_node: int, nodes: int) -> str:
+    top_flags = " ".join(_recover_top_level_flags())
+    cli_args = " ".join(p for p in (top_flags, subcommand, " ".join(overrides)) if p)
+
+    if not use_gpu:
+        launcher = "python -m seesawml.cli"
+    elif nodes > 1:
+        launcher = (
+            f"torchrun --nnodes={nodes} --node-rank=$SLURM_NODEID --nproc-per-node={gpus_per_node} "
+            "--rdzv-backend=c10d --rdzv-endpoint=$MASTER_ADDR:$MASTER_PORT -m seesawml.cli"
+        )
+    else:
+        launcher = f"torchrun --standalone --nproc-per-node={gpus_per_node} -m seesawml.cli"
+
+    return f"{launcher} {cli_args}".strip()
+
+
+def _build_job_body(
+    image: str,
+    base_dir: str,
+    binds: list[tuple[str, str]],
+    cli_invocation: str,
+    setup_script: str,
+    use_gpu: bool,
+    in_memory: bool,
+) -> str:
+    tmpdir = "/dev/shm/seesawml-${USER:-job}-${SLURM_JOB_ID}" if in_memory else f"{base_dir}/tmp"
+
+    body = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\nexport PYTHONFAULTHANDLER=1\n"
+    if use_gpu:
+        body += "export NCCL_DEBUG=INFO\n"
+        body += 'export MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)\n'
+        body += "export MASTER_PORT=29500\n"
+
+    for key in sorted(os.environ):
+        if key.startswith("ANALYSIS_"):
+            body += f'export {key}="{os.environ[key]}"\n'
+
+    body += f'export TMPDIR="{tmpdir}"\nexport SRUN_CPUS_PER_TASK="${{SLURM_CPUS_PER_TASK}}"\n\n'
+
+    gpu_flags = "--gpu --nccl-cu12 " if use_gpu else ""
+    bind_lines = "".join(f"    -v {src}:{dst} \\\n" for src, dst in binds)
+
+    env_fwd = "-e TMPDIR -e OMP_NUM_THREADS -e COLUMNS -e PYTHONFAULTHANDLER"
+    if use_gpu:
+        env_fwd += " -e NCCL_DEBUG -e MASTER_ADDR -e MASTER_PORT -e SLURM_NODEID"
+
+    inner = f'mkdir -p "$TMPDIR" && source "{setup_script}" && {cli_invocation}'
+    body += (
+        f"srun --label podman-hpc run --rm --ipc=host {gpu_flags}\\\n"
+        f"    --workdir {base_dir} \\\n"
+        f"{bind_lines}"
+        f"    -e 'ANALYSIS_*' \\\n"
+        f"    {env_fwd} \\\n"
+        f'    "{image}" \\\n'
+        f"    bash -lc '{inner}'"
+    )
+
+    return body
+
+
+def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+    base_dir = os.environ.get("ANALYSIS_ML_OUTPUT_DIR")
+    if not base_dir:
+        raise RuntimeError("ANALYSIS_ML_OUTPUT_DIR is not set; cannot stage slurm job.")
+
+    batch_dir = Path(base_dir) / "slurm"
+    batch_path = batch_dir / "batch"
+    log_path = batch_dir / "batch_logs"
+    for directory in (batch_path, log_path):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    handler = SlurmHandler(
+        batch_path=str(batch_path),
+        log_path=str(log_path),
+        base_dir=base_dir,
+    )
+
+    gpus_per_node = args.gpus_per_node
+    use_gpu = gpus_per_node > 0
+
+    if args.cpus_per_task is not None:
+        cpus_per_task = args.cpus_per_task
+    elif use_gpu:
+        cpus_per_task = _LOGICAL_CPUS_PER_GPU * gpus_per_node
+    else:
+        cpus_per_task = _LOGICAL_CPUS_PER_NODE
+
+    constraint = args.constraint if args.constraint is not None else ("gpu" if use_gpu else "cpu")
+
+    tag = args.tag or f"seesawml_{args.subcommand}"
+
+    account = f"{args.account}_g" if use_gpu and not args.account.endswith("_g") else args.account
+
+    handler["account"] = account
+    handler["constraint"] = constraint
+    handler["qos"] = args.qos
+    handler["nodes"] = args.nodes
+    handler["ntasks-per-node"] = 1
+    if use_gpu:
+        handler["gpus-per-node"] = gpus_per_node
+
+    handler["cpus-per-task"] = cpus_per_task
+    handler["time"] = args.time
+    handler["job-name"] = tag
+    handler["output"] = f"{log_path}/%x-%j.out"
+    handler["error"] = f"{log_path}/%x-%j.err"
+    if args.requeue:
+        handler["requeue"] = None
+        handler["signal"] = args.signal
+
+    forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
+    overrides = _inject_trainer_overrides(
+        args.subcommand,
+        forwarded_args,
+        nodes=args.nodes,
+        gpus_per_node=gpus_per_node,
+        use_gpu=use_gpu,
+    )
+    cli_invocation = _build_cli_invocation(
+        args.subcommand, overrides, use_gpu=use_gpu, gpus_per_node=gpus_per_node, nodes=args.nodes
+    )
+
+    seesawml_dir = str(Path(os.path.dirname(os.path.abspath(__file__))).parents[2])
+    setup_script = f"{seesawml_dir}/seesawml/utils/setup/setup.sh"
+
+    body = _build_job_body(
+        image=args.image,
+        base_dir=base_dir,
+        binds=_collect_binds(args.bind, seesawml_dir),
+        cli_invocation=cli_invocation,
+        setup_script=setup_script,
+        use_gpu=use_gpu,
+        in_memory=args.in_memory,
+    )
+
+    logging.info(f"Staging `{args.subcommand} {' '.join(overrides)}` as tag {tag!r}")
+    handler.send_job(body, tag)
+
+
+slurm = Command(
+    name="slurm",
+    help=(
+        "Submit a `seesawml <subcommand>` invocation as a Slurm job.\n"
+        "\n"
+        "Use `--` to separate slurm-side flags from forwarded Hydra overrides.\n"
+        "\n"
+        "Examples:\n"
+        "  # single-GPU training run (default), 6h walltime, override the run_name\n"
+        "  seesawml slurm train --time 06:00:00 -- experiment_config.run_name=foo\n"
+        "\n"
+        "  # CPU-only HDF5 conversion (no GPUs), 2h walltime\n"
+        "  seesawml slurm convert --gpus-per-node 0 --time 02:00:00 -- hdf5_config=ttHcc_2L\n"
+        "\n"
+        "experiment_config.devices/num_nodes are injected to match the allocation for\n"
+        "train/validate/test unless you pass them yourself.\n"
+        "The script is written but NOT submitted - run the printed `sbatch ...` to launch.\n"
+        "Docs: https://docs.nersc.gov/."
+    ),
+    add_args=_slurm_add_args,
+    run=_slurm_run,
+)

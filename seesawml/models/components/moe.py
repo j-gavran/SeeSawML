@@ -645,9 +645,7 @@ class LearnedMoEFFNAdapter(nn.Module):
             # for varlen the MoE expects per-token name indices, broadcast from the
             # per-sample tensor (one row per sample over its segment)
             if backbone_source_name_indices is not None and backbone_source_name_indices.numel() > 0:
-                token_name_indices = backbone_source_name_indices.new_full(
-                    (T,), int(backbone_source_name_indices.flatten()[0].item())
-                )
+                token_name_indices = backbone_source_name_indices.flatten()[:1].expand(T)
             else:
                 token_name_indices = None
 

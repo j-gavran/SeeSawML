@@ -10,6 +10,9 @@ from seesawml.commands import Command
 from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.condor_handler import CondorHandler
 
+# subcommands whose Trainer reads `experiment_config.{devices,num_nodes}`
+_TRAINING_SUBCOMMANDS = frozenset({"train", "validate", "test"})
+
 
 def _condor_add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -123,6 +126,20 @@ def _recover_top_level_flags() -> list[str]:
     return flags
 
 
+def _inject_trainer_overrides(subcommand: str, overrides: list[str], devices: int | None, use_gpu: bool) -> list[str]:
+    if subcommand not in _TRAINING_SUBCOMMANDS or not use_gpu:
+        return overrides
+
+    keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
+    injected = list(overrides)
+    if "experiment_config.devices" not in keys:
+        injected.append(f"++experiment_config.devices={devices}")
+    if "experiment_config.num_nodes" not in keys:
+        injected.append("++experiment_config.num_nodes=1")
+
+    return injected
+
+
 def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool, in_memory: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
     if in_memory:
@@ -208,16 +225,22 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["containerargs"] = f'"{nv_flag}--writable-tmpfs --bind /eos --bind /afs"'
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
+    overrides = _inject_trainer_overrides(
+        args.subcommand,
+        forwarded_args,
+        devices=args.gpu,
+        use_gpu=bool(args.gpu),
+    )
 
     command = _build_remote_command(
         args.subcommand,
-        forwarded_args,
+        overrides,
         use_gpu=bool(args.gpu),
         in_memory=args.in_memory,
     )
 
     tag = args.tag or f"seesawml_{args.subcommand}"
-    logging.info(f"[condor] submitting `{args.subcommand} {' '.join(forwarded_args)}` as tag {tag!r}")
+    logging.info(f"[condor] submitting `{args.subcommand} {' '.join(overrides)}` as tag {tag!r}")
     handler.send_job(command, tag)
 
 
@@ -239,7 +262,7 @@ condor = Command(
         "  seesawml condor scale --cpu 8 --jobflavour microcentury\n"
         "\n"
         "  # custom runtime in seconds, custom job tag\n"
-        "  seesawml condor train --gpu 1 --runtime 7200 --tag train_smoke -- experiment_config.limit_train_batches=50\n"
+        "  seesawml condor train --gpu 1 --runtime 7200 --tag train_custom -- experiment_config.limit_train_batches=50\n"
         "\n"
         "Resources scale by --cpu/--gpu (3 GB RAM + 20 GB disk per core).\n"
         "Docs: https://batchdocs.web.cern.ch/index.html."
