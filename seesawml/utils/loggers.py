@@ -146,6 +146,11 @@ def filter_lightning_warnings() -> None:
         "ignore",
         message=r"`isinstance\(treespec, LeafSpec\)` is deprecated",
     )
+    warnings.filterwarnings(
+        "ignore",
+        message=r"It is recommended to use `self\.log\(.*sync_dist=True\)` when logging on epoch level",
+        module="lightning.pytorch.trainer.connectors.logger_connector.result",
+    )
 
 
 def setup_logger(

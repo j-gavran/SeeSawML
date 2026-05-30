@@ -1,7 +1,9 @@
 import logging
 import os
+from typing import Any
 
 import lightning as L
+import lightning.fabric.utilities.distributed as dist
 import mlflow
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
@@ -9,6 +11,7 @@ from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
 from lightning.pytorch.plugins.io import AsyncCheckpointIO
+from lightning.pytorch.strategies import DDPStrategy
 from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
@@ -205,6 +208,86 @@ def get_logger(
         return mlf_logger
 
 
+_int_avg_patch_applied = False
+
+
+def _patch_ddp_integer_avg() -> None:
+    """Cast integer tensors to float before a mean/avg all-reduce, which NCCL `ReduceOp.AVG` rejects."""
+    global _int_avg_patch_applied
+    if _int_avg_patch_applied:
+        return
+
+    _orig_sync_ddp = dist._sync_ddp
+
+    def _sync_ddp_int_safe(result: Any, *args: Any, **kwargs: Any) -> Any:
+        reduce_op = kwargs.get("reduce_op", args[1] if len(args) > 1 else None)
+        is_avg = isinstance(reduce_op, str) and reduce_op.lower() in ("avg", "mean")
+        if is_avg and isinstance(result, torch.Tensor) and not torch.is_floating_point(result):
+            result = result.float()
+
+        return _orig_sync_ddp(result, *args, **kwargs)
+
+    dist._sync_ddp = _sync_ddp_int_safe
+    _int_avg_patch_applied = True
+    logging.info("Patched lightning._sync_ddp to handle integer mean/avg all-reduce under NCCL.")
+
+
+def _resolve_strategy(experiment_conf: Any) -> Any:
+    """Resolve the Lightning strategy."""
+    strategy = experiment_conf.get("strategy", "auto")
+    if not _is_distributed_run(experiment_conf):
+        return strategy
+
+    acc = str(experiment_conf.accelerator).lower()
+    if acc not in ("gpu", "cuda") and not (acc == "auto" and torch.cuda.is_available()):
+        return strategy  # CPU runs already use a CPU-capable backend (gloo)
+
+    strat = str(strategy).lower()
+    if strat != "auto" and not strat.startswith("ddp"):
+        return strategy  # respect explicit non-DDP strategies (deepspeed, fsdp, ...)
+
+    _patch_ddp_integer_avg()
+
+    logging.info("Using DDPStrategy with process_group_backend='cuda:nccl,cpu:gloo'.")
+    return DDPStrategy(
+        process_group_backend="cuda:nccl,cpu:gloo",
+        find_unused_parameters=bool(experiment_conf.get("find_unused_parameters", False)),
+    )
+
+
+def _is_distributed_run(experiment_conf: Any) -> bool:
+    """Best-effort check for whether the run spawns more than one process."""
+    if int(experiment_conf.get("num_nodes", 1)) > 1:
+        return True
+
+    strategy = str(experiment_conf.get("strategy", "auto")).lower()
+    if any(tag in strategy for tag in ("ddp", "fsdp", "deepspeed")):
+        return True
+
+    devices = experiment_conf.devices
+    if isinstance(devices, bool):
+        return False
+
+    if isinstance(devices, int):
+        return devices != 1  # -1 (all) or >1 are multi-process
+
+    if not isinstance(devices, str):
+        # list / tuple / OmegaConf ListConfig of device ids
+        try:
+            return len(devices) > 1
+        except TypeError:
+            return True
+
+    dev_str = devices.strip().lower().replace(" ", "").strip("[]")
+    if dev_str in ("0", "1"):
+        return False
+
+    if "," in dev_str:
+        return len([x for x in dev_str.split(",") if x]) > 1
+
+    return True  # 'auto', '-1', ... -> assume distributed (async is only a latency win)
+
+
 def get_trainer(
     experiment_conf: DictConfig,
     training_conf: DictConfig,
@@ -248,17 +331,19 @@ def get_trainer(
     if profiler is not None and str(profiler).lower() in ("none", "null", ""):
         profiler = None
 
-    # background-thread checkpoint writes
     plugins: list = []
     if bool(experiment_conf.get("async_checkpointing", True)):
-        logging.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
-        plugins.append(AsyncCheckpointIO())
+        if _is_distributed_run(experiment_conf):
+            logging.info("Distributed run detected - disabling AsyncCheckpointIO (unsafe under DDP).")
+        else:
+            logging.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
+            plugins.append(AsyncCheckpointIO())
 
     trainer = L.Trainer(
         max_epochs=training_conf.max_epochs,
         accelerator=experiment_conf.accelerator,
         devices=experiment_conf.devices,
-        strategy=experiment_conf.get("strategy", "auto"),  # lets Lightning pick DDP automatically when devices>1
+        strategy=_resolve_strategy(experiment_conf),
         num_nodes=experiment_conf.get("num_nodes", 1),
         sync_batchnorm=experiment_conf.get("sync_batchnorm", False),
         use_distributed_sampler=False,

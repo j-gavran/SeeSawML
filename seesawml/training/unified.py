@@ -213,6 +213,10 @@ class UnifiedLightningModule(L.LightningModule):
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
 
+        # per-rank running loss for the rel-gen-gap diagnostic
+        self._epoch_loss_sum: dict[str, torch.Tensor] = {}
+        self._epoch_loss_n: dict[str, int] = {}
+
         # composer-derived modality_id -> name map
         composer = getattr(self.model, "composer", None)
         modality_registry: dict[str, int] = (
@@ -413,6 +417,12 @@ class UnifiedLightningModule(L.LightningModule):
         norm_sum = torch.stack(loss_norms).sum().clamp_min(torch.finfo(loss_norms[0].dtype).eps)
         loss = torch.stack(loss_terms).sum() / norm_sum
 
+        if stage in ("train", "val"):
+            inc = loss.detach() * total_bs
+            prev = self._epoch_loss_sum.get(stage)
+            self._epoch_loss_sum[stage] = inc if prev is None else prev + inc
+            self._epoch_loss_n[stage] = self._epoch_loss_n.get(stage, 0) + total_bs
+
         if stage == "train":
             self.log(
                 "train_metrics/loss",
@@ -556,6 +566,7 @@ class UnifiedLightningModule(L.LightningModule):
 
         is_rank_zero = bool(getattr(self.trainer, "is_global_zero", True))
 
+        # phase 1 (all ranks, in lockstep)
         for tracker in self.trackers:
             metrics = tracker.compute()
 
@@ -568,15 +579,20 @@ class UnifiedLightningModule(L.LightningModule):
 
                 self.log(key, value, on_epoch=True, sync_dist=True)
 
-            if tracker.plot_enabled and self.plot_dir is not None and is_rank_zero:
-                save_dir = os.path.join(self.plot_dir, tracker.task_name)
-                os.makedirs(save_dir, exist_ok=True)
+        # phase 2 (rank 0 only)
+        if is_rank_zero and self.plot_dir is not None:
+            for tracker in self.trackers:
+                if tracker.plot_enabled:
+                    save_dir = os.path.join(self.plot_dir, tracker.task_name)
+                    os.makedirs(save_dir, exist_ok=True)
 
-                postfix = f"{stage}_epoch_{self.current_epoch}_step_{self.global_step}"
-                tracker.plot(save_dir, postfix=postfix)
+                    postfix = f"{stage}_epoch_{self.current_epoch}_step_{self.global_step}"
+                    tracker.plot(save_dir, postfix=postfix)
 
-                self._log_tracker_artifact(tracker, save_dir, postfix)
+                    self._log_tracker_artifact(tracker, save_dir, postfix)
 
+        # reset on every rank so tracker state stays symmetric across ranks and epochs
+        for tracker in self.trackers:
             tracker.reset()
 
     @staticmethod
@@ -636,7 +652,14 @@ class UnifiedLightningModule(L.LightningModule):
     def test_step(self, batch: Any, batch_idx: int) -> None:  # type: ignore[override]
         self._step(batch, "test")
 
+    def on_train_epoch_start(self) -> None:
+        self._epoch_loss_sum.pop("train", None)
+        self._epoch_loss_n.pop("train", None)
+
     def on_validation_start(self) -> None:
+        self._epoch_loss_sum.pop("val", None)
+        self._epoch_loss_n.pop("val", None)
+
         for tracker in self.trackers:
             tracker.reset()
 
@@ -664,7 +687,13 @@ class UnifiedLightningModule(L.LightningModule):
 
             tag = f"L{idx_str}"
 
-            self.log(f"{stage}_moe/{tag}_aux_loss", moe.get_aux_loss().detach(), on_epoch=True, sync_dist=True)
+            self.log(
+                f"{stage}_moe/{tag}_aux_loss",
+                moe.get_aux_loss().detach(),
+                on_epoch=True,
+                sync_dist=False,
+                rank_zero_only=True,
+            )
 
             util = moe.get_expert_utilization().detach()
 
@@ -673,8 +702,20 @@ class UnifiedLightningModule(L.LightningModule):
             # util ~ 2/8 = 0.25. Watch util/min - if it heads toward 0 while util/max rises,
             # your router is collapsing onto a few experts and the aux-loss term
             # isn't strong enough - bump aux_loss_coef per-block in YAML
-            self.log(f"{stage}_moe/{tag}_util_max", float(util.max().item()), on_epoch=True, sync_dist=True)
-            self.log(f"{stage}_moe/{tag}_util_min", float(util.min().item()), on_epoch=True, sync_dist=True)
+            self.log(
+                f"{stage}_moe/{tag}_util_max",
+                util.max().detach(),
+                on_epoch=True,
+                sync_dist=False,
+                rank_zero_only=True,
+            )
+            self.log(
+                f"{stage}_moe/{tag}_util_min",
+                util.min().detach(),
+                on_epoch=True,
+                sync_dist=False,
+                rank_zero_only=True,
+            )
 
             # per-source per-expert utilization (diagnostic):
             # each row sums to top_k (per-source normalization), so balanced
@@ -689,15 +730,17 @@ class UnifiedLightningModule(L.LightningModule):
                     row = util_ps[source_idx]
                     self.log(
                         f"{stage}_moe/{tag}_src{source_idx}_util_max",
-                        float(row.max().item()),
+                        row.max().detach(),
                         on_epoch=True,
-                        sync_dist=True,
+                        sync_dist=False,
+                        rank_zero_only=True,
                     )
                     self.log(
                         f"{stage}_moe/{tag}_src{source_idx}_util_min",
-                        float(row.min().item()),
+                        row.min().detach(),
                         on_epoch=True,
-                        sync_dist=True,
+                        sync_dist=False,
+                        rank_zero_only=True,
                     )
 
     def _reset_moe_block_metrics(self) -> None:
@@ -716,10 +759,11 @@ class UnifiedLightningModule(L.LightningModule):
             for field_name, alpha in module.per_field_weight.items():
                 self.log(
                     f"{stage}_field_alpha/{field_name}",
-                    float(alpha.detach().item()),
+                    alpha.detach(),
                     on_step=False,
                     on_epoch=True,
-                    sync_dist=True,
+                    sync_dist=False,
+                    rank_zero_only=True,
                 )
 
     def on_train_start(self) -> None:
@@ -763,19 +807,26 @@ class UnifiedLightningModule(L.LightningModule):
         Logged once per validation epoch; skipped when either loss is missing or
         train_loss is exactly zero.
         """
-        metrics = self.trainer.callback_metrics
-        train_loss = metrics.get("train_metrics/loss")
-        val_loss = metrics.get("val_metrics/loss")
+        train_sum = self._epoch_loss_sum.get("train")
+        val_sum = self._epoch_loss_sum.get("val")
+        train_n = self._epoch_loss_n.get("train", 0)
+        val_n = self._epoch_loss_n.get("val", 0)
 
-        if train_loss is None or val_loss is None:
+        if train_sum is None or val_sum is None or train_n == 0 or val_n == 0:
             return None
 
-        train_val = float(train_loss)
-        if train_val == 0.0:
+        train_loss = train_sum / train_n
+        if float(train_loss) == 0.0:
             return None
 
-        rel_gen_gap = (float(val_loss) - train_val) / train_val
-        self.log("val_metrics/relative_generalization_gap", rel_gen_gap, prog_bar=False, sync_dist=True)
+        rel_gen_gap = (val_sum / val_n - train_loss) / train_loss
+        self.log(
+            "val_metrics/relative_generalization_gap",
+            rel_gen_gap.detach(),
+            prog_bar=False,
+            sync_dist=False,
+            rank_zero_only=True,
+        )
 
     def on_test_epoch_start(self) -> None:
         for tracker in self.trackers:

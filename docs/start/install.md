@@ -114,13 +114,13 @@ Running `seesawml_singularity` in the terminal will open an interactive shell se
 The image is built automatically by GitLab CI and pushed to the CERN container registry. Pull and run it directly with Singularity/Apptainer:
 
 ```shell
-singularity exec --nv docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/SeeSawML:latest bash
+singularity exec --nv docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:latest bash
 ```
 
 To build a local SIF file for offline use:
 
 ```shell
-singularity pull seesawml.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/SeeSawML:latest
+singularity pull seesawml.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:latest
 ```
 
 By default Singularity stores its cache in your home directory, which can quickly exhaust quota. Redirect it before pulling:
