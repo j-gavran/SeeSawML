@@ -16,6 +16,7 @@ from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback, LitEMACallback
+from seesawml.utils.helpers import log_device_info
 from seesawml.utils.loggers import CustomRichProgressBar
 
 
@@ -255,6 +256,18 @@ def _resolve_strategy(experiment_conf: Any) -> Any:
     )
 
 
+def _available_device_count(experiment_conf: Any) -> int:
+    """Number of devices `devices='auto'`/`-1` would actually claim."""
+    acc = str(experiment_conf.get("accelerator", "auto")).lower()
+    if acc in ("gpu", "cuda"):
+        return torch.cuda.device_count()
+
+    if acc == "auto":
+        return torch.cuda.device_count() if torch.cuda.is_available() else 1
+
+    return 1
+
+
 def _is_distributed_run(experiment_conf: Any) -> bool:
     """Best-effort check for whether the run spawns more than one process."""
     if int(experiment_conf.get("num_nodes", 1)) > 1:
@@ -285,7 +298,10 @@ def _is_distributed_run(experiment_conf: Any) -> bool:
     if "," in dev_str:
         return len([x for x in dev_str.split(",") if x]) > 1
 
-    return True  # 'auto', '-1', ... -> assume distributed (async is only a latency win)
+    if dev_str.isdigit():
+        return int(dev_str) > 1  # a bare count like '2'
+
+    return _available_device_count(experiment_conf) > 1
 
 
 def get_trainer(
@@ -300,6 +316,8 @@ def get_trainer(
     See: https://lightning.ai/docs/pytorch/stable/common/trainer.html#trainer-class-api
 
     """
+    log_device_info()
+
     precision = experiment_conf.get("precision", "32-true")
 
     float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")

@@ -8,8 +8,12 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+import torch
 from f9columnar.utils.loggers import get_progress
 from omegaconf import DictConfig
+from rich import box
+from rich.console import Console
+from rich.table import Table
 
 
 def get_hash_key(
@@ -256,3 +260,61 @@ def stage_source_paths(
         source.data.paths = resolved
 
     return stagers
+
+
+def log_device_info() -> None:
+    """Log PyTorch and (if available) GPU information at training startup as a Rich table."""
+    try:
+        console = Console()
+
+        if not torch.cuda.is_available():
+            console.print(
+                f"[bold]PyTorch[/bold] [green]{torch.__version__}[/green]  |  "
+                "[yellow]CUDA not available, training will run on CPU.[/yellow]"
+            )
+            return None
+
+        device_count = torch.cuda.device_count()
+
+        table = Table(
+            title=f"Device info ({device_count} GPU{'s' if device_count > 1 else ''} available)",
+            box=box.SIMPLE_HEAVY,
+            header_style="bold cyan",
+            title_style="bold",
+        )
+        table.add_column("GPU", style="bold", justify="right")
+        table.add_column("Name", style="green")
+        table.add_column("Compute", justify="center")
+        table.add_column("Memory", justify="right")
+        table.add_column("SMs", justify="right")
+
+        for i in range(device_count):
+            props = torch.cuda.get_device_properties(i)
+            table.add_row(
+                str(i),
+                props.name,
+                f"{props.major}.{props.minor}",
+                f"{props.total_memory / 1024**3:.1f} GB",
+                str(props.multi_processor_count),
+            )
+
+        cudnn_raw = torch.backends.cudnn.version()
+        if cudnn_raw is not None:
+            cudnn = f"{cudnn_raw // 10000}.{cudnn_raw % 10000 // 100}.{cudnn_raw % 100}"
+        else:
+            cudnn = "n/a"
+
+        bf16 = "[green]on[/green]" if torch.cuda.is_bf16_supported() else "[red]off[/red]"
+
+        table.caption = (
+            f"[dim]PyTorch:[/dim] [cyan]{torch.__version__}[/cyan]\n"
+            f"[dim]CUDA:[/dim] [cyan]{torch.version.cuda}[/cyan]\n"
+            f"[dim]cuDNN:[/dim] [cyan]{cudnn}[/cyan]\n"
+            f"[dim]bf16:[/dim] {bf16}"
+        )
+        table.caption_style = "none"
+        table.caption_justify = "left"
+
+        console.print(table)
+    except Exception as e:
+        logging.warning(f"Could not query GPU/device info: {e}")
