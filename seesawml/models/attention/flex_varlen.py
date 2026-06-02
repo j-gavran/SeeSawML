@@ -84,8 +84,159 @@ def build_seq_index(cu_seqlens: torch.Tensor, t_total: int) -> tuple[torch.Tenso
     return seq_id, local_pos, n_samples
 
 
+def _analytic_kv_blocks(
+    cu_kv: torch.Tensor,
+    seq_id_q: torch.Tensor,
+    t_q: int,
+    bs: int,
+) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """Per-q-block contiguous span of kv-blocks, derived from `cu_seqlens`.
+
+    The packed doc mask is block-diagonal: a query token attends only within
+    its own sequence. Since sequences are packed contiguously, the documents
+    touched by one q-block (tokens `[bs*i, bs*(i+1))`) form a contiguous run
+    `[d_lo, d_hi]`, and their kv tokens span `[cu_kv[d_lo], cu_kv[d_hi+1])` -
+    a single contiguous run of kv-blocks. So each q-block's kv-block list is a
+    contiguous range, computable in O(num_blocks) instead of evaluating a mask
+    predicate over O((T/bs)^2) block pairs.
+
+    Returns `(kv_num_blocks, kv_indices, nqb)` with shapes `(1, 1, nqb)` and
+    `(1, 1, nqb, max_kv)`, int32, on `seq_id_q.device`. `B=H=1` (broadcast).
+    For self-attention `cu_kv` is `cu_seqlens` and `seq_id_q` is `seq_id`; for
+    cross-attention `cu_kv` is `cu_seqlens_k` and `seq_id_q` indexes the q pack.
+    """
+    device = seq_id_q.device
+    cu_long = cu_kv.to(torch.long)
+
+    nqb = (t_q + bs - 1) // bs  # ceil, >= 1 since t_q >= 1
+    qb = torch.arange(nqb, device=device, dtype=torch.long)
+    first_tok = qb * bs
+    last_tok = torch.clamp(first_tok + bs, max=t_q) - 1  # last valid token of the (maybe partial) tile
+
+    sid_long = seq_id_q.to(torch.long)
+    d_lo = sid_long[first_tok]
+    d_hi = sid_long[last_tok]
+
+    tok_lo = cu_long[d_lo]  # kv token span of the touched docs = [cu[d_lo], cu[d_hi+1])
+    tok_hi = cu_long[d_hi + 1]
+
+    blk_lo = tok_lo // bs
+    blk_hi = torch.maximum((tok_hi + bs - 1) // bs, blk_lo)  # ceil; guard empty kv span (cross only)
+    span = (blk_hi - blk_lo).to(torch.int32)  # (nqb,) kv_num_blocks per q-block
+
+    max_kv = max(int(span.max().item()), 1)
+    cols = torch.arange(max_kv, device=device, dtype=torch.int32)[None, :]
+    idx = blk_lo.to(torch.int32)[:, None] + cols
+    idx = torch.where(cols < span[:, None], idx, torch.zeros_like(idx))  # pad with 0 (in-range, mirrors torch)
+
+    kv_num_blocks = span.view(1, 1, nqb)
+    kv_indices = idx.view(1, 1, nqb, max_kv)
+    return kv_num_blocks, kv_indices, nqb
+
+
+@torch.compiler.disable
+def _build_self_block_mask(
+    cu_seqlens: torch.Tensor,
+    seq_id: torch.Tensor,
+    t_total: int,
+    mask_mod: Callable,
+) -> BlockMask:
+    """Analytic self-attention BlockMask. Built eagerly (kept out of the
+    compiled graph): the dynamic `max_kv` shape and the `BlockMask` object
+    construction would otherwise force per-batch dynamo recompiles. The
+    finished mask is passed into the still-compiled `flex_attention` kernel.
+
+    The doc-mask block structure is symmetric for self-attention, so the
+    backward Q-side blocks equal the forward KV-side blocks - we reuse them
+    directly. This builds the `BlockMask` itself (not `from_kv_blocks`) on
+    purpose: `from_kv_blocks` densifies the block grid via `_ordered_to_dense`,
+    which interprets the index width as the full kv-block count and would
+    out-of-bounds on our compact `(.., max_kv)` index layout.
+    """
+    bs = _FLEX_BLOCK_SIZE
+    knb, kidx, _ = _analytic_kv_blocks(cu_seqlens, seq_id, t_total, bs)
+    return BlockMask(
+        seq_lengths=(t_total, t_total),
+        kv_num_blocks=knb,
+        kv_indices=kidx,
+        full_kv_num_blocks=None,
+        full_kv_indices=None,
+        q_num_blocks=knb,
+        q_indices=kidx,
+        full_q_num_blocks=None,
+        full_q_indices=None,
+        BLOCK_SIZE=(bs, bs),
+        mask_mod=mask_mod,
+    )
+
+
+@torch.compiler.disable
+def _build_cross_block_mask(
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    seq_id_q: torch.Tensor,
+    seq_id_k: torch.Tensor,
+    t_q: int,
+    t_k: int,
+    mask_mod: Callable,
+) -> BlockMask:
+    """Analytic cross-attention BlockMask (non-symmetric).
+
+    Both sides are contiguous block ranges, so we build them with the same
+    helper, swapping the roles: the forward KV-side maps each q-block to its
+    kv-block range (via `cu_seqlens_k`, `seq_id_q`), and the backward Q-side
+    maps each kv-block to its q-block range (via `cu_seqlens_q`, `seq_id_k`).
+    We construct the `BlockMask` directly rather than via `from_kv_blocks` -
+    its `_ordered_to_dense` transpose assumes the index width equals the full
+    kv-block count and would out-of-bounds on our compact index layout.
+    """
+    bs = _FLEX_BLOCK_SIZE
+    knb, kidx, _ = _analytic_kv_blocks(cu_seqlens_k, seq_id_q, t_q, bs)  # q-block -> kv-block range
+    qnb, qidx, _ = _analytic_kv_blocks(cu_seqlens_q, seq_id_k, t_k, bs)  # kv-block -> q-block range
+    return BlockMask(
+        seq_lengths=(t_q, t_k),
+        kv_num_blocks=knb,
+        kv_indices=kidx,
+        full_kv_num_blocks=None,
+        full_kv_indices=None,
+        q_num_blocks=qnb,
+        q_indices=qidx,
+        full_q_num_blocks=None,
+        full_q_indices=None,
+        BLOCK_SIZE=(bs, bs),
+        mask_mod=mask_mod,
+    )
+
+
 def build_flex_varlen_self_context(cu_seqlens: torch.Tensor, t_total: int) -> FlexVarlenContext:
-    """Build seq_id / local_pos / self-attn block_mask from `cu_seqlens`."""
+    """Build seq_id / local_pos / self-attn block_mask from `cu_seqlens`.
+
+    The block mask is built analytically in O(num_blocks) from the packed
+    sequence offsets (see `_analytic_kv_blocks`). For the reference path that
+    evaluates a doc-mask predicate over the full block grid, see
+    `build_flex_varlen_self_context_reference`.
+    """
+    seq_id, local_pos, n_samples = build_seq_index(cu_seqlens, t_total)
+
+    def doc_mask(b, h, q_idx, kv_idx):
+        return seq_id[q_idx] == seq_id[kv_idx]
+
+    block_mask = _build_self_block_mask(cu_seqlens, seq_id, t_total, doc_mask)
+
+    return FlexVarlenContext(
+        cu_seqlens=cu_seqlens,
+        seq_id=seq_id,
+        local_pos=local_pos,
+        block_mask=block_mask,
+        t_total=t_total,
+        n_samples=n_samples,
+    )
+
+
+def build_flex_varlen_self_context_reference(cu_seqlens: torch.Tensor, t_total: int) -> FlexVarlenContext:
+    """Reference self-context: block mask via the generic `create_block_mask`
+    doc-mask sweep (O((T/bs)^2)). Kept for equivalence tests / benchmarks only.
+    """
     device = cu_seqlens.device
     seq_id, local_pos, n_samples = build_seq_index(cu_seqlens, t_total)
 
@@ -122,6 +273,43 @@ def build_flex_varlen_cross_context(
 
     The mask gates tokens to attend only within the same sample:
     `seq_id_q[q_idx] == seq_id_k[kv_idx]`.
+    """
+    if cu_seqlens_q.shape[0] != cu_seqlens_k.shape[0]:
+        raise ValueError(
+            f"cu_seqlens_q and cu_seqlens_k must describe the same number of samples, "
+            f"got {cu_seqlens_q.shape[0] - 1} vs {cu_seqlens_k.shape[0] - 1}."
+        )
+
+    seq_id_q, local_pos_q, n_samples = build_seq_index(cu_seqlens_q, t_q)
+    seq_id_k, local_pos_k, _ = build_seq_index(cu_seqlens_k, t_k)
+
+    def doc_mask(b, h, q_idx, kv_idx):
+        return seq_id_q[q_idx] == seq_id_k[kv_idx]
+
+    block_mask = _build_cross_block_mask(cu_seqlens_q, cu_seqlens_k, seq_id_q, seq_id_k, t_q, t_k, doc_mask)
+
+    return FlexVarlenCrossContext(
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_k=cu_seqlens_k,
+        seq_id_q=seq_id_q,
+        seq_id_k=seq_id_k,
+        local_pos_q=local_pos_q,
+        local_pos_k=local_pos_k,
+        block_mask=block_mask,
+        t_q=t_q,
+        t_k=t_k,
+        n_samples=n_samples,
+    )
+
+
+def build_flex_varlen_cross_context_reference(
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    t_q: int,
+    t_k: int,
+) -> FlexVarlenCrossContext:
+    """Reference cross-context: block mask via the generic `create_block_mask`
+    doc-mask sweep. Kept for equivalence tests / benchmarks only.
     """
     if cu_seqlens_q.shape[0] != cu_seqlens_k.shape[0]:
         raise ValueError(

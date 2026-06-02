@@ -240,6 +240,18 @@ class UnifiedLightningModule(L.LightningModule):
         # persist disk-loaded composer aux so any user can rebuild it
         checkpoint["composer_aux"] = self._composer_aux
 
+        state_dict = checkpoint.get("state_dict")
+        if state_dict is not None:
+            for key in [k for k in state_dict if k.startswith("trackers.")]:
+                del state_dict[key]
+
+    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        state_dict = checkpoint.get("state_dict")
+        if state_dict is not None:
+            for key, value in self.state_dict().items():
+                if key.startswith("trackers."):
+                    state_dict.setdefault(key, value)
+
     def forward(
         self,
         batch: dict[str, dict[str, torch.Tensor]],

@@ -15,6 +15,7 @@ test:
         - tests/attention/test_attend.py
         - tests/attention/test_blocks.py
         - tests/attention/test_flex_varlen.py
+        - tests/attention/test_flex_varlen_analytic.py
         - tests/attention/test_flex_varlen_parity.py
         - tests/attention/test_layers.py
         - tests/attention/test_pooling.py
@@ -46,6 +47,7 @@ test:
         - tests/models/test_layout_converter.py
         - tests/models/test_moe.py
         - tests/models/test_pairwise_features.py
+        - tests/models/test_particle_transformer_met_injection.py
         - tests/models/test_particle_transformer_met_varlen.py
         - tests/models/test_particle_transformer_varlen.py
         - tests/models/test_periodic.py
@@ -62,7 +64,9 @@ test:
         - tests/tasks/test_aux_task_weight.py
         - tests/tasks/test_tasks.py
         # training tests
+        - tests/training/test_calibrate_cli.py
         - tests/training/test_ema.py
+        - tests/training/test_focal_calibration.py
         - tests/training/test_tracker_tasks.py
         # dataset tests
         - tests/dataset/test_tthcc_signal_converter.py

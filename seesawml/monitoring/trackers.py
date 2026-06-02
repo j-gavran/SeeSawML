@@ -31,6 +31,9 @@ class TrackerTask(Metric):
         self.plot_enabled = bool(plot)
         self._source_id_to_name: dict[int, str] | None = None
 
+    def __repr__(self) -> str:
+        return f"{self.__class__.__name__}(name={self.task_name!r})"
+
     def bind_source_names(self, mapping: dict[int, str | list[str]]) -> None:
         """Map source ids to display labels.
 
