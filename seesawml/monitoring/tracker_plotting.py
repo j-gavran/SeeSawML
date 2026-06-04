@@ -94,8 +94,38 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
     save_plot(fig, f"{save_path}/roc_curve_{save_postfix}.pdf", use_format="pdf")
 
 
+REJECTION_WORKING_POINTS: tuple[float, ...] = (0.3, 0.5, 0.7, 0.85)
+
+
+def rejection_at_efficiency(fpr: np.ndarray, tpr: np.ndarray, target_eff: float, eps: float = 1e-6) -> float:
+    """Background rejection 1 / eps_bkg at a fixed signal efficiency."""
+    eps_bkg = float(np.interp(target_eff, tpr, fpr))
+    return 1.0 / max(eps_bkg, eps)
+
+
+def compute_rejection_working_points(
+    scores: np.ndarray,
+    is_signal: np.ndarray,
+    working_points: tuple[float, ...] = REJECTION_WORKING_POINTS,
+) -> tuple[np.ndarray, np.ndarray, dict[float, float]]:
+    """ROC arrays plus background rejection at each fixed signal-efficiency WP."""
+    is_signal = is_signal.astype(int)
+    if is_signal.size == 0 or is_signal.min() == is_signal.max():
+        return np.array([]), np.array([]), {}
+
+    fpr, tpr, _ = roc_curve(is_signal, scores)
+    rej = {float(wp): rejection_at_efficiency(fpr, tpr, float(wp)) for wp in working_points}
+    return fpr, tpr, rej
+
+
 @handle_plot_exception
-def plot_binary_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: str, save_postfix: str) -> None:
+def plot_binary_bkg_rej_vs_sig_eff(
+    fpr: np.ndarray,
+    tpr: np.ndarray,
+    save_path: str,
+    save_postfix: str,
+    working_points: tuple[float, ...] = REJECTION_WORKING_POINTS,
+) -> None:
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
     ax.plot(tpr, 1 / (fpr + 1e-6), color="C0", lw=2.5)
@@ -104,6 +134,25 @@ def plot_binary_bkg_rej_vs_sig_eff(fpr: np.ndarray, tpr: np.ndarray, save_path: 
     ax.set_ylabel(r"Background Rejection $\varepsilon_\mathrm{bkg}^{-1}$", fontsize=16)
 
     ax.set_yscale("log")
+
+    # mark background rejection at each fixed signal-efficiency working point
+    wp_colors = ["#0072B2", "#009E73", "#CC79A7", "#000000", "#56B4E9"]
+    handles = []
+    for i, eff in enumerate(working_points):
+        rej = rejection_at_efficiency(fpr, tpr, eff)
+        c = wp_colors[i % len(wp_colors)]
+        ax.axvline(eff, color=c, ls=":", lw=1.1, alpha=0.5, zorder=1)
+        sc = ax.scatter(
+            [eff],
+            [rej],
+            color=c,
+            s=30,
+            zorder=5,
+            label=rf"$\varepsilon_\mathrm{{sig}}={eff:.2f}$:  $1/\varepsilon_\mathrm{{bkg}}={rej:.3g}$",
+        )
+        handles.append(sc)
+
+    ax.legend(handles=handles, loc="best", fontsize=11, title=r"Bkg. rejection at fixed $\varepsilon_\mathrm{sig}$")
 
     atlas_label(ax, loc=0, fontsize=16)
     save_plot(fig, f"{save_path}/bkg_rej_vs_sig_eff_curve_{save_postfix}.pdf", use_format="pdf")

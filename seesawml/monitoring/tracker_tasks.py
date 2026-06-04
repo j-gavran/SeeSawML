@@ -18,6 +18,8 @@ from torchmetrics.utilities import dim_zero_cat
 from seesawml.analysis.significance import binned_significance, compute_signal_score, scan_significance
 from seesawml.models.components.moe import MoEFFN
 from seesawml.monitoring.tracker_plotting import (
+    REJECTION_WORKING_POINTS,
+    compute_rejection_working_points,
     plot_binary_bkg_rej_vs_sig_eff,
     plot_binary_confusion_matrix,
     plot_binary_roc,
@@ -32,6 +34,7 @@ from seesawml.monitoring.tracker_plotting import (
     plot_multiclass_one_vs_rest_roc,
     plot_multiclass_one_vs_rest_score,
     plot_significance_summary,
+    rejection_at_efficiency,
 )
 from seesawml.monitoring.trackers import TrackerTask, register_tracker
 
@@ -75,15 +78,20 @@ class BinaryROCTrackerTask(TrackerTask):
 
     def compute(self) -> dict[str, torch.Tensor]:
         auroc_value = self.auroc.compute()
-        if self.plot_enabled:
-            fpr, tpr, _ = self.roc.compute()
-            self._plot_cache = (
-                fpr.detach().cpu().numpy(),
-                tpr.detach().cpu().numpy(),
-                float(auroc_value),
-            )
+        out: dict[str, torch.Tensor] = {"auroc": auroc_value}
 
-        return {"auroc": auroc_value}
+        fpr, tpr, _ = self.roc.compute()
+        fpr_np = fpr.detach().cpu().numpy()
+        tpr_np = tpr.detach().cpu().numpy()
+
+        # background rejection 1/eps_bkg at fixed signal efficiency working points
+        for eff in REJECTION_WORKING_POINTS:
+            out[f"bkg_rej_eff{int(round(eff * 100))}"] = torch.tensor(rejection_at_efficiency(fpr_np, tpr_np, eff))
+
+        if self.plot_enabled:
+            self._plot_cache = (fpr_np, tpr_np, float(auroc_value))
+
+        return out
 
     def reset(self) -> None:
         super().reset()
@@ -809,7 +817,8 @@ class SignificanceTrackerTask(TrackerTask):
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
 
-        self._cached: dict[str, tuple[Any, Any]] = {}
+        # group -> (scan, binned, fpr, tpr); fpr/tpr feed the bkg-rejection curve
+        self._cached: dict[str, tuple[Any, Any, np.ndarray, np.ndarray]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
@@ -844,7 +853,14 @@ class SignificanceTrackerTask(TrackerTask):
             out[f"max_{group_name}"] = torch.tensor(float(scan.max_significance))
             out[f"integrated_{group_name}"] = torch.tensor(float(binned.integrated_significance))
 
-            self._cached[group_name] = (scan, binned)
+            # background rejection at fixed signal efficiency: signal group vs the
+            # explicit background group (unweighted event-fraction efficiencies)
+            in_play = is_signal | np.isin(y_true, bkg_idx)
+            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+            for eff, value in rej.items():
+                out[f"rej_eff{int(round(eff * 100))}_{group_name}"] = torch.tensor(value)
+
+            self._cached[group_name] = (scan, binned, fpr, tpr)
 
         return out
 
@@ -856,7 +872,7 @@ class SignificanceTrackerTask(TrackerTask):
         if not self.plot_enabled or not self._cached:
             return None
 
-        for group_name, (scan, binned) in self._cached.items():
+        for group_name, (scan, binned, fpr, tpr) in self._cached.items():
             plot_significance_summary(
                 scan.thresholds,
                 scan.significances,
@@ -869,6 +885,10 @@ class SignificanceTrackerTask(TrackerTask):
                 save_dir,
                 postfix,
             )
+
+            if fpr.size:
+                group_postfix = f"{group_name}_{postfix}" if postfix else group_name
+                plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, group_postfix)
 
 
 @register_tracker
@@ -935,7 +955,8 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-        self._cached: dict[str, dict[str, tuple[Any, Any]]] = {}
+        # source -> group -> (scan, binned, fpr, tpr)
+        self._cached: dict[str, dict[str, tuple[Any, Any, np.ndarray, np.ndarray]]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
@@ -968,7 +989,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             y_true = target_all[mask]
             w = weights_all[mask]
 
-            per_group: dict[str, tuple[Any, Any]] = {}
+            per_group: dict[str, tuple[Any, Any, np.ndarray, np.ndarray]] = {}
             for group_name, idx in self.signal_groups.items():
                 sig_idx = idx["signal"]
                 bkg_idx = idx["background"]
@@ -982,7 +1003,13 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
                 out[f"max_{group_name}_{label}"] = torch.tensor(float(scan.max_significance))
                 out[f"integrated_{group_name}_{label}"] = torch.tensor(float(binned.integrated_significance))
 
-                per_group[group_name] = (scan, binned)
+                # background rejection at fixed signal efficiency (unweighted), per source
+                in_play = is_signal | np.isin(y_true, bkg_idx)
+                fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+                for eff, value in rej.items():
+                    out[f"rej_eff{int(round(eff * 100))}_{group_name}_{label}"] = torch.tensor(value)
+
+                per_group[group_name] = (scan, binned, fpr, tpr)
 
             self._cached[label] = per_group
 
@@ -997,7 +1024,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             return None
 
         for label, per_group in self._cached.items():
-            for group_name, (scan, binned) in per_group.items():
+            for group_name, (scan, binned, fpr, tpr) in per_group.items():
                 source_postfix = f"{label}_{postfix}" if postfix else label
                 plot_significance_summary(
                     scan.thresholds,
@@ -1011,6 +1038,9 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
                     save_dir,
                     source_postfix,
                 )
+
+                if fpr.size:
+                    plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, f"{group_name}_{source_postfix}")
 
 
 @register_tracker
