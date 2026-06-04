@@ -358,7 +358,7 @@ class ParticleEmbedder(nn.Module):
         emit_kinematics: bool = False,
         zero_pad_tokens: bool = True,
         modality_name: str | None = None,
-        per_field_norm: bool = True,
+        per_field_norm: bool = False,
         per_field_weight: bool = False,
         fuse_norm_type: str | None = "RMSNorm",
     ) -> None:
