@@ -1,5 +1,5 @@
 # Use NVIDIA CUDA base image with Python for PyTorch GPU support
-FROM registry.cern.ch/docker.io/nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
+FROM registry.cern.ch/docker.io/nvidia/cuda:13.3.0-runtime-ubuntu24.04
 
 # Set working directory
 WORKDIR /app
@@ -39,8 +39,8 @@ COPY uv.lock .
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 RUN uv pip install --system --break-system-packages --no-cache-dir "setuptools<81"
 
-# Install dependencies system-wide with CUDA 12.8 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir --no-build-isolation-package hydra-core -r pyproject.toml --extra torch-cu128 --extra f9columnar --group dev --group docs
+# Install dependencies system-wide with CUDA 13.0 PyTorch
+RUN uv pip install --system --break-system-packages --no-cache-dir --no-build-isolation-package hydra-core -r pyproject.toml --extra torch-cu130 --extra f9columnar --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

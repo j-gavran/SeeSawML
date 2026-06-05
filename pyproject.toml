@@ -16,12 +16,12 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.11.0,<2.12.0",
+    "torch>=2.12.0,<2.13.0",
     "lightning>=2.5.3,<3",
     "mlflow==3.10.1",
     "comet_ml>=3.49.9,<4",
-    "scikit-learn>=1.6.1,<2",
-    "imbalanced-learn>=0.14.0,<1",
+    "scikit-learn>=1.8.0,<1.9",
+    "imbalanced-learn>=0.14.1,<1",
     "onnx>=1.16.2,<2",
     "onnxruntime>=1.20.1,<2",
     "onnxscript>=0.3.2,<1",
@@ -61,20 +61,14 @@ url = "https://download.pytorch.org/whl/cu126"
 explicit = true
 
 [[tool.uv.index]]
-name = "torch-cu128"
-url = "https://download.pytorch.org/whl/cu128"
-explicit = true
-
-[[tool.uv.index]]
 name = "torch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.11.0,<2.12.0"]
-torch-cu126 = ["torch>=2.11.0,<2.12.0"]
-torch-cu128 = ["torch>=2.11.0,<2.12.0"]
-torch-cu130 = ["torch>=2.11.0,<2.12.0"]
+torch-cpu = ["torch>=2.12.0,<2.13.0"]
+torch-cu126 = ["torch>=2.12.0,<2.13.0"]
+torch-cu130 = ["torch>=2.12.0,<2.13.0"]
 f9columnar = ["f9columnar"]
 jupyter = [
     "ipython>=8.21.0,<9",
@@ -97,12 +91,12 @@ docs = [
 ]
 
 [tool.uv]
-no-build-isolation-package = ["hydra-core"]
+extra-build-dependencies = { hydra-core = ["setuptools<81"] }
+
 conflicts = [
     [
         { extra = "torch-cpu" },
         { extra = "torch-cu126" },
-        { extra = "torch-cu128" },
         { extra = "torch-cu130" },
     ],
 ]
@@ -111,10 +105,9 @@ conflicts = [
 torch = [
     { index = "torch-cpu", extra = "torch-cpu" },
     { index = "torch-cu126", extra = "torch-cu126" },
-    { index = "torch-cu128", extra = "torch-cu128" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "8308bf1652a886bfc068d4f8fb809879f34beefb" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "a109f94842d5ed3b1636940172ac6ad7f48f7665" }
 
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c" }

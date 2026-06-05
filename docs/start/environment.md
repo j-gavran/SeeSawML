@@ -29,7 +29,7 @@ These six variables must be set. The setup script will print an error and abort 
 | `ANALYSIS_ML_NTUPLES_DIR` |  | Base directory used by `seesawml convert` to resolve relative paths in `hdf5_config.sources[*].data.paths`. Not needed if every source uses absolute paths. |
 | `ANALYSIS_ML_USE_TMP` | unset | Set to `"1"` to stage ROOT and HDF5 files to `/tmp` before processing. Useful when data lives on a slow remote filesystem such as EOS. |
 | `ANALYSIS_ML_PYTHON` | `3.12` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
-| `ANALYSIS_ML_TORCH` | `cu128` | PyTorch variant, e.g. `cpu`, `cu126`, `cu128`, or `cu130`. |
+| `ANALYSIS_ML_TORCH` | `cu130` | PyTorch variant, e.g. `cpu`, `cu126`, or `cu130`. |
 | `ANALYSIS_COLUMNAR_DEV` |  | Path to a local [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) clone. Only needed for developing the columnar library. If unset, the version pinned in `pyproject.toml` is used. |
 | `UV_CACHE_DIR` | uv default (`~/.cache/uv`) | Override the uv package cache location. Useful on shared clusters where the home directory has a small quota. |
 
@@ -58,7 +58,7 @@ export ANALYSIS_ML_LOGS_DIR="${ANALYSIS_ML_RESULTS_DIR}/logs"
 # export ANALYSIS_ML_USE_TMP="1"    # uncomment on lxplus
 
 export ANALYSIS_ML_PYTHON="3.14"
-export ANALYSIS_ML_TORCH="cu128"
+export ANALYSIS_ML_TORCH="cu130"
 
 export ANALYSIS_ML_VENV_PATH="/data0/jang/columnar_analysis/.venv"
 export ANALYSIS_COLUMNAR_DEV="/data0/jang/columnar_analysis/SeeSawColumnar/F9Columnar"
