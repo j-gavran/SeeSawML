@@ -31,7 +31,7 @@ def get_callbacks(
     logging.info(f"Monitoring {monitor_mode} {monitor} for early stopping and model checkpointing.")
 
     sanitized_monitor = monitor.replace("/", "_")
-    file_name = run_name + "_epoch={epoch}_" + sanitized_monitor + "={" + monitor + ":.3f}"
+    file_name = run_name + "_epoch={epoch}_" + sanitized_monitor + "={" + monitor + ":.5f}"
 
     os.makedirs(model_save_path, exist_ok=True)
 

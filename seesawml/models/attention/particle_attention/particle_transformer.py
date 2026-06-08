@@ -8,10 +8,12 @@ from seesawml.models.attention.attend import scatter_pairwise_bias
 from seesawml.models.attention.blocks import AttentionEncoder, VarlenAttentionEncoder
 from seesawml.models.attention.config import AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
+    FTagConfig,
     METConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
+from seesawml.models.attention.particle_attention.ftag import FTagFeatureCalculator, PairwiseFTagEmbedder
 from seesawml.models.attention.particle_attention.met import (
     METFeatureEmbedder,
     METInjector,
@@ -45,7 +47,16 @@ if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
 
 
-Kinematics: TypeAlias = tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
+# (pt, eta, phi, energy, invalid, modality_ids, flavor)
+Kinematics: TypeAlias = tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor | None,
+]
 
 
 @register_backbone
@@ -53,6 +64,7 @@ class ParticleTransformer(Backbone):
     _scatter_index: torch.Tensor
     _quantity_modality_mask: torch.Tensor
     _met_modality_mask: torch.Tensor
+    _ftag_modality_mask: torch.Tensor
 
     # model builder hook
     model_config_cls = ParticleTransformerConfig
@@ -171,6 +183,13 @@ class ParticleTransformer(Backbone):
         all_quantities = list(self.particle_attention.all_quantities)
         self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=all_quantities)
 
+        # gaurd ordering agreement
+        if tuple(all_quantities) != self.pairwise_calculator.active_quantities:
+            raise ValueError(
+                f"particle_attention quantity order {tuple(all_quantities)} does not match the "
+                f"pairwise calculator's channel order {self.pairwise_calculator.active_quantities}. "
+            )
+
         ordered_mains: list[str] = list(self.composer.main_names)
 
         unknown_specs: list[str] = []
@@ -214,7 +233,7 @@ class ParticleTransformer(Backbone):
             num_layers=pair_num_layers,
         )
 
-        # MET modules
+        # MET pairwise bias
         met_cfg = self.particle_attention.met_config
         self._has_met = met_cfg is not None
         self._inject_met_enabled = met_cfg is not None and met_cfg.injection_mode is not None
@@ -234,15 +253,14 @@ class ParticleTransformer(Backbone):
                 met_modality_mask = torch.ones(n_modalities, dtype=torch.bool)
             else:
                 allowed = set(met_cfg.modalities)
-                membership: list[bool] = []
-                for spec in self._particle_attention_specs:
-                    membership.append(spec.object_name in allowed)
-
-                met_modality_mask = torch.tensor(membership, dtype=torch.bool)
+                met_modality_mask = torch.zeros(n_modalities, dtype=torch.bool)
+                for i, spec in enumerate(self._particle_attention_specs):
+                    if spec.object_name in allowed:
+                        met_modality_mask[i] = True
 
             self.register_buffer("_met_modality_mask", met_modality_mask, persistent=False)
 
-            # Token-injection path (opt-in via `met_cfg.injection_mode`).
+            # token-injection path (opt-in via `met_cfg.injection_mode`)
             if met_cfg.injection_mode is not None:
                 inj_embed_dim = met_cfg.embedding_dim if met_cfg.embedding_dim is not None else embedding_dim
                 self.met_embedder = METFeatureEmbedder(
@@ -258,9 +276,50 @@ class ParticleTransformer(Backbone):
                 if inj_embed_dim != embedding_dim:
                     raise ValueError(
                         f"MET injection embedding_dim ({inj_embed_dim}) must match backbone "
-                        f"embedding_dim ({embedding_dim}); set `met_config.embedding_dim=None` "
+                        f"embedding_dim ({embedding_dim}), set `met_config.embedding_dim=None` "
                         "or align them explicitly."
                     )
+
+        ftag_cfg: FTagConfig | None = self.particle_attention.ftag_config
+        self._has_ftag = ftag_cfg is not None
+        self._ftag_flavor_col = None
+        self._ftag_flavor_modalities = None
+
+        if ftag_cfg is not None:
+            if ftag_cfg.flavor is None:
+                raise ValueError("particle_attention.ftag requires a `flavor` column (e.g. `jet_ftag_quantile`).")
+
+            self._ftag_flavor_col = ftag_cfg.flavor
+            if ftag_cfg.modalities is not None:
+                self._ftag_flavor_modalities = set(ftag_cfg.modalities)
+
+            self._ftag_needs_mass = "ftag_mass_window" in ftag_cfg.quantities
+            if self._ftag_needs_mass:
+                self.ftag_calculator = FTagFeatureCalculator()
+
+            self.ftag_pairwise_bias = PairwiseFTagEmbedder(
+                quantities=ftag_cfg.quantities,
+                num_heads=num_heads,
+                bin_weights_learnable=ftag_cfg.bin_weights_learnable,
+                ftag_mass_mu=ftag_cfg.ftag_mass_mu,
+                ftag_mass_sigma=ftag_cfg.ftag_mass_sigma,
+                hidden_dim=embedding_dim,
+                num_ftag_bins=ftag_cfg.ftag_num_bins,
+                prior_weights=ftag_cfg.prior_weights,
+                zero_bins=list(ftag_cfg.zero_bins) if ftag_cfg.zero_bins is not None else None,
+            )
+
+            # `True` for modalities that contribute ftag pairwise bias
+            n_modalities = len(self._particle_attention_specs)
+            if self._ftag_flavor_modalities is None:
+                ftag_modality_mask = torch.ones(n_modalities, dtype=torch.bool)
+            else:
+                ftag_modality_mask = torch.zeros(n_modalities, dtype=torch.bool)
+                for i, spec in enumerate(self._particle_attention_specs):
+                    if spec.object_name in self._ftag_flavor_modalities:
+                        ftag_modality_mask[i] = True
+
+            self.register_buffer("_ftag_modality_mask", ftag_modality_mask, persistent=False)
 
         n_pre = self._compute_fuser_prepend_count()
         self._n_pre = n_pre
@@ -509,7 +568,6 @@ class ParticleTransformer(Backbone):
 
         # 1. Extract raw (pre-scaling) kinematics before the composer runs
         kin = self._extract_kinematics(batch) if self.particle_attention is not None else None
-        # Stash kin so subclasses (CANDY pT-hard routing) can read pT via the backbone backref.
         self._current_kin = kin
 
         # 2. Composer -> DenseTokenStream | VarlenTokenStream
@@ -563,14 +621,14 @@ class ParticleTransformer(Backbone):
             )
 
             # 7a. MET token-injection (opt-in via `met_config.injection_mode`).
-            # Runs in dense layout — varlen path injects on the dense stream
+            # Runs in dense layout - varlen path injects on the dense stream
             # before the varlen kernel sees it. Must happen before
             # `_pre_main_encoder_hook` so CANDY's triplet payload is built on
             # the MET-enriched stream.
             if self._inject_met_enabled and met_features is not None:
                 dense_stream = self._inject_met(dense_stream, kin, met_features, scatter_index)
 
-        # 7b. Pre-main-encoder hook — subclasses (CANDY) override to stash
+        # 7b. Pre-main-encoder hook - subclasses (CANDY) override to stash
         # per-forward state on `self` for blocks installed in the encoder to
         # consume via backbone backref. Default: pass-through.
         self._pre_main_encoder_hook(kin, dense_stream)
@@ -631,7 +689,7 @@ class ParticleTransformer(Backbone):
 
             pooled = pooled_full[:, 0]  # shared: returns a single `(B, D)`, feeds every task's head
         else:
-            # Class pooling never reads from varlen — StreamFuser post_backbone has
+            # Class pooling never reads from varlen - StreamFuser post_backbone has
             # already converted back to dense. Verify and narrow the union type
             # widened by `_post_main_encoder_hook`'s signature.
             if not isinstance(any_stream, DenseTokenStream):
@@ -683,6 +741,7 @@ class ParticleTransformer(Backbone):
         energies: list[torch.Tensor] = []
         invalids: list[torch.Tensor] = []
         mod_ids_list: list[torch.Tensor] = []
+        flavors: list[torch.Tensor] = []
 
         for spec in self._particle_attention_specs:
             mod_name = spec.object_name
@@ -698,6 +757,17 @@ class ParticleTransformer(Backbone):
                 energy = derive_energy_from_mass(pt, eta, spec.rest_mass)
             else:
                 raise RuntimeError(f"Modality {mod_name!r} has no `energy` column and no `rest_mass` in its spec!")
+
+            # per-particle ftag quantile scalar (zeros for modalities the ftag bias doesn't gate)
+            if self._has_ftag:
+                flavor_col = self._ftag_flavor_col
+                if flavor_col is None:
+                    raise RuntimeError("ftag is enabled but no flavor column is configured!")
+
+                if self._ftag_flavor_modalities is None or mod_name in self._ftag_flavor_modalities:
+                    flavor = mod[flavor_col].to(pt.dtype)
+                else:
+                    flavor = torch.zeros_like(pt)
 
             valid = mod.get("valid", None)
             if valid is None:
@@ -716,6 +786,9 @@ class ParticleTransformer(Backbone):
             energies.append(energy)
             invalids.append(invalid)
 
+            if self._has_ftag:
+                flavors.append(flavor.masked_fill(invalid, 0.0))
+
             m_idx = self._modality_index[mod_name]
             mod_ids_list.append(torch.full_like(pt, m_idx, dtype=torch.long))
 
@@ -726,6 +799,7 @@ class ParticleTransformer(Backbone):
             torch.cat(energies, dim=1),
             torch.cat(invalids, dim=1),
             torch.cat(mod_ids_list, dim=1),
+            torch.cat(flavors, dim=1) if self._has_ftag else None,
         )
 
     @torch.compiler.disable
@@ -759,6 +833,7 @@ class ParticleTransformer(Backbone):
         energies_packed: list[torch.Tensor] = []
         mod_ids_packed: list[torch.Tensor] = []
         is_part_packed: list[torch.Tensor] = []
+        flavors_packed: list[torch.Tensor] = []
 
         for name in iter_names:
             mod = batch[name]
@@ -777,6 +852,14 @@ class ParticleTransformer(Backbone):
                 else:
                     raise RuntimeError(f"Modality {name!r} has no `energy` column and no `rest_mass` in its spec!")
 
+                if self._has_ftag:
+                    flavor_col = self._ftag_flavor_col
+                    if flavor_col is None:
+                        raise RuntimeError("ftag is enabled but no flavor column is configured")
+
+                    use_flavor = self._ftag_flavor_modalities is None or name in self._ftag_flavor_modalities
+                    flavor = mod[flavor_col].to(pt.dtype) if use_flavor else torch.zeros_like(pt)
+
                 m_idx = self._modality_index[name]
             else:
                 # non-participating modality: don't read kinematics
@@ -786,12 +869,17 @@ class ParticleTransformer(Backbone):
                 eta = torch.zeros_like(pt)
                 phi = torch.zeros_like(pt)
                 energy = torch.zeros_like(pt)
+                if self._has_ftag:
+                    flavor = torch.zeros_like(pt)
                 m_idx = 0
 
             pts_packed.append(pt)
             etas_packed.append(eta)
             phis_packed.append(phi)
             energies_packed.append(energy)
+
+            if self._has_ftag:
+                flavors_packed.append(flavor)
 
             mod_ids_packed.append(torch.full((pt.shape[0],), m_idx, dtype=torch.long, device=pt.device))
             is_part_packed.append(torch.full((pt.shape[0],), is_participating, dtype=torch.bool, device=pt.device))
@@ -803,6 +891,7 @@ class ParticleTransformer(Backbone):
 
         mod_ids_cat = torch.cat(mod_ids_packed, dim=0)
         is_part_cat = torch.cat(is_part_packed, dim=0)
+        flavor_cat = torch.cat(flavors_packed, dim=0) if self._has_ftag else None
 
         perm = perm.to(pt_cat.device, dtype=torch.long)
 
@@ -813,6 +902,7 @@ class ParticleTransformer(Backbone):
 
         mod_ids_r = mod_ids_cat[perm]
         is_part_r = is_part_cat[perm]
+        flavor_r = flavor_cat[perm] if flavor_cat is not None else None
 
         cu_long = cu_seqlens.to(device=pt_r.device, dtype=torch.long)
         lens = cu_long[1:] - cu_long[:-1]
@@ -844,7 +934,13 @@ class ParticleTransformer(Backbone):
 
         invalid = invalid | (~is_part_d)
 
-        return pt_d, eta_d, phi_d, energy_d, invalid, mod_ids_d
+        flavor_d: torch.Tensor | None = None
+        if flavor_r is not None:
+            flavor_d = pt_r.new_zeros(B, N)
+            flavor_d[seq_id, local_pos] = flavor_r
+            flavor_d = flavor_d.masked_fill(invalid, 0.0)
+
+        return pt_d, eta_d, phi_d, energy_d, invalid, mod_ids_d, flavor_d
 
     def _compute_met_features(
         self,
@@ -882,14 +978,13 @@ class ParticleTransformer(Backbone):
         scatter_index: torch.Tensor | None = None,
     ) -> DenseTokenStream:
         """Embed MET features per participating particle and inject into the
-        main stream at those positions; non-participating and padded slots
-        receive zero MET contribution.
+        main stream at those positions.
 
         Padded slots within participating modalities have their MET embedding
         zeroed before scatter (MET is always physically valid but a padded
         particle slot should not receive enrichment).
         """
-        invalid = kin[4]  # (B, N_part) — True = padded
+        invalid = kin[4]  # (B, N_part) - True = padded
 
         met_emb = self.met_embedder(met_features, mask=invalid)  # (B, N_part, D)
 
@@ -924,26 +1019,37 @@ class ParticleTransformer(Backbone):
         met_features: torch.Tensor | None = None,
         scatter_index: torch.Tensor | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
-        pt, eta, phi, energy, invalid, modality_ids = kin
+        pt, eta, phi, energy, invalid, modality_ids, flavor = kin
         pair_raw, _ = self.pairwise_calculator(pt, eta, phi, energy, invalid)
 
         pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
 
         bias = self.pairwise_embedder(pair_raw)
 
-        met_bias: torch.Tensor | None
+        # shared additive per-head biases (MET + ftag), each gated to its modalities
+        extra_bias: torch.Tensor | None = None
         if met_features is not None:
-            met_pairwise_bias = self.met_pairwise_bias(met_features, invalid)
-            met_bias = self._apply_met_pair_gate(met_pairwise_bias, modality_ids)
-        else:
-            met_bias = None
+            extra_bias = self._apply_pair_gate(
+                self.met_pairwise_bias(met_features, invalid),
+                self._met_modality_mask,
+                modality_ids,
+            )
+
+        if self._has_ftag:
+            m = self.ftag_calculator(pt, eta, phi, energy, invalid)[0] if self._ftag_needs_mass else None
+            ftag_bias = self._apply_pair_gate(
+                self.ftag_pairwise_bias(flavor, m, invalid),
+                self._ftag_modality_mask,
+                modality_ids,
+            )
+            extra_bias = ftag_bias if extra_bias is None else extra_bias + ftag_bias
 
         if scatter_index is not None:
             idx = scatter_index
         else:
             idx = self._scatter_index
 
-        return self._finalize_bias(bias, met_bias, idx, stream.tokens.shape[1])
+        return self._finalize_bias(bias, extra_bias, idx, stream.tokens.shape[1])
 
     def _apply_quantity_modality_gate(self, pair_features: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
         """Zero out per-pair channels that neither token's modality enables."""
@@ -961,37 +1067,48 @@ class ParticleTransformer(Backbone):
         """
         return self._met_modality_mask[modality_ids]
 
-    def _apply_met_pair_gate(self, met_bias: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
-        """OR-gate the MET pairwise bias by per-pair MET membership."""
-        per_token = self._met_per_token_gate(modality_ids)  # (B, N)
+    def _apply_pair_gate(
+        self, bias: torch.Tensor, modality_mask: torch.Tensor, modality_ids: torch.Tensor
+    ) -> torch.Tensor:
+        """OR-gate a `(B, H, N, N)` pairwise bias by per-pair modality membership.
+
+        `modality_mask` is a `(n_modalities,)` bool buffer (e.g. `_met_modality_mask`
+        or `_ftag_modality_mask`), a pair (i, j) keeps the bias if either
+        token's modality is enabled.
+        """
+        per_token = modality_mask[modality_ids]  # (B, N)
         pair_gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N)
-        return met_bias * pair_gate.unsqueeze(1).to(met_bias.dtype)
+        return bias * pair_gate.unsqueeze(1).to(bias.dtype)
 
     def _finalize_bias(
         self,
         bias: torch.Tensor | list[torch.Tensor],
-        met_bias: torch.Tensor | None,
+        extra_bias: torch.Tensor | None,
         idx: torch.Tensor,
         n_total: int,
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Add MET bias and scatter to the full stream layout. Handles single or per-layer biases."""
+        """Add the shared extra bias and scatter to the full stream layout.
+
+        `extra_bias` is the pre-summed MET + ftag per-head bias (or None).
+        Handles single or per-layer pairwise biases.
+        """
         if isinstance(bias, list):
             out: list[torch.Tensor] = []
             for b in bias:
-                out.append(self._finalize_one(b, met_bias, idx, n_total))
+                out.append(self._finalize_one(b, extra_bias, idx, n_total))
             return out
 
-        return self._finalize_one(bias, met_bias, idx, n_total)
+        return self._finalize_one(bias, extra_bias, idx, n_total)
 
     def _finalize_one(
         self,
         bias: torch.Tensor,
-        met_bias: torch.Tensor | None,
+        extra_bias: torch.Tensor | None,
         idx: torch.Tensor,
         n_total: int,
     ) -> torch.Tensor:
-        if met_bias is not None:
-            bias = bias + met_bias
+        if extra_bias is not None:
+            bias = bias + extra_bias.to(bias.dtype)
 
         if bias.shape[-1] == n_total and not self._partial_participation:
             return bias

@@ -301,7 +301,7 @@ def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
       2. ``_compute_met_features`` reads `events['met']/['metphi']`
          and combines with kinematic ``(pt, phi)``.
       3. ``met_pairwise_bias`` produces the per-head pair bias.
-      4. ``_apply_met_pair_gate`` zeros pairs whose modalities are
+      4. ``_apply_pair_gate`` zeros pairs whose modalities are
          excluded from ``METConfig.modalities``.
     """
     model = _make_model(use_varlen=True, with_met=True)
@@ -313,7 +313,7 @@ def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
     )
 
     kin = model._extract_kinematics_varlen(batch)
-    pt, eta, phi, energy, invalid, modality_ids = kin
+    pt, eta, phi, energy, invalid, modality_ids, _flavor = kin
     B, N = pt.shape
     assert B == 4
     assert N >= 1
@@ -328,7 +328,7 @@ def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
     assert met_bias.shape[3] == N
     assert torch.isfinite(met_bias).all()
 
-    gated = model._apply_met_pair_gate(met_bias, modality_ids)
+    gated = model._apply_pair_gate(met_bias, model._met_modality_mask, modality_ids)
     assert gated.shape == met_bias.shape
     assert torch.isfinite(gated).all()
 
@@ -368,7 +368,7 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
         seed=99,
     )
 
-    pt, eta, phi, energy, invalid, modality_ids = model._extract_kinematics_varlen(batch)
+    pt, eta, phi, energy, invalid, modality_ids, _flavor = model._extract_kinematics_varlen(batch)
     B, N = pt.shape
     assert B == 4
 
@@ -406,7 +406,7 @@ def test_partial_participation_varlen_pair_bias_zero_for_non_participating() -> 
         seed=7,
     )
     kin = model._extract_kinematics_varlen(batch)
-    pt, eta, phi, energy, invalid, _ = kin
+    pt, eta, phi, energy, invalid, _, _ = kin
 
     pair_features, pair_mask = model.pairwise_calculator(pt, eta, phi, energy, invalid)
 

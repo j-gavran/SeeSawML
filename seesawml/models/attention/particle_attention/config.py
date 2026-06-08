@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from omegaconf import DictConfig
 
+from seesawml.models.attention.particle_attention.ftag import FTAG_QUANTITIES
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config, _build_rank3_config
 from seesawml.models.model_config import ModelConfig
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
@@ -77,6 +78,81 @@ class METConfig:
 
 
 @dataclass(frozen=True)
+class FTagConfig:
+    """Configuration for the learnable flavor-tag attention bias.
+
+    A single per-head additive attention bias (mirroring MET) carrying a
+    selectable set of symmetric per-pair flavor quantities, all built from one
+    shared, learnable per-bin `w[bin]` applied to the per-jet quantile:
+
+    - `ftag_min`         : `min(w_i, w_j)`
+    - `ftag_prod`        : `w_i * w_j`
+    - `ftag_mass_window` : `(w_i * w_j) * exp(-((m_ij - mu)^2) / (2 sigma^2))`
+
+    Fields
+    ------
+    flavor
+        The per-jet quantile column (e.g. `jet_ftag_quantile`) feeding the
+        bias. Declared here (not on the modality spec).
+    quantities
+        Which per-pair flavor quantities to include (subset of
+        `{ftag_min, ftag_prod, ftag_mass_window}`).
+    ftag_mass_mu, ftag_mass_sigma
+        Initial center / width (GeV) of the Gaussian window (learnable).
+    bin_weights_learnable
+        Whether the per-bin weight is trained (default True).
+    modalities
+        Restrict the bias to these modalities. `None` means all participating.
+    hidden_dim
+        Hidden width of the pairwise embeder.
+    ftag_num_bins
+        Number of bins for the per-bin weight `w[bin]` (default 8).
+    prior_weights
+        Optional `{quantile_bin: weight}` map warm-starting individual bins, e.g. a
+        charm prior. Bins absent from the map start at the neutral `0.5`. `None` (default)
+        starts every bin at `0.5`. Pair with `bin_weights_learnable=False` to freeze it.
+    zero_bins
+        Optional list of quantile bins whose weight is forced to exactly `0` and frozen,
+        excluding their jets from the bias (e.g. `[-1, 0]` to drop untagged and light jets).
+    """
+
+    flavor: str | None = None
+    quantities: tuple[str, ...] = FTAG_QUANTITIES
+    ftag_mass_mu: float = 110.0
+    ftag_mass_sigma: float = 25.0
+    bin_weights_learnable: bool = True
+    modalities: tuple[str, ...] | None = None
+    hidden_dim: int | None = None
+    ftag_num_bins: int = 8
+    prior_weights: dict[int, float] | None = None
+    zero_bins: tuple[int, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.quantities:
+            raise ValueError("FTagConfig: `quantities` must be non-empty.")
+
+        unknown = [q for q in self.quantities if q not in FTAG_QUANTITIES]
+        if unknown:
+            raise ValueError(f"FTagConfig: unknown quantities {unknown}. Available: {sorted(FTAG_QUANTITIES)}.")
+
+        if self.prior_weights is not None:
+            for bin_idx, weight in self.prior_weights.items():
+                if not -1 <= bin_idx <= self.ftag_num_bins - 2:
+                    raise ValueError(
+                        f"FTagConfig: prior_weights bin {bin_idx} out of range [-1, {self.ftag_num_bins - 2}]."
+                    )
+                if not 0.0 <= weight <= 1.0:
+                    raise ValueError(f"FTagConfig: prior_weights[{bin_idx}] = {weight} must be in [0, 1].")
+
+        if self.zero_bins is not None:
+            for bin_idx in self.zero_bins:
+                if not -1 <= bin_idx <= self.ftag_num_bins - 2:
+                    raise ValueError(
+                        f"FTagConfig: zero_bins bin {bin_idx} out of range [-1, {self.ftag_num_bins - 2}]."
+                    )
+
+
+@dataclass(frozen=True)
 class ParticleFeatureSpec:
     """Per-modality particle spec - explicit field names + per-modality quantities.
 
@@ -118,6 +194,7 @@ class ParticleAttentionConfig:
 
     specs: list[ParticleFeatureSpec]
     met_config: METConfig | None = None
+    ftag_config: FTagConfig | None = None
     per_layer_bias: bool = False
     rank3_config: Rank3Config | None = None
 
@@ -261,6 +338,78 @@ def _build_met_config(
     )
 
 
+def _build_ftag_config(
+    particle_attention_cfg: Mapping[str, Any],
+    modality_names: list[str],
+) -> FTagConfig | None:
+    """Build `FTagConfig` from a `particle_attention.ftag` block.
+
+    Presence of the block enables the learnable ftag pairwise bias.
+
+    YAML format::
+
+        particle_attention:
+          ftag:
+            flavor: jet_ftag_quantile    # per-jet PCFT quantile column (required)
+            ftag_mass_mu: 110.0          # learnable mass-window center (GeV), init
+            ftag_mass_sigma: 25.0        # learnable mass-window width (GeV), init
+            quantities: [ftag_min, ftag_prod, ftag_mass_window]
+            modalities: [jet]            # default: every participating modality
+            bin_weights_learnable: true
+            prior_weights: {3: 0.9, 6: 0.1}   # optional per-bin warm start (default: all 0.5)
+            zero_bins: [-1, 0]                 # optional bins frozen to exactly 0 (excluded)
+    """
+    block = particle_attention_cfg.get("ftag", None)
+    if block is None:
+        return None
+
+    flavor = block.get("flavor", None)
+    if flavor is None:
+        raise ValueError("`particle_attention.ftag` requires a `flavor` column (e.g. `jet_ftag_quantile`).")
+
+    raw_modalities = block.get("modalities", None)
+    modalities: tuple[str, ...] | None
+    if raw_modalities is None:
+        modalities = None
+    else:
+        listed = [str(m) for m in raw_modalities]
+        if not listed:
+            raise ValueError("`particle_attention.ftag.modalities` is empty.")
+
+        unknown = [m for m in listed if m not in modality_names]
+        if unknown:
+            raise ValueError(
+                f"`particle_attention.ftag.modalities` references unknown modalities "
+                f"{unknown}! Participating modalities are {modality_names}."
+            )
+        modalities = tuple(listed)
+
+    raw_quantities = block.get("quantities", None)
+    quantities = tuple(str(q) for q in raw_quantities) if raw_quantities is not None else FTAG_QUANTITIES
+
+    hidden_dim_raw = block.get("hidden_dim", None)
+    hidden_dim = int(hidden_dim_raw) if hidden_dim_raw is not None else None
+
+    raw_prior = block.get("prior_weights", None)
+    prior_weights = {int(b): float(w) for b, w in dict(raw_prior).items()} if raw_prior is not None else None
+
+    raw_zero = block.get("zero_bins", None)
+    zero_bins = tuple(int(b) for b in raw_zero) if raw_zero is not None else None
+
+    return FTagConfig(
+        flavor=str(flavor),
+        quantities=quantities,
+        ftag_mass_mu=float(block.get("ftag_mass_mu", 110.0)),
+        ftag_mass_sigma=float(block.get("ftag_mass_sigma", 25.0)),
+        bin_weights_learnable=bool(block.get("bin_weights_learnable", True)),
+        modalities=modalities,
+        hidden_dim=hidden_dim,
+        ftag_num_bins=int(block.get("ftag_num_bins", 8)),
+        prior_weights=prior_weights,
+        zero_bins=zero_bins,
+    )
+
+
 def _parse_rest_mass(value: Any, *, modality: str, short: str) -> float | None:
     """Parse a YAML `rest_mass:` entry into `float | None`."""
     if value is None:
@@ -350,6 +499,8 @@ def build_particle_attention(
         per_layer_bias: true
         met:
             ...                            # optional (see _build_met_config)
+        ftag:
+            ...                            # optional (see _build_ftag_config)
     ```
 
     Each modality declares its own pairwise quantities. The calculator
@@ -374,11 +525,13 @@ def build_particle_attention(
         specs.append(_parse_modality_entry(entry, embedders_cfg))
 
     met_config = _build_met_config(pa_cfg, modality_names=[spec.object_name for spec in specs])
+    ftag_config = _build_ftag_config(pa_cfg, modality_names=[spec.object_name for spec in specs])
     rank3_config = _build_rank3_config(pa_cfg)
 
     return ParticleAttentionConfig(
         specs=specs,
         met_config=met_config,
+        ftag_config=ftag_config,
         per_layer_bias=bool(pa_cfg.get("per_layer_bias", False)),
         rank3_config=rank3_config,
     )

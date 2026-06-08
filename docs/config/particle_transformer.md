@@ -36,6 +36,29 @@
 | `met.injection_mode` | `gate` | `gate` (recommended) or `add`. |
 | `met.pairwise_symmetric` | `true` | Add symmetric MET pairwise attention bias. |
 
+### Flavor-tag (ftag) bias
+
+A standalone learnable per-head attention bias built from the per-jet flavor-tag PCFT quantile. One learnable weight `w[bin]` is trained per quantile bin and used to build the selected per-pair quantities. Adding the `ftag` block enables the bias.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `ftag.flavor` | (required) | Per-jet quantile column feeding the bias, e.g. `jet_ftag_quantile`. |
+| `ftag.quantities` | all three | Per-pair features to include: `ftag_min` is `min(w_i, w_j)`, `ftag_prod` is `w_i * w_j`, and `ftag_mass_window` is `w_i * w_j` times a Gaussian on the pair mass. |
+| `ftag.modalities` | all participating | Particle modalities the bias gates to, e.g. `[jet]`. |
+| `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, learnable. Used by `ftag_mass_window`. |
+| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, learnable. |
+| `ftag.bin_weights_learnable` | `true` | Train the per-bin weight. Set `false` to freeze the prior as a fixed flavor map. |
+| `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. |
+| `ftag.hidden_dim` | backbone `embedding_dim` | Hidden width of the ftag embedder. |
+| `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map warm-starting individual bins. Bins left out start at the neutral `0.5`. |
+| `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0` and frozen, excluding their jets from the bias (e.g. `[-1, 0]`). |
+
+!!! note "Why a per-bin weight"
+    The PCFT quantile is an ordered working-point index, not a charm probability, and it is not monotone in charm content. A learnable per-bin weight lets the model find the right weight for each bin instead of assuming a linear scale.
+
+!!! tip "Warm-starting the per-bin weights"
+    Each bin's weight starts at a neutral `0.5`, which the model is free to move in either direction. Because the weights are read through a learnable embedder, there is no built-in pressure for any (e.g. charm) bins to grow and light or b bins to shrink. Pass `prior_weights` to give the model a charm-shaped starting point, for example weight the central charm working points high and the light and b working points low. The weights keep training from there unless you also set `bin_weights_learnable: false`, which freezes the prior as a fixed flavor map. To drop specific bins entirely, list them in `zero_bins`: those bins are forced to exactly `0` and frozen, so any pair involving one of their jets contributes nothing to the bias.
+
 !!! example "particle_attention with three modalities and optional MET injection"
     ```yaml
     backbone:
@@ -72,6 +95,18 @@
           quantities: [cos_dphi, sin_dphi, ln_m_t]
           modalities: [jet, el, mu]
           pairwise_symmetric: true
+
+        # Optional flavor-tag bias
+        ftag:
+          flavor: jet_ftag_quantile
+          quantities: [ftag_min, ftag_prod, ftag_mass_window]
+          modalities: [jet]
+          ftag_mass_mu: 110.0
+          ftag_mass_sigma: 25.0
+          # Optional charm prior (bin -> weight). Omitted bins start at 0.5.
+          prior_weights: {1: 0.5, 2: 0.8, 3: 0.95, 4: 0.3, 5: 0.1, 6: 0.02}
+          # Optional bins forced to exactly 0 and frozen (untagged + light excluded).
+          zero_bins: [-1, 0]
     ```
 
     Use `energy` when the branch stores $E$ directly. Use `rest_mass: default` to have

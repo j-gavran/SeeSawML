@@ -47,6 +47,7 @@ test:
         - tests/models/test_layout_converter.py
         - tests/models/test_moe.py
         - tests/models/test_pairwise_features.py
+        - tests/models/test_ftag.py
         - tests/models/test_particle_transformer_met_injection.py
         - tests/models/test_particle_transformer_met_varlen.py
         - tests/models/test_particle_transformer_varlen.py

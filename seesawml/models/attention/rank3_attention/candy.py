@@ -285,8 +285,10 @@ class CANDY(ParticleTransformer):
         pairwise-bias path.
         """
         cfg = self._rank3_config
-        assert cfg is not None  # caller guards this
-        pt, eta, phi, energy, invalid, _ = kin
+        if cfg is None:
+            raise RuntimeError("_compute_triplet_payload requires a rank3_config (the caller must guard this).")
+
+        pt, eta, phi, energy, invalid, _, _ = kin
         n_total = stream.tokens.shape[1]
 
         triplet_bias: torch.Tensor | None = None

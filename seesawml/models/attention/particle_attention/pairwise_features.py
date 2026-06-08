@@ -90,9 +90,16 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         for q, v in available_quantities.items():
             setattr(self, f"use_{q}", v)
 
+        self._canonical_order: tuple[str, ...] = tuple(available_quantities.keys())
+
         self._need_fw = any(getattr(self, f"use_fw_l{l}") for l in range(1, 5))
 
         self._force_is_in_onnx_export = False  # for testing ONNX export path without actually exporting
+
+    @property
+    def active_quantities(self) -> tuple[str, ...]:
+        """Enabled quantities in the order `forward` emits them as feature channels."""
+        return tuple(q for q in self._canonical_order if getattr(self, f"use_{q}"))
 
     def _calculate_pz(self, pt: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
         # Use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
@@ -384,8 +391,6 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         if self.use_m_t:
             # Transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
-            # Using m_T^2 directly (no sqrt) matches METParticleFeatureCalculator convention
-            # Reuse delta_phi if already computed for delta_r, otherwise compute it
             if delta_phi is None:
                 delta_phi = self._wrap_delta_phi(phi.unsqueeze(2) - phi.unsqueeze(1))
 

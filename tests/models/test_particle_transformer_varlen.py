@@ -275,7 +275,7 @@ def test_varlen_extract_kinematics_matches_compact_layout() -> None:
     batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=7)
 
     kin = model._extract_kinematics(batch)
-    pt_d, eta_d, phi_d, energy_d, invalid_d, modality_ids_d = kin
+    pt_d, eta_d, phi_d, energy_d, invalid_d, modality_ids_d, _flavor_d = kin
 
     expected = _expected_compact_kin(batch, jet_lens, el_lens, mu_lens)
     B = len(jet_lens)
@@ -335,7 +335,7 @@ def test_dense_extract_kinematics_dispatches_on_cu_seqlens() -> None:
 
     kin = model._extract_kinematics(batch)
     sum_caps = sum(caps.values())
-    pt, eta, phi, energy, invalid, modality_ids = kin
+    pt, eta, phi, energy, invalid, modality_ids, _flavor = kin
     assert pt.shape == (B, sum_caps)
     assert invalid.dtype == torch.bool
     assert modality_ids.shape == (B, sum_caps)
@@ -447,7 +447,7 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
     assert [s.object_name for s in model._particle_attention_specs] == ["jets"]
 
     batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=99)
-    pt, eta, phi, energy, invalid, modality_ids = model._extract_kinematics(batch)
+    pt, eta, phi, energy, invalid, modality_ids, _flavor = model._extract_kinematics(batch)
 
     # Every non-invalid position must be a jet (modality_index["jets"] == 0).
     jet_idx = model._modality_index["jets"]

@@ -12,6 +12,10 @@
     options:
         show_root_heading: true
 
+::: seesawml.models.attention.particle_attention.ftag
+    options:
+        show_root_heading: true
+
 ::: seesawml.models.attention.particle_attention.config
     options:
         show_root_heading: true
