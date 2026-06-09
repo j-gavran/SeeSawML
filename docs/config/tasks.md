@@ -56,26 +56,35 @@ These keys are accepted on every task entry.
 
 ## `head`
 
-The projection head sits between the backbone's pooled per-event features `(B, embedding_dim)` and the task logits `(B, output_dim)`. It is identical in structure across all tasks, only `output_dim` changes.
+The projection head sits between the backbone's pooled per-event features `(B, embedding_dim)` and the task logits `(B, output_dim)`. Its body is a stack of feed-forward blocks built by [`select_ff_block`](../api/models/components/#seesawml.models.components.ff_blocks.select_ff_block), the same blocks used inside the transformer, so you choose the activation, width, depth, and residual connections from YAML. The head is identical in structure across all tasks, only `output_dim` changes.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `n_layers` | `1` | Number of hidden MLP layers between the input norm and the final linear projection. `0` is allowed and gives a pure norm + linear head. |
-| `hidden_dim` | `embedding_dim` | Width of each hidden layer. Defaults to the backbone's embedding dim when omitted. |
-| `dropout` | `0.0` | Dropout applied after each hidden GELU. |
-| `norm_type` | `RMSNorm` | Pre-norm and inter-hidden norm type. `RMSNorm` or `LayerNorm`. |
+| `n_layers` | `1` | Number of feed-forward blocks in the head body. `0` is allowed and gives a pure norm plus linear head (a linear probe). |
+| `hidden_dim` | `embedding_dim` | Output width of the feed-forward body, which feeds the final linear projection. Defaults to the backbone's embedding dim when omitted. |
+| `mult` | `4.0` | Hidden expansion inside each block. The intermediate width is `mult` times the embedding dim. |
+| `activation` | `GELU` | Feed-forward variant. One of `SwiGLU`, `GeGLU`, `GELU`, or `ReLU`. |
+| `dropout` | `0.0` | Dropout applied inside each block. |
+| `norm_type` | `RMSNorm` | Per-block pre-norm. `RMSNorm`, `LayerNorm`, or `none`. |
+| `residual` | `false` | Add a residual connection around each block whose input and output widths match. |
+| `output_dropout` | `true` | Apply dropout after the final block's projection. |
 | `act_out` | `null` | Output activation. `null` returns raw logits (correct for `ce` and BCE-with-logits losses). |
 | `init_std` | `0.02` | Std for truncated-normal initialization of the final projection. Bias is zero-initialized. |
 
-!!! example "Bigger head for the classification task"
+!!! note "Residual connections"
+    A residual is added only around blocks whose input and output widths are equal. When `hidden_dim` differs from the backbone embedding dim, the last block changes width and runs without a residual, while the earlier blocks keep theirs.
+
+!!! example "Deeper SwiGLU head with residual connections"
+    With `hidden_dim` left at the embedding dim, every block keeps the same width, so all three carry a residual.
     ```yaml
     head:
-      n_layers: 2
-      hidden_dim: 256
+      n_layers: 3
+      activation: SwiGLU
+      mult: 4.0
       dropout: 0.1
       norm_type: RMSNorm
+      residual: true
       act_out: null
-      init_std: 0.02
     ```
 
 ## Classification

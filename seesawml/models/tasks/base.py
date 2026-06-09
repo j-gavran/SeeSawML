@@ -7,15 +7,20 @@ from omegaconf import DictConfig
 from torch import nn
 
 from seesawml.models.components.activations import get_activation
+from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
 
 
 @dataclass(frozen=True)
 class HeadConfig:
-    n_layers: int = 1
-    hidden_dim: int | None = None  # None -> `embedding_dim` at build time
+    n_layers: int = 1  # number of feed-forward blocks (`select_ff_block` depth); 0 -> linear probe
+    hidden_dim: int | None = None  # body output width; None -> `embedding_dim` at build time
+    mult: float = 4.0  # feed-forward intermediate expansion inside each block
+    activation: str = "gelu"  # `select_ff_block` variant: relu / gelu / geglu / swiglu
     dropout: float = 0.0
-    norm_type: str = "RMSNorm"
+    norm_type: str = "RMSNorm"  # per-block pre-norm: LayerNorm / RMSNorm / none
+    residual: bool = False  # residual connection around each block (where dims match)
+    output_dropout: bool = True  # dropout after the final block's projection
     act_out: str | None = None  # None (raw logits) for CE / BCE-with-logits
     init_std: float = 0.02
 
@@ -28,8 +33,12 @@ def build_head_config(head_cfg: DictConfig | Mapping[str, Any] | None) -> HeadCo
     allowed = {
         "n_layers",
         "hidden_dim",
+        "mult",
+        "activation",
         "dropout",
         "norm_type",
+        "residual",
+        "output_dropout",
         "act_out",
         "init_std",
     }
@@ -40,18 +49,50 @@ def build_head_config(head_cfg: DictConfig | Mapping[str, Any] | None) -> HeadCo
     return HeadConfig(
         n_layers=int(head_cfg.get("n_layers", 1)),
         hidden_dim=(int(head_cfg["hidden_dim"]) if head_cfg.get("hidden_dim") is not None else None),
+        mult=float(head_cfg.get("mult", 4.0)),
+        activation=str(head_cfg.get("activation", "gelu")),
         dropout=float(head_cfg.get("dropout", 0.0)),
         norm_type=str(head_cfg.get("norm_type", "RMSNorm")),
+        residual=bool(head_cfg.get("residual", False)),
+        output_dropout=bool(head_cfg.get("output_dropout", True)),
         act_out=head_cfg.get("act_out", None),
         init_std=float(head_cfg.get("init_std", 0.02)),
     )
 
 
 class Head(nn.Module):
-    """Per-event projection head: norm -> optional MLP -> linear -> optional act.
+    """Per-event projection head: feed-forward body -> linear -> optional act.
 
     The standard projection from a backbone's pooled per-event features
     `(B, embedding_dim)` to logits `(B, dim_out)`.
+
+    Parameters
+    ----------
+    embedding_dim : int
+        Input dimension (the backbone's pooled per-event feature size).
+    dim_out : int
+        Number of output logits.
+    n_layers : int, optional
+        Number of feed-forward blocks (`select_ff_block` depth). `0` yields a linear probe. Default 1.
+    hidden_dim : int or None, optional
+        Output width of the feed-forward body, fed into the logits projection. Defaults to
+        `embedding_dim` when None.
+    mult : float, optional
+        Feed-forward intermediate expansion inside each block, relative to `embedding_dim`. Default 4.
+    activation : str, optional
+        Feed-forward variant: `"relu"`, `"gelu"`, `"geglu"`, or `"swiglu"`. Default `"gelu"`.
+    dropout : float, optional
+        Dropout probability inside each block. Default 0.0.
+    norm_type : str, optional
+        Per-block pre-norm. One of `"LayerNorm"`, `"RMSNorm"`, or `"none"`. Default `"RMSNorm"`.
+    residual : bool, optional
+        Add a residual connection around each block whose input and output dims match. Default False.
+    output_dropout : bool, optional
+        Apply dropout after the final block's projection. Default True.
+    act_out : str or None, optional
+        Output activation. None leaves raw logits (for CE / BCE-with-logits). Default None.
+    init_std : float, optional
+        Truncated-normal std for the logits-projection weights. Default 0.02.
     """
 
     def __init__(
@@ -60,8 +101,12 @@ class Head(nn.Module):
         dim_out: int,
         n_layers: int = 1,
         hidden_dim: int | None = None,
+        mult: float = 4.0,
+        activation: str = "gelu",
         dropout: float = 0.0,
         norm_type: str = "RMSNorm",
+        residual: bool = False,
+        output_dropout: bool = True,
         act_out: str | None = None,
         init_std: float = 0.02,
     ) -> None:
@@ -69,24 +114,28 @@ class Head(nn.Module):
         if n_layers < 0:
             raise ValueError(f"n_layers must be >= 0, got {n_layers}.")
 
+        if norm_type is not None and norm_type.lower() not in {"layernorm", "rmsnorm", "none"}:
+            raise ValueError(f"Head norm_type must be one of {{LayerNorm, RMSNorm, none}}, got {norm_type!r}.")
+
         hidden_dim = hidden_dim if hidden_dim is not None else embedding_dim
-        self.norm, _ = select_norm(norm_type, embedding_dim, allowed={"LayerNorm", "RMSNorm"})
 
-        hidden_layers: list[nn.Module] = []
-        in_dim = embedding_dim
-        for i in range(n_layers):
-            if i > 0:
-                inner_norm, _ = select_norm(norm_type, in_dim, allowed={"LayerNorm", "RMSNorm"})
-                hidden_layers.append(inner_norm)
-
-            hidden_layers.append(nn.Linear(in_dim, hidden_dim))
-            hidden_layers.append(nn.GELU())
-            if dropout > 0.0:
-                hidden_layers.append(nn.Dropout(dropout))
-
+        if n_layers >= 1:
+            self.body: nn.Module = select_ff_block(
+                activation,
+                embedding_dim,
+                mult=mult,
+                dropout=dropout,
+                norm_type=norm_type,
+                dim_out=hidden_dim,
+                output_dropout=output_dropout,
+                depth=n_layers,
+                residual=residual,
+            )
             in_dim = hidden_dim
-
-        self.hidden = nn.Sequential(*hidden_layers)
+        else:
+            # linear probe: normalize the pooled features, then project straight to logits
+            self.body, _ = select_norm(norm_type, embedding_dim, allowed={"LayerNorm", "RMSNorm"})
+            in_dim = embedding_dim
 
         self.fc_out = nn.Linear(in_dim, dim_out)
         nn.init.trunc_normal_(self.fc_out.weight, std=init_std)
@@ -95,8 +144,7 @@ class Head(nn.Module):
         self.act_out = get_activation(act_out)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.norm(x)
-        x = self.hidden(x)
+        x = self.body(x)
         x = self.fc_out(x)
         return self.act_out(x)
 
@@ -213,8 +261,12 @@ def make_head(embedding_dim: int, dim_out: int, head_config: HeadConfig | None) 
         dim_out=dim_out,
         n_layers=cfg.n_layers,
         hidden_dim=cfg.hidden_dim,
+        mult=cfg.mult,
+        activation=cfg.activation,
         dropout=cfg.dropout,
         norm_type=cfg.norm_type,
+        residual=cfg.residual,
+        output_dropout=cfg.output_dropout,
         act_out=cfg.act_out,
         init_std=cfg.init_std,
     )

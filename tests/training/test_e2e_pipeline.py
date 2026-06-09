@@ -301,6 +301,7 @@ def test_full_cli_pipeline_e2e(
     onnx_out = out_root / "onnx"
     onnx_out.mkdir()
 
+    inference_block = _inference_cfg()
     cfg_for_onnx = _full_cfg(
         root_data_dir=root_data_dir,
         scaler_save_path=scaler_save_path,
@@ -308,14 +309,16 @@ def test_full_cli_pipeline_e2e(
         run_name="e2e",
         checkpoint_load=last_ckpt.name,
         checkpoint_save_path=str(ckpt_dir),
-        inference_block=_inference_cfg(),
+        inference_block=inference_block,
     )
     onnx_args = argparse.Namespace(output_dir=str(onnx_out), name="e2e_model", opset=17)
     _onnx_export_run(cfg_for_onnx, onnx_args)
 
-    onnx_file = onnx_out / "e2e_model.onnx"
+    # the export tags the base name with the configured source_name and task
+    export_stem = f"e2e_model_{inference_block['source_name']}_{inference_block['task']}"
+    onnx_file = onnx_out / f"{export_stem}.onnx"
     assert onnx_file.is_file(), f"onnx-export: file missing {onnx_file}"
-    metadata_file = onnx_out / "e2e_model_metadata.json"
+    metadata_file = onnx_out / f"{export_stem}_metadata.json"
     assert metadata_file.is_file(), f"onnx-export: metadata missing {metadata_file}"
 
     # ------------------------------------------------------------------

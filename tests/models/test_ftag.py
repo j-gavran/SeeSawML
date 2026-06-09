@@ -526,7 +526,7 @@ def test_model_ftag_requires_flavor_in_config() -> None:
 
 
 def test_extraction_reads_flavor_from_ftag_config() -> None:
-    """kin[6] carries the ftag flavor column for the gated jet modality, zeros elsewhere."""
+    """kin[6] carries the ftag flavor column for the gated jet modality, untagged sentinel -1 elsewhere."""
     model = _make_model(with_ftag=True)
     B = 2
     batch: dict[str, dict[str, torch.Tensor]] = {}
@@ -545,6 +545,6 @@ def test_extraction_reads_flavor_from_ftag_config() -> None:
     assert flavor is not None
     jet_idx = model._modality_index["jets"]
     is_jet = modality_ids == jet_idx
-    # jet positions carry the quantile (3.0); non-jet positions are zero
+    # jet positions carry the quantile (3.0). Non-jet positions carry the untagged sentinel -1.
     torch.testing.assert_close(flavor[is_jet], torch.full_like(flavor[is_jet], 3.0))
-    assert (flavor[~is_jet] == 0.0).all()
+    assert (flavor[~is_jet] == -1.0).all()

@@ -758,7 +758,7 @@ class ParticleTransformer(Backbone):
             else:
                 raise RuntimeError(f"Modality {mod_name!r} has no `energy` column and no `rest_mass` in its spec!")
 
-            # per-particle ftag quantile scalar (zeros for modalities the ftag bias doesn't gate)
+            # per-particle ftag quantile scalar (-1 for modalities the ftag bias doesn't gate)
             if self._has_ftag:
                 flavor_col = self._ftag_flavor_col
                 if flavor_col is None:
@@ -767,7 +767,7 @@ class ParticleTransformer(Backbone):
                 if self._ftag_flavor_modalities is None or mod_name in self._ftag_flavor_modalities:
                     flavor = mod[flavor_col].to(pt.dtype)
                 else:
-                    flavor = torch.zeros_like(pt)
+                    flavor = -torch.ones_like(pt)
 
             valid = mod.get("valid", None)
             if valid is None:

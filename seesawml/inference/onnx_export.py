@@ -457,7 +457,7 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
         "--name",
         type=str,
         default=None,
-        help="Base name of the exported files. Default: experiment_config.run_name or the checkpoint stem.",
+        help="Base name of the exported files.",
     )
     parser.add_argument(
         "--opset",
@@ -586,6 +586,8 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if name is None:
         run_name = cfg.experiment_config.get("run_name") if "experiment_config" in cfg else None
         name = run_name or Path(ckpt_path).stem
+
+    name = f"{name}_{inference_cfg.source_name}_{inference_cfg.task}"
 
     class_labels = _resolve_class_labels(model_conf, inference_cfg.task)
     if not class_labels and inference_cfg.num_classes is not None:
