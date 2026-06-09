@@ -55,8 +55,9 @@ def _per_source_normalization(source_name: str, hash_key: str) -> dict[int, dict
 def resolve_mc_normalization(
     dataset_conf: DictConfig | dict[str, Any],
     n_classes: int,
+    class_names: list[str] | None = None,
 ) -> tuple[list[list[float]], list[list[float]]]:
-    """Build `[n_sources, n_classes]` clip + mean_clipped tables from per-source MC pickles.
+    """Build `[n_source_names, n_classes]` clip + mean_clipped tables from per-source MC pickles.
 
     Missing (source, class) cells fall back to `clip=+inf` and `mean=1.0` so the
     runtime normalization is a no-op for that cell rather than producing zeros.
@@ -65,18 +66,21 @@ def resolve_mc_normalization(
     if not sources:
         raise RuntimeError("mc_weight_normalization=auto: no sources declared in dataset_conf.sources.")
 
+    source_names: list[str] = []
+    seen_names: set[str] = set()
+    for _, name in sources:
+        if name not in seen_names:
+            seen_names.add(name)
+            source_names.append(name)
+
     hash_key = get_hash_key(dataset_conf, to_hash=True)
 
-    n_sources = max(sid for sid, _ in sources) + 1
-    clip = [[math.inf] * n_classes for _ in range(n_sources)]
-    mean_clipped = [[1.0] * n_classes for _ in range(n_sources)]
-
-    pooled_clip: dict[tuple[int, int], float] = {}
-    pooled_mean_num: dict[tuple[int, int], float] = {}  # sum of mean_clipped weighted by 1 per name
-    pooled_mean_den: dict[tuple[int, int], int] = {}
+    n_source_names = len(source_names)
+    clip = [[math.inf] * n_classes for _ in range(n_source_names)]
+    mean_clipped = [[1.0] * n_classes for _ in range(n_source_names)]
 
     missing: list[str] = []
-    for sid, name in sources:
+    for idx, name in enumerate(source_names):
         stats = _per_source_normalization(name, hash_key)
         if stats is None:
             missing.append(name)
@@ -84,12 +88,8 @@ def resolve_mc_normalization(
         for label, vals in stats.items():
             if not (0 <= label < n_classes):
                 continue
-            key = (sid, int(label))
-            v_clip = float(vals["clip"])
-            v_mean = float(vals["mean_clipped"])
-            pooled_clip[key] = max(pooled_clip.get(key, -math.inf), v_clip)
-            pooled_mean_num[key] = pooled_mean_num.get(key, 0.0) + v_mean
-            pooled_mean_den[key] = pooled_mean_den.get(key, 0) + 1
+            clip[idx][int(label)] = float(vals["clip"])
+            mean_clipped[idx][int(label)] = float(vals["mean_clipped"])
 
     if missing:
         cw_dir = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "mc_class_weights")
@@ -98,9 +98,12 @@ def resolve_mc_normalization(
             f"{missing} at {cw_dir}/<source>_{hash_key}.p."
         )
 
-    for (sid, label), v in pooled_clip.items():
-        clip[sid][label] = v
-        mean_clipped[sid][label] = pooled_mean_num[(sid, label)] / max(pooled_mean_den[(sid, label)], 1)
+    labels = class_names if class_names and len(class_names) == n_classes else [str(c) for c in range(n_classes)]
+    for idx, name in enumerate(source_names):
+        cells = ", ".join(
+            f"{labels[c]}: clip={clip[idx][c]:.4g} mean={mean_clipped[idx][c]:.4g}" for c in range(n_classes)
+        )
+        logging.info(f"MC weight normalization {name!r}: {cells}")
 
     return clip, mean_clipped
 
@@ -121,7 +124,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
 
     Walks `model_conf.tasks` (or `model_conf.task`), for each task with
     `use_mc_weights: true` and `mc_weight_normalization: true`, computes
-    `[n_sources, n_classes]` `clip` + `mean_clipped` tables from the
+    `[n_source_names, n_classes]` `clip` + `mean_clipped` tables from the
     per-source MC pickles and writes them onto the task as `mc_norm_clip` /
     `mc_norm_mean`. After resolution the flag is flipped to `false`.
     `model_conf` is mutated in place.
@@ -177,6 +180,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
         clip, mean_clipped = resolve_mc_normalization(
             dataset_conf=dataset_conf,
             n_classes=len(task_classes),
+            class_names=task_classes,
         )
 
         _set_task_field(task_cfg, "mc_norm_clip", clip)
@@ -186,7 +190,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
 
         logging.info(
             f"Task {task_cfg.get('name', '?')!r}: added mc_norm_clip / mc_norm_mean "
-            f"({len(clip)} sources x {len(task_classes)} classes)"
+            f"({len(clip)} source names x {len(task_classes)} classes)"
         )
 
     return None

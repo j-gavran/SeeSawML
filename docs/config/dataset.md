@@ -373,6 +373,8 @@ $$
 
 where $w_{\text{clip}}$ and $\overline{|w|}$ are the cached per-class clip threshold and mean absolute weight. After this transform the per-class average normalized weight is approximately 1.0. The transformed weight multiplies the loss per event.
 
+The clip and mean tables are a `[n_source_names, n_classes]` matrix indexed by source name (not source ID), so sources sharing an ID still get independent rows. This matches how `class_weights: auto` keys its table.
+
 !!! example "Enabling all three weighting mechanisms"
     In `dataset_config`:
 

@@ -89,7 +89,7 @@ class ClassificationTask(Task):
                 )
             if clip_t.dim() != 2 or clip_t.shape[1] != self.n_classes:
                 raise ValueError(
-                    f"mc_norm_clip / mc_norm_mean must be `[n_sources, n_classes={self.n_classes}]`, "
+                    f"mc_norm_clip / mc_norm_mean must be `[n_source_names, n_classes={self.n_classes}]`, "
                     f"got shape {tuple(clip_t.shape)}."
                 )
             self.register_buffer("mc_norm_clip", clip_t, persistent=False)
@@ -145,7 +145,7 @@ class ClassificationTask(Task):
             if self.mc_norm_clip is not None and self.mc_norm_mean is not None:
                 w = torch.abs(w)
 
-                src = view.source_ids.long().view(-1)
+                src = view.source_name_indices.long().view(-1)
                 target_cls = target.long().view(-1) if self.is_multiclass else view.y.long().view(-1)
 
                 clip = self.mc_norm_clip.to(dtype=loss.dtype)[src, target_cls]
