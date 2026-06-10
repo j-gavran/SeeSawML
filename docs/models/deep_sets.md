@@ -14,10 +14,11 @@ The model is permutation-invariant: the same result regardless of how particles 
 
 ### Attention Pooling
 
-When `set_pooling: "attention"`, an `AttentionPooling` module replaces scalar pooling with a cross-attention readout. A set of learned query vectors attends over the phi-encoded tokens, producing a per-event summary that can focus on different parts of the set. Two modes are available via `pooling_config.mode`:
+When `set_pooling: "attention"`, an `AttentionPooling` module replaces scalar pooling with a cross-attention readout. A set of learned query vectors attends over the phi-encoded tokens, producing a per-event summary that can focus on different parts of the set. Three modes are available via `pooling_config.mode`:
 
 - `"shared"` - one query vector shared across all tasks. Output shape: `(B, D)`.
 - `"per_task"` - one query per task. Output shape: `(B, num_tasks, D)`. Each task head receives its own slice.
+- `"multi_query"` - a block of `n_queries` queries per task, each block combined into one vector by the `combine` strategy (`concat` or `mean`). Output shape: `(B, num_tasks, D)`. With a single task this is one richer shared readout.
 
 ## References
 

@@ -46,8 +46,12 @@ Only consulted when `set_pooling: attention`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `mode` | `shared` | `shared` produces one pooled vector for all heads. `per_task` produces one per task (requires `kind: cross`). |
-| `kind` | - | Must be set to `cross` when `mode: per_task`. |
+| `mode` | `shared` | `shared` produces one pooled vector for all heads. `per_task` produces one per task head. `multi_query` gives each head its own block of `n_queries` queries, combined into one vector. `per_task` and `multi_query` require `kind: cross`. |
+| `kind` | - | Must be set to `cross` when `mode` is `per_task` or `multi_query`. |
+| `n_queries` | `4` | Number of pooling queries per task. Only read when `mode: multi_query`. |
+| `combine` | `concat` | How a task's `n_queries` views are merged. `concat` projects them with a learned linear layer. `mean` averages them. Only read when `mode: multi_query`. |
+
+The per-task vectors pass through the rho decoder before the heads, the same as `per_task`.
 
 ## `backbone.attention`
 

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 import torch
-from seesawml.models.attention.pooling import AttentionPooling, VarlenAttentionPooling
+from seesawml.models.attention.pooling import (
+    AttentionPooling,
+    MultiQueryCombiner,
+    PoolingConfig,
+    VarlenAttentionPooling,
+)
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 
 HAS_CUDA = torch.cuda.is_available()
@@ -118,3 +123,123 @@ class TestVarlenAttentionPooling:
         )
         out2 = pool(stream2)
         torch.testing.assert_close(out1[0], out2[0], atol=1e-5, rtol=1e-5)
+
+
+class TestMultiQueryCombiner:
+    def test_concat_output_shape(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        out = combiner(torch.randn(3, 4, 16))
+        assert out.shape == (3, 16)
+
+    def test_mean_output_shape(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="mean").eval()
+        out = combiner(torch.randn(3, 4, 16))
+        assert out.shape == (3, 16)
+
+    def test_concat_has_linear_projection(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat")
+        assert isinstance(combiner.proj, torch.nn.Linear)
+        assert combiner.proj.weight.shape == (16, 64)
+
+    def test_mean_is_projection_free(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="mean")
+        assert isinstance(combiner.proj, torch.nn.Identity)
+        # no learned linear, so no parameter named like the projection weight
+        assert not any(name.startswith("proj.") for name, _ in combiner.named_parameters())
+
+    def test_single_query_is_passthrough_shape(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=1, combine="concat").eval()
+        out = combiner(torch.randn(2, 1, 16))
+        assert out.shape == (2, 16)
+
+    def test_rejects_wrong_query_count(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        with pytest.raises(RuntimeError):
+            combiner(torch.randn(3, 3, 16))
+
+    def test_rejects_wrong_dim(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        with pytest.raises(RuntimeError):
+            combiner(torch.randn(3, 4, 8))
+
+    def test_rejects_non_3d(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        with pytest.raises(RuntimeError):
+            combiner(torch.randn(3, 16))
+
+    def test_rejects_bad_combine(self) -> None:
+        with pytest.raises(ValueError):
+            MultiQueryCombiner(dim=16, n_queries=4, combine="bogus")
+
+    @pytest.mark.parametrize("combine", ["concat", "mean"])
+    def test_combine_blocks_shape(self, combine: str) -> None:
+        """`combine_blocks` reduces (B, K*N, D) to one vector per block -> (B, K, D)."""
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine=combine).eval()
+        out = combiner.combine_blocks(torch.randn(3, 3 * 4, 16))  # 3 blocks of 4 queries
+        assert out.shape == (3, 3, 16)
+
+    def test_combine_blocks_single_block_matches_forward(self) -> None:
+        """One block of n_queries reduces to the same vector forward would give."""
+        torch.manual_seed(0)
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        x = torch.randn(2, 4, 16)
+        out_blocks = combiner.combine_blocks(x)  # (2, 1, 16)
+        out_forward = combiner(x)  # (2, 16)
+        assert out_blocks.shape == (2, 1, 16)
+        torch.testing.assert_close(out_blocks[:, 0], out_forward)
+
+    def test_combine_blocks_rejects_non_multiple(self) -> None:
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        with pytest.raises(RuntimeError):
+            combiner.combine_blocks(torch.randn(3, 10, 16))  # 10 not a multiple of 4
+
+    def test_end_to_end_pool_then_combine(self) -> None:
+        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4, dropout=0.0).eval()
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
+        stream = _make_dense(3, 5, 16, [5, 3, 1])
+        out = combiner(pool(stream))
+        assert out.shape == (3, 16)
+        assert out.abs().sum().item() > 0
+
+
+class TestPoolingConfigMultiQuery:
+    def test_valid_multi_query(self) -> None:
+        cfg = PoolingConfig(kind="cross", mode="multi_query", n_queries=8, combine="mean")
+        assert cfg.n_queries == 8
+        assert cfg.combine == "mean"
+
+    def test_multi_query_requires_cross(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig(kind="class", mode="multi_query")
+
+    def test_multi_query_rejects_zero_queries(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig(kind="cross", mode="multi_query", n_queries=0)
+
+    def test_multi_query_rejects_bad_combine(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig(kind="cross", mode="multi_query", combine="bogus")
+
+    def test_unknown_mode_rejected(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig(kind="cross", mode="bogus")
+
+    def test_from_yaml_multi_query(self) -> None:
+        cfg = PoolingConfig.from_yaml({"kind": "cross", "mode": "multi_query", "n_queries": 8, "combine": "mean"})
+        assert cfg.mode == "multi_query"
+        assert cfg.n_queries == 8
+        assert cfg.combine == "mean"
+
+    def test_from_yaml_multi_query_defaults(self) -> None:
+        cfg = PoolingConfig.from_yaml({"kind": "cross", "mode": "multi_query"})
+        assert cfg.n_queries == 4
+        assert cfg.combine == "concat"
+
+    def test_from_yaml_rejects_stray_keys(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig.from_yaml({"kind": "cross", "mode": "shared", "n_queries": 8})
+
+    def test_from_yaml_back_compat(self) -> None:
+        assert PoolingConfig.from_yaml(None).mode == "shared"
+        assert PoolingConfig.from_yaml("cross").kind == "cross"
+        assert PoolingConfig.from_yaml({"kind": "cross", "mode": "per_task"}).mode == "per_task"

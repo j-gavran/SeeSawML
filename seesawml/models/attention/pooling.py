@@ -28,26 +28,63 @@ class PoolingConfig:
 
     `mode`:
 
-      - `"shared"` - one pooled vector feeds every task's head
-        (default; matches single-task legacy behaviour).
+      - `"shared"` - one pooled vector feeds every task's head. This
+        matches the single-task CLS token behaviour.
       - `"per_task"` - only valid with `kind="cross"`. Allocates one
-        learnable query per task; each head reads its own slot.
+        learnable query per task. Each head reads its own slot.
+      - `"multi_query"` - only valid with `kind="cross"`. Allocates
+        `n_queries` learnable pooling queries per task (so
+        `n_tasks * n_queries` in total) and combines each task's
+        `(B, n_queries, D)` views into its own `(B, D)` vector. With a
+        single task this is one richer shared readout. With several
+        tasks each head reads its own `n_queries`-query block.
+
+    `n_queries`:
+
+      Number of learnable pooling queries per task. Only used when
+      `mode="multi_query"`.
+
+    `combine`:
+
+      How the `multi_query` views are reduced to a single vector. Only
+      used when `mode="multi_query"`.
+
+      - `"concat"` - flatten the views and project back to `D` with a
+        learned linear layer.
+      - `"mean"` - average the views (no extra parameters).
     """
 
     kind: str = "class"
     mode: str = "shared"
+    n_queries: int = 4
+    combine: str = "concat"
 
     def __post_init__(self) -> None:
         if self.kind not in ("class", "cross"):
             raise ValueError(f"PoolingConfig.kind must be 'class' or 'cross', got {self.kind!r}.")
-        if self.mode not in ("shared", "per_task"):
-            raise ValueError(f"PoolingConfig.mode must be 'shared' or 'per_task', got {self.mode!r}.")
+
+        if self.mode not in ("shared", "per_task", "multi_query"):
+            raise ValueError(f"PoolingConfig.mode must be 'shared', 'per_task' or 'multi_query', got {self.mode!r}.")
+
         if self.mode == "per_task" and self.kind != "cross":
             raise ValueError(
                 f"PoolingConfig(mode='per_task') requires kind='cross', got kind={self.kind!r}. "
-                "Per-task pooling is only supported on cross-attention pooling; switch to "
+                "Per-task pooling is only supported on cross-attention pooling. Switch to "
                 "kind='cross' or use a shared CLS."
             )
+
+        if self.mode == "multi_query":
+            if self.kind != "cross":
+                raise ValueError(
+                    f"PoolingConfig(mode='multi_query') requires kind='cross', got kind={self.kind!r}. "
+                    "Multi-query pooling is only supported on cross-attention pooling. Switch to "
+                    "kind='cross' or use a shared CLS."
+                )
+            if self.n_queries < 1:
+                raise ValueError(f"PoolingConfig.n_queries must be >= 1, got {self.n_queries}.")
+
+            if self.combine not in ("concat", "mean"):
+                raise ValueError(f"PoolingConfig.combine must be 'concat' or 'mean', got {self.combine!r}.")
 
     @classmethod
     def from_yaml(cls, cfg: Mapping[str, Any] | str | None) -> "PoolingConfig":
@@ -55,15 +92,26 @@ class PoolingConfig:
 
         Accepts either a mapping (`{kind: ..., mode: ...}`) or a bare
         string (treated as `kind` with default `mode`). `None` returns
-        the default config.
+        the default config. The `n_queries` and `combine` keys are only
+        valid when `mode="multi_query"`.
         """
         if cfg is None:
             return cls()
         if isinstance(cfg, str):
             return cls(kind=str(cfg))
+
+        mode = str(cfg.get("mode", "shared"))
+        if mode != "multi_query":
+            stray = sorted(k for k in ("n_queries", "combine") if k in cfg)
+            if stray:
+                raise ValueError(f"PoolingConfig: {stray} are only valid with mode='multi_query', got mode={mode!r}.")
+            return cls(kind=str(cfg.get("kind", "class")), mode=mode)
+
         return cls(
             kind=str(cfg.get("kind", "class")),
-            mode=str(cfg.get("mode", "shared")),
+            mode=mode,
+            n_queries=int(cfg.get("n_queries", 4)),
+            combine=str(cfg.get("combine", "concat")),
         )
 
 
@@ -158,6 +206,85 @@ class VarlenAttentionPooling(nn.Module):
         return out.view(B, self.num_queries, -1)
 
 
+class MultiQueryCombiner(nn.Module):
+    """Reduce `(B, N, D)` multi-query pooled views into one `(B, D)` event vector.
+
+    Two strategies:
+
+      - `"concat"` - flatten the views to `(B, N * D)`, then project back
+        to `D` with a single learned linear layer. The projection learns
+        how to weight and mix the views.
+      - `"mean"` - average over the query axis (no extra parameters).
+
+    The combined vector is returned without a norm, matching the other
+    pooling modes. Task heads pre-norm their pooled input themselves.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        n_queries: int,
+        combine: str = "concat",
+    ) -> None:
+        super().__init__()
+        if combine not in ("concat", "mean"):
+            raise ValueError(f"MultiQueryCombiner: combine must be 'concat' or 'mean', got {combine!r}.")
+
+        self.dim = dim
+        self.n_queries = n_queries
+        self.combine = combine
+
+        self.proj: nn.Module = nn.Linear(n_queries * dim, dim) if combine == "concat" else nn.Identity()
+
+    def forward(self, pooled: torch.Tensor) -> torch.Tensor:
+        if pooled.dim() != 3:
+            raise RuntimeError(f"MultiQueryCombiner expects a (B, N, D) input, got shape {tuple(pooled.shape)}.")
+
+        if pooled.shape[1] != self.n_queries:
+            raise RuntimeError(
+                f"MultiQueryCombiner: query axis {pooled.shape[1]} does not match "
+                f"configured n_queries {self.n_queries}."
+            )
+
+        if pooled.shape[-1] != self.dim:
+            raise RuntimeError(
+                f"MultiQueryCombiner: last dim {pooled.shape[-1]} does not match configured dim {self.dim}."
+            )
+
+        if self.combine == "concat":
+            b = pooled.shape[0]
+            return self.proj(pooled.reshape(b, self.n_queries * self.dim))  # (B, D)
+
+        return pooled.mean(dim=1)  # (B, D)
+
+    def combine_blocks(self, pooled: torch.Tensor) -> torch.Tensor:
+        """Combine a stack of per-block query groups into one vector per block.
+
+        `pooled` is `(B, K * n_queries, D)`, laid out as block 0's
+        `n_queries` queries, then block 1's, and so on. Each block is
+        reduced to a single `(B, D)` vector by `forward`, giving
+        `(B, K, D)`. The `multi_query` pooling mode uses this with one
+        block per task.
+        """
+        if pooled.dim() != 3:
+            raise RuntimeError(
+                f"MultiQueryCombiner.combine_blocks expects a (B, K*N, D) input, got shape {tuple(pooled.shape)}."
+            )
+
+        b, q, d = pooled.shape
+        if q % self.n_queries != 0:
+            raise RuntimeError(
+                f"MultiQueryCombiner.combine_blocks: query axis {q} is not a multiple of n_queries {self.n_queries}."
+            )
+
+        n_blocks = q // self.n_queries
+        # fold the block axis into the batch so the shared combiner runs once,
+        # then unfold back to `(B, K, D)`
+        blocks = pooled.reshape(b * n_blocks, self.n_queries, d)
+        combined = self.forward(blocks)  # (B * K, D)
+        return combined.reshape(b, n_blocks, d)
+
+
 class FieldAttentionPool(nn.Module):
     """Pool over the per-field axis with a per-modality learnable query.
 
@@ -184,25 +311,6 @@ class FieldAttentionPool(nn.Module):
     - dense particle: `(B, N, F, dim)`
     - varlen particle: `(T, F, dim)`
     - event scalar: `(B, F, dim)`
-
-    Notes
-    -----
-    By default no F-axis key padding mask is applied. Non-finite per-
-    cell values are zeroed upstream in `FieldEmbedder._apply_transform`
-    and fully-padded rows are zeroed downstream by
-    `ParticleEmbedder.zero_pad_tokens`. Because `CrossAttention`'s
-    `to_q`, `to_kv`, and `to_out` use `bias=False`, a zero-valued field
-    produces a zero key and a zero value, so its contribution to the
-    weighted sum is exactly zero.
-
-    The subtle case is partial padding: a row with some valid and some
-    zero fields. The zero fields produce zero logits, which still take a
-    uniform share of the softmax denominator and depress the valid
-    weights by a `1 / (F + e^L * F_invalid)` factor. The output is still
-    a valid pooled vector, just slightly attenuated. Callers that have
-    a true per-cell validity mask can pass it via `field_mask` to get
-    exact masking with an automatic guard against the fully-padded-row
-    NaN softmax case.
     """
 
     def __init__(

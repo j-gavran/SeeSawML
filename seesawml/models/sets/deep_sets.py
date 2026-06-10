@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 from seesawml.models.attention.config import AttentionEncoderConfig
-from seesawml.models.attention.pooling import AttentionPooling, PoolingConfig
+from seesawml.models.attention.pooling import AttentionPooling, MultiQueryCombiner, PoolingConfig
 from seesawml.models.backbone import Backbone, register_backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
@@ -65,7 +65,9 @@ class DeepSetsConfig(ModelConfig):
         - `"sum"` - masked sum.
         - `"max"` - masked max (invalid positions filled with `-inf`).
         - `"attention"` - `AttentionPooling`. Reads `pooling_config.mode`
-          to decide between one shared query vs. one per task.
+          to decide between one shared query (`"shared"`), one query per
+          task (`"per_task"`), or a per-task block of `n_queries` queries
+          combined into one vector per task (`"multi_query"`).
     """
 
     embedding_dim: int = 64
@@ -278,8 +280,10 @@ class DeepSets(Backbone):
     4. Phi encoder: stack of `DeepSetsBlock` (pre-norm SwiGLU/GeGLU/GELU
        residual MLPs) applied per token. No cross-token mixing - set
        equivariance preserved.
-    5. Pool to `(B, D)` (mean / sum / max with valid mask) or to
-       `(B, num_queries, D)` (`AttentionPooling`).
+    5. Pool to `(B, D)` (mean / sum / max with valid mask, or shared
+       attention) or to `(B, n_tasks, D)` (per_task and multi_query
+       attention). multi_query combines each task's `n_queries` views
+       into that task's vector before the rho decoder.
     6. rho decoder MLP (the classical Deep Sets post-pool block).
     7. Per-task heads project decoder output to logits.
 
@@ -371,6 +375,7 @@ class DeepSets(Backbone):
         )
 
         self.pool: AttentionPooling | None = None
+        self.query_combiner: MultiQueryCombiner | None = None
         if attn_config is not None and ds_config.set_pooling == "attention":
             self._setup_attention_pool(attn_config, encoder_out_dim)
 
@@ -386,7 +391,13 @@ class DeepSets(Backbone):
 
     def _setup_attention_pool(self, attn_config: AttentionEncoderConfig, encoder_dim: int) -> None:
         block = attn_config.block
-        num_queries = len(self.tasks) if self.pooling_config.mode == "per_task" else 1
+        if self.pooling_config.mode == "per_task":
+            num_queries = len(self.tasks)
+        elif self.pooling_config.mode == "multi_query":
+            num_queries = len(self.tasks) * self.pooling_config.n_queries
+        else:
+            num_queries = 1
+
         self.pool = AttentionPooling(
             dim=encoder_dim,
             heads=block.heads,
@@ -399,6 +410,13 @@ class DeepSets(Backbone):
             talking_heads=block.talking_heads,
             sdp_backend=block.sdp_backend,
         )
+
+        if self.pooling_config.mode == "multi_query":
+            self.query_combiner = MultiQueryCombiner(
+                dim=encoder_dim,
+                n_queries=self.pooling_config.n_queries,
+                combine=self.pooling_config.combine,
+            )
 
     def forward(
         self,
@@ -455,16 +473,16 @@ class DeepSets(Backbone):
         # 10. Pool
         pooled = self._pool(dense_stream)
 
-        # 11. rho decoder
-        if self.set_pooling == "attention" and self.pooling_config.mode == "per_task":
-            decoded = self.rho(pooled)  # (B, num_queries, decoder_out_dim)
-        else:
-            decoded = self.rho(pooled)  # (B, decoder_out_dim)
+        # 11. rho decoder. Per-task and multi_query attention pooling produce a
+        # `(B, n_tasks, D)` stack (one vector per task) and rho broadcasts over
+        # the task axis. Every other pooling produces a single `(B, D)` vector.
+        decoded = self.rho(pooled)
 
         # 12. Per-task heads
         per_task_logits: dict[str, torch.Tensor] = {}
 
-        if self.set_pooling == "attention" and self.pooling_config.mode == "per_task":
+        per_task_pool = self.set_pooling == "attention" and self.pooling_config.mode in ("per_task", "multi_query")
+        if per_task_pool:
             for i, (name, head) in enumerate(self.heads.items()):
                 per_task_logits[name] = head(decoded[:, i])
 
@@ -492,6 +510,13 @@ class DeepSets(Backbone):
             pooled = self.pool(stream)  # (B, num_queries, D)
             if self.pooling_config.mode == "per_task":
                 return pooled
+
+            if self.pooling_config.mode == "multi_query":
+                if self.query_combiner is None:
+                    raise RuntimeError("set_pooling='attention', mode='multi_query' but no query combiner was built!")
+
+                # (B, n_tasks * n_queries, D) -> per-task block combine -> (B, n_tasks, D)
+                return self.query_combiner.combine_blocks(pooled)
 
             return pooled[:, 0]
 

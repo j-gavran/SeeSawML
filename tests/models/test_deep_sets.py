@@ -331,6 +331,48 @@ def test_attention_pool_per_task_forward_shape() -> None:
     assert out["t_b"].shape == (B, 1)
 
 
+@pytest.mark.parametrize("combine", ["concat", "mean"])
+def test_attention_pool_multi_query_forward_shape(combine: str) -> None:
+    """`pooling.mode='multi_query'` combines n_queries views into one vector, decoupled from task count."""
+    composer = _make_composer(dim=16)
+    attn = _attn_config(dim=16)
+    tasks: list[Task] = [
+        ClassificationTask(n_classes=3, loss_name="ce", task_name="t_a"),
+        ClassificationTask(n_classes=2, loss_name="bce", task_name="t_b"),
+    ]
+    model = DeepSets(
+        attn_config=attn,
+        tasks=tasks,
+        model_config=DeepSetsConfig(embedding_dim=16, set_pooling="attention"),
+        composer=composer,
+        stream_fuser=None,
+        use_varlen=False,
+        modality_dropout_p=0.0,
+        source_conditioning_config=SourceConditioningConfig(n_sources=0),
+        moe_config=None,
+        source_film_config=None,
+        pooling_config=PoolingConfig(kind="cross", mode="multi_query", n_queries=4, combine=combine),
+    )
+    model.eval()
+
+    # multi_query allocates one block of n_queries queries per task:
+    # 2 tasks * 4 queries = 8 total. The combiner reduces a single block.
+    assert model.query_combiner is not None
+    assert model.query_combiner.n_queries == 4
+    assert model.pool is not None
+    assert model.pool.num_queries == 8
+
+    B = 3
+    batch = _make_dense_batch(B, {"jets": [2, 1, 3], "electrons": [1, 0, 1], "muons": [0, 1, 1]})
+
+    with torch.no_grad():
+        out = model(batch)
+
+    assert set(out.keys()) == {"t_a", "t_b"}
+    assert out["t_a"].shape == (B, 3)
+    assert out["t_b"].shape == (B, 1)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Permutation equivariance + masking
 # ─────────────────────────────────────────────────────────────────────────────

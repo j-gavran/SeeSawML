@@ -50,6 +50,7 @@ test:
         - tests/models/test_ftag.py
         - tests/models/test_particle_transformer_met_injection.py
         - tests/models/test_particle_transformer_met_varlen.py
+        - tests/models/test_particle_transformer_pooling.py
         - tests/models/test_particle_transformer_varlen.py
         - tests/models/test_periodic.py
         - tests/models/test_piecewise.py

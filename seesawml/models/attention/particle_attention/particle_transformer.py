@@ -25,7 +25,12 @@ from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesEmbedder,
     derive_energy_from_mass,
 )
-from seesawml.models.attention.pooling import AttentionPooling, PoolingConfig, VarlenAttentionPooling
+from seesawml.models.attention.pooling import (
+    AttentionPooling,
+    MultiQueryCombiner,
+    PoolingConfig,
+    VarlenAttentionPooling,
+)
 from seesawml.models.backbone import Backbone, register_backbone
 from seesawml.models.components.moe import (
     LearnedMoEFFNAdapter,
@@ -140,6 +145,7 @@ class ParticleTransformer(Backbone):
         )
 
         self.pool: AttentionPooling | VarlenAttentionPooling | None = None
+        self.query_combiner: MultiQueryCombiner | None = None
         self._setup_pooling(block_config)
 
         # per block MoE adapters
@@ -538,7 +544,12 @@ class ParticleTransformer(Backbone):
                 "cross-attention pooling replaces the CLS token - disable CLS on the composer."
             )
 
-        num_queries = len(self.tasks) if self.pooling_config.mode == "per_task" else 1
+        if self.pooling_config.mode == "per_task":
+            num_queries = len(self.tasks)
+        elif self.pooling_config.mode == "multi_query":
+            num_queries = len(self.tasks) * self.pooling_config.n_queries
+        else:
+            num_queries = 1
 
         pool_cls: type[AttentionPooling] | type[VarlenAttentionPooling] = (
             VarlenAttentionPooling if self.use_varlen else AttentionPooling
@@ -555,6 +566,13 @@ class ParticleTransformer(Backbone):
             talking_heads=block_config.talking_heads,
             sdp_backend=block_config.sdp_backend,
         )
+
+        if self.pooling_config.mode == "multi_query":
+            self.query_combiner = MultiQueryCombiner(
+                dim=block_config.embedding_dim,
+                n_queries=self.pooling_config.n_queries,
+                combine=self.pooling_config.combine,
+            )
         return None
 
     def forward(
@@ -701,6 +719,18 @@ class ParticleTransformer(Backbone):
 
                 return per_task_logits
 
+            if self.pooling_config.mode == "multi_query":
+                if self.query_combiner is None:
+                    raise RuntimeError("pooling.mode='multi_query' but no query combiner was built!")
+                # `(B, n_tasks * n_queries, D)` -> combine each task's
+                # `n_queries`-query block into its own `(B, D)` vector
+                combined = self.query_combiner.combine_blocks(pooled_full)  # (B, n_tasks, D)
+                per_task_logits = {}
+                for i, (name, head) in enumerate(self.heads.items()):
+                    per_task_logits[name] = head(combined[:, i])
+
+                return per_task_logits
+
             pooled = pooled_full[:, 0]  # shared: returns a single `(B, D)`, feeds every task's head
         else:
             # Class pooling never reads from varlen - StreamFuser post_backbone has
@@ -735,6 +765,7 @@ class ParticleTransformer(Backbone):
 
         With `pooling_config.mode == 'shared'` the caller takes
         `pooled[:, 0]`. With `'per_task'` each task reads its own query slot.
+        With `'multi_query'` each task owns a block of `n_queries` queries.
         """
         if self.pool is None:
             raise RuntimeError("pooling.kind='cross' but no attention-pool module was built!")
