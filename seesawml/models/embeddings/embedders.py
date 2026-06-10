@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 import torch
 import torch.nn as nn
 
+from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import RMSNorm
 from seesawml.models.embeddings.categorical import PerSourceCategoricalEmbedding
 from seesawml.models.embeddings.config import (
@@ -18,17 +19,56 @@ from seesawml.models.embeddings.periodic import build_periodic_encoder
 from seesawml.models.embeddings.piecewise import build_piecewise_encoder
 
 
-class LinearEncodingLayer(nn.Module):
-    def __init__(self, in_dim: int, dim: int) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(in_dim, dim),
-            nn.GELU(),
-            nn.Linear(dim, dim),
-        )
+@dataclass(frozen=True)
+class FieldFuserConfig:
+    """Per-modality field_fuser net applied after a modality's fields are combined."""
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
+    fuse: str = "sum"  # combine mode: "sum" or "cat"
+    activation: str = "swiglu"
+    mult: float = 4.0
+    dropout: float = 0.0
+    norm_type: str | None = None
+    depth: int = 1
+    residual: bool = False
+    output_dropout: bool = True
+
+
+def build_field_fuser_config(cfg: Mapping[str, Any] | None) -> FieldFuserConfig | None:
+    """Parse a YAML `field_fuser:` block into a `FieldFuserConfig`. `None` -> field_fuser disabled."""
+    if cfg is None:
+        return None
+
+    allowed = {
+        "fuse",
+        "activation",
+        "mult",
+        "dropout",
+        "norm_type",
+        "depth",
+        "residual",
+        "output_dropout",
+    }
+
+    unknown = set(cfg.keys()) - allowed
+    if unknown:
+        raise ValueError(f"Unknown keys in `field_fuser:` config: {unknown}. Allowed: {allowed}.")
+
+    fuse = str(cfg.get("fuse", "sum"))
+    if fuse not in {"sum", "cat"}:
+        raise ValueError(f"`field_fuser.fuse` must be 'sum' or 'cat', got {fuse!r}.")
+
+    norm_type = cfg.get("norm_type", None)
+
+    return FieldFuserConfig(
+        fuse=fuse,
+        activation=str(cfg.get("activation", "swiglu")),
+        mult=float(cfg.get("mult", 4.0)),
+        dropout=float(cfg.get("dropout", 0.0)),
+        norm_type=str(norm_type) if norm_type is not None else None,
+        depth=int(cfg.get("depth", 1)),
+        residual=bool(cfg.get("residual", False)),
+        output_dropout=bool(cfg.get("output_dropout", True)),
+    )
 
 
 class FieldEmbedder(nn.Module):
@@ -50,8 +90,13 @@ class FieldEmbedder(nn.Module):
       initialized to 1.0) before summation. Lets the model learn
       explicit per-field importance weights rather than encoding them
       implicitly in the encoder magnitudes.
-    - `fuse_norm_type` (default `"RMSNorm"`): norm applied to the
+    - `fuse_norm_type` (default `None`): norm applied to the
       summed embedding. `None` skips the final norm entirely.
+    - `field_fuser` (default `None`): an optional `FieldFuserConfig`. When set,
+      the combined token runs through a small per-modality feed-forward
+      net (default SwiGLU, built via `select_ff_block`). Its `fuse` field
+      also selects how the per-field encodings are combined: `"sum"`
+      (default) or `"cat"` (concatenate, then project back to `dim`).
     """
 
     def __init__(
@@ -61,7 +106,8 @@ class FieldEmbedder(nn.Module):
         modality_name: str | None = None,
         per_field_norm: bool = False,
         per_field_weight: bool = False,
-        fuse_norm_type: str | None = "RMSNorm",
+        fuse_norm_type: str | None = None,
+        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__()
         if not fields:
@@ -80,7 +126,7 @@ class FieldEmbedder(nn.Module):
                     self.encoders[f.name] = build_periodic_encoder(f.transform, f.periodic, dim, f.name)
                 else:
                     in_dim = 2 if f.transform == "periodic" else 1
-                    self.encoders[f.name] = LinearEncodingLayer(in_dim, dim)
+                    self.encoders[f.name] = nn.Linear(in_dim, dim)
             elif f.kind == "categorical":
                 if f.cardinalities_per_source is None:
                     raise ValueError(f"{f.name}: categorical requires `cardinalities_per_source`!")
@@ -107,15 +153,43 @@ class FieldEmbedder(nn.Module):
             nn.ParameterDict({f.name: nn.Parameter(torch.ones(())) for f in self.fields}) if per_field_weight else None
         )
 
-        self.fuse: nn.Module | None
+        self.fuse_norm: nn.Module | None
         if fuse_norm_type is None:
-            self.fuse = None
+            self.fuse_norm = None
         elif fuse_norm_type == "LayerNorm":
-            self.fuse = nn.LayerNorm(dim)
+            self.fuse_norm = nn.LayerNorm(dim)
         elif fuse_norm_type == "RMSNorm":
-            self.fuse = RMSNorm(dim)
+            self.fuse_norm = RMSNorm(dim)
         else:
             raise ValueError(f"fuse_norm_type must be 'LayerNorm', 'RMSNorm', or None, got {fuse_norm_type!r}.")
+
+        # optional per-modality field_fuser net (combine mode + post-combine feed-forward)
+        field_fuser_cfg = (
+            field_fuser if isinstance(field_fuser, FieldFuserConfig) else build_field_fuser_config(field_fuser)
+        )
+        self.fuse_mode: str = "sum"
+        self.cat_proj: nn.Module | None = None
+        self.field_fuser_net: nn.Module | None = None
+
+        if field_fuser_cfg is not None:
+            if self.fuse_norm is not None and field_fuser_cfg.norm_type is not None:
+                raise ValueError("Specify only one of `fuse_norm_type` or `field_fuser.norm_type`!")
+
+            self.fuse_mode = field_fuser_cfg.fuse
+            if field_fuser_cfg.fuse == "cat":
+                self.cat_proj = nn.Linear(len(self.fields) * dim, dim)
+
+            self.field_fuser_net = select_ff_block(
+                activation=field_fuser_cfg.activation,
+                dim=dim,
+                mult=field_fuser_cfg.mult,
+                dropout=field_fuser_cfg.dropout,
+                norm_type=field_fuser_cfg.norm_type,
+                dim_out=dim,
+                output_dropout=field_fuser_cfg.output_dropout,
+                depth=field_fuser_cfg.depth,
+                residual=field_fuser_cfg.residual,
+            )
 
         self._init_weights()
 
@@ -205,7 +279,7 @@ class FieldEmbedder(nn.Module):
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
     ) -> torch.Tensor:
-        """Returns summed-and-normed embedding with shape `[..., dim]`.
+        """Returns the combined per-token embedding with shape `[..., dim]`.
 
         Leading shape follows the inputs: `[B, N, dim]` for dense jagged,
         `[T, dim]` for varlen jagged, `[B, dim]` for event scalars.
@@ -214,22 +288,33 @@ class FieldEmbedder(nn.Module):
         (currently `PerSourceQuantilePiecewiseEncodingLayer`), the
         rest ignore the kwarg.
         """
-        acc: torch.Tensor | None = None
+        if self.fuse_mode == "cat":
+            if self.cat_proj is None:
+                raise RuntimeError("FieldEmbedder: `cat` fuse mode requires a `cat_proj` projection!")
 
-        for f in self.fields:
-            if f.name not in batch:
-                continue
+            stacked = self.encode_stacked(batch, source_name=source_name)  # [..., F, dim]
+            acc: torch.Tensor = self.cat_proj(stacked.flatten(-2, -1))  # [..., dim]
+        else:
+            summed: torch.Tensor | None = None
+            for f in self.fields:
+                if f.name not in batch:
+                    continue
 
-            h = self._encode_field(f, batch[f.name], batch, source_name)
-            acc = h if acc is None else acc + h
+                h = self._encode_field(f, batch[f.name], batch, source_name)
+                summed = h if summed is None else summed + h
 
-        if acc is None:
-            raise RuntimeError("None of the configured fields were present in the input batch!")
+            if summed is None:
+                raise RuntimeError("None of the configured fields were present in the input batch!")
 
-        if self.fuse is None:
-            return acc
+            acc = summed
 
-        return self.fuse(acc)
+        if self.fuse_norm is not None:
+            acc = self.fuse_norm(acc)
+
+        if self.field_fuser_net is not None:
+            acc = self.field_fuser_net(acc)
+
+        return acc
 
     def encode_stacked(
         self,
@@ -243,7 +328,7 @@ class FieldEmbedder(nn.Module):
         identifies one configured field — downstream pools can rely on
         per-slot learning.
 
-        `self.fuse` is NOT applied here — the downstream pool runs its
+        `self.fuse_norm` is NOT applied here — the downstream pool runs its
         own pre-norm cross-attention, so a second norm before pooling
         would suppress per-field magnitude signal the pool may want.
         """
@@ -288,7 +373,8 @@ class EventEmbedder(nn.Module):
         modality_name: str | None = None,
         per_field_norm: bool = False,
         per_field_weight: bool = False,
-        fuse_norm_type: str | None = "RMSNorm",
+        fuse_norm_type: str | None = None,
+        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__()
         if n_tokens < 1:
@@ -301,6 +387,7 @@ class EventEmbedder(nn.Module):
             per_field_norm=per_field_norm,
             per_field_weight=per_field_weight,
             fuse_norm_type=fuse_norm_type,
+            field_fuser=field_fuser,
         )
         self.dim = dim
         self.out_dim = dim
@@ -360,7 +447,8 @@ class ParticleEmbedder(nn.Module):
         modality_name: str | None = None,
         per_field_norm: bool = False,
         per_field_weight: bool = False,
-        fuse_norm_type: str | None = "RMSNorm",
+        fuse_norm_type: str | None = None,
+        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__()
         self.field_embed = FieldEmbedder(
@@ -370,6 +458,7 @@ class ParticleEmbedder(nn.Module):
             per_field_norm=per_field_norm,
             per_field_weight=per_field_weight,
             fuse_norm_type=fuse_norm_type,
+            field_fuser=field_fuser,
         )
         self.dim = dim
         self.out_dim = dim
@@ -626,11 +715,7 @@ EMBEDDER_KINDS: dict[str, type[nn.Module]] = {"event": EventEmbedder, "particle"
 
 
 def build_embedder(kind: str, fields: list[FieldSpec], dim: int, **kwargs: Any) -> nn.Module:
-    """Instantiate an embedder by kind string (`"event"` or `"particle"`).
-
-    Unknown `kind` values raise `ValueError`. Unknown kwargs are
-    forwarded to the embedder constructor as-is.
-    """
+    """Instantiate an embedder by kind string (`"event"` or `"particle"`)."""
     emb_cls = EMBEDDER_KINDS.get(kind)
 
     if emb_cls is None:

@@ -33,9 +33,48 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
 | `per_field_norm` | `true` (particle), `false` (event) | RMSNorm each field's embedding before summing. Gives every field a unit-magnitude voice so a single high-variance field cannot dominate. |
 | `per_field_weight` | `false` | Multiply each field's embedding by a learnable scalar (initialized to `1.0`) before summing. Lets the model learn explicit per-field importance weights. |
 | `fuse_norm_type` | `RMSNorm` | Norm applied to the summed embedding. `RMSNorm`, `LayerNorm`, or `null` to disable. |
+| `field_fuser` | `null` | Optional per-modality feed-forward net applied after the fields are combined, plus a `sum`/`cat` combine mode. See [The field_fuser net](#the-field_fuser-net). |
 
 !!! note "Why two embedder kinds"
     `particle` produces `(B, N, dim)` (dense padded) or `(T, dim)` (varlen) tokens that join the main self-attention sequence. `event` always produces `(B, n_tokens, dim)` side tokens that bypass the varlen pack and feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
+
+#### The field_fuser net
+
+By default a modality's fields are summed into one token and normed (`fuse_norm_type`). The optional `field_fuser:` block adds a small per-modality feed-forward net (default SwiGLU, built with [`select_ff_block`](../api/models/components/#seesawml.models.components.ff_blocks.select_ff_block)) right after the fields are combined. This restores a per-token non-linearity before the backbone sees the token.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `fuse` | `sum` | How to combine the per-field encodings. `sum` adds them and skips any field missing from the batch. `cat` concatenates them and projects back to `dim` with a learned linear. |
+| `activation` | `SwiGLU` | Feed-forward variant. One of `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
+| `mult` | `4.0` | Hidden expansion inside each block. |
+| `depth` | `1` | Number of stacked feed-forward blocks. |
+| `residual` | `false` | Residual connection around each block, applied where the block's input and output widths match. |
+| `dropout` | `0.0` | Dropout inside each block. |
+| `norm_type` | `null` | Pre-norm inside the net. Left `null` by default to avoid stacking with `fuse_norm_type`. |
+| `output_dropout` | `true` | Dropout after the final block's projection. |
+
+!!! warning "Two constraints"
+    - `fuse: cat` needs every configured field present in every batch. A modality whose field set varies by source cannot use `cat`. Use `sum`, which tolerates missing fields.
+    - A modality cannot use a `field_fuser:` and the [field attention pool](#field-attention-pool) at the same time. The pool replaces the field combine, so the build raises if both are set.
+
+!!! note
+    This embedder-level `field_fuser:` is unrelated to the top-level [`stream_fuser`](#stream_fuser), which routes side tokens around the backbone.
+
+!!! example "A jet embedder with a residual SwiGLU field_fuser"
+    ```yaml
+    jet:
+      kind: particle
+      field_fuser:
+        fuse: sum
+        activation: SwiGLU
+        mult: 4.0
+        depth: 1
+        residual: false
+      fields:
+        - {name: jet_pt, kind: continuous, transform: quantile_piecewise, piecewise: {}}
+        - {name: jet_eta, kind: continuous, transform: learnable_periodic, periodic: {n_frequencies: 24}}
+        - {name: jet_phi, kind: continuous, transform: periodic}
+    ```
 
 ### Embedder kinds
 

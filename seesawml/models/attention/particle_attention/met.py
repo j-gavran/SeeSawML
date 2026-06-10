@@ -1,7 +1,10 @@
 import torch
 from torch import nn
 
-from seesawml.models.attention.particle_attention.pairwise_features import ParticleFeatureCalculator
+from seesawml.models.attention.particle_attention.pairwise_features import (
+    ParticleFeatureCalculator,
+    build_pairwise_mlp,
+)
 from seesawml.models.components.activations import get_activation
 
 
@@ -116,16 +119,22 @@ class PairwiseMETEmbedder(nn.Module):
         hidden_dim: int,
         num_heads: int,
         symmetric: bool = True,
+        depth: int = 2,
+        input_affine: bool = False,
+        norm_type: str | None = None,
     ) -> None:
         super().__init__()
         self.input_dim = input_dim
         self.num_heads = num_heads
         self.symmetric = symmetric
 
-        self.embed = nn.Sequential(
-            nn.Linear(2 * input_dim, hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, num_heads),
+        self.embed = build_pairwise_mlp(
+            2 * input_dim,
+            hidden_dim,
+            depth,
+            head_dim=num_heads,
+            input_affine=input_affine,
+            norm_type=norm_type,
         )
 
         self._force_is_in_onnx_export = False
@@ -207,12 +216,6 @@ class METFeatureEmbedder(nn.Module):
     padded slots simply produce a deterministic embedding that the
     injector then zeroes out via the kinematics `invalid` mask
     (`ParticleTransformer._inject_met`).
-
-    The legacy port used `MaskedBatchNorm1d` to exclude padded slots
-    from running stats. That module is no longer used elsewhere in the
-    rewrite, and the BN coupling between batches isn't worth the extra
-    dependency for a per-token MLP - dropping it removes a stateful
-    invariant the rest of the codebase no longer needs to maintain.
     """
 
     def __init__(
@@ -220,7 +223,7 @@ class METFeatureEmbedder(nn.Module):
         input_dim: int = 3,
         embed_dims: tuple[int, ...] = (64, 64),
         output_dim: int | None = None,
-        activation: str = "GELU",
+        activation: str = "SiLU",
     ) -> None:
         super().__init__()
 
@@ -297,7 +300,7 @@ class METInjector(nn.Module):
         if mode == "gate":
             self.gate_mlp = nn.Sequential(
                 nn.Linear(2 * embed_dim, embed_dim),
-                nn.GELU(),
+                nn.SiLU(),
                 nn.Linear(embed_dim, embed_dim),
                 nn.Sigmoid(),
             )

@@ -273,7 +273,7 @@ def build_piecewise_encoder(
     Both variants project their `(ramps + garbage)` vector to the shared
     embedding `dim` via a bias-free `nn.Linear`, so the caller receives a
     `(..., dim)` tensor it can sum with other field encodings just like
-    the default `LinearEncodingLayer` output.
+    the default linear output.
     """
     cfg: PiecewiseSpec = ple_spec if ple_spec is not None else PiecewiseSpec()
 

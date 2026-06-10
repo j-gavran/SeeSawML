@@ -121,6 +121,11 @@ class Composer(nn.Module):
                             f"Composer: FieldAttentionPool has no row query for modality "
                             f"'{name}'. Known: {sorted(field_attention_pool.row_query.keys())}."
                         )
+                    if getattr(fe, "field_fuser_net", None) is not None:
+                        raise ValueError(
+                            f"Composer: modality '{name}' defines `field_attention_pool` and "
+                            "a `field_fuser:` block - remove one."
+                        )
                     self._pool_routed.add(name)
 
         self.main_names: list[str] = [name for name, e in embedders.items() if not getattr(e, "is_side_tokens", False)]

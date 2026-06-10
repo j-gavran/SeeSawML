@@ -20,9 +20,15 @@
 | Key | Default | Description |
 |-----|---------|-------------|
 | `embedding_dim` | (required) | Width of the pairwise feature embedding network. |
+| `depth` | `2` | Number of `Linear → SiLU` blocks in every pairwise-bias MLP (pairwise features, MET, and ftag). This is the depth of the bias embedders, distinct from `backbone.depth`, which is the encoder layer count. |
+| `input_affine` | `false` | Prepend a mask-safe learnable per-channel affine (scale and bias, no running statistics) to the raw pairwise features before each bias MLP. |
+| `bias_norm` | `false` | Normalize the hidden activations of every pairwise-bias MLP. Uses the same norm as `backbone.attention.norm_type` (`RMSNorm` or `LayerNorm`). |
 | `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities`. |
 | `quantities` | - | Per-modality list of pairwise observables. Available: `delta_r`, `kt`, `z`, `m2`, `m_t2`, `fw_l1`, `fw_l2`, `fw_l3`, `fw_l4`. |
 | `per_layer_bias` | `false` | Recompute pairwise bias at every attention layer. More expressive, more memory. |
+
+!!! note "When to use `input_affine`"
+    The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the bias MLP a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.
 
 ### MET injection
 
@@ -64,6 +70,8 @@ A standalone learnable per-head attention bias built from the per-jet flavor-tag
     backbone:
       particle_attention:
         embedding_dim: 128
+        depth: 2
+        input_affine: false
 
         modalities:
           - modality: jet

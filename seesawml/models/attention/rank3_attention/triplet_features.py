@@ -24,7 +24,6 @@ from seesawml.models.attention.rank3_attention.kinematic_utils import (
     signed_log1p,
 )
 from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
-from seesawml.models.embeddings.embedders import LinearEncodingLayer
 
 
 class TripletFeaturesCalculator(nn.Module):
@@ -329,7 +328,7 @@ class TripletFeaturesEmbedder(nn.Module):
 
     def __init__(self, input_dim: int, embed_dim: int) -> None:
         super().__init__()
-        self.embed = LinearEncodingLayer(input_dim, embed_dim)
+        self.embed = nn.Linear(input_dim, embed_dim)
         self.output_dim = embed_dim
 
     def forward(self, features: Tensor, triplet_mask: Tensor, chunk_size: int = 256) -> Tensor:
@@ -407,7 +406,7 @@ class LinearTripletFeaturesEmbedder(nn.Module):
         input_dim: int,
         num_heads: int,
         hidden_dim: int = 32,
-        activation: str = "GELU",
+        activation: str = "SiLU",
         input_bn: bool = True,
     ) -> None:
         super().__init__()

@@ -1119,3 +1119,14 @@ def test_build_composer_field_attention_pool_default_depth_is_one() -> None:
     assert composer.field_attention_pool is not None
     assert composer.field_attention_pool.depth == 1
     assert len(composer.field_attention_pool.attns) == 1
+
+
+def test_composer_rejects_fuser_with_field_attention_pool() -> None:
+    """A modality cannot both define a `field_fuser:` and be routed through the field pool -
+    the pool bypasses `encode()`, so the field_fuser net would be silently inert."""
+    embedders: dict[str, nn.Module] = {
+        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8, field_fuser={"fuse": "sum"}),
+    }
+    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
+    with pytest.raises(ValueError, match="remove one"):
+        Composer(embedders=embedders, dim=8, field_attention_pool=pool)

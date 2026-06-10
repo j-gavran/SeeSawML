@@ -3,7 +3,10 @@ import math
 import torch
 from torch import nn
 
-from seesawml.models.attention.particle_attention.pairwise_features import ParticleFeatureCalculator
+from seesawml.models.attention.particle_attention.pairwise_features import (
+    ParticleFeatureCalculator,
+    build_pairwise_mlp,
+)
 
 FTAG_QUANTITIES: tuple[str, ...] = ("ftag_min", "ftag_prod", "ftag_mass_window")
 
@@ -90,6 +93,9 @@ class PairwiseFTagEmbedder(nn.Module):
         num_ftag_bins: int = 8,
         prior_weights: dict[int, float] | None = None,
         zero_bins: list[int] | None = None,
+        depth: int = 2,
+        input_affine: bool = False,
+        norm_type: str | None = None,
     ) -> None:
         super().__init__()
 
@@ -116,10 +122,13 @@ class PairwiseFTagEmbedder(nn.Module):
             self.mu = nn.Parameter(torch.tensor(float(ftag_mass_mu)))
             self.log_sigma = nn.Parameter(torch.tensor(math.log(float(ftag_mass_sigma))))
 
-        self.embed = nn.Sequential(
-            nn.Linear(len(quantities), hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, num_heads),
+        self.embed = build_pairwise_mlp(
+            len(quantities),
+            hidden_dim,
+            depth,
+            head_dim=num_heads,
+            input_affine=input_affine,
+            norm_type=norm_type,
         )
 
         self._force_is_in_onnx_export = False  # API parity with the other pairwise modules

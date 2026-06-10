@@ -113,6 +113,7 @@ class ParticleTransformer(Backbone):
             embedding_dim=embedding_dim,
             num_heads=block_config.heads,
             depth=attn_config.depth,
+            norm_type=block_config.norm_type,
         )
 
         # main self-attention encoder
@@ -171,7 +172,7 @@ class ParticleTransformer(Backbone):
 
         return total
 
-    def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int) -> None:
+    def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int, norm_type: str) -> None:
         if self.particle_attention is None:
             return None
 
@@ -225,12 +226,19 @@ class ParticleTransformer(Backbone):
 
         self.register_buffer("_quantity_modality_mask", mask_buf, persistent=False)
 
+        bias_mlp_depth = self.particle_attention.depth
+        bias_input_affine = self.particle_attention.input_affine
+        bias_norm_type = norm_type if self.particle_attention.bias_norm else None
         pair_num_layers = depth if self.particle_attention.per_layer_bias else 1
+
         self.pairwise_embedder = PairwiseFeaturesEmbedder(
             input_dim=self.particle_attention.feature_dim,
             hidden_dim=embedding_dim,
             num_heads=num_heads,
             num_layers=pair_num_layers,
+            depth=bias_mlp_depth,
+            input_affine=bias_input_affine,
+            norm_type=bias_norm_type,
         )
 
         # MET pairwise bias
@@ -245,6 +253,9 @@ class ParticleTransformer(Backbone):
                 hidden_dim=embedding_dim,
                 num_heads=num_heads,
                 symmetric=met_cfg.pairwise_symmetric,
+                depth=bias_mlp_depth,
+                input_affine=bias_input_affine,
+                norm_type=bias_norm_type,
             )
 
             # `True` for modalities that contribute MET pairwise bias.
@@ -307,6 +318,9 @@ class ParticleTransformer(Backbone):
                 num_ftag_bins=ftag_cfg.ftag_num_bins,
                 prior_weights=ftag_cfg.prior_weights,
                 zero_bins=list(ftag_cfg.zero_bins) if ftag_cfg.zero_bins is not None else None,
+                depth=bias_mlp_depth,
+                input_affine=bias_input_affine,
+                norm_type=bias_norm_type,
             )
 
             # `True` for modalities that contribute ftag pairwise bias

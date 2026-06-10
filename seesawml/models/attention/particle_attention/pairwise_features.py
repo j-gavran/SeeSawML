@@ -1,6 +1,49 @@
 import torch
 from torch import nn
 
+from seesawml.models.components.norms import select_norm
+
+
+class PerChannelAffine(nn.Module):
+    """Learnable per-channel affine `y = x * weight + bias` over the last (feature) dim."""
+
+    def __init__(self, num_channels: int) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(num_channels))
+        self.bias = nn.Parameter(torch.zeros(num_channels))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.weight + self.bias
+
+
+def build_pairwise_mlp(
+    input_dim: int,
+    hidden_dim: int,
+    depth: int,
+    head_dim: int | None = None,
+    input_affine: bool = False,
+    norm_type: str | None = None,
+) -> nn.Sequential:
+    """Build the shared `depth`-block `Linear -> SiLU` MLP for a pairwise-bias embedder."""
+
+    layers: list[nn.Module] = []
+    if input_affine:
+        layers.append(PerChannelAffine(input_dim))
+
+    in_dim = input_dim
+    for _ in range(depth):
+        layers.append(nn.Linear(in_dim, hidden_dim))
+        layers.append(nn.SiLU())
+        if norm_type is not None:
+            norm, _ = select_norm(norm_type, hidden_dim, allowed={"LayerNorm", "RMSNorm"})
+            layers.append(norm)
+        in_dim = hidden_dim
+
+    if head_dim is not None:
+        layers.append(nn.Linear(hidden_dim, head_dim))
+
+    return nn.Sequential(*layers)
+
 
 def derive_energy_from_mass(
     pt: torch.Tensor,
@@ -515,10 +558,19 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
 
 class PairwiseFeaturesEmbedder(nn.Module):
-    def __init__(self, input_dim: int, hidden_dim: int, num_heads: int, num_layers: int = 1) -> None:
-        """Linear -> GELU -> per-layer Linear embedding for pairwise features.
+    def __init__(
+        self,
+        input_dim: int,
+        hidden_dim: int,
+        num_heads: int,
+        num_layers: int = 1,
+        depth: int = 2,
+        input_affine: bool = False,
+        norm_type: str | None = None,
+    ) -> None:
+        """`depth`-layer MLP trunk -> per-layer Linear embedding for pairwise features.
 
-        A shared `Linear -> GELU` trunk feeds `num_layers` independent
+        A shared `depth`-block `Linear -> SiLU` trunk feeds `num_layers` independent
         `Linear(hidden_dim, num_heads)` heads. With `num_layers == 1` the
         embedder produces a single bias tensor (the original behaviour);
         with `num_layers > 1` it produces one bias per encoder layer so each
@@ -536,6 +588,15 @@ class PairwiseFeaturesEmbedder(nn.Module):
         num_layers : int, optional
             Number of distinct head projections (one per encoder layer when
             `> 1`). Default `1` (a single shared bias).
+        depth : int, optional
+            Number of `Linear -> SiLU` blocks in the shared trunk. Default `2`
+            reproduces the original two-layer trunk.
+        input_affine : bool, optional
+            Prepend a mask-safe learnable per-channel affine over the raw features.
+            Default `False`.
+        norm_type : str | None, optional
+            Normalization applied to the hidden activations after each trunk block,
+            typically the backbone's `norm_type`. `None` (default) adds no norm.
 
         Note
         ----
@@ -551,7 +612,13 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         self.output_dim = num_heads
         self.num_layers = num_layers
-        self.shared_lin = nn.Sequential(nn.Linear(input_dim, hidden_dim), nn.GELU())
+        self.shared_lin = build_pairwise_mlp(
+            input_dim,
+            hidden_dim,
+            depth,
+            input_affine=input_affine,
+            norm_type=norm_type,
+        )
         self.head_projs = nn.ModuleList([nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)])
 
         self._force_is_in_onnx_export = False

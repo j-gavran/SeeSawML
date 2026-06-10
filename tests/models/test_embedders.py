@@ -3,7 +3,7 @@
 Covers everything *except* `TokenConditioning` (already covered by
 `test_token_conditioning.py`):
 
-  * `LinearEncodingLayer` — shape, GELU sandwich, grad flow
+  * inline linear field encoder — single `nn.Linear` for continuous-fallback / periodic transforms
   * `FieldEmbedder` — per-transform routing, fusion options
       (per_field_norm, per_field_weight, fuse_norm_type), invalid handling,
       sum semantics
@@ -30,42 +30,38 @@ from seesawml.models.embeddings.embedders import (
     EMBEDDER_KINDS,
     EventEmbedder,
     FieldEmbedder,
-    LinearEncodingLayer,
+    FieldFuserConfig,
     ParticleEmbedder,
     build_embedder,
+    build_field_fuser_config,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
-# LinearEncodingLayer
+# Inline linear field encoder (continuous-fallback / legacy periodic path)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def test_linear_encoder_output_shape() -> None:
-    enc = LinearEncodingLayer(in_dim=2, dim=8)
-    out = enc(torch.randn(4, 5, 2))
+def test_linear_field_encoder_is_single_linear() -> None:
+    """The continuous-fallback field encoder is a single `nn.Linear(in_dim, dim)`."""
+    fe = FieldEmbedder(fields=[_continuous_field("x")], dim=8, fuse_norm_type=None)
+    enc = fe.encoders["x"]
+    assert isinstance(enc, nn.Linear)
+    assert enc.in_features == 1  # scalar field
+    assert enc.out_features == 8
+
+
+def test_linear_field_encoder_output_shape() -> None:
+    fe = FieldEmbedder(fields=[_continuous_field("x")], dim=8, fuse_norm_type=None)
+    out = fe.encode({"x": torch.randn(4, 5)})
     assert out.shape == (4, 5, 8)
 
 
-def test_linear_encoder_is_two_layer_with_gelu() -> None:
-    """Architecture is Linear -> GELU -> Linear (no biasless quirks here)."""
-    enc = LinearEncodingLayer(in_dim=3, dim=8)
-    seq = list(enc.net.children())
-    assert len(seq) == 3
-    assert isinstance(seq[0], nn.Linear)
-    assert isinstance(seq[1], nn.GELU)
-    assert isinstance(seq[2], nn.Linear)
-
-
-def test_linear_encoder_grad_flow() -> None:
-    enc = LinearEncodingLayer(in_dim=2, dim=4)
-    x = torch.randn(3, 2, requires_grad=False)
-    out = enc(x)
-    out.sum().backward()
-    # both linear layers got gradient
-    for m in enc.net.modules():
-        if isinstance(m, nn.Linear):
-            assert m.weight.grad is not None
-            assert m.weight.grad.abs().sum() > 0
+def test_linear_field_encoder_grad_flow() -> None:
+    fe = FieldEmbedder(fields=[_continuous_field("x")], dim=4, fuse_norm_type=None)
+    fe.encode({"x": torch.randn(3)}).sum().backward()
+    enc = fe.encoders["x"]
+    assert enc.weight.grad is not None
+    assert enc.weight.grad.abs().sum() > 0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -97,13 +93,13 @@ def test_field_embedder_categorical_requires_cardinalities() -> None:
 def test_field_embedder_fuse_norm_layer_norm() -> None:
     fields = [FieldSpec(name="pt", kind="continuous")]
     fe = FieldEmbedder(fields=fields, dim=4, fuse_norm_type="LayerNorm")
-    assert isinstance(fe.fuse, nn.LayerNorm)
+    assert isinstance(fe.fuse_norm, nn.LayerNorm)
 
 
 def test_field_embedder_fuse_norm_none_keeps_raw_sum() -> None:
     fields = [FieldSpec(name="pt", kind="continuous")]
     fe = FieldEmbedder(fields=fields, dim=4, fuse_norm_type=None)
-    assert fe.fuse is None
+    assert fe.fuse_norm is None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -167,7 +163,7 @@ def test_encode_raises_when_no_fields_present() -> None:
 
 def test_encode_promotes_int_continuous_to_float() -> None:
     """If a continuous field arrives as int (e.g. raw njets), the encoder must
-    cast it - LinearEncodingLayer rejects long tensors."""
+    cast it - the linear field encoder rejects long tensors."""
     fe = FieldEmbedder(fields=[_continuous_field("njets")], dim=4)
     out = fe.encode({"njets": torch.tensor([1, 3, 5])})
     assert out.shape == (3, 4)
@@ -432,9 +428,8 @@ def test_particle_embedder_zero_pad_differs_from_no_pad_after_bias_injection() -
     # mirror weights/biases except for the bias trick on the last Linear
     nopad_emb.load_state_dict(pad_emb.state_dict())
     for enc in (pad_emb, nopad_emb):
-        # find the trailing Linear inside field_embed.encoders['pt'].net and bias it
-        net = enc.field_embed.encoders["pt"].net
-        last_linear = cast(nn.Linear, net[-1])  # type: ignore[index]
+        # the `pt` encoder is a single Linear - bias it directly
+        last_linear = cast(nn.Linear, enc.field_embed.encoders["pt"])
         with torch.no_grad():
             last_linear.bias.fill_(0.5)
 
@@ -643,26 +638,17 @@ def test_particle_embedder_grad_flows_only_to_valid_positions() -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def test_linear_encoder_in_dim_two_for_periodic_transform() -> None:
-    """`transform=periodic` (legacy non-learnable) emits a `[sin, cos]` last dim
-    of size 2, so the encoder is built with `in_dim=2`. Spot-check shape.
-    """
-    enc = LinearEncodingLayer(in_dim=2, dim=8)
-    out = enc(torch.randn(3, 2))
-    assert out.shape == (3, 8)
-
-
 def test_field_embedder_periodic_path_uses_in_dim_two() -> None:
-    """`FieldEmbedder` builds a `LinearEncodingLayer(in_dim=2, dim)` for the
-    legacy `periodic` transform - verify by inspecting the first Linear."""
+    """`FieldEmbedder` builds an `nn.Linear(2, dim)` for the legacy `periodic`
+    transform, since `[sin, cos]` makes the last dim size 2."""
     fe = FieldEmbedder(
         fields=[FieldSpec(name="phi", kind="continuous", transform="periodic")],
         dim=8,
     )
     enc = fe.encoders["phi"]
-    assert isinstance(enc.net, nn.Sequential)
-    first_linear = next(m for m in enc.net.modules() if isinstance(m, nn.Linear))
-    assert first_linear.in_features == 2
+    assert isinstance(enc, nn.Linear)
+    assert enc.in_features == 2
+    assert enc.out_features == 8
 
 
 def test_apply_transform_nn_scaler_path_skips_nonfinite_zeroing() -> None:
@@ -698,7 +684,7 @@ def test_field_embedder_all_fusion_options_combined() -> None:
     )
     assert fe.per_field_norm is not None
     assert fe.per_field_weight is not None
-    assert isinstance(fe.fuse, nn.LayerNorm)
+    assert isinstance(fe.fuse_norm, nn.LayerNorm)
 
     out = fe.encode({"pt": torch.randn(3), "eta": torch.randn(3)})
     assert out.shape == (3, 4)
@@ -978,9 +964,9 @@ def test_encode_stacked_skips_fuse_norm() -> None:
         fuse_norm_type="LayerNorm",
     )
     # train LayerNorm.bias to a non-zero so it actually shifts the output
-    assert isinstance(fe.fuse, nn.LayerNorm)
+    assert isinstance(fe.fuse_norm, nn.LayerNorm)
     with torch.no_grad():
-        fe.fuse.bias.fill_(1.5)
+        fe.fuse_norm.bias.fill_(1.5)
     fe.eval()
     batch = {"pt": torch.randn(3), "eta": torch.randn(3)}
     out_with_fuse = fe.encode(batch)
@@ -1253,3 +1239,116 @@ def test_particle_embedder_pool_grad_flows_into_pool_query() -> None:
 
     assert pool.row_query["jets"].grad is not None
     assert pool.row_query["jets"].grad.abs().sum() > 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# FieldFuserConfig parser + per-modality field_fuser net
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_build_field_fuser_config_none_disables() -> None:
+    assert build_field_fuser_config(None) is None
+
+
+def test_build_field_fuser_config_defaults() -> None:
+    cfg = build_field_fuser_config({})
+    assert cfg == FieldFuserConfig()
+    assert cfg.fuse == "sum"
+    assert cfg.activation == "swiglu"
+    assert cfg.norm_type is None
+    assert cfg.residual is False
+
+
+def test_build_field_fuser_config_unknown_key_raises() -> None:
+    with pytest.raises(ValueError, match="Unknown keys in `field_fuser:`"):
+        build_field_fuser_config({"bogus": 1})
+
+
+def test_build_field_fuser_config_bad_fuse_raises() -> None:
+    with pytest.raises(ValueError, match="must be 'sum' or 'cat'"):
+        build_field_fuser_config({"fuse": "avg"})
+
+
+def test_field_embedder_no_fuser_is_backward_compatible() -> None:
+    """Absent `field_fuser:` keeps the legacy surface: no net, sum mode, identical output."""
+    torch.manual_seed(0)
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    fe = FieldEmbedder(fields=fields, dim=8)
+    assert fe.field_fuser_net is None
+    assert fe.cat_proj is None
+    assert fe.fuse_mode == "sum"
+
+    batch = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
+    # an explicit `field_fuser=None` must match the default-constructed embedder bit for bit
+    torch.manual_seed(0)
+    fe_none = FieldEmbedder(fields=fields, dim=8, field_fuser=None)
+    fe_none.load_state_dict(fe.state_dict())
+    torch.testing.assert_close(fe.encode(batch), fe_none.encode(batch))
+
+
+def test_fuser_sum_changes_output_vs_no_fuser() -> None:
+    torch.manual_seed(0)
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    plain = FieldEmbedder(fields=fields, dim=8)
+    fused = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "sum"})
+    assert fused.field_fuser_net is not None and fused.cat_proj is None
+
+    batch = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
+    assert not torch.allclose(plain.encode(batch), fused.encode(batch))
+
+
+@pytest.mark.parametrize("fuse", ["sum", "cat"])
+def test_fuser_dense_varlen_event_shapes(fuse: str) -> None:
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": fuse})
+
+    dense = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
+    assert fe.encode(dense).shape == (3, 5, 8)
+
+    varlen = {"pt": torch.randn(7), "eta": torch.randn(7)}
+    out_v = fe.encode(varlen)
+    assert out_v.shape == (7, 8)
+    assert torch.isfinite(out_v).all()
+
+    event = {"pt": torch.randn(4), "eta": torch.randn(4)}
+    assert fe.encode(event).shape == (4, 8)
+
+
+def test_fuser_cat_builds_projection() -> None:
+    fields = [_continuous_field("pt"), _continuous_field("eta"), _continuous_field("phi")]
+    fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "cat"})
+    assert fe.fuse_mode == "cat"
+    assert isinstance(fe.cat_proj, nn.Linear)
+    assert fe.cat_proj.in_features == 3 * 8
+    assert fe.cat_proj.out_features == 8
+
+
+def test_fuser_cat_raises_on_missing_field() -> None:
+    """`cat` needs the full static field set (inherits `encode_stacked`)."""
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "cat"})
+    with pytest.raises(RuntimeError, match="missing from batch"):
+        fe.encode({"pt": torch.randn(3)})
+
+
+def test_fuser_grad_flows_into_net_and_cat_proj() -> None:
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "cat"})
+    batch = {"pt": torch.randn(2, 3), "eta": torch.randn(2, 3), "valid": torch.ones(2, 3, dtype=torch.bool)}
+    fe.encode(batch).sum().backward()
+
+    assert isinstance(fe.cat_proj, nn.Linear)
+    assert fe.cat_proj.weight.grad is not None
+    assert fe.cat_proj.weight.grad.abs().sum() > 0
+
+    assert fe.field_fuser_net is not None
+    net_grads = [p.grad for p in fe.field_fuser_net.parameters() if p.grad is not None]
+    assert net_grads and all(torch.isfinite(g).all() for g in net_grads)
+    assert sum(g.abs().sum() for g in net_grads) > 0
+
+
+@pytest.mark.parametrize("kind,fields", [("event", None), ("particle", None)])
+def test_embedder_forwards_fuser_kwarg(kind: str, fields: object) -> None:
+    flds = [_continuous_field("pt"), _continuous_field("eta")]
+    emb = build_embedder(kind, fields=flds, dim=8, field_fuser={"fuse": "sum"})
+    assert emb.field_embed.field_fuser_net is not None

@@ -196,6 +196,9 @@ class ParticleAttentionConfig:
     met_config: METConfig | None = None
     ftag_config: FTagConfig | None = None
     per_layer_bias: bool = False
+    depth: int = 2
+    input_affine: bool = False
+    bias_norm: bool = False
     rank3_config: Rank3Config | None = None
 
     @cached_property
@@ -483,6 +486,9 @@ def build_particle_attention(
     ```yaml
     particle_attention:
         embedding_dim: <int>            # parent dim for derived components
+        depth: <int>                    # Linear -> SiLU blocks in every pairwise-bias MLP (default 2)
+        input_affine: <bool>            # learnable per-channel affine on raw pair features (default false)
+        bias_norm: <bool>               # norm the bias-MLP hidden activations with the backbone norm_type (default false)
         modalities:
         - modality: jet
           pt: jet_pt
@@ -533,6 +539,9 @@ def build_particle_attention(
         met_config=met_config,
         ftag_config=ftag_config,
         per_layer_bias=bool(pa_cfg.get("per_layer_bias", False)),
+        depth=int(pa_cfg.get("depth", 2)),
+        input_affine=bool(pa_cfg.get("input_affine", False)),
+        bias_norm=bool(pa_cfg.get("bias_norm", False)),
         rank3_config=rank3_config,
     )
 
