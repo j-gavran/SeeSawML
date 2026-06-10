@@ -52,12 +52,20 @@ class PoolingConfig:
       - `"concat"` - flatten the views and project back to `D` with a
         learned linear layer.
       - `"mean"` - average the views (no extra parameters).
+
+    `query_dropout`:
+
+      Probability of zeroing each query view before the combiner during
+      training (inverted-dropout scaled, off at eval). Stops one query
+      from doing all the work while the others feed the combiner noise.
+      `0.0` disables it. Only used when `mode="multi_query"`.
     """
 
     kind: str = "class"
     mode: str = "shared"
     n_queries: int = 4
     combine: str = "concat"
+    query_dropout: float = 0.0
 
     def __post_init__(self) -> None:
         if self.kind not in ("class", "cross"):
@@ -86,14 +94,17 @@ class PoolingConfig:
             if self.combine not in ("concat", "mean"):
                 raise ValueError(f"PoolingConfig.combine must be 'concat' or 'mean', got {self.combine!r}.")
 
+            if not 0.0 <= self.query_dropout < 1.0:
+                raise ValueError(f"PoolingConfig.query_dropout must be in [0, 1), got {self.query_dropout}.")
+
     @classmethod
     def from_yaml(cls, cfg: Mapping[str, Any] | str | None) -> "PoolingConfig":
         """Parse a YAML `pooling:` block into a `PoolingConfig`.
 
         Accepts either a mapping (`{kind: ..., mode: ...}`) or a bare
         string (treated as `kind` with default `mode`). `None` returns
-        the default config. The `n_queries` and `combine` keys are only
-        valid when `mode="multi_query"`.
+        the default config. The `n_queries`, `combine`, and
+        `query_dropout` keys are only valid when `mode="multi_query"`.
         """
         if cfg is None:
             return cls()
@@ -102,7 +113,7 @@ class PoolingConfig:
 
         mode = str(cfg.get("mode", "shared"))
         if mode != "multi_query":
-            stray = sorted(k for k in ("n_queries", "combine") if k in cfg)
+            stray = sorted(k for k in ("n_queries", "combine", "query_dropout") if k in cfg)
             if stray:
                 raise ValueError(f"PoolingConfig: {stray} are only valid with mode='multi_query', got mode={mode!r}.")
             return cls(kind=str(cfg.get("kind", "class")), mode=mode)
@@ -112,6 +123,7 @@ class PoolingConfig:
             mode=mode,
             n_queries=int(cfg.get("n_queries", 4)),
             combine=str(cfg.get("combine", "concat")),
+            query_dropout=float(cfg.get("query_dropout", 0.0)),
         )
 
 
@@ -121,6 +133,13 @@ class AttentionPooling(nn.Module):
     Returns `(B, num_queries, D)`. For scalar pooling use `num_queries=1`
     and squeeze at the call site.
     """
+
+    @staticmethod
+    def _orthogonal_queries(num_queries: int, dim: int) -> torch.Tensor:
+        """Orthonormal pooling queries for symmetry breaking at init."""
+        q = torch.empty(num_queries, dim)
+        nn.init.orthogonal_(q)
+        return q
 
     def __init__(
         self,
@@ -137,7 +156,7 @@ class AttentionPooling(nn.Module):
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
-        self.queries = nn.Parameter(torch.randn(num_queries, dim) * dim**-0.5)
+        self.queries = nn.Parameter(self._orthogonal_queries(num_queries, dim))
         self.attn = CrossAttention(
             dim,
             heads=heads,
@@ -179,7 +198,7 @@ class VarlenAttentionPooling(nn.Module):
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
-        self.queries = nn.Parameter(torch.randn(num_queries, dim) * dim**-0.5)
+        self.queries = nn.Parameter(AttentionPooling._orthogonal_queries(num_queries, dim))
         self.attn = VarlenCrossAttention(
             dim,
             heads=heads,
@@ -225,16 +244,30 @@ class MultiQueryCombiner(nn.Module):
         dim: int,
         n_queries: int,
         combine: str = "concat",
+        query_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         if combine not in ("concat", "mean"):
             raise ValueError(f"MultiQueryCombiner: combine must be 'concat' or 'mean', got {combine!r}.")
+        if not 0.0 <= query_dropout < 1.0:
+            raise ValueError(f"MultiQueryCombiner: query_dropout must be in [0, 1), got {query_dropout}.")
 
         self.dim = dim
         self.n_queries = n_queries
         self.combine = combine
+        self.query_dropout = query_dropout
 
         self.proj: nn.Module = nn.Linear(n_queries * dim, dim) if combine == "concat" else nn.Identity()
+
+    def _drop_queries(self, pooled: torch.Tensor) -> torch.Tensor:
+        if not self.training or self.query_dropout == 0.0 or self.n_queries < 2:
+            return pooled
+
+        # dropout a (B, n_queries, 1) ones mask, then broadcast over D
+        mask = pooled.new_ones(pooled.shape[0], self.n_queries, 1)
+        # nn.functional.dropout applies the 1 / (1 - p) inverted scaling
+        mask = nn.functional.dropout(mask, p=self.query_dropout, training=True)
+        return pooled * mask
 
     def forward(self, pooled: torch.Tensor) -> torch.Tensor:
         if pooled.dim() != 3:
@@ -250,6 +283,8 @@ class MultiQueryCombiner(nn.Module):
             raise RuntimeError(
                 f"MultiQueryCombiner: last dim {pooled.shape[-1]} does not match configured dim {self.dim}."
             )
+
+        pooled = self._drop_queries(pooled)
 
         if self.combine == "concat":
             b = pooled.shape[0]

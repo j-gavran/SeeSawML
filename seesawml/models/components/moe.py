@@ -75,6 +75,7 @@ class ModalityMoEFFN(nn.Module):
         modality_ids: list[int] | tuple[int, ...],
         expert_hidden_dim: int | None = None,
         norm_type: str | None = None,
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
         if not modality_ids:
@@ -86,11 +87,14 @@ class ModalityMoEFFN(nn.Module):
 
         experts: dict[str, nn.Module] = {}
         for mid in self.modality_ids:
-            experts[str(mid)] = nn.Sequential(
-                nn.Linear(self.dim, hidden * 2),
-                SwiGLU(),
-                nn.Linear(hidden, self.dim),
-            )
+            layers: list[nn.Module] = [nn.Linear(self.dim, hidden * 2), SwiGLU()]
+            if dropout > 0.0:
+                layers.append(nn.Dropout(dropout))
+
+            layers.append(nn.Linear(hidden, self.dim))
+
+            experts[str(mid)] = nn.Sequential(*layers)
+
         self.experts_by_modality = nn.ModuleDict(experts)
 
         for module in self.experts_by_modality.modules():
@@ -176,6 +180,10 @@ class MoEFFN(nn.Module):
         (post-jitter) logits.
     norm_type : str | None
         Pre-norm applied to the input before routing.
+    dropout : float
+        Dropout applied inside each expert - after the SwiGLU activation
+        and after the output projection - matching the standard SwiGLU
+        FFN this replaces. `0.0` (default) disables it.
     """
 
     expert_w_in: nn.Parameter
@@ -200,6 +208,7 @@ class MoEFFN(nn.Module):
         router_jitter_eps: float = 1e-2,
         z_loss_coef: float = 1e-3,
         norm_type: str | None = None,
+        dropout: float = 0.0,
         n_source_names: int = 0,
         n_modalities: int = 0,
     ) -> None:
@@ -254,6 +263,9 @@ class MoEFFN(nn.Module):
         nn.init.trunc_normal_(self.router.weight, std=0.02)
 
         self.norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
+
+        self.dropout_p = dropout
+        self.dropout: nn.Module = nn.Dropout(dropout) if dropout > 0.0 else nn.Identity()
 
         # detached running aux-loss accumulator for monitoring.
         self.register_buffer("_aux_loss_buffer", torch.zeros(()), persistent=False)
@@ -391,10 +403,10 @@ class MoEFFN(nn.Module):
         gated = torch.bmm(packed, self.expert_w_in) + self.expert_b_in.unsqueeze(1)
         # SwiGLU: split last dim into (value, gate), apply silu to gate
         value, gate = gated.chunk(2, dim=-1)
-        h = value * F.silu(gate)
+        h = self.dropout(value * F.silu(gate))
         # second linear: (E, C, H) @ (E, H, D) -> (E, C, D)
         out = torch.bmm(h, self.expert_w_out) + self.expert_b_out.unsqueeze(1)
-        return out
+        return self.dropout(out)
 
     def _route_token_choice(
         self,
@@ -727,6 +739,7 @@ class MoEBlockConfig:
     kind: str = "learned"
     layers: list[int] | None = None
     expert_hidden_dim: int | None = None
+    dropout: float = 0.0
 
     # learned-MoE knobs (ignored for `kind='modality'`)
     n_experts: int | None = None
@@ -744,8 +757,7 @@ class MoEBlockConfig:
     modality_ids: list[int] | None = None
 
     @classmethod
-    def from_yaml(cls, raw: Mapping[str, Any]) -> MoEBlockConfig:
-        """Parse one `blocks: [...]` entry."""
+    def from_yaml(cls, raw: Mapping[str, Any], default_dropout: float = 0.0) -> MoEBlockConfig:
         cfg = dict(raw)
         kind = str(cfg.pop("kind", "learned"))
         if kind not in ("learned", "modality"):
@@ -763,6 +775,7 @@ class MoEBlockConfig:
             kind=kind,
             layers=list(cfg.pop("layers")) if cfg.get("layers") is not None else None,
             expert_hidden_dim=cfg.pop("expert_hidden_dim", None),
+            dropout=float(cfg.pop("dropout", default_dropout)),
             n_experts=cfg.pop("n_experts", None),
             top_k=int(cfg.pop("top_k", 2)),
             routing_mode=routing_mode,
@@ -784,19 +797,20 @@ class MoEConfig:
     aux_coef: float = 1.0
 
     @classmethod
-    def from_yaml(cls, raw: Mapping[str, Any] | None) -> "MoEConfig | None":
+    def from_yaml(cls, raw: Mapping[str, Any] | None) -> MoEConfig | None:
         """Parse `backbone.moe` (or `None` when absent)."""
         if raw is None:
             return None
 
         cfg = dict(raw)
         aux_coef = float(cfg.pop("aux_coef", 1.0))
+        default_dropout = float(cfg.pop("dropout", 0.0))
 
         blocks_raw = cfg.pop("blocks", None)
         if blocks_raw is None:
             blocks_raw = [{"kind": "learned", **cfg}]
 
         return cls(
-            blocks=[MoEBlockConfig.from_yaml(b) for b in blocks_raw],
+            blocks=[MoEBlockConfig.from_yaml(b, default_dropout=default_dropout) for b in blocks_raw],
             aux_coef=aux_coef,
         )

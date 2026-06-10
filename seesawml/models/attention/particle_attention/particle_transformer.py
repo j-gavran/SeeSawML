@@ -456,6 +456,7 @@ class ParticleTransformer(Backbone):
                 router_jitter_eps=float(block.router_jitter_eps),
                 z_loss_coef=float(block.z_loss_coef),
                 norm_type=self.attn_config.block.norm_type,  # type: ignore[union-attr]
+                dropout=float(block.dropout),
                 n_source_names=len(self.source_names),
                 n_modalities=n_modalities,
             )
@@ -490,6 +491,7 @@ class ParticleTransformer(Backbone):
                 modality_ids=modality_ids,
                 expert_hidden_dim=block.expert_hidden_dim,
                 norm_type=self.attn_config.block.norm_type,  # type: ignore[union-attr]
+                dropout=float(block.dropout),
             )
             layer.ff = ModalityMoEFFNAdapter(mod_moe, self)
 
@@ -572,6 +574,7 @@ class ParticleTransformer(Backbone):
                 dim=block_config.embedding_dim,
                 n_queries=self.pooling_config.n_queries,
                 combine=self.pooling_config.combine,
+                query_dropout=self.pooling_config.query_dropout,
             )
         return None
 

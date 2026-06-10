@@ -274,3 +274,105 @@ def test_invalid_construction_args() -> None:
 
     with pytest.raises(ValueError):
         MoEFFN(dim=8, n_experts=4, top_k=1, capacity_factor=0.5)  # capacity < 1
+
+
+# ---------------------------------------------------------------------------
+# Expert dropout
+# ---------------------------------------------------------------------------
+
+
+def test_moeffn_dropout_default_is_identity() -> None:
+    """Default dropout=0.0 leaves the expert path unchanged (Identity)."""
+    moe = MoEFFN(dim=8, n_experts=4, top_k=2, expert_hidden_dim=16)
+    assert isinstance(moe.dropout, torch.nn.Identity)
+
+
+def test_moeffn_dropout_stochastic_in_train_deterministic_in_eval() -> None:
+    torch.manual_seed(0)
+    moe = MoEFFN(dim=8, n_experts=4, top_k=2, expert_hidden_dim=16, dropout=0.5)
+
+    stream = _make_dense_stream(B=4, N=6, D=8)
+
+    moe.train()
+    out_a = moe(_make_dense_stream(B=4, N=6, D=8))  # fresh streams: identical inputs
+    torch.manual_seed(1)
+    s1 = _make_dense_stream(B=4, N=6, D=8)
+    torch.manual_seed(1)
+    s2 = _make_dense_stream(B=4, N=6, D=8)
+    o1 = moe(s1).output.tokens
+    o2 = moe(s2).output.tokens
+    # same input, train mode: dropout masks differ → outputs differ
+    assert not torch.allclose(o1, o2)
+
+    moe.eval()
+    e1 = moe(s1).output.tokens
+    e2 = moe(s2).output.tokens
+    # eval mode: dropout is a no-op → deterministic
+    torch.testing.assert_close(e1, e2)
+    del out_a, stream
+
+
+def test_modality_moe_dropout_stochastic_in_train_deterministic_in_eval() -> None:
+    torch.manual_seed(0)
+    moe = ModalityMoEFFN(dim=8, modality_ids=[0, 1], expert_hidden_dim=16, dropout=0.5)
+
+    x = torch.randn(3, 5, 8)
+    mids = torch.zeros(3, 5, dtype=torch.long)
+
+    moe.train()
+    o1 = moe(x, mids)
+    o2 = moe(x, mids)
+    assert not torch.allclose(o1, o2)
+
+    moe.eval()
+    e1 = moe(x, mids)
+    e2 = moe(x, mids)
+    torch.testing.assert_close(e1, e2)
+
+
+def test_modality_moe_dropout_default_has_no_dropout_layer() -> None:
+    moe = ModalityMoEFFN(dim=8, modality_ids=[0, 1], expert_hidden_dim=16)
+    assert not any(isinstance(m, torch.nn.Dropout) for m in moe.modules())
+
+
+# ---------------------------------------------------------------------------
+# Config: top-level moe.dropout propagation
+# ---------------------------------------------------------------------------
+
+
+def test_moe_config_top_level_dropout_propagates_to_blocks() -> None:
+    from seesawml.models.components.moe import MoEConfig
+
+    cfg = MoEConfig.from_yaml(
+        {
+            "dropout": 0.1,
+            "blocks": [{"kind": "modality", "layers": [0]}, {"kind": "learned", "layers": [1], "n_experts": 4}],
+        }
+    )
+    assert cfg is not None
+    assert [b.dropout for b in cfg.blocks] == [0.1, 0.1]
+
+
+def test_moe_config_per_block_dropout_overrides_default() -> None:
+    from seesawml.models.components.moe import MoEConfig
+
+    cfg = MoEConfig.from_yaml({"dropout": 0.1, "blocks": [{"kind": "modality", "layers": [0], "dropout": 0.3}]})
+    assert cfg is not None
+    assert cfg.blocks[0].dropout == 0.3
+
+
+def test_moe_config_dropout_defaults_to_zero() -> None:
+    from seesawml.models.components.moe import MoEConfig
+
+    cfg = MoEConfig.from_yaml({"blocks": [{"kind": "modality", "layers": [0]}]})
+    assert cfg is not None
+    assert cfg.blocks[0].dropout == 0.0
+
+
+def test_moe_config_no_blocks_shorthand_inherits_dropout() -> None:
+    from seesawml.models.components.moe import MoEConfig
+
+    cfg = MoEConfig.from_yaml({"dropout": 0.2, "n_experts": 4, "layers": [0, 1]})
+    assert cfg is not None
+    assert len(cfg.blocks) == 1
+    assert cfg.blocks[0].dropout == 0.2

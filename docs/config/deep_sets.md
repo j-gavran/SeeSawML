@@ -50,6 +50,7 @@ Only consulted when `set_pooling: attention`.
 | `kind` | - | Must be set to `cross` when `mode` is `per_task` or `multi_query`. |
 | `n_queries` | `4` | Number of pooling queries per task. Only read when `mode: multi_query`. |
 | `combine` | `concat` | How a task's `n_queries` views are merged. `concat` projects them with a learned linear layer. `mean` averages them. Only read when `mode: multi_query`. |
+| `query_dropout` | `0.0` | Probability of zeroing each query view before the combiner during training. Off at eval. Only read when `mode: multi_query`. |
 
 The per-task vectors pass through the rho decoder before the heads, the same as `per_task`.
 

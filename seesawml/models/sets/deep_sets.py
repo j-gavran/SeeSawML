@@ -416,6 +416,7 @@ class DeepSets(Backbone):
                 dim=encoder_dim,
                 n_queries=self.pooling_config.n_queries,
                 combine=self.pooling_config.combine,
+                query_dropout=self.pooling_config.query_dropout,
             )
 
     def forward(

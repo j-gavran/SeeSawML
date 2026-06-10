@@ -31,9 +31,12 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | `mode` | `shared` | How the cross-attention queries feed the task heads. `shared` produces one pooled vector for all heads. `per_task` gives each head its own single query. `multi_query` gives each head its own block of `n_queries` queries, combined into one richer vector. `per_task` and `multi_query` require `kind: cross`. |
 | `n_queries` | `4` | Number of pooling queries per task. Only read when `mode: multi_query`. |
 | `combine` | `concat` | How a task's `n_queries` views are merged into one vector. Only read when `mode: multi_query`. `concat` flattens the views and projects back with a learned linear layer. `mean` averages them with no extra parameters. |
+| `query_dropout` | `0.0` | Probability of zeroing each query view before the combiner during training. Stops one query from doing all the work while the rest feed the combiner noise. Off at eval. Only read when `mode: multi_query`. |
 
 !!! note "Choosing a pooling mode"
     `shared` is the simplest readout and a good default (used with CLS token). `multi_query` keeps one combined vector per head but lets the pool attend with several queries, so it can gather more of the event before the head sees it. With a single task it is one richer shared readout. With several tasks each head gets its own `n_queries` queries, so the pool allocates `n_tasks * n_queries` queries in total. Use `per_task` when the tasks are very different and each needs its own single-query view.
+
+    The pooling queries are initialized orthogonally so they start distinct rather than as twins. To keep every query useful with `combine: concat`, set a small `query_dropout` (e.g. `0.1`) so no single query can do all the work while the others feed the projection noise.
 
 ### `backbone.attention`
 

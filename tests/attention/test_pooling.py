@@ -40,6 +40,13 @@ class TestAttentionPooling:
         out = pool(stream)
         assert out.shape == (3, 4, 16)
 
+    def test_queries_initialized_orthogonal(self) -> None:
+        """Queries start mutually orthogonal (unit norm) to break symmetry at init."""
+        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4)
+        q = pool.queries.detach()
+        gram = q @ q.T
+        torch.testing.assert_close(gram, torch.eye(4), atol=1e-5, rtol=1e-5)
+
     def test_queries_are_learnable(self) -> None:
         pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=3)
         assert "queries" in dict(pool.named_parameters())
@@ -171,6 +178,32 @@ class TestMultiQueryCombiner:
         with pytest.raises(ValueError):
             MultiQueryCombiner(dim=16, n_queries=4, combine="bogus")
 
+    @pytest.mark.parametrize("bad", [1.0, 1.5, -0.1])
+    def test_rejects_bad_query_dropout(self, bad: float) -> None:
+        with pytest.raises(ValueError):
+            MultiQueryCombiner(dim=16, n_queries=4, query_dropout=bad)
+
+    def test_query_dropout_stochastic_in_train(self) -> None:
+        """In train mode, query dropout randomizes the combined output."""
+        torch.manual_seed(0)
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat", query_dropout=0.5).train()
+        x = torch.randn(8, 4, 16)
+        assert not torch.allclose(combiner(x), combiner(x))
+
+    def test_query_dropout_off_in_eval(self) -> None:
+        """At eval, query dropout is disabled so the output is deterministic."""
+        torch.manual_seed(0)
+        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat", query_dropout=0.5).eval()
+        x = torch.randn(8, 4, 16)
+        torch.testing.assert_close(combiner(x), combiner(x))
+
+    def test_query_dropout_single_query_is_noop(self) -> None:
+        """With one query there is nothing to drop, so train output is deterministic."""
+        torch.manual_seed(0)
+        combiner = MultiQueryCombiner(dim=16, n_queries=1, combine="concat", query_dropout=0.5).train()
+        x = torch.randn(4, 1, 16)
+        torch.testing.assert_close(combiner(x), combiner(x))
+
     @pytest.mark.parametrize("combine", ["concat", "mean"])
     def test_combine_blocks_shape(self, combine: str) -> None:
         """`combine_blocks` reduces (B, K*N, D) to one vector per block -> (B, K, D)."""
@@ -243,3 +276,20 @@ class TestPoolingConfigMultiQuery:
         assert PoolingConfig.from_yaml(None).mode == "shared"
         assert PoolingConfig.from_yaml("cross").kind == "cross"
         assert PoolingConfig.from_yaml({"kind": "cross", "mode": "per_task"}).mode == "per_task"
+
+    def test_query_dropout_valid(self) -> None:
+        cfg = PoolingConfig(kind="cross", mode="multi_query", query_dropout=0.1)
+        assert cfg.query_dropout == 0.1
+
+    @pytest.mark.parametrize("bad", [1.0, -0.1])
+    def test_query_dropout_out_of_range_rejected(self, bad: float) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig(kind="cross", mode="multi_query", query_dropout=bad)
+
+    def test_from_yaml_query_dropout(self) -> None:
+        cfg = PoolingConfig.from_yaml({"kind": "cross", "mode": "multi_query", "query_dropout": 0.2})
+        assert cfg.query_dropout == 0.2
+
+    def test_from_yaml_rejects_stray_query_dropout(self) -> None:
+        with pytest.raises(ValueError):
+            PoolingConfig.from_yaml({"kind": "cross", "mode": "shared", "query_dropout": 0.2})
