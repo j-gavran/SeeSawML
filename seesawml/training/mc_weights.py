@@ -9,34 +9,69 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from seesawml.utils.helpers import get_hash_key
 
 
-def _sources(dataset_conf: DictConfig | dict[str, Any]) -> list[tuple[int, str]]:
-    """`(source_id, source_name)` pairs for every active source in `dataset_conf.sources`."""
+def _get_source_names(dataset_conf: DictConfig | dict[str, Any]) -> list[str]:
     sources = dataset_conf.get("sources", None) or []
-    out: list[tuple[int, str]] = []
+
+    names: list[str] = []
     for src in sources:
-        if hasattr(src, "get"):
-            sid = src.get("id")
-            name = src.get("name")
-        else:
-            sid = src.get("id")
-            name = src.get("name")
-        if name is None or sid is None:
+        sid = src.get("id")
+        name = src.get("name")
+
+        if sid is None or name is None:
             continue
-        out.append((int(sid), str(name)))
-    return out
+
+        names.append(str(name))
+
+    if not names:
+        raise RuntimeError("No sources declared in dataset_conf.sources.")
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            unique.append(name)
+
+    return unique
 
 
-def _per_source_normalization(source_name: str, hash_key: str) -> dict[int, dict[str, float]] | None:
+def _extract_source_weight_yields(dataset_conf: DictConfig | dict[str, Any]) -> dict[str, dict[str, float]] | None:
+    if not dataset_conf.get("sources", None):
+        return None
+
+    source_names = _get_source_names(dataset_conf)
+    hash_key = get_hash_key(dataset_conf, to_hash=True)
+
+    weight_yields: dict[str, dict[str, float]] = {}
+
+    for name in source_names:
+        path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "mc_class_weights", f"{name}_{hash_key}.p")
+        if not os.path.exists(path):
+            return None
+
+        blob = load_pickle(path)
+        sum_w, inverse_labels = blob.get("sum_w", None), blob.get("inverse_labels", None)
+
+        if sum_w is None or inverse_labels is None:
+            raise ValueError(f"MC-weights pickle {path} missing sum_w or inverse_labels keys!")
+
+        weight_yields[name] = {}
+
+        for inverse_label, label in inverse_labels.items():
+            weight_yields[name][str(label)] = float(sum_w.get(inverse_label, 0.0))
+
+    return weight_yields
+
+
+def _extract_source_normalization(source_name: str, hash_key: str) -> dict[int, dict[str, float]] | None:
     """Read per-class `{clip, mean_clipped}` from the source's MC-weights pickle."""
     path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "mc_class_weights", f"{source_name}_{hash_key}.p")
     if not os.path.exists(path):
         return None
 
     blob = load_pickle(path)
-    if not isinstance(blob, dict):
-        return None
 
-    norm = blob.get("normalization")
+    norm = blob.get("normalization", None)
     if not norm:
         return None
 
@@ -44,15 +79,19 @@ def _per_source_normalization(source_name: str, hash_key: str) -> dict[int, dict
     for label, stats in norm.items():
         if not isinstance(stats, dict):
             continue
+
         clip = stats.get("clip")
         mean_clipped = stats.get("mean_clipped")
+
         if clip is None or mean_clipped is None:
             continue
+
         out[int(label)] = {"clip": float(clip), "mean_clipped": float(mean_clipped)}
+
     return out
 
 
-def resolve_mc_normalization(
+def _resolve_mc_normalization(
     dataset_conf: DictConfig | dict[str, Any],
     n_classes: int,
     class_names: list[str] | None = None,
@@ -62,17 +101,7 @@ def resolve_mc_normalization(
     Missing (source, class) cells fall back to `clip=+inf` and `mean=1.0` so the
     runtime normalization is a no-op for that cell rather than producing zeros.
     """
-    sources = _sources(dataset_conf)
-    if not sources:
-        raise RuntimeError("mc_weight_normalization=auto: no sources declared in dataset_conf.sources.")
-
-    source_names: list[str] = []
-    seen_names: set[str] = set()
-    for _, name in sources:
-        if name not in seen_names:
-            seen_names.add(name)
-            source_names.append(name)
-
+    source_names = _get_source_names(dataset_conf)
     hash_key = get_hash_key(dataset_conf, to_hash=True)
 
     n_source_names = len(source_names)
@@ -81,10 +110,11 @@ def resolve_mc_normalization(
 
     missing: list[str] = []
     for idx, name in enumerate(source_names):
-        stats = _per_source_normalization(name, hash_key)
+        stats = _extract_source_normalization(name, hash_key)
         if stats is None:
             missing.append(name)
             continue
+
         for label, vals in stats.items():
             if not (0 <= label < n_classes):
                 continue
@@ -158,6 +188,15 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
         if not hasattr(task_cfg, "get"):
             continue
 
+        if task_cfg.name == "classification" and task_cfg.get("per_source_mc_weight_yields", None) is None:
+            weight_yields = _extract_source_weight_yields(dataset_conf)
+            if weight_yields is not None:
+                _set_task_field(task_cfg, "per_source_mc_weight_yields", weight_yields)
+                logging.info(
+                    f"Task {task_cfg.get('name', '?')!r}: extracted MC event yields for sources "
+                    f"{list(weight_yields.keys())}."
+                )
+
         if not bool(task_cfg.get("mc_weight_normalization", False)):
             continue
 
@@ -177,7 +216,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
         if OmegaConf.is_config(task_classes):
             task_classes = list(OmegaConf.to_container(task_classes, resolve=True))  # type: ignore[arg-type]
 
-        clip, mean_clipped = resolve_mc_normalization(
+        clip, mean_clipped = _resolve_mc_normalization(
             dataset_conf=dataset_conf,
             n_classes=len(task_classes),
             class_names=task_classes,

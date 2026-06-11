@@ -3,14 +3,16 @@ import logging
 import multiprocessing
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import torch
 from f9columnar.utils.loggers import get_progress
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from rich import box
 from rich.console import Console
 from rich.table import Table
@@ -34,6 +36,31 @@ def get_hash_key(
         return hashlib.md5(key.encode()).hexdigest()
 
     return key
+
+
+def get_commit_hash() -> str | None:
+    """Return the SeeSawML git commit hash (HEAD), or `None` if it can't be resolved."""
+    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    try:
+        out = subprocess.run(
+            ["git", "-C", repo_dir, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except Exception as e:
+        logging.warning(f"Could not resolve SeeSawML git commit hash ({e}).")
+        return None
+
+    return out.stdout.strip() or None
+
+
+def write_resolved_config(cfg: DictConfig, file_path: str | Path) -> Path:
+    """Write the fully-resolved Hydra `cfg` to `file_path` as YAML, returning the path."""
+    file_path = Path(file_path)
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.write_text(OmegaConf.to_yaml(cfg, resolve=True))
+    return file_path
 
 
 def verify_num_workers(num_workers: int, stage_split_piles: dict[str, int | list[int]]) -> None:

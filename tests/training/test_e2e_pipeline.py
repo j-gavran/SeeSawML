@@ -314,11 +314,16 @@ def test_full_cli_pipeline_e2e(
     onnx_args = argparse.Namespace(output_dir=str(onnx_out), name="e2e_model", opset=17)
     _onnx_export_run(cfg_for_onnx, onnx_args)
 
-    # the export tags the base name with the configured source_name and task
+    # the export tags the base name with the configured source_name and task, and
+    # writes a fresh timestamped bundle dir (`<stem>_<timestamp>/`) per call
     export_stem = f"e2e_model_{inference_block['source_name']}_{inference_block['task']}"
-    onnx_file = onnx_out / f"{export_stem}.onnx"
+    bundle_dirs = sorted(p for p in onnx_out.glob(f"{export_stem}_*") if p.is_dir())
+    assert bundle_dirs, f"onnx-export: no bundle dir matching {export_stem}_* under {onnx_out}"
+    bundle_dir = bundle_dirs[-1]
+
+    onnx_file = bundle_dir / f"{export_stem}.onnx"
     assert onnx_file.is_file(), f"onnx-export: file missing {onnx_file}"
-    metadata_file = onnx_out / f"{export_stem}_metadata.json"
+    metadata_file = bundle_dir / f"{export_stem}_metadata.json"
     assert metadata_file.is_file(), f"onnx-export: metadata missing {metadata_file}"
 
     # ------------------------------------------------------------------

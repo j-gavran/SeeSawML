@@ -9,7 +9,7 @@ from pathlib import Path
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from hydra.errors import MissingConfigException
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -21,6 +21,7 @@ from seesawml.models.tasks.base import TASK_REGISTRY
 from seesawml.monitoring.trackers import TRACKER_REGISTRY
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.registry import load_plugins, loaded_plugin_names
+from seesawml.utils.helpers import write_resolved_config
 from seesawml.utils.loggers import LOGGING_LEVEL, setup_logger
 
 
@@ -146,9 +147,8 @@ def _yaml_config_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if save_path.is_dir():
         save_path = save_path / "config.yaml"
 
-    save_path.parent.mkdir(parents=True, exist_ok=True)
-    save_path.write_text(OmegaConf.to_yaml(cfg, resolve=True))
-    logging.info(f"Wrote resolved config to {save_path}")
+    written = write_resolved_config(cfg, save_path)
+    logging.info(f"Wrote resolved config to {written}.")
 
 
 yaml_config = register_command(

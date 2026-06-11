@@ -9,6 +9,7 @@ from seesawml.inference.onnx_export import (
     ONNXExporter,
     _force_math_sdp_backend,
     _is_varlen_backbone,
+    resolve_source_training_yields,
 )
 from seesawml.inference.wrapper import (
     InferenceConfig,
@@ -287,7 +288,7 @@ class TestRealBackboneExport:
         # Metadata keys use bare modality names (`jets`), matching what TNAnalysis
         # C++ reads after stripping the `X_` prefix from the ONNX input tensor name.
         expected_inputs = ["jets"] if is_jagged else ["X"]
-        md = _verify_metadata_common(tmp_path / f"{name}_metadata.json", expected_inputs, n_classes=_N_CLASSES)
+        md = _verify_metadata_common(onnx_path.parent / f"{name}_metadata.json", expected_inputs, n_classes=_N_CLASSES)
 
         assert md["model_type"] == "jagged"
 
@@ -297,6 +298,46 @@ class TestRealBackboneExport:
         else:
             assert md["feature_names"]["X"] == list(_FLAT_COLS)
             assert "max_objects" not in md, f"flat-only export must not carry max_objects: {md}"
+
+    def test_export_writes_source_task_and_filtered_yields(self, tmp_path: Path) -> None:
+        """source_name/source_id/task_name land in the sidecar and training_yields is
+        flattened to the single user-selected source's `{class: sum_w}` map."""
+        backbone = _make_real_particle_transformer()
+        cfg = _real_jagged_only_cfg()  # source_name="2L_Run2", source_id=0
+
+        # `event_yields` is a frozen per-source-class map; the export must keep only
+        # the selected source and drop the source nesting.
+        all_yields = {
+            "2L_Run2": {f"c{i}": float(i + 1) for i in range(_N_CLASSES)},
+            "2L_Run3": {f"c{i}": float(100 + i) for i in range(_N_CLASSES)},
+        }
+        backbone.tasks[0]._per_source_mc_weight_yields = all_yields
+
+        exporter = ONNXExporter(
+            backbone=backbone,
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+            training_yields=resolve_source_training_yields(backbone, cfg.task, cfg.source_name),
+        )
+
+        name = "yields_export"
+        onnx_path = exporter.export(name)
+        with (onnx_path.parent / f"{name}_metadata.json").open() as f:
+            md = json.load(f)
+
+        assert md["source_name"] == "2L_Run2"
+        assert md["source_id"] == 0
+        assert md["task_name"] == _TASK_NAME
+        assert md["training_yields"] == all_yields["2L_Run2"]
+
+    def test_resolve_source_training_yields_unknown_source_raises(self) -> None:
+        backbone = _make_real_particle_transformer()
+        backbone.tasks[0]._per_source_mc_weight_yields = {"2L_Run2": {"c0": 1.0}}
+
+        with pytest.raises(KeyError, match="no training yields"):
+            resolve_source_training_yields(backbone, _TASK_NAME, "does_not_exist")
 
     @pytest.mark.parametrize(
         "name,backbone_factory,cfg_factory",
@@ -496,7 +537,7 @@ class TestWrapperShapes:
         onnx_path = exporter.export(name)
         assert onnx_path.is_file()
 
-        md = _verify_metadata_common(tmp_path / f"{name}_metadata.json", expected_inputs, n_classes=_N_CLASSES)
+        md = _verify_metadata_common(onnx_path.parent / f"{name}_metadata.json", expected_inputs, n_classes=_N_CLASSES)
         assert md["model_type"] == "jagged"
 
         if jagged:
@@ -548,6 +589,64 @@ class TestWrapperShapes:
         ort_out = sess.run(["probs"], ort_inputs)[0]
 
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
+
+    def test_export_creates_bundle_dir_with_config(self, tmp_path: Path) -> None:
+        """Each export writes a fresh subdir holding the .onnx, _metadata.json and a copied config.yaml."""
+        cfg = _wrapper_shape_cfg(flat=False, jagged=True)
+        backbone = DummyBackbone(n_classes=_N_CLASSES).eval()
+        _warm_up_lazy(backbone, cfg)
+
+        # stand-in for the resolved config `seesawml train` writes next to the checkpoint
+        config_yaml = tmp_path / "config.yaml"
+        config_yaml.write_text("experiment_config:\n  run_name: unit_test\n")
+
+        exporter = ONNXExporter(
+            backbone=backbone,
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+            config_yaml=config_yaml,
+        )
+
+        name = "bundle"
+        onnx_path = exporter.export(name)
+        bundle_dir = onnx_path.parent
+
+        # the bundle is a fresh subdirectory of output_dir, not output_dir itself
+        assert bundle_dir.is_dir()
+        assert bundle_dir != tmp_path
+        assert bundle_dir.parent == tmp_path
+
+        # all three artifacts live inside the bundle and share the export-name stem
+        assert (bundle_dir / f"{name}.onnx").is_file()
+        assert (bundle_dir / f"{name}_metadata.json").is_file()
+        copied = bundle_dir / f"{name}.yaml"
+        assert copied.is_file()
+        assert copied.read_text() == config_yaml.read_text()
+
+    def test_export_without_config_yaml_yields_two_file_bundle(self, tmp_path: Path) -> None:
+        """A missing config.yaml leaves a 2-file bundle (onnx + metadata) and does not crash."""
+        cfg = _wrapper_shape_cfg(flat=False, jagged=True)
+        backbone = DummyBackbone(n_classes=_N_CLASSES).eval()
+        _warm_up_lazy(backbone, cfg)
+
+        exporter = ONNXExporter(
+            backbone=backbone,
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+            config_yaml=tmp_path / "does_not_exist.yaml",
+        )
+
+        name = "no_cfg"
+        onnx_path = exporter.export(name)
+        bundle_dir = onnx_path.parent
+
+        assert (bundle_dir / f"{name}.onnx").is_file()
+        assert (bundle_dir / f"{name}_metadata.json").is_file()
+        assert not (bundle_dir / f"{name}.yaml").exists()
 
 
 class TestMultiFlatExport:
@@ -606,7 +705,7 @@ class TestMultiFlatExport:
         assert onnx_path.is_file()
 
         md = _verify_metadata_common(
-            tmp_path / "multi_flat_metadata.json",
+            onnx_path.parent / "multi_flat_metadata.json",
             expected_inputs=["events", "jets"],
             n_classes=_N_CLASSES,
         )

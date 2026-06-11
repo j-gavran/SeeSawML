@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -311,7 +313,7 @@ class TasksBuilder:
         self._registry: dict[str, type[Task]] = dict(TASK_REGISTRY)
 
     @classmethod
-    def from_model_conf(cls, model_conf: Any) -> "TasksBuilder":
+    def from_model_conf(cls, model_conf: Any) -> TasksBuilder:
         """Pick up `model_conf.tasks` (list) or `model_conf.task` (single).
 
         Falls back to one empty config (relying on builder-level kwargs
@@ -332,13 +334,13 @@ class TasksBuilder:
     def registry(self) -> dict[str, type[Task]]:
         return dict(self._registry)
 
-    def add_task(self, task_cls: type[Task]) -> "TasksBuilder":
+    def add_task(self, task_cls: type[Task]) -> TasksBuilder:
         if not task_cls.name:
             raise ValueError(f"{task_cls.__name__}: must set `name` to add to a builder.")
         self._registry[task_cls.name] = task_cls
         return self
 
-    def add_tasks(self, *task_classes: type[Task]) -> "TasksBuilder":
+    def add_tasks(self, *task_classes: type[Task]) -> TasksBuilder:
         for cls in task_classes:
             self.add_task(cls)
         return self

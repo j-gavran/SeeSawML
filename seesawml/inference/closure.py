@@ -28,17 +28,15 @@ from f9columnar.ml.ml_score import (
 )
 from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from f9columnar.submit.act_merger import ActMerger
-from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
-from seesawml.inference.onnx_export import swap_varlen_to_dense_sdp
+from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_to_dense_sdp
 from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.training.train import load_checkpoint
-from seesawml.utils.helpers import get_hash_key
 
 
 class InputBranchesHandler(Processor):
@@ -314,28 +312,29 @@ def _build_preprocessing_graph(
     return graph
 
 
-def _load_mc_class_weights(source_name: str, dataset_conf: DictConfig) -> dict[str, dict[str, Any]]:
-    """Read the per-source MC-weights pickle (produced by `seesawml weights --mc`).
+def _mc_class_weights_from_model(
+    backbone: torch.nn.Module,
+    task_name: str,
+    source_name: str,
+    labels: dict[str, int] | None,
+) -> dict[str, dict[str, Any]] | None:
+    """Read the frozen per-class MC training yields for `source_name`."""
+    yields = resolve_training_yields(backbone, task_name)
 
-    Reshapes its `sum_w` field into the per-stage dict that
-    `PriorWeightsParser` expects. Stage key is hardcoded to `"closure"`
-    (the same key MLScoreProcessor below is told to use).
-    """
-    results_dir = os.environ.get("ANALYSIS_ML_RESULTS_DIR")
-    if not results_dir:
-        raise RuntimeError("ANALYSIS_ML_RESULTS_DIR unset; cannot load MC-weights pickle.")
+    if not yields or source_name not in yields:
+        return None
 
-    hash_key = get_hash_key(dataset_conf, to_hash=True)
-    path = os.path.join(results_dir, "mc_class_weights", f"{source_name}_{hash_key}.p")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"MC-weights pickle not found at {path}. Run `seesawml weights --mc` first.")
+    if not labels:
+        return None
 
-    blob = load_pickle(path)
-    sum_w = blob.get("sum_w") if isinstance(blob, dict) else None
-    if sum_w is None:
-        raise RuntimeError(f"MC-weights pickle {path} has no `sum_w` field.")
+    sum_w: dict[str, float] = {}
+    for class_name, weight in yields[source_name].items():
+        if class_name not in labels:
+            continue
 
-    return {"closure": {"sum_w": {str(int(label)): float(weight) for label, weight in sum_w.items()}}}
+        sum_w[str(labels[class_name])] = float(weight)
+
+    return {"closure": {"sum_w": sum_w}}
 
 
 def _parse_discriminant_configs(
@@ -834,8 +833,11 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         for i, name in enumerate(classes_list):
             labels_dict[name] = i
 
-    # per-class MC-weight sums for prior-corrected discriminants
-    mc_class_weights = _load_mc_class_weights(source.name, cfg.dataset_config)
+    mc_class_weights = _mc_class_weights_from_model(backbone, inference_cfg.task, source.name, labels_dict)
+    if mc_class_weights is not None:
+        logging.info(f"Using MC training yields read from the model for source {source.name!r}.")
+    else:
+        logging.warning(f"No MC training yields found for source {source.name!r}.")
 
     # synthesize the AnalysisConfig YAML PreselectionPhysicsAnalysis ingests
     _, tmp_path = _build_tmp_analysis_yaml(

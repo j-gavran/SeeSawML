@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any, Callable, Mapping
 
 import torch
@@ -46,6 +48,7 @@ class ClassificationTask(Task):
         mc_norm_clip: list[list[float]] | torch.Tensor | None = None,
         mc_norm_mean: list[list[float]] | torch.Tensor | None = None,
         per_source_class_weight: list[list[float]] | torch.Tensor | None = None,
+        per_source_mc_weight_yields: dict[str, dict[str, float]] | None = None,
     ) -> None:
         super().__init__(
             loss_lambda=loss_lambda,
@@ -59,6 +62,8 @@ class ClassificationTask(Task):
         self.n_classes = int(n_classes)
         self.is_multiclass = self.n_classes > 2
         self.use_mc_weights = bool(use_mc_weights)
+
+        self._per_source_mc_weight_yields = per_source_mc_weight_yields
 
         loss_params_d = dict(loss_params or {})
         if per_source_class_weight is not None and loss_params_d.get("weight", None) is not None:
@@ -118,6 +123,11 @@ class ClassificationTask(Task):
     def output_dim(self) -> int:
         return self.n_classes if self.is_multiclass else 1
 
+    @property
+    def event_yields(self) -> dict[str, dict[str, float]] | None:
+        """Return the per-source-class event yields used for MC weighting, if available."""
+        return self._per_source_mc_weight_yields
+
     def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
         dtype = logits.dtype
 
@@ -173,7 +183,7 @@ class ClassificationTask(Task):
         return make_head(embedding_dim, self.output_dim, self._resolve_head_config(head_config))
 
     @classmethod
-    def from_config(cls, cfg: Mapping[str, Any], **shared: Any) -> "ClassificationTask":
+    def from_config(cls, cfg: Mapping[str, Any], **shared: Any) -> ClassificationTask:
         """Parse a `tasks: [...]` YAML entry into a `ClassificationTask`.
 
         Recognized keys (all optional except `classes` / `n_classes`):
@@ -205,8 +215,10 @@ class ClassificationTask(Task):
         loss_block = cfg.pop("loss", None) or fallback_loss
         loss_name: str = "ce"
         loss_params: dict[str, Any] = {}
+
         if isinstance(loss_block, str):
             loss_name = loss_block
+
         elif loss_block is not None:
             loss_name = str(loss_block["loss_name"])
             raw_params = loss_block.get("loss_params", None)

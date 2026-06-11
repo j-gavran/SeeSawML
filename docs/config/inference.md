@@ -18,11 +18,26 @@ The closure command stitches several pieces together end-to-end. Reading the sou
 
 The result lands under `signal_closure/<run_name>/` together with a `closure_yields.txt` table. The temporary analysis YAML and per-source hist pickles are cleaned up after the run.
 
+## How `onnx-export` uses the config
+
+`seesawml onnx-export` reads the same block to bake a single-source, single-task inference graph (with softmax) plus a `_metadata.json` sidecar. The export is deliberately narrow, so the inference config is what selects what gets baked:
+
+- **`source_name`** picks the one source the graph is conditioned on. It is resolved to a `source_id` (the value the model was conditioned on at training), and both land in the metadata.
+- **`task`** picks the one task head that is exported. Its name lands in the metadata as `task_name`.
+- **`num_classes`** must be an integer so softmax is baked into the graph (closure leaves this `null` for raw logits).
+- The per-class **training yields** frozen into the checkpoint are filtered to `source_name` and written to the metadata, so they always match the exported bundle.
+
+See [the ONNX metadata reference](../evaluation/onnx.md) for the exact field list and an example sidecar.
+
+!!! tip "Choosing the source to export"
+    `source_id` is optional in the inference block. When omitted it is derived from `source_name` via the backbone's name-to-id map. If you set both, they must agree or the export fails loudly, which catches a mistyped pair early.
+
 ## Top-level
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `source_name` | (required) | Source to run inference on. Must match a `name` in `dataset_config.sources`. Used for unambiguous lookup (`source_id` can be shared across sources, `source_name` cannot). |
+| `source_id` | `null` | Optional id-keyed source index. When `null` it is derived from `source_name`. If set, it must agree with the derived value or the run fails. Only `onnx-export` writes it to the metadata. |
 | `task` | (required) | Task name. Must match a `name` (or `task_name`) in `tasks_config.tasks`. |
 | `num_classes` | (required) | `null` returns raw logits (correct for closure - the discriminant code applies softmax). An integer `N` bakes softmax into the wrapper, which is what ONNX export wants. |
 | `ml_mass` | `null` | Parametric mass hypothesis in GeV. When set, the wrapper overrides the flat `mlmass` column on every event so the model is evaluated at this fixed hypothesis. The configured flat modalities must include a column whose name contains `mlmass` (case-insensitive). `null` disables. |

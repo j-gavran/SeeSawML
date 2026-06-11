@@ -14,6 +14,7 @@ from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
+from seesawml.utils.helpers import write_resolved_config
 
 
 def _build_dm(config: Configuration) -> LightningCombinedSourcesDataModule:
@@ -163,6 +164,12 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         model, dm = _build_module_and_dm(config)
 
     trainer = _build_trainer(config)
+
+    # save the fully-resolved config next to the checkpoints
+    save_path = config.backbone_config.checkpoint.get("save_path", None)
+    if save_path:
+        written = write_resolved_config(cfg, Path(save_path) / "config.yaml")
+        logging.info(f"Wrote resolved training config to {written}.")
 
     if ckpt and continue_training:
         logging.info(f"Resuming from checkpoint {ckpt}")

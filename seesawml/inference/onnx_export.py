@@ -2,6 +2,8 @@ import argparse
 import json
 import logging
 import os
+import shutil
+import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -26,6 +28,7 @@ from seesawml.inference.wrapper import (
 )
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.training.train import load_checkpoint
+from seesawml.utils.helpers import get_commit_hash
 
 _DEFAULT_OPSET: int = 17
 
@@ -40,21 +43,45 @@ def _jagged_input_name(m: InferenceJaggedModality) -> str:
 
 @dataclass
 class ONNXMetadata:
+    """Metadata to write alongside the exported ONNX graph for downstream users."""
+
     output: Literal["probabilities", "logits"]
     model_type: Literal["jagged"] = "jagged"
+    commit_hash: str | None = None
     class_labels: dict[str, int] = field(default_factory=dict)
     feature_names: dict[str, list[str]] = field(default_factory=dict)
     max_objects: dict[str, int] | None = None
+    training_yields: dict[str, float] | None = None
+    source_name: str | None = None
+    source_id: int | None = None
+    task_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "output": self.output,
             "model_type": self.model_type,
+            "framework": "SeeSawML",
             "class_labels": self.class_labels,
             "feature_names": self.feature_names,
         }
+
+        if self.commit_hash is not None:
+            out["commit_hash"] = self.commit_hash
+
+        if self.source_name is not None:
+            out["source_name"] = self.source_name
+
+        if self.source_id is not None:
+            out["source_id"] = self.source_id
+
+        if self.task_name is not None:
+            out["task_name"] = self.task_name
+
         if self.max_objects is not None:
             out["max_objects"] = self.max_objects
+
+        if self.training_yields is not None:
+            out["training_yields"] = self.training_yields
 
         return out
 
@@ -68,6 +95,8 @@ def _build_metadata(
     cfg: InferenceConfig,
     max_objects: dict[str, int],
     class_labels: dict[str, int] | None,
+    training_yields: dict[str, float] | None = None,
+    source_id: int | None = None,
 ) -> ONNXMetadata:
     output: Literal["probabilities", "logits"] = "probabilities" if cfg.num_classes is not None else "logits"
 
@@ -94,9 +123,14 @@ def _build_metadata(
 
     return ONNXMetadata(
         output=output,
+        commit_hash=get_commit_hash(),
         class_labels=dict(class_labels or {}),
         feature_names=feature_names,
         max_objects=metadata_max_objects,
+        training_yields=training_yields,
+        source_name=cfg.source_name,
+        source_id=source_id,
+        task_name=cfg.task,
     )
 
 
@@ -251,6 +285,13 @@ class ONNXExporter:
         Optional `{class_name: index}` map written into the metadata. C++
         consumers use it to print human-readable class names alongside
         per-class scores.
+    training_yields : dict[str, dict[str, float]]
+        Optional per-source `{class_name: sum_w}` MC training yields, written
+        into the metadata under `training_yields` when present.
+    config_yaml : str or pathlib.Path
+        Optional path to the run's resolved `config.yaml` (written next to the
+        checkpoint at train time). When it exists it is copied into each export
+        bundle alongside the `.onnx` and `_metadata.json`.
     opset : int
         ONNX opset version to target.
     dummy_batch_size : int
@@ -265,17 +306,21 @@ class ONNXExporter:
         output_dir: str | Path,
         composer_max_tokens: Mapping[str, int],
         class_labels: dict[str, int] | None = None,
+        training_yields: dict[str, float] | None = None,
+        config_yaml: str | Path | None = None,
         opset: int = _DEFAULT_OPSET,
         dummy_batch_size: int = 2,
     ) -> None:
         self.backbone = backbone
         self.inference_cfg = inference_cfg
         self.output_dir = Path(output_dir)
+        self.config_yaml = Path(config_yaml) if config_yaml is not None else None
         self.opset = int(opset)
         self.dummy_batch_size = int(dummy_batch_size)
 
         self.max_objects: dict[str, int] = _resolve_max_objects(inference_cfg, composer_max_tokens)
         self.class_labels = dict(class_labels or {})
+        self.training_yields = training_yields
 
         self.wrapper: InferenceWrapper = InferenceWrapper(backbone=backbone, cfg=inference_cfg)
 
@@ -333,11 +378,31 @@ class ONNXExporter:
 
         return axes
 
+    def _make_dir(self, name: str) -> Path:
+        """Create a fresh, timestamped directory under `output_dir` for this export."""
+        bundle_dir = self.output_dir / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        return bundle_dir
+
+    def _copy_config_yaml(self, bundle_dir: Path, name: str) -> None:
+        """Copy the run's resolved `config.yaml` into the bundle, if it exists."""
+        if self.config_yaml is None:
+            return None
+
+        if not self.config_yaml.exists():
+            logging.warning(f"No resolved config at {self.config_yaml}, skipping the config copy.")
+            return None
+
+        dst = bundle_dir / f"{name}.yaml"
+        shutil.copyfile(self.config_yaml, dst)
+        logging.info(f"Wrote config: {dst}")
+        return None
+
     def export(self, name: str) -> Path:
-        """Run torch.onnx.export and write the metadata."""
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        onnx_path = self.output_dir / f"{name}.onnx"
-        metadata_path = self.output_dir / f"{name}_metadata.json"
+        """Run torch.onnx.export and write the metadata + resolved config into a fresh dir."""
+        bundle_dir = self._make_dir(name)
+        onnx_path = bundle_dir / f"{name}.onnx"
+        metadata_path = bundle_dir / f"{name}_metadata.json"
 
         self.wrapper.eval()
         device = (
@@ -392,6 +457,8 @@ class ONNXExporter:
             self.inference_cfg,
             max_objects=self.max_objects,
             class_labels=self.class_labels,
+            training_yields=self.training_yields,
+            source_id=int(self.wrapper._source_id_buffer),
         )
 
         with metadata_path.open("w") as f:
@@ -399,6 +466,8 @@ class ONNXExporter:
 
         logging.info(f"Wrote model: {onnx_path}")
         logging.info(f"Wrote metadata: {metadata_path}")
+
+        self._copy_config_yaml(bundle_dir, name)
 
         self._verify_onnx_match(
             onnx_path=onnx_path,
@@ -501,6 +570,42 @@ def _resolve_class_labels(model_conf: Any, task_name: str) -> dict[str, int]:
     return {str(name): idx for idx, name in enumerate(classes_raw)}
 
 
+def resolve_training_yields(backbone: nn.Module, task_name: str) -> dict[str, dict[str, float]] | None:
+    """Pull per-source-class MC training yields off the exported task, if it exposes them.
+
+    Only `ClassificationTask` carries `event_yields` (the per-source `{class: sum_w}`
+    map populated from the MC-weights pickles at training time). Returns `None` when
+    the task is missing, has no yields, or is a different task type.
+    """
+    tasks = getattr(backbone, "tasks", None) or []
+    for task in tasks:
+        if getattr(task, "name", None) != task_name:
+            continue
+
+        yields = getattr(task, "event_yields", None)
+        if not yields:
+            return None
+
+        if OmegaConf.is_config(yields):
+            yields = OmegaConf.to_container(yields, resolve=True)
+
+        return yields
+
+    return None
+
+
+def resolve_source_training_yields(backbone: nn.Module, task_name: str, source_name: str) -> dict[str, float] | None:
+    """Resolve the per-class MC training yields for a single `source_name`."""
+    all_yields = resolve_training_yields(backbone, task_name)
+    if not all_yields:
+        return None
+
+    if source_name not in all_yields:
+        raise KeyError(f"source_name={source_name!r} has no training yields (known sources: {sorted(all_yields)}).")
+
+    return {str(k): float(v) for k, v in all_yields[source_name].items()}
+
+
 def _resolve_checkpoint_path(cfg: DictConfig) -> str:
     backbone_cfg = cfg.backbone_config
     if "checkpoint" not in backbone_cfg:
@@ -596,12 +701,20 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
         )
 
+    training_yields = resolve_source_training_yields(backbone, inference_cfg.task, inference_cfg.source_name)
+    if training_yields is not None:
+        logging.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
+
+    config_yaml = Path(ckpt_path).parent / "config.yaml"
+
     exporter = ONNXExporter(
         backbone=backbone,
         inference_cfg=inference_cfg,
         output_dir=output_dir,
         composer_max_tokens=composer_max_tokens,
         class_labels=class_labels,
+        training_yields=training_yields,
+        config_yaml=config_yaml,
         opset=args.opset,
     )
     exporter.export(name)
