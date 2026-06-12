@@ -6,6 +6,7 @@ import lightning as L
 import lightning.fabric.utilities.distributed as dist
 import mlflow
 import torch
+from f9columnar.ml.callbacks import DataModuleEpochHooks
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
@@ -103,6 +104,7 @@ def get_callbacks(
         )
 
     callbacks: list[L.Callback] = [
+        DataModuleEpochHooks(),  # make sure set epoch hooks run
         LearningRateMonitor(logging_interval="step"),
         EarlyStopping(
             monitor=monitor,
