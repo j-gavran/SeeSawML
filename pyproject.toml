@@ -107,7 +107,7 @@ torch = [
     { index = "torch-cu126", extra = "torch-cu126" },
     { index = "torch-cu130", extra = "torch-cu130" },
 ]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "d7ba36cb223ea0cf4cc087ce6124a9ed9e2712ae" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "547642c516eb414a2681e88a52d302c38edaa2d8" }
 
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c" }
