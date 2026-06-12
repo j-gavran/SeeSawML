@@ -317,14 +317,16 @@ def select_ff_block(
         which maps `dim -> dim_out`. Intermediate blocks always apply output dropout, and only the
         final block honours `output_dropout`. Default is 1.
     residual : bool, optional
-        Whether to add a residual connection around each stacked block. A residual is only applied
-        to blocks whose input and output dimensions match.
+        Whether to add a residual connection around each block, including a single block at
+        `depth == 1`. A residual is only applied to blocks whose input and output dimensions
+        match, so it is skipped when `dim_out` differs from `dim`.
 
     Returns
     -------
     nn.Module
-        The constructed feed-forward block. A single block when `depth == 1`, otherwise a
-        `DeepFFBlock` wrapping the stack.
+        The constructed feed-forward block. A bare single block when `depth == 1` and `residual`
+        is off (or dimensions differ), a `DeepFFBlock` wrapping that single block when `residual`
+        is on and dimensions match, otherwise a `DeepFFBlock` wrapping the stack.
 
     Notes
     -----
@@ -342,7 +344,11 @@ def select_ff_block(
         raise ValueError("Depth must be a positive integer!")
 
     if depth == 1:
-        return _make_ff_block(activation, dim, mult, dropout, norm_type, dim_out, output_dropout)
+        block = _make_ff_block(activation, dim, mult, dropout, norm_type, dim_out, output_dropout)
+        resolved_out = dim if dim_out is None else dim_out
+        if residual and resolved_out == dim:
+            return DeepFFBlock([block], [True])
+        return block
 
     if dim_out is None:
         dim_out = dim

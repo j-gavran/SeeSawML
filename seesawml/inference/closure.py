@@ -361,13 +361,68 @@ def _parse_discriminant_configs(
     return plot_configs, discriminant_configs
 
 
+def _resolve_dataloader_config(source: DictConfig, overrides_block: Any) -> dict[str, Any]:
+    """Resolve the closure dataloader settings from `source.data`, then patch them with
+    the optional `inference_config.dataloader_overrides`.
+    """
+    src_data = source.data
+    resolved: dict[str, Any] = {
+        "step_size": int(src_data.step_size),
+        "key": str(src_data.key),
+        "num_workers": int(src_data.get("num_workers", 0)),
+        "prefetch_factor": int(src_data.get("prefetch_factor", 2)),
+        "pin_memory": bool(src_data.get("pin_memory", False)),
+        "multiprocessing_context": str(src_data.get("multiprocessing_context", "forkserver")),
+    }
+
+    if not overrides_block:
+        return resolved
+
+    if OmegaConf.is_config(overrides_block):
+        overrides_raw = OmegaConf.to_container(overrides_block, resolve=True)
+    else:
+        overrides_raw = overrides_block
+
+    overrides = {str(k): v for k, v in overrides_raw.items()}
+
+    _allowed_overrides: frozenset[str] = frozenset(
+        {
+            "step_size",
+            "num_workers",
+            "prefetch_factor",
+            "pin_memory",
+            "multiprocessing_context",
+        }
+    )
+
+    unknown = set(overrides) - _allowed_overrides
+    if unknown:
+        raise ValueError(
+            f"`dataloader_overrides` contains unknown keys: {sorted(unknown)}. Allowed: {sorted(_allowed_overrides)}."
+        )
+
+    for key in ("step_size", "num_workers", "prefetch_factor"):
+        if key in overrides:
+            resolved[key] = int(overrides[key])
+
+    if "pin_memory" in overrides:
+        resolved["pin_memory"] = bool(overrides["pin_memory"])
+
+    if "multiprocessing_context" in overrides:
+        resolved["multiprocessing_context"] = str(overrides["multiprocessing_context"])
+
+    logging.info(f"Applied dataloader_overrides for source {source.name!r}: {overrides}.")
+    return resolved
+
+
 def _build_tmp_analysis_yaml(
-    source: DictConfig,
+    dataloader_config: dict[str, Any],
     plot_configs: dict[str, PlotConfig],
     plot_signals: list[str] | None,
 ) -> tuple[Any, str]:
     """Materialize the YAML that PreselectionPhysicsAnalysis ingests.
 
+    `dataloader_config` is the resolved settings dict from `_resolve_dataloader_config`.
     Returns the open temp-file handle (caller must close it after the
     analysis run is done) and its path.
     """
@@ -378,15 +433,14 @@ def _build_tmp_analysis_yaml(
         }
     }
 
-    src_data = source.data
     dataloader_block: dict[str, Any] = {
         "dataloader_config": {
-            "step_size": int(src_data.step_size),
-            "key": str(src_data.key),
-            "num_workers": int(src_data.get("num_workers", 0)),
-            "prefetch_factor": int(src_data.get("prefetch_factor", 2)),
-            "pin_memory": bool(src_data.get("pin_memory", False)),
-            "multiprocessing_context": str(src_data.get("multiprocessing_context", "forkserver")),
+            "step_size": int(dataloader_config["step_size"]),
+            "key": str(dataloader_config["key"]),
+            "num_workers": int(dataloader_config["num_workers"]),
+            "prefetch_factor": int(dataloader_config["prefetch_factor"]),
+            "pin_memory": bool(dataloader_config["pin_memory"]),
+            "multiprocessing_context": str(dataloader_config["multiprocessing_context"]),
         }
     }
 
@@ -426,32 +480,14 @@ def _plot_config_to_yaml(conf: PlotConfig) -> dict[str, Any]:
     return {k: v for k, v in out.items() if v is not None or k in {"var_name", "kwargs", "hist_bins"}}
 
 
-def _filter_event_loop_datasets(
-    analysis: PreselectionPhysicsAnalysis,
-    sample_datasets: dict[str, list[str]] | None,
-) -> None:
-    """Drop datasets discovered by PreselectionPhysicsAnalysis that aren't in
-    `sample_datasets` so EWK/VH/etc. can be plotted alongside the
-    training-class datasets without crashing.
+def _keep_dataset_names(sample_datasets: dict[str, list[str]] | None) -> set[str] | None:
+    """Real event-loop dataset names to keep, so EWK/VH/etc. can be plotted
+    alongside the training-class datasets without reading every ROOT file.
     """
-    if sample_datasets is None or analysis.event_loop is None:
-        return
+    if sample_datasets is None:
+        return None
 
-    keep_names = set(sample_datasets.keys())
-    for attr in ("mc_datasets", "data_datasets"):
-        datasets = getattr(analysis.event_loop, attr, None)
-        if datasets is None:
-            continue
-        kept = []
-        skipped: list[str] = []
-        for ds in datasets:
-            if ds.name in keep_names:
-                kept.append(ds)
-            else:
-                skipped.append(ds.name)
-        if skipped:
-            logging.info(f"Skipping datasets not in sample_datasets: {skipped}")
-        setattr(analysis.event_loop, attr, kept if kept else None)
+    return {name for samples in sample_datasets.values() for name in samples}
 
 
 def _merge_hists(save_path: Path) -> str:
@@ -490,10 +526,9 @@ def _plot_merged_hists(
 
     # restrict the plotter to the configured datasets only
     datasets_filter: list[str] | None = None
-    if sample_datasets is not None:
-        datasets_filter = []
-        for name in sample_datasets:
-            datasets_filter.append(f"^{re.escape(name)}$")
+    keep_names = _keep_dataset_names(sample_datasets)
+    if keep_names is not None:
+        datasets_filter = [f"^{re.escape(name)}$" for name in sorted(keep_names)]
 
     scale_z = 1.0 / math.sqrt(z_scale) if z_scale is not None else None
 
@@ -572,8 +607,9 @@ def _closure_plot_only(cfg: DictConfig, config: Configuration) -> None:
     source = _resolve_source(cfg, str(source_name_raw))
 
     # build the same tmp YAML / PreselectionPhysicsAnalysis the full path uses, only to recover save_path
+    dataloader_config = _resolve_dataloader_config(source, cfg.inference_config.get("dataloader_overrides", None))
     _, tmp_path = _build_tmp_analysis_yaml(
-        source=source,
+        dataloader_config=dataloader_config,
         plot_configs=parsed_plot_configs,
         plot_signals=plot_signals,
     )
@@ -761,6 +797,9 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             "ROOT closure plotting only supports the dense / padded layout."
         )
 
+    # resolve the closure dataloader settings
+    dataloader_config = _resolve_dataloader_config(source, cfg.inference_config.get("dataloader_overrides", None))
+
     # mirror the source's `collate.sort_by_variable` so MLScoreProcessor sorts each event's particle list
     # by the same field (descending) before clipping to max_length — same top-N selection training saw
     sort_by_variable_raw = source.collate.get("sort_by_variable", None)
@@ -841,7 +880,7 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # synthesize the AnalysisConfig YAML PreselectionPhysicsAnalysis ingests
     _, tmp_path = _build_tmp_analysis_yaml(
-        source=source,
+        dataloader_config=dataloader_config,
         plot_configs=parsed_plot_configs,
         plot_signals=plot_signals,
     )
@@ -869,9 +908,9 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     inference_server = InferenceServer(
         models={"model": model_module},
         device="cuda:0" if config.experiment_config.accelerator == "gpu" else "cpu",
-        num_workers=int(source.data.get("num_workers", 0)),
+        num_workers=int(dataloader_config["num_workers"]),
         server_id="closure_server",
-        multiprocessing_context=str(source.data.get("multiprocessing_context", "forkserver")),
+        multiprocessing_context=str(dataloader_config["multiprocessing_context"]),
     )
     inference_server.start()
 
@@ -924,10 +963,13 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     graph.global_attributes = {"inference_server": inference_server}
     graph.draw(str(save_path / "analysis_graph.pdf"))
 
-    # discover ROOT files, drop datasets the user didn't ask for, then run the event loop
+    # discover ROOT files, drop datasets the user didn't ask for before any dataloader prep, then run
     analysis.add_analysis_graph(graph, postprocessors_graph=None)
-    analysis.initialize(ntuple_location=_ntuple_location(source), draw_graph=False)
-    _filter_event_loop_datasets(analysis, sample_datasets)
+    analysis.initialize(
+        ntuple_location=_ntuple_location(source),
+        draw_graph=False,
+        keep_datasets=_keep_dataset_names(sample_datasets),
+    )
     analysis.run()
 
     # cleanup: stop the GPU server and remove the temp config

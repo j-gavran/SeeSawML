@@ -43,6 +43,21 @@ See [the ONNX metadata reference](../evaluation/onnx.md) for the exact field lis
 | `ml_mass` | `null` | Parametric mass hypothesis in GeV. When set, the wrapper overrides the flat `mlmass` column on every event so the model is evaluated at this fixed hypothesis. The configured flat modalities must include a column whose name contains `mlmass` (case-insensitive). `null` disables. |
 | `weight_field` | `eventWeight` | Branch name of the event weight used for histogram fills and the integrated significance computation. |
 | `extra_branches` | `[]` | Additional branches the ROOT dataloader must read beyond what the model itself needs. Typical: `[eventNumber]` so `StageSplitProcessor` has the field it splits on. |
+| `dataloader_overrides` | `null` | Optional block that retunes the closure dataloader (and the matching `InferenceServer` worker count) without editing the shared dataset config. See [Dataloader overrides](#dataloader-overrides). |
+
+## Dataloader overrides
+
+`dataloader_overrides` is an optional block that patches the dataloader settings closure inherits from the chosen source's `data:` defaults in `dataset_config`. It is the closure-side counterpart to the dataset config's [preprocessing overrides](dataset.md#preprocessing-overrides).
+
+| Key | Patches |
+|-----|---------|
+| `num_workers` | DataLoader worker processes and the matching `InferenceServer` worker count. |
+| `step_size` | Events per read step from disk (uproot iterate chunk size). |
+| `prefetch_factor` | Batches to prefetch per worker. |
+| `pin_memory` | Pin host memory in the DataLoader. |
+| `multiprocessing_context` | Worker start method (e.g. `forkserver`, `spawn`). Shared by the DataLoader and the `InferenceServer`. |
+
+Unknown keys are rejected. Omitted keys fall back to the source's `data:` value. The block is read only by `closure`. `onnx-export` ignores it.
 
 ## Plot controls
 
