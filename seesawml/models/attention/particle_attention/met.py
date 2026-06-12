@@ -1,10 +1,7 @@
 import torch
 from torch import nn
 
-from seesawml.models.attention.particle_attention.pairwise_features import (
-    ParticleFeatureCalculator,
-    build_pairwise_mlp,
-)
+from seesawml.models.attention.particle_attention.calculator_base import ParticleFeatureCalculator
 from seesawml.models.components.activations import get_activation
 
 
@@ -23,7 +20,6 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
     """
 
     AVAILABLE_QUANTITIES = ("cos_dphi", "sin_dphi", "ln_m_t")
-    DEFAULT_QUANTITIES = ("cos_dphi", "sin_dphi", "ln_m_t")
 
     def __init__(
         self,
@@ -33,7 +29,7 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
         super().__init__(epsilon=epsilon)
 
         if quantities is None:
-            quantities = self.DEFAULT_QUANTITIES
+            quantities = self.AVAILABLE_QUANTITIES
 
         for q in quantities:
             if q not in self.AVAILABLE_QUANTITIES:
@@ -101,108 +97,58 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
             return torch.stack(computed, dim=-1)
 
 
-class PairwiseMETEmbedder(nn.Module):
-    """Compute MET-based pairwise attention bias from raw MET-particle features.
+def met_pairwise_channel_names(quantities: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """Channel names emitted by `METPairwiseFeatures`, two per MET quantity."""
+    names: list[str] = []
+    for q in quantities:
+        names.append(f"met_{q}_sum")
+        names.append(f"met_{q}_absdiff")
+    return tuple(names)
 
-    For each pair of particles (i, j), forms pair features from their raw
-    MET-particle quantities (cos_dphi, sin_dphi, ln_m_t) and embeds them
-    into per-head attention biases.
 
-    Modes:
-        asymmetric: b_ij = Embed([f_i; f_j])  -- b_ij != b_ji in general
-        symmetric:  b_ij = Embed(f_i + f_j, |f_i - f_j|)  -- b_ij = b_ji exactly
+class METPairwiseFeatures:
+    """Static symmetric per-pair MET channels for the shared pairwise embedder.
+
+    For each pair of particles (i, j) with raw MET-particle features
+    `f_i` / `f_j` (cos_dphi, sin_dphi, ln_m_t), emits the symmetric pair
+    `(f_i + f_j, |f_i - f_j|)` per quantity.
     """
 
-    def __init__(
-        self,
-        input_dim: int,
-        hidden_dim: int,
-        num_heads: int,
-        symmetric: bool = True,
-        depth: int = 2,
-        input_affine: bool = False,
-        norm_type: str | None = None,
-    ) -> None:
-        super().__init__()
-        self.input_dim = input_dim
-        self.num_heads = num_heads
-        self.symmetric = symmetric
+    def __init__(self, quantities: tuple[str, ...] | list[str]) -> None:
+        quantities = tuple(quantities)
+        if not quantities:
+            raise ValueError("METPairwiseFeatures: `quantities` must be non-empty.")
 
-        self.embed = build_pairwise_mlp(
-            2 * input_dim,
-            hidden_dim,
-            depth,
-            head_dim=num_heads,
-            input_affine=input_affine,
-            norm_type=norm_type,
-        )
+        for q in quantities:
+            if q not in METParticleFeatureCalculator.AVAILABLE_QUANTITIES:
+                raise ValueError(
+                    f"Unknown MET quantity {q!r}. Available: {METParticleFeatureCalculator.AVAILABLE_QUANTITIES}"
+                )
 
-        self._force_is_in_onnx_export = False
+        self.quantities = quantities
 
-    def forward(self, features: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """Compute MET pairwise attention bias.
+    @property
+    def channel_names(self) -> tuple[str, ...]:
+        """Channel names in the order `pair_channels` emits them."""
+        return met_pairwise_channel_names(self.quantities)
 
-        Parameters
-        ----------
-        features : torch.Tensor
-            Raw MET-particle features, shape (B, N, C).
-        mask : torch.Tensor
-            Boolean mask where True indicates padded particles, shape (B, N).
+    def pair_channels(self, f_i: torch.Tensor, f_j: torch.Tensor) -> list[torch.Tensor]:
+        """Symmetric pair channels `(f_i + f_j, |f_i - f_j|)` per quantity.
 
-        Returns
-        -------
-        torch.Tensor
-            Pairwise bias, shape (B, H, N, N).
+        `f_i` / `f_j` are the per-particle MET features broadcast over pairs -
+        either `(B, num_pairs, C)` (triangular path) or `(B, N, 1, C)` /
+        `(B, 1, N, C)` (full-matrix path). Returns `2 * C` tensors with the
+        feature dim consumed.
         """
-        if self.symmetric and not (torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export):
-            return self._forward_triangular(features, mask)
-        else:
-            return self._forward_full_matrix(features, mask)
+        f_sum = f_i + f_j
+        f_absdiff = (f_i - f_j).abs()
 
-    def _forward_full_matrix(self, features: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """Full NxN computation (asymmetric mode or ONNX export)."""
-        b, n, c = features.shape
+        feats: list[torch.Tensor] = []
+        for k in range(len(self.quantities)):
+            feats.append(f_sum[..., k])
+            feats.append(f_absdiff[..., k])
 
-        f_i = features.unsqueeze(2).expand(b, n, n, c)
-        f_j = features.unsqueeze(1).expand(b, n, n, c)
-
-        if self.symmetric:
-            pair_features = torch.cat([f_i + f_j, (f_i - f_j).abs()], dim=-1)
-        else:
-            pair_features = torch.cat([f_i, f_j], dim=-1)
-
-        # (B, N, N, 2C) -> Linear -> (B, N, N, H) -> (B, H, N, N)
-        bias = self.embed(pair_features).permute(0, 3, 1, 2)
-
-        # Use 0.0 (not -inf) for padded pairs: the attention adjacency mask
-        # already applies -inf to invalid positions.
-        pair_mask = mask.unsqueeze(1) | mask.unsqueeze(2)  # (B, N, N)
-        bias = bias.masked_fill(pair_mask.unsqueeze(1), 0.0)
-
-        return bias
-
-    def _forward_triangular(self, features: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """Lower triangle + mirror for symmetric mode (faster, not ONNX-compatible)."""
-        b, n, _ = features.shape
-
-        i, j = torch.tril_indices(n, n, offset=0, device=features.device)
-
-        f_i = features[:, i, :]  # (B, num_pairs, C)
-        f_j = features[:, j, :]  # (B, num_pairs, C)
-
-        pair_features = torch.cat([f_i + f_j, (f_i - f_j).abs()], dim=-1)  # (B, num_pairs, 2C)
-
-        # (B, num_pairs, 2C) -> Linear -> (B, num_pairs, H) -> (B, H, num_pairs)
-        x = self.embed(pair_features).permute(0, 2, 1)
-
-        output = x.new_zeros(b, self.num_heads, n, n)
-        output[:, :, i, j] = x
-        output[:, :, j, i] = x
-
-        full_pair_mask = mask.unsqueeze(1) | mask.unsqueeze(2)  # (B, N, N)
-        output = output.masked_fill(full_pair_mask.unsqueeze(1), 0.0)
-
-        return output
+        return feats
 
 
 class METFeatureEmbedder(nn.Module):
@@ -239,11 +185,7 @@ class METFeatureEmbedder(nn.Module):
             layers.append(get_activation(activation))
             in_dim = out_dim
 
-        # Final projection only when the requested output_dim differs from
-        # the trunk's last hidden dim (mirrors the legacy `final_proj` slot).
-        self.final_proj: nn.Linear | None = None
-        if in_dim != self.output_dim:
-            self.final_proj = nn.Linear(in_dim, self.output_dim)
+        layers.append(nn.Linear(in_dim, self.output_dim))
 
         self.embed = nn.Sequential(*layers)
 
@@ -266,11 +208,7 @@ class METFeatureEmbedder(nn.Module):
         torch.Tensor
             Embedded features, shape (B, N, output_dim).
         """
-        del mask  # see docstring - kept only for API stability
-        x = self.embed(features)
-        if self.final_proj is not None:
-            x = self.final_proj(x)
-        return x
+        return self.embed(features)
 
 
 class METInjector(nn.Module):

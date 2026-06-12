@@ -8,17 +8,17 @@ from seesawml.models.attention.attend import scatter_pairwise_bias
 from seesawml.models.attention.blocks import AttentionEncoder, VarlenAttentionEncoder
 from seesawml.models.attention.config import AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
-    FTagConfig,
     METConfig,
+    METInjectionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
-from seesawml.models.attention.particle_attention.ftag import FTagFeatureCalculator, PairwiseFTagEmbedder
+from seesawml.models.attention.particle_attention.ftag import FTagPairwiseFeatures
 from seesawml.models.attention.particle_attention.met import (
     METFeatureEmbedder,
     METInjector,
+    METPairwiseFeatures,
     METParticleFeatureCalculator,
-    PairwiseMETEmbedder,
 )
 from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesCalculator,
@@ -68,8 +68,6 @@ Kinematics: TypeAlias = tuple[
 class ParticleTransformer(Backbone):
     _scatter_index: torch.Tensor
     _quantity_modality_mask: torch.Tensor
-    _met_modality_mask: torch.Tensor
-    _ftag_modality_mask: torch.Tensor
 
     # model builder hook
     model_config_cls = ParticleTransformerConfig
@@ -118,7 +116,6 @@ class ParticleTransformer(Backbone):
             embedding_dim=embedding_dim,
             num_heads=block_config.heads,
             depth=attn_config.depth,
-            norm_type=block_config.norm_type,
         )
 
         # main self-attention encoder
@@ -178,7 +175,7 @@ class ParticleTransformer(Backbone):
 
         return total
 
-    def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int, norm_type: str) -> None:
+    def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int) -> None:
         if self.particle_attention is None:
             return None
 
@@ -187,13 +184,40 @@ class ParticleTransformer(Backbone):
 
         spec_by_name = self.particle_attention.as_dict()
 
-        all_quantities = list(self.particle_attention.all_quantities)
-        self.pairwise_calculator = PairwiseFeaturesCalculator(quantities=all_quantities)
+        met_cfg = self.particle_attention.met_config
+        ftag_cfg = self.particle_attention.ftag_config
+        self._has_met = met_cfg is not None
+        self._has_ftag = ftag_cfg is not None
 
-        # gaurd ordering agreement
-        if tuple(all_quantities) != self.pairwise_calculator.active_quantities:
+        # MET config
+        met_pairwise: METPairwiseFeatures | None = None
+        if met_cfg is not None:
+            self.met_calculator = METParticleFeatureCalculator(quantities=met_cfg.quantities)
+            met_pairwise = METPairwiseFeatures(quantities=met_cfg.quantities)
+
+        # Ftag config
+        ftag_pairwise: FTagPairwiseFeatures | None = None
+        if ftag_cfg is not None:
+            ftag_pairwise = FTagPairwiseFeatures(
+                quantities=ftag_cfg.quantities,
+                num_bins=ftag_cfg.ftag_num_bins,
+                prior_weights=ftag_cfg.prior_weights,
+                zero_bins=ftag_cfg.zero_bins,
+                mass_mu=ftag_cfg.ftag_mass_mu,
+                mass_sigma=ftag_cfg.ftag_mass_sigma,
+            )
+
+        self.pairwise_calculator = PairwiseFeaturesCalculator(
+            quantities=list(self.particle_attention.kinematic_quantities),
+            met=met_pairwise,
+            ftag=ftag_pairwise,
+        )
+
+        # guard ordering agreement of the full channel stack
+        all_quantities = self.particle_attention.all_quantities
+        if all_quantities != self.pairwise_calculator.active_quantities:
             raise ValueError(
-                f"particle_attention quantity order {tuple(all_quantities)} does not match the "
+                f"particle_attention channel order {all_quantities} does not match the "
                 f"pairwise calculator's channel order {self.pairwise_calculator.active_quantities}. "
             )
 
@@ -232,114 +256,44 @@ class ParticleTransformer(Backbone):
 
         self.register_buffer("_quantity_modality_mask", mask_buf, persistent=False)
 
-        bias_mlp_depth = self.particle_attention.depth
-        bias_input_affine = self.particle_attention.input_affine
-        bias_norm_type = norm_type if self.particle_attention.bias_norm else None
-        pair_num_layers = depth if self.particle_attention.per_layer_bias else 1
+        emb_cfg = self.particle_attention.pairwise_embedder
+        pair_hidden_dim = emb_cfg.embedding_dim if emb_cfg.embedding_dim is not None else embedding_dim
+        pair_num_layers = depth if emb_cfg.per_layer_bias else 1
 
+        # one shared embedder over the full channel stack (kinematic + MET + ftag)
         self.pairwise_embedder = PairwiseFeaturesEmbedder(
             input_dim=self.particle_attention.feature_dim,
-            hidden_dim=embedding_dim,
+            hidden_dim=pair_hidden_dim,
             num_heads=num_heads,
             num_layers=pair_num_layers,
-            depth=bias_mlp_depth,
-            input_affine=bias_input_affine,
-            norm_type=bias_norm_type,
+            depth=emb_cfg.depth,
+            activation=emb_cfg.activation,
+            mult=emb_cfg.mult,
+            dropout=emb_cfg.dropout,
+            norm_type=emb_cfg.norm_type,
+            residual=emb_cfg.residual,
+            input_affine=emb_cfg.input_affine,
         )
 
-        # MET pairwise bias
-        met_cfg = self.particle_attention.met_config
-        self._has_met = met_cfg is not None
-        self._inject_met_enabled = met_cfg is not None and met_cfg.injection_mode is not None
+        # MET token-injection path (opt-in via `particle_attention.met_injection`)
+        inj_cfg = self.particle_attention.met_injection
+        self._inject_met_enabled = inj_cfg is not None
 
-        if met_cfg is not None:
-            self.met_calculator = METParticleFeatureCalculator(quantities=met_cfg.quantities)
-            self.met_pairwise_bias = PairwiseMETEmbedder(
-                input_dim=self.met_calculator.feature_dim,
-                hidden_dim=embedding_dim,
-                num_heads=num_heads,
-                symmetric=met_cfg.pairwise_symmetric,
-                depth=bias_mlp_depth,
-                input_affine=bias_input_affine,
-                norm_type=bias_norm_type,
+        if inj_cfg is not None:
+            self.met_injection_calculator = METParticleFeatureCalculator(quantities=inj_cfg.quantities)
+            inj_embed_dim = inj_cfg.embedding_dim if inj_cfg.embedding_dim is not None else embedding_dim
+            self.met_embedder = METFeatureEmbedder(
+                input_dim=self.met_injection_calculator.feature_dim,
+                embed_dims=(inj_cfg.hidden_dim,),
+                output_dim=inj_embed_dim,
             )
-
-            # `True` for modalities that contribute MET pairwise bias.
-            n_modalities = len(self._particle_attention_specs)
-            if met_cfg.modalities is None:
-                met_modality_mask = torch.ones(n_modalities, dtype=torch.bool)
-            else:
-                allowed = set(met_cfg.modalities)
-                met_modality_mask = torch.zeros(n_modalities, dtype=torch.bool)
-                for i, spec in enumerate(self._particle_attention_specs):
-                    if spec.object_name in allowed:
-                        met_modality_mask[i] = True
-
-            self.register_buffer("_met_modality_mask", met_modality_mask, persistent=False)
-
-            # token-injection path (opt-in via `met_cfg.injection_mode`)
-            if met_cfg.injection_mode is not None:
-                inj_embed_dim = met_cfg.embedding_dim if met_cfg.embedding_dim is not None else embedding_dim
-                self.met_embedder = METFeatureEmbedder(
-                    input_dim=self.met_calculator.feature_dim,
-                    embed_dims=(met_cfg.pairwise_dim, met_cfg.pairwise_dim),
-                    output_dim=inj_embed_dim,
-                )
-                self.met_injector = METInjector(
-                    mode=met_cfg.injection_mode,
-                    embed_dim=inj_embed_dim,
-                    gate_init_bias=met_cfg.gate_init_bias,
-                )
-                if inj_embed_dim != embedding_dim:
-                    raise ValueError(
-                        f"MET injection embedding_dim ({inj_embed_dim}) must match backbone "
-                        f"embedding_dim ({embedding_dim}), set `met_config.embedding_dim=None` "
-                        "or align them explicitly."
-                    )
-
-        ftag_cfg: FTagConfig | None = self.particle_attention.ftag_config
-        self._has_ftag = ftag_cfg is not None
-        self._ftag_flavor_col = None
-        self._ftag_flavor_modalities = None
-
-        if ftag_cfg is not None:
-            if ftag_cfg.flavor is None:
-                raise ValueError("particle_attention.ftag requires a `flavor` column (e.g. `jet_ftag_quantile`).")
-
-            self._ftag_flavor_col = ftag_cfg.flavor
-            if ftag_cfg.modalities is not None:
-                self._ftag_flavor_modalities = set(ftag_cfg.modalities)
-
-            self._ftag_needs_mass = "ftag_mass_window" in ftag_cfg.quantities
-            if self._ftag_needs_mass:
-                self.ftag_calculator = FTagFeatureCalculator()
-
-            self.ftag_pairwise_bias = PairwiseFTagEmbedder(
-                quantities=ftag_cfg.quantities,
-                num_heads=num_heads,
-                bin_weights_learnable=ftag_cfg.bin_weights_learnable,
-                ftag_mass_mu=ftag_cfg.ftag_mass_mu,
-                ftag_mass_sigma=ftag_cfg.ftag_mass_sigma,
-                hidden_dim=embedding_dim,
-                num_ftag_bins=ftag_cfg.ftag_num_bins,
-                prior_weights=ftag_cfg.prior_weights,
-                zero_bins=list(ftag_cfg.zero_bins) if ftag_cfg.zero_bins is not None else None,
-                depth=bias_mlp_depth,
-                input_affine=bias_input_affine,
-                norm_type=bias_norm_type,
+            self.met_injector = METInjector(
+                mode=inj_cfg.mode,
+                embed_dim=inj_embed_dim,
+                gate_init_bias=inj_cfg.gate_init_bias,
             )
-
-            # `True` for modalities that contribute ftag pairwise bias
-            n_modalities = len(self._particle_attention_specs)
-            if self._ftag_flavor_modalities is None:
-                ftag_modality_mask = torch.ones(n_modalities, dtype=torch.bool)
-            else:
-                ftag_modality_mask = torch.zeros(n_modalities, dtype=torch.bool)
-                for i, spec in enumerate(self._particle_attention_specs):
-                    if spec.object_name in self._ftag_flavor_modalities:
-                        ftag_modality_mask[i] = True
-
-            self.register_buffer("_ftag_modality_mask", ftag_modality_mask, persistent=False)
+            if inj_embed_dim != embedding_dim:
+                raise ValueError(f"MET injection embedding_dim ({inj_embed_dim}) must match backbone embedding_dim!")
 
         n_pre = self._compute_fuser_prepend_count()
         self._n_pre = n_pre
@@ -643,10 +597,14 @@ class ParticleTransformer(Backbone):
         if self.modality_dropout_p > 0.0 and self.training:
             dense_stream = self._apply_modality_dropout(dense_stream)
 
-        # 7. Optional pairwise bias + MET pairwise bias (runs in dense layout)
+        # 7. Optional pairwise bias (kinematic + MET + ftag channels, runs in dense layout).
         bias: torch.Tensor | list[torch.Tensor] | None = None
-        if kin is not None:
-            met_features = self._compute_met_features(batch, kin) if self._has_met else None
+        if kin is not None and self.particle_attention is not None:
+            met_features = None
+            met_cfg = self.particle_attention.met_config
+            if met_cfg is not None:
+                met_features = self._compute_met_features(batch, kin, met_cfg, self.met_calculator)
+
             scatter_index = self._varlen_scatter_index(kin) if self.use_varlen else None
             bias = self._build_pairwise_bias(
                 kin,
@@ -655,13 +613,13 @@ class ParticleTransformer(Backbone):
                 scatter_index=scatter_index,
             )
 
-            # 7a. MET token-injection (opt-in via `met_config.injection_mode`).
+            # 7a. MET token-injection (opt-in via `particle_attention.met_injection`).
             # Runs in dense layout - varlen path injects on the dense stream
-            # before the varlen kernel sees it. Must happen before
-            # `_pre_main_encoder_hook` so CANDY's triplet payload is built on
-            # the MET-enriched stream.
-            if self._inject_met_enabled and met_features is not None:
-                dense_stream = self._inject_met(dense_stream, kin, met_features, scatter_index)
+            # before the varlen kernel sees it.
+            inj_cfg = self.particle_attention.met_injection
+            if inj_cfg is not None:
+                inj_features = self._compute_met_features(batch, kin, inj_cfg, self.met_injection_calculator)
+                dense_stream = self._inject_met(dense_stream, kin, inj_features, scatter_index)
 
         # 7b. Pre-main-encoder hook - subclasses (CANDY) override to stash
         # per-forward state on `self` for blocks installed in the encoder to
@@ -806,14 +764,10 @@ class ParticleTransformer(Backbone):
             else:
                 raise RuntimeError(f"Modality {mod_name!r} has no `energy` column and no `rest_mass` in its spec!")
 
-            # per-particle ftag quantile scalar (-1 for modalities the ftag bias doesn't gate)
+            # per-particle ftag quantile scalar (-1 "untagged" for modalities without an ftag block)
             if self._has_ftag:
-                flavor_col = self._ftag_flavor_col
-                if flavor_col is None:
-                    raise RuntimeError("ftag is enabled but no flavor column is configured!")
-
-                if self._ftag_flavor_modalities is None or mod_name in self._ftag_flavor_modalities:
-                    flavor = mod[flavor_col].to(pt.dtype)
+                if spec.ftag is not None:
+                    flavor = mod[spec.ftag.flavor].to(pt.dtype)
                 else:
                     flavor = -torch.ones_like(pt)
 
@@ -835,7 +789,7 @@ class ParticleTransformer(Backbone):
             invalids.append(invalid)
 
             if self._has_ftag:
-                flavors.append(flavor.masked_fill(invalid, 0.0))
+                flavors.append(flavor.masked_fill(invalid, -1.0))
 
             m_idx = self._modality_index[mod_name]
             mod_ids_list.append(torch.full_like(pt, m_idx, dtype=torch.long))
@@ -901,12 +855,8 @@ class ParticleTransformer(Backbone):
                     raise RuntimeError(f"Modality {name!r} has no `energy` column and no `rest_mass` in its spec!")
 
                 if self._has_ftag:
-                    flavor_col = self._ftag_flavor_col
-                    if flavor_col is None:
-                        raise RuntimeError("ftag is enabled but no flavor column is configured")
-
-                    use_flavor = self._ftag_flavor_modalities is None or name in self._ftag_flavor_modalities
-                    flavor = mod[flavor_col].to(pt.dtype) if use_flavor else torch.zeros_like(pt)
+                    # -1 "untagged" for modalities without an ftag block
+                    flavor = mod[spec.ftag.flavor].to(pt.dtype) if spec.ftag is not None else -torch.ones_like(pt)
 
                 m_idx = self._modality_index[name]
             else:
@@ -918,7 +868,7 @@ class ParticleTransformer(Backbone):
                 phi = torch.zeros_like(pt)
                 energy = torch.zeros_like(pt)
                 if self._has_ftag:
-                    flavor = torch.zeros_like(pt)
+                    flavor = -torch.ones_like(pt)
                 m_idx = 0
 
             pts_packed.append(pt)
@@ -984,9 +934,9 @@ class ParticleTransformer(Backbone):
 
         flavor_d: torch.Tensor | None = None
         if flavor_r is not None:
-            flavor_d = pt_r.new_zeros(B, N)
+            flavor_d = pt_r.new_full((B, N), -1.0)
             flavor_d[seq_id, local_pos] = flavor_r
-            flavor_d = flavor_d.masked_fill(invalid, 0.0)
+            flavor_d = flavor_d.masked_fill(invalid, -1.0)
 
         return pt_d, eta_d, phi_d, energy_d, invalid, mod_ids_d, flavor_d
 
@@ -994,15 +944,14 @@ class ParticleTransformer(Backbone):
         self,
         batch: dict[str, dict[str, torch.Tensor]],
         kin: Kinematics,
+        met_cfg: METConfig | METInjectionConfig,
+        calculator: METParticleFeatureCalculator,
     ) -> torch.Tensor:
-        """Compute per-particle MET-relationship features."""
-        met_cfg: METConfig = self.particle_attention.met_config  # type: ignore[assignment, union-attr]
-
+        """Compute per-particle MET-relationship features for the given MET block."""
         met_events = batch.get(met_cfg.event_modality, None)
         if met_events is None:
             raise RuntimeError(
-                f"MET requires `batch[{met_cfg.event_modality!r}]` (configured via "
-                "`particle_attention.met.event_modality`)."
+                f"MET requires `batch[{met_cfg.event_modality!r}]` (configured via the MET block's `event_modality`)."
             )
 
         if met_cfg.pt not in met_events or met_cfg.phi not in met_events:
@@ -1016,7 +965,7 @@ class ParticleTransformer(Backbone):
         met_pt = met_events[met_cfg.pt]
         met_phi = met_events[met_cfg.phi]
 
-        return self.met_calculator(pt, phi, met_pt, met_phi)
+        return calculator(pt, phi, met_pt, met_phi)
 
     def _inject_met(
         self,
@@ -1068,36 +1017,28 @@ class ParticleTransformer(Backbone):
         scatter_index: torch.Tensor | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
         pt, eta, phi, energy, invalid, modality_ids, flavor = kin
-        pair_raw, _ = self.pairwise_calculator(pt, eta, phi, energy, invalid)
+
+        # full channel stack (kinematic + MET + ftag) from the no-grad calculator
+        pair_raw, _ = self.pairwise_calculator(
+            pt,
+            eta,
+            phi,
+            energy,
+            invalid,
+            flavor=flavor,
+            met_features=met_features,
+        )
 
         pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
 
         bias = self.pairwise_embedder(pair_raw)
-
-        # shared additive per-head biases (MET + ftag), each gated to its modalities
-        extra_bias: torch.Tensor | None = None
-        if met_features is not None:
-            extra_bias = self._apply_pair_gate(
-                self.met_pairwise_bias(met_features, invalid),
-                self._met_modality_mask,
-                modality_ids,
-            )
-
-        if self._has_ftag:
-            m = self.ftag_calculator(pt, eta, phi, energy, invalid)[0] if self._ftag_needs_mass else None
-            ftag_bias = self._apply_pair_gate(
-                self.ftag_pairwise_bias(flavor, m, invalid),
-                self._ftag_modality_mask,
-                modality_ids,
-            )
-            extra_bias = ftag_bias if extra_bias is None else extra_bias + ftag_bias
 
         if scatter_index is not None:
             idx = scatter_index
         else:
             idx = self._scatter_index
 
-        return self._finalize_bias(bias, extra_bias, idx, stream.tokens.shape[1])
+        return self._finalize_bias(bias, idx, stream.tokens.shape[1])
 
     def _apply_quantity_modality_gate(self, pair_features: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
         """Zero out per-pair channels that neither token's modality enables."""
@@ -1106,58 +1047,30 @@ class ParticleTransformer(Backbone):
         gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
         return pair_features * gate.to(pair_features.dtype)
 
-    def _met_per_token_gate(self, modality_ids: torch.Tensor) -> torch.Tensor:
-        """Per-particle bool gate from `_met_modality_mask`.
-
-        Returns `(B, N)` boolean tensor: `True` for tokens whose
-        modality is listed under `METConfig.modalities` (or for every
-        token when no restriction was given).
-        """
-        return self._met_modality_mask[modality_ids]
-
-    def _apply_pair_gate(
-        self, bias: torch.Tensor, modality_mask: torch.Tensor, modality_ids: torch.Tensor
-    ) -> torch.Tensor:
-        """OR-gate a `(B, H, N, N)` pairwise bias by per-pair modality membership.
-
-        `modality_mask` is a `(n_modalities,)` bool buffer (e.g. `_met_modality_mask`
-        or `_ftag_modality_mask`), a pair (i, j) keeps the bias if either
-        token's modality is enabled.
-        """
-        per_token = modality_mask[modality_ids]  # (B, N)
-        pair_gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N)
-        return bias * pair_gate.unsqueeze(1).to(bias.dtype)
-
     def _finalize_bias(
         self,
         bias: torch.Tensor | list[torch.Tensor],
-        extra_bias: torch.Tensor | None,
         idx: torch.Tensor,
         n_total: int,
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Add the shared extra bias and scatter to the full stream layout.
+        """Scatter the bias to the full stream layout.
 
-        `extra_bias` is the pre-summed MET + ftag per-head bias (or None).
         Handles single or per-layer pairwise biases.
         """
         if isinstance(bias, list):
             out: list[torch.Tensor] = []
             for b in bias:
-                out.append(self._finalize_one(b, extra_bias, idx, n_total))
+                out.append(self._finalize_one(b, idx, n_total))
             return out
 
-        return self._finalize_one(bias, extra_bias, idx, n_total)
+        return self._finalize_one(bias, idx, n_total)
 
     def _finalize_one(
         self,
         bias: torch.Tensor,
-        extra_bias: torch.Tensor | None,
         idx: torch.Tensor,
         n_total: int,
     ) -> torch.Tensor:
-        if extra_bias is not None:
-            bias = bias + extra_bias.to(bias.dtype)
-
         if bias.shape[-1] == n_total and not self._partial_participation:
             return bias
 

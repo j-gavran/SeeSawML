@@ -425,6 +425,78 @@ def test_85_embedder_full_pipeline_shape() -> None:
     assert embedder.output_dim == num_heads
 
 
+@pytest.mark.parametrize("activation", ["ReLU", "GELU", "GeGLU", "SwiGLU"])
+def test_embedder_ff_block_family(activation: str) -> None:
+    """The trunk supports every `select_ff_block` variant and stays finite."""
+    torch.manual_seed(0)
+    embedder = PairwiseFeaturesEmbedder(
+        input_dim=5,
+        hidden_dim=16,
+        num_heads=4,
+        depth=2,
+        activation=activation,
+        mult=2.0,
+        dropout=0.1,
+        norm_type="RMSNorm",
+        residual=True,
+        input_affine=True,
+    ).eval()
+
+    out = embedder(torch.randn(B, N, N, 5))
+    assert out.shape == (B, 4, N, N)
+    assert torch.isfinite(out).all()
+
+
+def test_embedder_rejects_unknown_activation() -> None:
+    with pytest.raises(ValueError, match="Unsupported activation"):
+        PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=4, activation="tanh")
+
+
+def test_pairwise_embedder_config_parsed() -> None:
+    """YAML `particle_attention.pairwise_embedder` block round-trips into the dataclass."""
+    from seesawml.models.attention.particle_attention.config import _build_pairwise_embedder_config
+
+    cfg = _build_pairwise_embedder_config(
+        {
+            "pairwise_embedder": {
+                "embedding_dim": 64,
+                "depth": 3,
+                "activation": "GeGLU",
+                "mult": 4.0,
+                "dropout": 0.1,
+                "norm_type": "RMSNorm",
+                "residual": False,
+                "input_affine": True,
+                "per_layer_bias": True,
+            }
+        }
+    )
+    assert cfg.embedding_dim == 64
+    assert cfg.depth == 3
+    assert cfg.activation == "GeGLU"
+    assert cfg.mult == 4.0
+    assert cfg.dropout == 0.1
+    assert cfg.norm_type == "RMSNorm"
+    assert cfg.residual is False
+    assert cfg.input_affine is True
+    assert cfg.per_layer_bias is True
+
+
+def test_pairwise_embedder_config_defaults() -> None:
+    from seesawml.models.attention.particle_attention.config import _build_pairwise_embedder_config
+
+    cfg = _build_pairwise_embedder_config({})
+    assert cfg.embedding_dim is None
+    assert cfg.depth == 2
+    assert cfg.activation == "SwiGLU"
+    assert cfg.mult == 2.0
+    assert cfg.dropout == 0.0
+    assert cfg.norm_type is None
+    assert cfg.residual is True
+    assert cfg.input_affine is False
+    assert cfg.per_layer_bias is False
+
+
 # ===================================================================
 # ONNX compatible mode - same output as normal mode
 # ===================================================================

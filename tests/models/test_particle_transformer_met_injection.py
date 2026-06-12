@@ -1,20 +1,22 @@
 """MET token-injection path: unit + integration tests.
 
-Covers the restored `METFeatureEmbedder` and `METInjector` plus the
+Covers `METFeatureEmbedder` and `METInjector` plus the
 `ParticleTransformer._inject_met` wiring on the dense (non-varlen)
-path. The pairwise-bias path is exercised separately in
+path, configured via the standalone `particle_attention.met_injection`
+block. The pairwise-channel path is exercised separately in
 `test_particle_transformer_met_varlen.py`.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 import torch
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
-    METConfig,
+    METInjectionConfig,
     ParticleAttentionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
@@ -110,10 +112,23 @@ def test_met_feature_embedder_with_padding_mask() -> None:
     assert torch.isfinite(out).all()
 
 
-def test_met_feature_embedder_no_final_proj_when_dims_match() -> None:
-    """When `embed_dims[-1] == output_dim`, final_proj is None (no extra layer)."""
+def test_met_feature_embedder_always_ends_with_linear() -> None:
+    """The trunk ends on a `Linear`, even when `embed_dims[-1] == output_dim`.
+
+    The embedding is added to the residual stream, so it must not be confined
+    to the activation's range - the output `Linear` is unconditional.
+    """
     emb = METFeatureEmbedder(input_dim=3, embed_dims=(8, 8), output_dim=8)
-    assert emb.final_proj is None
+    out_proj = emb.embed[-1]
+    assert isinstance(out_proj, torch.nn.Linear)
+    assert out_proj.out_features == 8
+
+    # output spans negative values well below SiLU's lower bound of ~-0.278
+    with torch.no_grad():
+        out_proj.weight.fill_(1.0)
+        out_proj.bias.fill_(-5.0)
+        out = emb(torch.randn(2, 4, 3))
+    assert out.min().item() < -1.0
 
 
 # ---------------------------------------------------------------------------
@@ -166,18 +181,20 @@ def _make_model(*, injection_mode: str | None, dim: int = 16) -> ParticleTransfo
         for name, short in FIELDS_PER_OBJ.items()
     ]
 
-    met_config = METConfig(
-        event_modality="events",
-        pt="met",
-        phi="metphi",
-        quantities=("cos_dphi", "sin_dphi", "ln_m_t"),
-        modalities=None,
-        pairwise_symmetric=True,
-        injection_mode=injection_mode,
-        gate_init_bias=0.0,
+    met_injection = (
+        METInjectionConfig(
+            event_modality="events",
+            pt="met",
+            phi="metphi",
+            quantities=("cos_dphi", "sin_dphi", "ln_m_t"),
+            mode=injection_mode,
+            gate_init_bias=0.0,
+        )
+        if injection_mode is not None
+        else None
     )
 
-    particle_attention = ParticleAttentionConfig(specs=specs, met_config=met_config, per_layer_bias=False)
+    particle_attention = ParticleAttentionConfig(specs=specs, met_injection=met_injection)
     model_config = ParticleTransformerConfig(particle_attention=particle_attention)
 
     attn_block = AttentionBlockConfig(
@@ -234,18 +251,20 @@ def _make_dense_batch(seed: int = 0, B: int = 2) -> dict[str, dict[str, torch.Te
 
 
 def test_met_injection_disabled_constructs() -> None:
-    """`injection_mode=None` keeps token-injection off; flag is set."""
+    """No `met_injection` block keeps token-injection off; flag is set."""
     model = _make_model(injection_mode=None)
     assert model._inject_met_enabled is False
     assert not hasattr(model, "met_embedder")
     assert not hasattr(model, "met_injector")
+    assert not hasattr(model, "met_injection_calculator")
 
 
 @pytest.mark.parametrize("mode", ["add", "gate"])
 def test_met_injection_enabled_constructs(mode: str) -> None:
-    """`injection_mode in {add, gate}` instantiates the embedder + injector."""
+    """`mode in {add, gate}` instantiates the calculator + embedder + injector."""
     model = _make_model(injection_mode=mode)
     assert model._inject_met_enabled is True
+    assert hasattr(model, "met_injection_calculator")
     assert hasattr(model, "met_embedder")
     assert hasattr(model, "met_injector")
     assert model.met_injector.mode == mode
@@ -356,52 +375,82 @@ def test_met_feature_calculator_dim_matches_embedder_input() -> None:
 
 
 # ---------------------------------------------------------------------------
-# YAML → METConfig round-trip
+# YAML → METInjectionConfig / per-modality METConfig round-trip
 # ---------------------------------------------------------------------------
 
+_JET_ENTRY = {
+    "modality": "jet",
+    "pt": "jet_pt",
+    "eta": "jet_eta",
+    "phi": "jet_phi",
+    "energy": "jet_e",
+    "quantities": ["delta_r", "m2"],
+}
 
-def test_build_met_config_reads_injection_fields() -> None:
-    """`_build_met_config` must propagate every injection-path field from YAML."""
-    from seesawml.models.attention.particle_attention.config import _build_met_config
+
+def test_build_met_injection_config_reads_fields() -> None:
+    """`_build_met_injection_config` must propagate every field from YAML."""
+    from seesawml.models.attention.particle_attention.config import _build_met_injection_config
 
     pa_cfg = {
-        "met": {
+        "met_injection": {
             "event_modality": "events",
             "pt": "met",
             "phi": "metphi",
             "quantities": ["cos_dphi", "sin_dphi", "ln_m_t"],
-            "injection_mode": "gate",
+            "mode": "gate",
             "gate_init_bias": 1.5,
             "embedding_dim": 64,
-            "pairwise_dim": 16,
-            "pairwise_symmetric": False,
+            "hidden_dim": 16,
         },
     }
-    out = _build_met_config(pa_cfg, modality_names=["jets"])
+    out = _build_met_injection_config(pa_cfg)
     assert out is not None
-    assert out.injection_mode == "gate"
+    assert out.mode == "gate"
     assert out.gate_init_bias == 1.5
     assert out.embedding_dim == 64
-    assert out.pairwise_dim == 16
-    assert out.pairwise_symmetric is False
+    assert out.hidden_dim == 16
 
 
-def test_build_met_config_defaults() -> None:
-    """Empty injection block keeps pairwise-only defaults (`injection_mode=None`)."""
-    from seesawml.models.attention.particle_attention.config import _build_met_config
+def test_build_met_injection_config_defaults() -> None:
+    from seesawml.models.attention.particle_attention.config import _build_met_injection_config
 
-    pa_cfg = {"met": {"event_modality": "events", "pt": "met", "phi": "metphi"}}
-    out = _build_met_config(pa_cfg, modality_names=["jets"])
+    pa_cfg = {"met_injection": {"event_modality": "events", "pt": "met", "phi": "metphi"}}
+    out = _build_met_injection_config(pa_cfg)
     assert out is not None
-    assert out.injection_mode is None
+    assert out.mode == "add"
     assert out.gate_init_bias == 0.0
     assert out.embedding_dim is None
-    assert out.pairwise_dim == 32
+    assert out.hidden_dim == 32
 
 
-def test_build_met_config_rejects_unknown_injection_mode() -> None:
-    from seesawml.models.attention.particle_attention.config import _build_met_config
+def test_build_met_injection_config_rejects_unknown_mode() -> None:
+    from seesawml.models.attention.particle_attention.config import _build_met_injection_config
 
-    pa_cfg = {"met": {"event_modality": "events", "pt": "met", "phi": "metphi", "injection_mode": "multiply"}}
-    with pytest.raises(ValueError, match="injection_mode"):
-        _build_met_config(pa_cfg, modality_names=["jets"])
+    pa_cfg = {"met_injection": {"mode": "multiply"}}
+    with pytest.raises(ValueError, match="must be 'add' or 'gate'"):
+        _build_met_injection_config(pa_cfg)
+
+
+def test_per_modality_met_block_parsed() -> None:
+    """A `met:` block on a modality entry becomes `ParticleFeatureSpec.met`."""
+    from seesawml.models.attention.particle_attention.config import build_particle_attention
+
+    entry: dict[str, Any] = dict(_JET_ENTRY)
+    entry["met"] = {"event_modality": "events", "pt": "met", "phi": "metphi", "quantities": ["cos_dphi"]}
+    cfg = build_particle_attention({"particle_attention": {"modalities": [entry]}}, {"jet": {}})
+    assert cfg is not None
+    met = cfg.met_config
+    assert met is not None
+    assert met.quantities == ("cos_dphi",)
+    assert met.channel_names == ("met_cos_dphi_sum", "met_cos_dphi_absdiff")
+    assert cfg.all_quantities == ("delta_r", "m2", "met_cos_dphi_sum", "met_cos_dphi_absdiff")
+
+
+def test_per_modality_met_rejects_asymmetric() -> None:
+    from seesawml.models.attention.particle_attention.config import build_particle_attention
+
+    entry: dict[str, Any] = dict(_JET_ENTRY)
+    entry["met"] = {"pairwise_symmetric": False}
+    with pytest.raises(ValueError, match="symmetric"):
+        build_particle_attention({"particle_attention": {"modalities": [entry]}}, {"jet": {}})

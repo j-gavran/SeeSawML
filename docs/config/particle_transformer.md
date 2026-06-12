@@ -17,61 +17,107 @@
 
 ## `backbone.particle_attention`
 
+All pairwise channels (kinematic, MET, and flavor-tag) are computed without gradients and feed one shared embedding network configured under `pairwise_embedder`. Each modality entry declares its kinematic columns and quantities, plus optional `met` and `ftag` blocks that opt the modality into the static MET and flavor-tag channels.
+
 | Key | Default | Description |
 |-----|---------|-------------|
-| `embedding_dim` | (required) | Width of the pairwise feature embedding network. |
-| `depth` | `2` | Number of `Linear → SiLU` blocks in every pairwise-bias MLP (pairwise features, MET, and ftag). This is the depth of the bias embedders, distinct from `backbone.depth`, which is the encoder layer count. |
-| `input_affine` | `false` | Prepend a mask-safe learnable per-channel affine (scale and bias, no running statistics) to the raw pairwise features before each bias MLP. |
-| `bias_norm` | `false` | Normalize the hidden activations of every pairwise-bias MLP. Uses the same norm as `backbone.attention.norm_type` (`RMSNorm` or `LayerNorm`). |
-| `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities`. |
-| `quantities` | - | Per-modality list of pairwise observables. Available: `delta_r`, `kt`, `z`, `m2`, `m_t2`, `fw_l1`, `fw_l2`, `fw_l3`, `fw_l4`. |
-| `per_layer_bias` | `false` | Recompute pairwise bias at every attention layer. More expressive, more memory. |
+| `pairwise_embedder` | defaults | The shared pairwise-bias embedder. See [the pairwise embedder](#pairwise-embedder). |
+| `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities` and the optional `met` and `ftag` blocks. |
+| `met_injection` | `null` | MET token-injection path. See [MET injection](#met-injection). |
+
+Per-modality entry keys:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `modality` | (required) | Modality name, must match an `embedders` block. |
+| `pt`, `eta`, `phi` | (required) | Kinematic column names. |
+| `energy` | `null` | Energy column. Wins over `rest_mass` when both are set. |
+| `rest_mass` | `null` | Particle rest mass used to derive energy. `default` looks up the PDG mass for the modality type. |
+| `quantities` | (required) | Kinematic pairwise observables for this modality. Available: `delta_r`, `kt`, `z`, `m2`, `m_t`, `fw_l1`, `fw_l2`, `fw_l3`, `fw_l4`. |
+| `met` | `null` | MET pairwise channels for this modality. See [MET pairwise channels](#met-pairwise-channels). |
+| `ftag` | `null` | Flavor-tag pairwise channels for this modality. See [flavor-tag channels](#flavor-tag-ftag-channels). |
+
+Channel gating is per pair and OR-style: a channel is active for the pair $(i, j)$ when at least one of the two tokens' modalities lists it. Inactive channels are zeroed before the shared embedder.
+
+### Pairwise embedder
+
+The shared trunk is an optional learnable per-channel affine on the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `pairwise_embedder.embedding_dim` | `null` | Trunk width. `null` matches the backbone `embedding_dim`. |
+| `pairwise_embedder.depth` | `2` | Number of stacked feed-forward blocks. Distinct from `backbone.depth`, which is the encoder layer count. |
+| `pairwise_embedder.activation` | `SwiGLU` | Feed-forward block variant: `ReLU`, `GELU`, `GeGLU`, or `SwiGLU`. |
+| `pairwise_embedder.mult` | `2.0` | Hidden multiplier inside each feed-forward block. |
+| `pairwise_embedder.dropout` | `0.0` | Dropout inside the feed-forward blocks. |
+| `pairwise_embedder.norm_type` | `null` | Pre-normalization inside each block (`RMSNorm` or `LayerNorm`). `null` adds no norm. |
+| `pairwise_embedder.residual` | `true` | Residual connection around each stacked block. |
+| `pairwise_embedder.input_affine` | `false` | Prepend a mask-safe learnable per-channel affine (scale and bias, no running statistics) to the raw pairwise channels. |
+| `pairwise_embedder.per_layer_bias` | `false` | One head projection per attention layer instead of a single shared bias. More expressive, more memory. |
 
 !!! note "When to use `input_affine`"
-    The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the bias MLP a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.
+    The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the embedder a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.
+
+### MET pairwise channels
+
+Adding a `met` block to a modality entry contributes static MET pair channels to the shared embedder for that modality's tokens. For each MET quantity the pair gets two symmetric channels, the sum and the absolute difference of the two per-particle values. MET is event-level, so every modality that declares the block must declare it identically. The only per-modality knob is whether the block is present. A YAML anchor keeps the repetition out of the config (see the example below).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `met.event_modality` | `events` | Modality name carrying the event-level MET fields (e.g. `met`). |
+| `met.pt` | `met` | Column name for the MET magnitude. |
+| `met.phi` | `metphi` | Column name for the MET azimuthal angle. |
+| `met.quantities` | all three | MET-particle features to compute. Available: `cos_dphi`, `sin_dphi`, `ln_m_t`. Each contributes two pairwise channels. |
+
+### Flavor-tag (ftag) channels
+
+Adding an `ftag` block to a modality entry contributes static per-pair flavor channels to the shared embedder. All channels are built from one fixed per-bin charm weight `w[bin]` applied to the per-jet PCFT quantile. There are no learnable parameters in the channels themselves, the shared embedder learns how to read them. Modalities that declare the block must declare it identically, except `flavor` which is naturally per-modality.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `ftag.flavor` | (required) | Per-jet quantile column feeding the channels, e.g. `jet_ftag_quantile`. |
+| `ftag.quantities` | all three | Per-pair channels to include: `ftag_min` is `min(w_i, w_j)`, `ftag_prod` is `w_i * w_j`, and `ftag_mass_window` is `w_i * w_j` times a Gaussian on the pair mass. |
+| `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, fixed. Used by `ftag_mass_window`. |
+| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, fixed. |
+| `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. |
+| `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map setting individual bins, e.g. a charm prior. Bins left out use the neutral `0.5`. |
+| `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0`, excluding their jets from the channels (e.g. `[-1, 0]`). |
+
+!!! note "Why a per-bin weight"
+    The PCFT quantile is an ordered working-point index, not a charm probability, and it is not monotone in charm content. A per-bin weight table encodes the right weight for each bin instead of assuming a linear scale.
+
+!!! tip "Setting the per-bin weights"
+    Each bin's weight is fixed at construction. Bins left out of `prior_weights` use the neutral `0.5`, so pass a charm-shaped map to weight the central charm working points high and the light and b working points low. To drop specific bins entirely, list them in `zero_bins`: those bins get exactly `0`, so any pair involving one of their jets contributes nothing to the flavor channels. The shared embedder still learns how the channels translate into attention biases, only the per-jet weights are static.
 
 ### MET injection
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `met.event_modality` | (required) | Modality name carrying MET features (e.g. `met`). |
-| `met.pt` | (required) | Branch name for MET magnitude. |
-| `met.phi` | (required) | Branch name for MET azimuthal angle. |
-| `met.quantities` | (required) | MET-particle features to compute. Available: `cos_dphi`, `sin_dphi`, `ln_m_t`. |
-| `met.modalities` | (required) | Which particle modalities receive MET injection. |
-| `met.injection_mode` | `gate` | `gate` (recommended) or `add`. |
-| `met.pairwise_symmetric` | `true` | Add symmetric MET pairwise attention bias. |
-
-### Flavor-tag (ftag) bias
-
-A standalone learnable per-head attention bias built from the per-jet flavor-tag PCFT quantile. One learnable weight `w[bin]` is trained per quantile bin and used to build the selected per-pair quantities. Adding the `ftag` block enables the bias.
+The `met_injection` block enables the separate token-injection path: per-particle MET features are embedded by a small MLP and combined with the particle tokens before the attention blocks. It is independent of the per-modality `met` pairwise channels, either can be used without the other.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `ftag.flavor` | (required) | Per-jet quantile column feeding the bias, e.g. `jet_ftag_quantile`. |
-| `ftag.quantities` | all three | Per-pair features to include: `ftag_min` is `min(w_i, w_j)`, `ftag_prod` is `w_i * w_j`, and `ftag_mass_window` is `w_i * w_j` times a Gaussian on the pair mass. |
-| `ftag.modalities` | all participating | Particle modalities the bias gates to, e.g. `[jet]`. |
-| `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, learnable. Used by `ftag_mass_window`. |
-| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, learnable. |
-| `ftag.bin_weights_learnable` | `true` | Train the per-bin weight. Set `false` to freeze the prior as a fixed flavor map. |
-| `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. |
-| `ftag.hidden_dim` | backbone `embedding_dim` | Hidden width of the ftag embedder. |
-| `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map warm-starting individual bins. Bins left out start at the neutral `0.5`. |
-| `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0` and frozen, excluding their jets from the bias (e.g. `[-1, 0]`). |
+| `met_injection.event_modality` | `events` | Modality name carrying the event-level MET fields. |
+| `met_injection.pt` | `met` | Column name for the MET magnitude. |
+| `met_injection.phi` | `metphi` | Column name for the MET azimuthal angle. |
+| `met_injection.quantities` | all three | MET-particle features fed to the injection embedder. |
+| `met_injection.mode` | `add` | `add` or `gate`. |
+| `met_injection.gate_init_bias` | `0.0` | Initial bias of the gate MLP's final layer in `gate` mode. `0.0` gives an initial gate of 0.5. |
+| `met_injection.embedding_dim` | `null` | Output width of the injection embedder. `null` matches the backbone `embedding_dim`. |
+| `met_injection.hidden_dim` | `32` | Hidden width of the injection embedder MLP. |
 
-!!! note "Why a per-bin weight"
-    The PCFT quantile is an ordered working-point index, not a charm probability, and it is not monotone in charm content. A learnable per-bin weight lets the model find the right weight for each bin instead of assuming a linear scale.
-
-!!! tip "Warm-starting the per-bin weights"
-    Each bin's weight starts at a neutral `0.5`, which the model is free to move in either direction. Because the weights are read through a learnable embedder, there is no built-in pressure for any (e.g. charm) bins to grow and light or b bins to shrink. Pass `prior_weights` to give the model a charm-shaped starting point, for example weight the central charm working points high and the light and b working points low. The weights keep training from there unless you also set `bin_weights_learnable: false`, which freezes the prior as a fixed flavor map. To drop specific bins entirely, list them in `zero_bins`: those bins are forced to exactly `0` and frozen, so any pair involving one of their jets contributes nothing to the bias.
-
-!!! example "particle_attention with three modalities and optional MET injection"
+!!! example "particle_attention with three modalities, MET and flavor-tag channels"
     ```yaml
     backbone:
       particle_attention:
-        embedding_dim: 128
-        depth: 2
-        input_affine: false
+        pairwise_embedder:
+          embedding_dim: 128
+          depth: 2
+          activation: SwiGLU
+          mult: 2.0
+          dropout: 0.0
+          norm_type: RMSNorm
+          residual: true
+          input_affine: true
+          per_layer_bias: false
 
         modalities:
           - modality: jet
@@ -79,42 +125,46 @@ A standalone learnable per-head attention bias built from the per-jet flavor-tag
             eta: jet_eta
             phi: jet_phi
             energy: jet_e
-            quantities: [delta_r, kt, z, m2]
+            ftag:
+              flavor: jet_ftag_quantile
+              ftag_mass_mu: 125.0
+              ftag_mass_sigma: 30.0
+              ftag_num_bins: 8
+              # Per-bin charm weights (bin -> weight). Omitted bins use 0.5.
+              prior_weights: {1: 0.7, 2: 0.85, 3: 0.95}
+              # Bins forced to exactly 0 (untagged, light, and b excluded).
+              zero_bins: [-1, 0, 4, 5, 6]
+              quantities: [ftag_min, ftag_prod, ftag_mass_window]
+            met: &met
+              event_modality: met
+              pt: met
+              phi: metphi
+              quantities: [cos_dphi, sin_dphi, ln_m_t]
+            quantities: [delta_r, kt, z, m2, m_t]
 
           - modality: el
             pt: el_pt
             eta: el_eta
             phi: el_phi
             rest_mass: default
-            quantities: [delta_r, kt, z, m2]
+            met: *met
+            quantities: [delta_r, kt, z, m2, m_t]
 
           - modality: mu
             pt: mu_pt
             eta: mu_eta
             phi: mu_phi
             rest_mass: default
-            quantities: [delta_r, kt, z, m2]
+            met: *met
+            quantities: [delta_r, kt, z, m2, m_t]
 
-        # Optional MET injection
-        met:
+        # Optional MET token injection
+        met_injection:
           event_modality: met
           pt: met
           phi: metphi
           quantities: [cos_dphi, sin_dphi, ln_m_t]
-          modalities: [jet, el, mu]
-          pairwise_symmetric: true
-
-        # Optional flavor-tag bias
-        ftag:
-          flavor: jet_ftag_quantile
-          quantities: [ftag_min, ftag_prod, ftag_mass_window]
-          modalities: [jet]
-          ftag_mass_mu: 110.0
-          ftag_mass_sigma: 25.0
-          # Optional charm prior (bin -> weight). Omitted bins start at 0.5.
-          prior_weights: {1: 0.5, 2: 0.8, 3: 0.95, 4: 0.3, 5: 0.1, 6: 0.02}
-          # Optional bins forced to exactly 0 and frozen (untagged + light excluded).
-          zero_bins: [-1, 0]
+          mode: add
     ```
 
     Use `energy` when the branch stores $E$ directly. Use `rest_mass: default` to have

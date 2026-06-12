@@ -4,6 +4,10 @@
     options:
         show_root_heading: true
 
+::: seesawml.models.attention.particle_attention.calculator_base
+    options:
+        show_root_heading: true
+
 ::: seesawml.models.attention.particle_attention.pairwise_features
     options:
         show_root_heading: true

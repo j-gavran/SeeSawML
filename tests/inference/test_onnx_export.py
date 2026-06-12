@@ -150,8 +150,6 @@ def _make_real_particle_transformer() -> ParticleTransformer:
                 quantities=("delta_r", "kt", "z", "m2"),
             ),
         ],
-        met_config=None,
-        per_layer_bias=False,
     )
     model = ParticleTransformer(
         attn_config=attn,
@@ -782,8 +780,6 @@ def _make_flash_sdp_particle_transformer() -> ParticleTransformer:
                 quantities=("delta_r", "kt", "z", "m2"),
             ),
         ],
-        met_config=None,
-        per_layer_bias=False,
     )
     model = ParticleTransformer(
         attn_config=attn,
@@ -875,8 +871,6 @@ def _make_varlen_particle_transformer() -> ParticleTransformer:
                 quantities=("delta_r", "kt", "z", "m2"),
             ),
         ],
-        met_config=None,
-        per_layer_bias=False,
     )
     model = ParticleTransformer(
         attn_config=attn,

@@ -1,10 +1,14 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Mapping
 
 from omegaconf import DictConfig
 
 from seesawml.models.attention.particle_attention.ftag import FTAG_QUANTITIES
+from seesawml.models.attention.particle_attention.met import (
+    METParticleFeatureCalculator,
+    met_pairwise_channel_names,
+)
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config, _build_rank3_config
 from seesawml.models.model_config import ModelConfig
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
@@ -15,27 +19,18 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class METConfig:
-    """Configuration for the MET (missing transverse energy) contributions.
+    """Per-modality MET pairwise-channel block (`particle_attention.modalities[*].met`).
 
-    MET is event-level (one `(pt, phi)` per event), so the quantity
-    set is shared across modalities. What varies per modality is
-    whether MET feeds the pairwise bias for that modality's
-    tokens: list those modalities in `modalities`. `None` (default)
-    means every participating modality contributes MET pairwise bias.
+    MET is event-level (one `(pt, phi)` per event). Each particle gets
+    MET-relationship features via `METParticleFeatureCalculator`,
+    and each pair (i, j) contributes the symmetric channels
+    `(f_i + f_j, |f_i - f_j|)` per quantity to the shared pairwise embedder.
+    Declaring the block on a modality opts that modality's tokens into the MET
+    channels - the per-pair gate is OR-style (a pair keeps the channels when
+    either token's modality declares them).
 
-    Two independent contributions:
-
-    * **Pairwise bias** (always enabled when MET is configured): MET-particle
-      features feed a `(B, H, N, N)` additive attention bias via
-      [`PairwiseMETEmbedder`][seesawml.models.attention.particle_attention.met.PairwiseMETEmbedder].
-    * **Token injection** (opt-in, via `injection_mode`): MET-particle
-      features are embedded to per-particle `(B, N, D)` tokens via
-      [`METFeatureEmbedder`][seesawml.models.attention.particle_attention.met.METFeatureEmbedder]
-      and combined with the stream tokens by
-      [`METInjector`][seesawml.models.attention.particle_attention.met.METInjector]
-      (`"add"` or `"gate"` mode). When `injection_mode`
-      is `None` (default), token injection is disabled and behavior is
-      pairwise-bias-only — i.e. fully backward-compatible.
+    All modalities that declare the block must declare it identically - the
+    per-particle MET features are computed once for every participating particle.
 
     Fields
     ------
@@ -46,44 +41,90 @@ class METConfig:
         Column names within that modality dict carrying MET magnitude and azimuth.
     quantities
         MET-particle features computed by `METParticleFeatureCalculator`.
-    modalities
-        Restrict the pairwise-bias and token-injection paths to these
-        modalities. `None` means all participating modalities.
-    pairwise_symmetric
-        Whether `PairwiseMETEmbedder` uses the symmetric form.
-    injection_mode
-        `None` (default, pairwise-only), `"add"`, or `"gate"`. Enables
-        per-particle MET token injection into the main stream.
-    gate_init_bias
-        Initial bias of the gate MLP's final linear layer when
-        `injection_mode="gate"`. `0.0` (default) gives a symmetric
-        `sigmoid(0) = 0.5` starting point.
-    embedding_dim
-        Output dim of `METFeatureEmbedder`. Defaults to the backbone's
-        embedding width when set to `None` at setup time.
-    pairwise_dim
-        Hidden width for the Conv1d trunk inside `METFeatureEmbedder`.
+        Each contributes two pairwise channels (`met_<q>_sum`, `met_<q>_absdiff`).
+        The channels are always symmetric - the unified pairwise calculator
+        mirrors the lower triangle to the upper one.
     """
 
     event_modality: str = "events"
     pt: str = "met"
     phi: str = "metphi"
     quantities: tuple[str, ...] = ("cos_dphi", "sin_dphi", "ln_m_t")
-    modalities: tuple[str, ...] | None = None
-    pairwise_symmetric: bool = True
-    injection_mode: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.quantities:
+            raise ValueError("METConfig: `quantities` must be non-empty.")
+
+        unknown = [q for q in self.quantities if q not in METParticleFeatureCalculator.AVAILABLE_QUANTITIES]
+        if unknown:
+            raise ValueError(
+                f"METConfig: unknown quantities {unknown}. "
+                f"Available: {METParticleFeatureCalculator.AVAILABLE_QUANTITIES}."
+            )
+
+    @property
+    def channel_names(self) -> tuple[str, ...]:
+        """Pairwise channel names contributed to the shared embedder."""
+        return met_pairwise_channel_names(self.quantities)
+
+
+@dataclass(frozen=True)
+class METInjectionConfig:
+    """`particle_attention.met_injection` - per-particle MET token injection.
+
+    MET-particle features are embedded to per-particle `(B, N, D)` tokens via `METFeatureEmbedder`
+    and combined with the stream tokens by `METInjector`. Presence of the block enables injection.
+    Independent of the per-modality `met:` pairwise blocks - either can be used without the other.
+
+    Fields
+    ------
+    event_modality, pt, phi
+        Where to read the event-level MET, as in `METConfig`.
+    quantities
+        MET-particle features fed to the injection embedder.
+    mode
+        `"add"` or `"gate"`.
+    gate_init_bias
+        Initial bias of the gate MLP's final linear layer when `mode="gate"`.
+        `0.0` (default) gives a symmetric `sigmoid(0) = 0.5` starting point.
+    embedding_dim
+        Output dim of `METFeatureEmbedder`. `None` (default) matches the
+        backbone's embedding width.
+    hidden_dim
+        Hidden width of the `METFeatureEmbedder` MLP trunk.
+    """
+
+    event_modality: str = "events"
+    pt: str = "met"
+    phi: str = "metphi"
+    quantities: tuple[str, ...] = ("cos_dphi", "sin_dphi", "ln_m_t")
+    mode: str = "add"
     gate_init_bias: float = 0.0
     embedding_dim: int | None = None
-    pairwise_dim: int = 32
+    hidden_dim: int = 32
+
+    def __post_init__(self) -> None:
+        if not self.quantities:
+            raise ValueError("METInjectionConfig: `quantities` must be non-empty.")
+
+        unknown = [q for q in self.quantities if q not in METParticleFeatureCalculator.AVAILABLE_QUANTITIES]
+        if unknown:
+            raise ValueError(
+                f"METInjectionConfig: unknown quantities {unknown}. "
+                f"Available: {METParticleFeatureCalculator.AVAILABLE_QUANTITIES}."
+            )
+
+        if self.mode not in ("add", "gate"):
+            raise ValueError(f"METInjectionConfig: `mode` must be 'add' or 'gate', got {self.mode!r}.")
 
 
 @dataclass(frozen=True)
 class FTagConfig:
-    """Configuration for the learnable flavor-tag attention bias.
+    """Per-modality static flavor-tag channel block (`particle_attention.modalities[*].ftag`).
 
-    A single per-head additive attention bias (mirroring MET) carrying a
-    selectable set of symmetric per-pair flavor quantities, all built from one
-    shared, learnable per-bin `w[bin]` applied to the per-jet quantile:
+    Contributes symmetric per-pair flavor channels to the shared pairwise
+    embedder, all built from one fixed per-bin charm weight `w[bin]` applied to
+    the per-jet quantile:
 
     - `ftag_min`         : `min(w_i, w_j)`
     - `ftag_prod`        : `w_i * w_j`
@@ -92,37 +133,27 @@ class FTagConfig:
     Fields
     ------
     flavor
-        The per-jet quantile column (e.g. `jet_ftag_quantile`) feeding the
-        bias. Declared here (not on the modality spec).
+        The per-jet quantile column (e.g. `jet_ftag_quantile`) feeding the channels.
     quantities
-        Which per-pair flavor quantities to include (subset of
+        Which per-pair flavor channels to include (subset of
         `{ftag_min, ftag_prod, ftag_mass_window}`).
     ftag_mass_mu, ftag_mass_sigma
-        Initial center / width (GeV) of the Gaussian window (learnable).
-    bin_weights_learnable
-        Whether the per-bin weight is trained (default True).
-    modalities
-        Restrict the bias to these modalities. `None` means all participating.
-    hidden_dim
-        Hidden width of the pairwise embeder.
+        Fixed center / width (GeV) of the Gaussian mass window.
     ftag_num_bins
         Number of bins for the per-bin weight `w[bin]` (default 8).
     prior_weights
-        Optional `{quantile_bin: weight}` map warm-starting individual bins, e.g. a
-        charm prior. Bins absent from the map start at the neutral `0.5`. `None` (default)
-        starts every bin at `0.5`. Pair with `bin_weights_learnable=False` to freeze it.
+        Optional `{quantile_bin: weight}` map setting individual bins, e.g. a
+        charm prior. Bins absent from the map use the neutral `0.5`.
     zero_bins
-        Optional list of quantile bins whose weight is forced to exactly `0` and frozen,
-        excluding their jets from the bias (e.g. `[-1, 0]` to drop untagged and light jets).
+        Optional list of quantile bins whose weight is forced to exactly `0`,
+        excluding their jets from the channels (e.g. `[-1, 0]` to drop
+        untagged and light jets).
     """
 
-    flavor: str | None = None
+    flavor: str
     quantities: tuple[str, ...] = FTAG_QUANTITIES
     ftag_mass_mu: float = 110.0
     ftag_mass_sigma: float = 25.0
-    bin_weights_learnable: bool = True
-    modalities: tuple[str, ...] | None = None
-    hidden_dim: int | None = None
     ftag_num_bins: int = 8
     prior_weights: dict[int, float] | None = None
     zero_bins: tuple[int, ...] | None = None
@@ -134,6 +165,9 @@ class FTagConfig:
         unknown = [q for q in self.quantities if q not in FTAG_QUANTITIES]
         if unknown:
             raise ValueError(f"FTagConfig: unknown quantities {unknown}. Available: {sorted(FTAG_QUANTITIES)}.")
+
+        if self.ftag_mass_sigma <= 0.0:
+            raise ValueError(f"FTagConfig: `ftag_mass_sigma` must be positive, got {self.ftag_mass_sigma}.")
 
         if self.prior_weights is not None:
             for bin_idx, weight in self.prior_weights.items():
@@ -163,9 +197,11 @@ class ParticleFeatureSpec:
       - passing both an `energy` field and a `rest_mass` is allowed -
         the energy column wins, the mass is unused.
 
-    `quantities` is the list of pairwise features computed for this
-    modality. Per-pair gating is OR-style: a quantity is active for the
-    (i, j) pair if at least one of the two tokens modalities lists it.
+    `quantities` is the list of kinematic pairwise features computed for this
+    modality. The optional `met` / `ftag` blocks opt the modality into the
+    static MET / flavor-tag pairwise channels. Per-pair gating is OR-style: a
+    channel is active for the (i, j) pair if at least one of the two tokens'
+    modalities lists it.
     """
 
     object_name: str
@@ -175,6 +211,8 @@ class ParticleFeatureSpec:
     energy: str | None = None
     rest_mass: float | None = None
     quantities: tuple[str, ...] = ()
+    met: METConfig | None = None
+    ftag: FTagConfig | None = None
 
     def __post_init__(self) -> None:
         if not self.quantities:
@@ -188,22 +226,90 @@ class ParticleFeatureSpec:
             )
 
 
+@dataclass(frozen=True)
+class PairwiseEmbedderConfig:
+    """`particle_attention.pairwise_embedder` - the shared pairwise-bias embedder.
+
+    Fields
+    ------
+    embedding_dim
+        Trunk width. `None` (default) matches the backbone's embedding width.
+    depth
+        Number of stacked feed-forward blocks (default 2).
+    activation
+        Feed-forward block variant: `ReLU`, `GELU`, `GeGLU` or `SwiGLU`
+        (case-insensitive, default `SwiGLU`).
+    mult
+        Hidden multiplier inside each feed-forward block (default 2.0).
+    dropout
+        Dropout inside the feed-forward blocks (default 0.0).
+    norm_type
+        Pre-normalization inside each feed-forward block (`LayerNorm`,
+        `RMSNorm`, ...). `None` (default) adds no norm.
+    residual
+        Residual connection around each stacked block (default true).
+    input_affine
+        Learnable per-channel affine on the raw pair channels (default false).
+    per_layer_bias
+        One head projection per encoder layer instead of a single shared bias
+        (default false).
+    """
+
+    embedding_dim: int | None = None
+    depth: int = 2
+    activation: str = "SwiGLU"
+    mult: float = 2.0
+    dropout: float = 0.0
+    norm_type: str | None = None
+    residual: bool = True
+    input_affine: bool = False
+    per_layer_bias: bool = False
+
+
 @dataclass
 class ParticleAttentionConfig:
-    """Per-modality particle-attention spec - every quantity is declared per-modality."""
+    """Per-modality particle-attention spec - every quantity is declared per-modality.
+
+    The kinematic, MET and flavor-tag pairwise channels all feed one shared
+    `PairwiseFeaturesEmbedder` configured via `pairwise_embedder`.
+    `met_injection` configures the separate MET token-injection path.
+    """
 
     specs: list[ParticleFeatureSpec]
-    met_config: METConfig | None = None
-    ftag_config: FTagConfig | None = None
-    per_layer_bias: bool = False
-    depth: int = 2
-    input_affine: bool = False
-    bias_norm: bool = False
+    met_injection: METInjectionConfig | None = None
+    pairwise_embedder: PairwiseEmbedderConfig = field(default_factory=PairwiseEmbedderConfig)
     rank3_config: Rank3Config | None = None
 
+    def __post_init__(self) -> None:
+        met_blocks = [spec.met for spec in self.specs if spec.met is not None]
+        for met_block in met_blocks[1:]:
+            if met_block != met_blocks[0]:
+                raise ValueError("Every modality that declares a `met:` block must declare it identically.")
+
+        ftag_blocks = [spec.ftag for spec in self.specs if spec.ftag is not None]
+        for ftag_block in ftag_blocks[1:]:
+            if replace(ftag_block, flavor=ftag_blocks[0].flavor) != ftag_blocks[0]:
+                raise ValueError("Every modality that declares an `ftag:` block must declare it identically.")
+
+    @property
+    def met_config(self) -> METConfig | None:
+        """The shared MET pairwise block, or `None` when no modality declares one."""
+        for spec in self.specs:
+            if spec.met is not None:
+                return spec.met
+        return None
+
+    @property
+    def ftag_config(self) -> FTagConfig | None:
+        """The shared ftag pairwise block, or `None` when no modality declares one."""
+        for spec in self.specs:
+            if spec.ftag is not None:
+                return spec.ftag
+        return None
+
     @cached_property
-    def all_quantities(self) -> tuple[str, ...]:
-        """Union of per-modality quantities, in first-appearance order."""
+    def kinematic_quantities(self) -> tuple[str, ...]:
+        """Union of per-modality kinematic quantities, in first-appearance order."""
         seen: list[str] = []
         seen_set: set[str] = set()
         for spec in self.specs:
@@ -213,9 +319,24 @@ class ParticleAttentionConfig:
                     seen_set.add(q)
         return tuple(seen)
 
+    @cached_property
+    def all_quantities(self) -> tuple[str, ...]:
+        """Full pairwise channel order: kinematic union, then MET, then ftag channels."""
+        names = list(self.kinematic_quantities)
+
+        met = self.met_config
+        if met is not None:
+            names.extend(met.channel_names)
+
+        ftag = self.ftag_config
+        if ftag is not None:
+            names.extend(ftag.quantities)
+
+        return tuple(names)
+
     @property
     def feature_dim(self) -> int:
-        """Number of pairwise features (size of the union of per-modality quantities)."""
+        """Number of pairwise channels fed to the shared embedder."""
         return len(self.all_quantities)
 
     @property
@@ -230,168 +351,84 @@ class ParticleAttentionConfig:
         """Check if a modality participates in particle attention."""
         return modality_name in self.modality_names
 
-    def get_met_event_modality(self) -> str | None:
-        """Return the event-modality key holding MET, or `None` if MET is unconfigured."""
-        return self.met_config.event_modality if self.met_config is not None else None
-
     def quantity_modality_mask(self, ordered_specs: list[ParticleFeatureSpec]) -> list[list[bool]]:
-        """Per-modality, per-quantity activation table.
+        """Per-modality, per-channel activation table.
 
         `ordered_specs` is the participating-modality order resolved
         by the backbone (composer's `main_names` filtered to specs).
         Returns a Python list-of-lists `mask[m][c]` indicating whether
-        modality `m` enables quantity `c` in the union channel
-        layout.
+        modality `m` enables channel `c` in the union channel layout
+        (kinematic channels first, then MET, then ftag channels).
         """
+        met = self.met_config
+        ftag = self.ftag_config
+
         mask: list[list[bool]] = []
         for spec in ordered_specs:
-            row: list[bool] = []
-            for q in self.all_quantities:
-                row.append(q in spec.quantities)
+            row: list[bool] = [q in spec.quantities for q in self.kinematic_quantities]
+            if met is not None:
+                row.extend([spec.met is not None] * len(met.channel_names))
+            if ftag is not None:
+                row.extend([spec.ftag is not None] * len(ftag.quantities))
             mask.append(row)
         return mask
 
 
-def _build_met_config(
-    particle_attention_cfg: Mapping[str, Any],
-    modality_names: list[str],
-) -> METConfig | None:
-    """Build `METConfig` from a `particle_attention.met` block.
-
-    Presence of the block enables the MET pairwise-bias contribution.
-    The optional `modalities:` restricts that contribution to a subset
-    of the participating particle-attention modalities; omitting it
-    applies MET to every participating modality.
+def _parse_met_block(block: Mapping[str, Any], modality: str) -> METConfig:
+    """Parse a `particle_attention.modalities[*].met` block.
 
     YAML format::
 
-        particle_attention:
+        - modality: jet
+          ...
           met:
             event_modality: events        # default: 'events'
             pt: met                       # default: 'met'
             phi: metphi                   # default: 'metphi'
             quantities: [cos_dphi, sin_dphi, ln_m_t]
-            modalities: [jet]             # default: every participating modality
-            pairwise_symmetric: true
-            # Token-injection path (opt-in): adds a per-particle MET embedding
-            # to each main token. Keep `injection_mode: null` (default) for
-            # the pairwise-only behavior.
-            injection_mode: null           # null | "add" | "gate"
-            gate_init_bias: 0.0
-            embedding_dim: null            # null = match backbone embedding_dim
-            pairwise_dim: 32
     """
-    met_block = particle_attention_cfg.get("met", None)
-    if met_block is None:
-        return None
+    if not bool(block.get("pairwise_symmetric", True)):
+        raise ValueError(
+            f"particle_attention.modalities[{modality!r}].met: only the symmetric pairwise "
+            "form is supported - the unified pairwise calculator mirrors the lower triangle "
+            "to the upper one. Drop the `pairwise_symmetric` key."
+        )
 
-    event_modality = str(met_block.get("event_modality", "events"))
-    pt_field = str(met_block.get("pt", "met"))
-    phi_field = str(met_block.get("phi", "metphi"))
-
-    quantities_list: list[str] = []
-    for q in met_block.get("quantities", ["cos_dphi", "sin_dphi", "ln_m_t"]):
-        quantities_list.append(str(q))
-    quantities = tuple(quantities_list)
-
-    raw_modalities = met_block.get("modalities", None)
-    modalities: tuple[str, ...] | None
-    if raw_modalities is None:
-        modalities = None
-    else:
-        listed = [str(m) for m in raw_modalities]
-        if not listed:
-            raise ValueError(
-                "`particle_attention.met.modalities` is empty - drop the key entirely to "
-                "apply MET to every participating modality, or list at least one name."
-            )
-        unknown = [m for m in listed if m not in modality_names]
-        if unknown:
-            raise ValueError(
-                f"`particle_attention.met.modalities` references unknown modalities "
-                f"{unknown}! Participating modalities are {modality_names}."
-            )
-        modalities = tuple(listed)
-
-    injection_mode_raw = met_block.get("injection_mode", None)
-    injection_mode: str | None
-    if injection_mode_raw is None:
-        injection_mode = None
-    else:
-        injection_mode = str(injection_mode_raw)
-        if injection_mode not in ("add", "gate"):
-            raise ValueError(
-                f"`particle_attention.met.injection_mode` must be null, 'add', or 'gate'; got {injection_mode!r}.",
-            )
-
-    embedding_dim_raw = met_block.get("embedding_dim", None)
-    embedding_dim = int(embedding_dim_raw) if embedding_dim_raw is not None else None
+    quantities_raw = block.get("quantities", ["cos_dphi", "sin_dphi", "ln_m_t"])
+    quantities = tuple(str(q) for q in quantities_raw)
 
     return METConfig(
-        event_modality=event_modality,
-        pt=pt_field,
-        phi=phi_field,
+        event_modality=str(block.get("event_modality", "events")),
+        pt=str(block.get("pt", "met")),
+        phi=str(block.get("phi", "metphi")),
         quantities=quantities,
-        modalities=modalities,
-        pairwise_symmetric=bool(met_block.get("pairwise_symmetric", True)),
-        injection_mode=injection_mode,
-        gate_init_bias=float(met_block.get("gate_init_bias", 0.0)),
-        embedding_dim=embedding_dim,
-        pairwise_dim=int(met_block.get("pairwise_dim", 32)),
     )
 
 
-def _build_ftag_config(
-    particle_attention_cfg: Mapping[str, Any],
-    modality_names: list[str],
-) -> FTagConfig | None:
-    """Build `FTagConfig` from a `particle_attention.ftag` block.
-
-    Presence of the block enables the learnable ftag pairwise bias.
+def _parse_ftag_block(block: Mapping[str, Any], modality: str) -> FTagConfig:
+    """Parse a `particle_attention.modalities[*].ftag` block.
 
     YAML format::
 
-        particle_attention:
+        - modality: jet
+          ...
           ftag:
             flavor: jet_ftag_quantile    # per-jet PCFT quantile column (required)
-            ftag_mass_mu: 110.0          # learnable mass-window center (GeV), init
-            ftag_mass_sigma: 25.0        # learnable mass-window width (GeV), init
+            ftag_mass_mu: 110.0          # fixed mass-window center (GeV)
+            ftag_mass_sigma: 25.0        # fixed mass-window width (GeV)
+            ftag_num_bins: 8
             quantities: [ftag_min, ftag_prod, ftag_mass_window]
-            modalities: [jet]            # default: every participating modality
-            bin_weights_learnable: true
-            prior_weights: {3: 0.9, 6: 0.1}   # optional per-bin warm start (default: all 0.5)
-            zero_bins: [-1, 0]                 # optional bins frozen to exactly 0 (excluded)
+            prior_weights: {3: 0.9, 6: 0.1}   # optional per-bin weights (default: all 0.5)
+            zero_bins: [-1, 0]                 # optional bins forced to exactly 0 (excluded)
     """
-    block = particle_attention_cfg.get("ftag", None)
-    if block is None:
-        return None
-
     flavor = block.get("flavor", None)
     if flavor is None:
-        raise ValueError("`particle_attention.ftag` requires a `flavor` column (e.g. `jet_ftag_quantile`).")
-
-    raw_modalities = block.get("modalities", None)
-    modalities: tuple[str, ...] | None
-    if raw_modalities is None:
-        modalities = None
-    else:
-        listed = [str(m) for m in raw_modalities]
-        if not listed:
-            raise ValueError("`particle_attention.ftag.modalities` is empty.")
-
-        unknown = [m for m in listed if m not in modality_names]
-        if unknown:
-            raise ValueError(
-                f"`particle_attention.ftag.modalities` references unknown modalities "
-                f"{unknown}! Participating modalities are {modality_names}."
-            )
-        modalities = tuple(listed)
+        raise ValueError(
+            f"particle_attention.modalities[{modality!r}].ftag requires a `flavor` column (e.g. `jet_ftag_quantile`)."
+        )
 
     raw_quantities = block.get("quantities", None)
     quantities = tuple(str(q) for q in raw_quantities) if raw_quantities is not None else FTAG_QUANTITIES
-
-    hidden_dim_raw = block.get("hidden_dim", None)
-    hidden_dim = int(hidden_dim_raw) if hidden_dim_raw is not None else None
 
     raw_prior = block.get("prior_weights", None)
     prior_weights = {int(b): float(w) for b, w in dict(raw_prior).items()} if raw_prior is not None else None
@@ -404,12 +441,91 @@ def _build_ftag_config(
         quantities=quantities,
         ftag_mass_mu=float(block.get("ftag_mass_mu", 110.0)),
         ftag_mass_sigma=float(block.get("ftag_mass_sigma", 25.0)),
-        bin_weights_learnable=bool(block.get("bin_weights_learnable", True)),
-        modalities=modalities,
-        hidden_dim=hidden_dim,
         ftag_num_bins=int(block.get("ftag_num_bins", 8)),
         prior_weights=prior_weights,
         zero_bins=zero_bins,
+    )
+
+
+def _build_met_injection_config(particle_attention_cfg: Mapping[str, Any]) -> METInjectionConfig | None:
+    """Build `METInjectionConfig` from a `particle_attention.met_injection` block.
+
+    Presence of the block enables the MET token-injection path.
+
+    YAML format::
+
+        particle_attention:
+          met_injection:
+            event_modality: events        # default: 'events'
+            pt: met                       # default: 'met'
+            phi: metphi                   # default: 'metphi'
+            quantities: [cos_dphi, sin_dphi, ln_m_t]
+            mode: add                     # "add" | "gate"
+            gate_init_bias: 0.0
+            embedding_dim: null           # null = match backbone embedding_dim
+            hidden_dim: 32
+    """
+    block = particle_attention_cfg.get("met_injection", None)
+    if block is None:
+        return None
+
+    quantities_raw = block.get("quantities", ["cos_dphi", "sin_dphi", "ln_m_t"])
+    quantities = tuple(str(q) for q in quantities_raw)
+
+    embedding_dim_raw = block.get("embedding_dim", None)
+    embedding_dim = int(embedding_dim_raw) if embedding_dim_raw is not None else None
+
+    return METInjectionConfig(
+        event_modality=str(block.get("event_modality", "events")),
+        pt=str(block.get("pt", "met")),
+        phi=str(block.get("phi", "metphi")),
+        quantities=quantities,
+        mode=str(block.get("mode", "add")),
+        gate_init_bias=float(block.get("gate_init_bias", 0.0)),
+        embedding_dim=embedding_dim,
+        hidden_dim=int(block.get("hidden_dim", 32)),
+    )
+
+
+def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -> PairwiseEmbedderConfig:
+    """Build `PairwiseEmbedderConfig` from a `particle_attention.pairwise_embedder` block.
+
+    An absent block uses the defaults.
+
+    YAML format::
+
+        particle_attention:
+          pairwise_embedder:
+            embedding_dim: 128            # null = match backbone embedding_dim
+            depth: 2
+            activation: SwiGLU            # ReLU | GELU | GeGLU | SwiGLU
+            mult: 2.0
+            dropout: 0.1
+            norm_type: RMSNorm            # null = no norm
+            residual: true
+            input_affine: true
+            per_layer_bias: false
+    """
+    block = particle_attention_cfg.get("pairwise_embedder", None)
+    if block is None:
+        return PairwiseEmbedderConfig()
+
+    embedding_dim_raw = block.get("embedding_dim", None)
+    embedding_dim = int(embedding_dim_raw) if embedding_dim_raw is not None else None
+
+    norm_type_raw = block.get("norm_type", None)
+    norm_type = str(norm_type_raw) if norm_type_raw is not None else None
+
+    return PairwiseEmbedderConfig(
+        embedding_dim=embedding_dim,
+        depth=int(block.get("depth", 2)),
+        activation=str(block.get("activation", "SwiGLU")),
+        mult=float(block.get("mult", 2.0)),
+        dropout=float(block.get("dropout", 0.0)),
+        norm_type=norm_type,
+        residual=bool(block.get("residual", True)),
+        input_affine=bool(block.get("input_affine", False)),
+        per_layer_bias=bool(block.get("per_layer_bias", False)),
     )
 
 
@@ -441,7 +557,8 @@ def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, 
     """Parse a single `particle_attention.modalities` entry.
 
     Required keys: `modality`, `pt`, `eta`, `phi`, `quantities`.
-    Optional keys: `energy`, `rest_mass` (number or `"default"`).
+    Optional keys: `energy`, `rest_mass` (number or `"default"`),
+    `met` (MET pairwise channels), `ftag` (flavor-tag pairwise channels).
     """
     required = ("modality", "pt", "eta", "phi", "quantities")
     missing = [k for k in required if k not in entry]
@@ -466,6 +583,12 @@ def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, 
         raise ValueError(f"particle_attention.modalities[{modality!r}].quantities must be a non-empty list.")
     quantities = tuple(str(q) for q in quantities_raw)
 
+    met_block = entry.get("met", None)
+    met = _parse_met_block(met_block, modality) if met_block is not None else None
+
+    ftag_block = entry.get("ftag", None)
+    ftag = _parse_ftag_block(ftag_block, modality) if ftag_block is not None else None
+
     return ParticleFeatureSpec(
         object_name=modality,
         pt=str(entry["pt"]),
@@ -474,6 +597,8 @@ def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, 
         energy=energy_field,
         rest_mass=rest_mass,
         quantities=quantities,
+        met=met,
+        ftag=ftag,
     )
 
 
@@ -485,10 +610,8 @@ def build_particle_attention(
 
     ```yaml
     particle_attention:
-        embedding_dim: <int>            # parent dim for derived components
-        depth: <int>                    # Linear -> SiLU blocks in every pairwise-bias MLP (default 2)
-        input_affine: <bool>            # learnable per-channel affine on raw pair features (default false)
-        bias_norm: <bool>               # norm the bias-MLP hidden activations with the backbone norm_type (default false)
+        pairwise_embedder:
+            ...                       # optional (see _build_pairwise_embedder_config)
         modalities:
         - modality: jet
           pt: jet_pt
@@ -496,22 +619,24 @@ def build_particle_attention(
           phi: jet_phi
           energy: jet_e               # explicit column wins over rest_mass
           quantities: [delta_r, kt, z, m2]
+          ftag:
+            ...                       # optional (see _parse_ftag_block)
+          met:
+            ...                       # optional (see _parse_met_block)
         - modality: el
           pt: el_pt
           eta: el_eta
           phi: el_phi
           rest_mass: default          # or a float; or omit if `energy` is set
           quantities: [delta_r, kt, z, m2]
-        per_layer_bias: true
-        met:
-            ...                            # optional (see _build_met_config)
-        ftag:
-            ...                            # optional (see _build_ftag_config)
+        met_injection:
+            ...                       # optional (see _build_met_injection_config)
     ```
 
-    Each modality declares its own pairwise quantities. The calculator
-    feeds the union of every modality's quantities, but per-pair
-    activation gates each channel by which modalities listed it.
+    Each modality declares its own pairwise quantities, including the optional
+    static `met` / `ftag` channel blocks. The calculator feeds the union of
+    every modality's channels into one shared embedder, but per-pair activation
+    gates each channel by which modalities listed it.
     """
     pa_cfg = backbone_cfg.get("particle_attention", None)
     if pa_cfg is None:
@@ -530,18 +655,14 @@ def build_particle_attention(
             )
         specs.append(_parse_modality_entry(entry, embedders_cfg))
 
-    met_config = _build_met_config(pa_cfg, modality_names=[spec.object_name for spec in specs])
-    ftag_config = _build_ftag_config(pa_cfg, modality_names=[spec.object_name for spec in specs])
+    met_injection = _build_met_injection_config(pa_cfg)
+    pairwise_embedder = _build_pairwise_embedder_config(pa_cfg)
     rank3_config = _build_rank3_config(pa_cfg)
 
     return ParticleAttentionConfig(
         specs=specs,
-        met_config=met_config,
-        ftag_config=ftag_config,
-        per_layer_bias=bool(pa_cfg.get("per_layer_bias", False)),
-        depth=int(pa_cfg.get("depth", 2)),
-        input_affine=bool(pa_cfg.get("input_affine", False)),
-        bias_norm=bool(pa_cfg.get("bias_norm", False)),
+        met_injection=met_injection,
+        pairwise_embedder=pairwise_embedder,
         rank3_config=rank3_config,
     )
 

@@ -54,21 +54,26 @@ The first five observables summarize local two-body kinematics: opening angle, s
 
 Before the embedding network, positive-definite observables are transformed with `log1p` for numerical stability and dynamic-range compression. The signed Fox-Wolfram kernels use a signed logarithm, $\operatorname{sign}(x)\log(1 + |x|)$, so the odd/even Legendre structure remains visible to the network.
 
-These features are computed for all particle pairs and then passed through a small embedding network to produce pairwise bias terms that are added to the attention scores:
+These features are computed for all particle pairs and stacked together with the optional [MET](#met-pairwise-channels) and [flavor-tag](#flavor-tag-channels) channels. The full channel stack passes through one shared embedding network to produce pairwise bias terms that are added to the attention scores:
 
 $$\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_k}} + B_{\mathrm{pair}}\right)V$$
 
 where $B_{\mathrm{pair}} \in \mathbb{R}^{N \times N \times H}$ contains the learned pairwise biases for each attention head $H$.
 
-## MET Injection
+### The shared pairwise embedder
 
-MET (Missing Transverse Energy) injection integrates event-level MET information into the Particle Transformer at the per-particle level. This allows the model to learn relationships between each reconstructed particle and the missing transverse energy vector, which is particularly useful in analyses involving neutrinos or other invisible particles.
+All pairwise channels are computed without gradients, so the embedder holds the only learnable parameters on this path. Its trunk is an optional per-channel affine on the raw channels, a `Linear` projection to the trunk width, and a configurable stack of feed-forward blocks (the same `ReLU` / `GELU` / `GeGLU` / `SwiGLU` family as the encoder FFN, with optional pre-norm, dropout, and residual connections). One `Linear` head per attention layer (or a single shared head) maps the trunk output to the per-head biases.
 
-MET enters the model through three pathways:
+Each channel is gated per pair by modality membership. A channel is active for the pair $(i, j)$ when at least one of the two tokens' modalities declares it, and inactive channels are zeroed before the embedder. This is how, for example, flavor-tag channels apply only to pairs that involve a jet.
 
-1. **Per-particle MET features**: For each particle, physics-motivated quantities are computed from the angular and momentum relationship between that particle and the MET vector.
-2. **Embedding and injection**: The MET features are embedded through a small network and injected into the particle embeddings before the attention blocks.
-3. **Pairwise attention bias** (optional): An additional attention bias term derived from the MET embeddings, capturing how pairs of particles relate to MET jointly.
+## MET Features
+
+MET (Missing Transverse Energy) information enters the Particle Transformer at the per-particle level. This allows the model to learn relationships between each reconstructed particle and the missing transverse energy vector, which is particularly useful in analyses involving neutrinos or other invisible particles.
+
+MET enters the model through two independent pathways:
+
+1. **Pairwise channels**: Per-particle MET quantities form symmetric pair channels in the shared pairwise embedder, alongside the kinematic observables.
+2. **Token injection** (optional): The MET quantities are embedded through a small network and added to the particle embeddings before the attention blocks.
 
 ### MET-Particle Features
 
@@ -80,14 +85,22 @@ For each particle $i$ with transverse momentum $p_T^i$ and azimuthal angle $\phi
 
 $$\ln m_T^{(i)} = \tfrac{1}{2}\,\ln\!\bigl(2\,p_T^i\,p_T^\mathrm{miss}\,(1 - \cos\Delta\phi_i)\bigr)$$
 
-These features are computed without learnable parameters (`@torch.no_grad`); gradients begin at the downstream embedding network.
+These features are computed without learnable parameters (`@torch.no_grad`). Gradients begin at the downstream embedding networks.
 
-### Injection Modes
+### MET Pairwise Channels
 
-The embedded MET features are injected into the particle embeddings $x_i$ before the particle attention blocks. Two modes are available:
+For each pair of particles $(i, j)$ with per-particle MET features $f_i$ and $f_j$, every MET quantity contributes two symmetric channels:
 
-- **Add mode** (`add`): Direct addition $\tilde{x}_i = x_i + v_i$ where $v_i$ is the MET embedding. No additional learnable parameters.
-- **Gate mode** (`gate`, recommended): A learned per-particle, per-dimension gate controls how much MET information is added:
+$$f_{ij} = \bigl[f_i + f_j \;\big\|\; |f_i - f_j|\bigr]$$
+
+The channels join the kinematic observables in the shared pairwise embedder, so MET pairs need no embedding network of their own. They are declared per modality, so for example only jets and leptons can carry them while other token types skip them through the per-pair channel gate.
+
+### Token Injection
+
+The injection path is configured separately (the `met_injection` block) and embeds the per-particle MET features into the particle embeddings $x_i$ before the attention blocks. Two modes are available:
+
+- **Add mode** (`add`): Direct addition $\tilde{x}_i = x_i + v_i$ where $v_i$ is the MET embedding.
+- **Gate mode** (`gate`): A learned per-particle, per-dimension gate controls how much MET information is added:
 
 $$\tilde{x}_i = x_i + \sigma\!\bigl(\mathrm{MLP}([x_i;\, v_i])\bigr) \odot v_i$$
 
@@ -96,16 +109,19 @@ The gate $\sigma(\cdot) \in (0, 1)^D$ allows the model to selectively incorporat
 !!! info "Padded Particles"
     Padded (non-existent) particles automatically receive zero MET embeddings, making injection a no-op for those positions in both modes.
 
-### MET Pairwise Attention Bias
+## Flavor-Tag Channels
 
-When enabled, an additional attention bias is computed for each pair of particles $(i, j)$ based on their MET embeddings $v_i$ and $v_j$. In symmetric mode (default), the pair features are:
+The flavor-tag channels feed per-jet tagger information into the pairwise attention bias. Each jet carries a flavor-tag quantile bin (e.g. a PCFT working-point index), which a fixed table maps to a per-jet weight $w \in [0, 1]$. The table is set in the config: selected bins get explicit weights (for example a charm prior), bins forced to zero are excluded entirely, and the rest stay at a neutral 0.5.
 
-$$f_{ij} = \bigl[v_i + v_j \;\big\|\; |v_i - v_j|\bigr]$$
+From the per-jet weights, up to three symmetric per-pair channels are built:
 
-These are passed through a small embedding network (same architecture as the particle-particle pairwise embedder) to produce per-head bias terms that are added to the standard pairwise attention bias.
+- **`ftag_min`**: $\min(w_i, w_j)$
+- **`ftag_prod`**: $w_i \, w_j$
+- **`ftag_mass_window`**: the gate times a Gaussian window on the pair invariant mass:
 
-!!! note "Combined Attention Bias"
-    When MET pairwise bias is enabled, the total attention bias is the sum of the particle-particle pairwise bias and the MET pairwise bias. Both are computed once and reused across all particle attention layers.
+$$w_i \, w_j \, \exp\!\left(-\frac{(m_{ij} - \mu)^2}{2\sigma^2}\right)$$
+
+with fixed center $\mu$ and width $\sigma$.
 
 ## Normalization
 

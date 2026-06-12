@@ -74,7 +74,7 @@ def _make_specs(only_modalities: list[str] | None = None) -> ParticleAttentionCo
         for name, short in FIELDS_PER_OBJ.items()
         if name in only_modalities
     ]
-    return ParticleAttentionConfig(specs=specs, met_config=None, per_layer_bias=False)
+    return ParticleAttentionConfig(specs=specs)
 
 
 def _make_model(

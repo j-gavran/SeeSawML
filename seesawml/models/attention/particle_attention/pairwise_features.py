@@ -1,7 +1,10 @@
 import torch
 from torch import nn
 
-from seesawml.models.components.norms import select_norm
+from seesawml.models.attention.particle_attention.calculator_base import ParticleFeatureCalculator
+from seesawml.models.attention.particle_attention.ftag import FTagPairwiseFeatures
+from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
+from seesawml.models.components.ff_blocks import select_ff_block
 
 
 class PerChannelAffine(nn.Module):
@@ -14,35 +17,6 @@ class PerChannelAffine(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x * self.weight + self.bias
-
-
-def build_pairwise_mlp(
-    input_dim: int,
-    hidden_dim: int,
-    depth: int,
-    head_dim: int | None = None,
-    input_affine: bool = False,
-    norm_type: str | None = None,
-) -> nn.Sequential:
-    """Build the shared `depth`-block `Linear -> SiLU` MLP for a pairwise-bias embedder."""
-
-    layers: list[nn.Module] = []
-    if input_affine:
-        layers.append(PerChannelAffine(input_dim))
-
-    in_dim = input_dim
-    for _ in range(depth):
-        layers.append(nn.Linear(in_dim, hidden_dim))
-        layers.append(nn.SiLU())
-        if norm_type is not None:
-            norm, _ = select_norm(norm_type, hidden_dim, allowed={"LayerNorm", "RMSNorm"})
-            layers.append(norm)
-        in_dim = hidden_dim
-
-    if head_dim is not None:
-        layers.append(nn.Linear(hidden_dim, head_dim))
-
-    return nn.Sequential(*layers)
 
 
 def derive_energy_from_mass(
@@ -62,52 +36,47 @@ def derive_energy_from_mass(
     return torch.sqrt(torch.clamp(energy_sq, min=epsilon))
 
 
-class ParticleFeatureCalculator(nn.Module):
-    """Base class for particle feature calculators.
-
-    Provides shared numerical utilities (log-clamping, delta-phi wrapping)
-    used by both pairwise and MET-particle feature calculators.
-    """
-
-    def __init__(self, epsilon: float = 1e-6) -> None:
-        super().__init__()
-        self.epsilon = epsilon
-
-    def _log_clamp(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.log(torch.clamp(x, min=self.epsilon))
-
-    def _log1p_clamp(self, x: torch.Tensor) -> torch.Tensor:
-        return torch.log1p(torch.clamp(x, min=self.epsilon))
-
-    @staticmethod
-    def _wrap_delta_phi(delta_phi: torch.Tensor) -> torch.Tensor:
-        """Wrap phi into [-pi, pi]."""
-        return (delta_phi + torch.pi) % (2 * torch.pi) - torch.pi
-
-    @staticmethod
-    def _signed_log1p(x: torch.Tensor) -> torch.Tensor:
-        """Signed log: ``sign(x) * ln(1 + |x|)``.  Handles negative values."""
-        return torch.sign(x) * torch.log1p(torch.abs(x))
-
-
 class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
-    def __init__(self, epsilon: float = 1e-6, use_log: bool = True, quantities: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        epsilon: float = 1e-6,
+        use_log: bool = True,
+        quantities: list[str] | None = None,
+        met: METPairwiseFeatures | None = None,
+        ftag: FTagPairwiseFeatures | None = None,
+    ) -> None:
         """Pairwise features calculator.
+
+        Computes kinematic pair channels plus the optional static MET and
+        flavor-tag pair channels, all under `no_grad`. The full channel
+        stack feeds one shared `PairwiseFeaturesEmbedder`.
 
         Parameters
         ----------
         epsilon : float, optional
             Small value for numerical stability, by default 1e-6.
         use_log : bool, optional
-            Whether to apply log(1 + x) transformation to features, by default True.
+            Whether to apply log(1 + x) transformation to the kinematic
+            features, by default True. MET and ftag channels are never
+            log-transformed (they are bounded or already logged).
         quantities : list[str] | None, optional
-            List of quantities to compute. If None, computes all available quantities.
-            Available quantities: "delta_r", "kt", "z", "m2". If specified, must be a
-            subset of these, by default None. If None, all quantities are computed.
+            List of kinematic quantities to compute. Available quantities:
+            "delta_r", "kt", "z", "m2", "m_t", "fw_l1".."fw_l4". If None,
+            all are computed.
+        met : METPairwiseFeatures | None, optional
+            Static symmetric MET pair-channel builder. When set, `forward`
+            requires `met_features` and appends the MET channels after the
+            kinematic ones.
+        ftag : FTagPairwiseFeatures | None, optional
+            Static flavor-tag pair-channel builder. When set, `forward`
+            requires `flavor` and appends the ftag channels last.
 
         """
         super().__init__(epsilon=epsilon)
         self.use_log = use_log
+
+        self.met = met
+        self.ftag = ftag
 
         available_quantities = {
             "delta_r": False,
@@ -141,8 +110,18 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
     @property
     def active_quantities(self) -> tuple[str, ...]:
-        """Enabled quantities in the order `forward` emits them as feature channels."""
-        return tuple(q for q in self._canonical_order if getattr(self, f"use_{q}"))
+        """Enabled quantities in the order `forward` emits them as feature channels.
+
+        Kinematic channels come first, then the MET channels, then the ftag channels.
+        """
+        names = tuple(q for q in self._canonical_order if getattr(self, f"use_{q}"))
+        if self.met is not None:
+            names = names + self.met.channel_names
+
+        if self.ftag is not None:
+            names = names + self.ftag.channel_names
+
+        return names
 
     def _calculate_pz(self, pt: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
         # Use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
@@ -213,7 +192,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         return z
 
-    def _calculate_invariant_mass_sq_ij(
+    def _calculate_invariant_mass_sq_raw_ij(
         self,
         pt: torch.Tensor,
         phi: torch.Tensor,
@@ -222,6 +201,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         i: torch.Tensor,
         j: torch.Tensor,
     ) -> torch.Tensor:
+        """Raw (un-logged) pair invariant mass squared. Callers apply log or sqrt."""
         px = pt * torch.cos(phi)
         py = pt * torch.sin(phi)
 
@@ -235,12 +215,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         sum_pz = pz_i + pz_j
         sum_energy = energy_i + energy_j
 
-        invariant_mass_sq = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
-
-        if self.use_log:
-            invariant_mass_sq = self._log1p_clamp(invariant_mass_sq)
-
-        return invariant_mass_sq
+        return sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
 
     def _calculate_transverse_mass_sq_ij(
         self,
@@ -321,6 +296,8 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         phi: torch.Tensor,
         energy: torch.Tensor,
         mask: torch.Tensor,
+        flavor: torch.Tensor | None = None,
+        met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return ParT-style pairwise features with shape (B, N, N, C).
 
@@ -336,20 +313,30 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         Output features are fp32; the downstream embedder's autocast
         handles the bf16 downcast at the first Conv1d.
 
-        Note: MET-particle features are computed separately via METParticleFeatureCalculator.
-        This calculator only handles particle-particle pairs.
+        `flavor` is the per-particle ftag quantile `(B, N)` (required when the
+        `ftag` channel builder is configured). `met_features` are the
+        per-particle MET features `(B, N, C_met)` from
+        `METParticleFeatureCalculator` (required when the `met` channel
+        builder is configured).
 
         """
+        if self.met is not None and met_features is None:
+            raise RuntimeError("PairwiseFeaturesCalculator has MET channels but `met_features` was not passed.")
+        if self.ftag is not None and flavor is None:
+            raise RuntimeError("PairwiseFeaturesCalculator has ftag channels but `flavor` was not passed.")
+
         with torch.amp.autocast(device_type=pt.device.type, enabled=False):
             pt = pt.float()
             eta = eta.float()
             phi = phi.float()
             energy = energy.float()
+            flavor = flavor.float() if flavor is not None else None
+            met_features = met_features.float() if met_features is not None else None
 
             if torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export:
-                return self._forward_full_matrix(pt, eta, phi, energy, mask)
+                return self._forward_full_matrix(pt, eta, phi, energy, mask, flavor, met_features)
 
-            return self._forward_triangular(pt, eta, phi, energy, mask)
+            return self._forward_triangular(pt, eta, phi, energy, mask, flavor, met_features)
 
     def _forward_full_matrix(
         self,
@@ -358,9 +345,12 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         phi: torch.Tensor,
         energy: torch.Tensor,
         mask: torch.Tensor,
+        flavor: torch.Tensor | None = None,
+        met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Full NxN matrix computation using broadcasting (ONNX-compatible)."""
         b, n = pt.shape
+        need_m2_raw = self.use_m2 or (self.ftag is not None and self.ftag.needs_mass)
 
         # Build pairwise mask: True if either particle is padded (B, N, N)
         pair_mask = mask.unsqueeze(2) | mask.unsqueeze(1)
@@ -413,7 +403,8 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
             calculated.append(z)
 
-        if self.use_m2:
+        m2_raw: torch.Tensor | None = None
+        if need_m2_raw:
             # Compute 4-momentum components
             px = pt * torch.cos(phi)
             py = pt * torch.sin(phi)
@@ -425,12 +416,11 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             sum_energy = energy.unsqueeze(2) + energy.unsqueeze(1)
 
             # Invariant mass squared
-            m2 = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
+            m2_raw = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
 
-            if self.use_log:
-                m2 = self._log1p_clamp(m2)
-
-            calculated.append(m2)
+        if self.use_m2:
+            m2 = self._log1p_clamp(m2_raw) if self.use_log else m2_raw
+            calculated.append(m2)  # type: ignore[arg-type]
 
         if self.use_m_t:
             # Transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
@@ -451,7 +441,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         if self._need_fw:
             # Compute 3-momentum components (reuse px/py if already computed for m2)
-            if not self.use_m2:
+            if not need_m2_raw:
                 px = pt * torch.cos(phi)
                 py = pt * torch.sin(phi)
 
@@ -480,6 +470,23 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
                         val = self._signed_log1p(val)
                     calculated.append(val)
 
+        if self.met is not None:
+            f_i = met_features.unsqueeze(2)  # type: ignore[union-attr]  # (B, N, 1, C)
+            f_j = met_features.unsqueeze(1)  # type: ignore[union-attr]  # (B, 1, N, C)
+            calculated.extend(self.met.pair_channels(f_i, f_j))
+
+        if self.ftag is not None:
+            w = self.ftag.quantile_weight(flavor).masked_fill(mask, 0.0)  # (B, N)
+            w_i = w.unsqueeze(2)  # (B, N, 1)
+            w_j = w.unsqueeze(1)  # (B, 1, N)
+
+            m: torch.Tensor | None = None
+            if self.ftag.needs_mass:
+                m = m2_raw.clamp(min=self.epsilon).sqrt()  # type: ignore[union-attr]  # (B, N, N)
+
+            for channel in self.ftag.pair_channels(w_i, w_j, m):
+                calculated.append(channel.expand(b, n, n))
+
         # Stack features: (B, N, N, C)
         features = torch.stack(calculated, dim=-1)
 
@@ -495,6 +502,8 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         phi: torch.Tensor,
         energy: torch.Tensor,
         mask: torch.Tensor,
+        flavor: torch.Tensor | None = None,
+        met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Lower triangle + diagonal computation with mirroring (faster, not ONNX-compatible)."""
         b, n = pt.shape
@@ -525,12 +534,15 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             z_ij = self._calculate_z_ij(pt, i, j)
             calculated.append(z_ij)
 
-        if self.use_m2:
+        m2_raw_ij: torch.Tensor | None = None
+        if self.use_m2 or (self.ftag is not None and self.ftag.needs_mass):
             if pz is None:
                 pz = self._calculate_pz(pt, eta)
+            m2_raw_ij = self._calculate_invariant_mass_sq_raw_ij(pt, phi, pz, energy, i, j)
 
-            invariant_mass_sq_ij = self._calculate_invariant_mass_sq_ij(pt, phi, pz, energy, i, j)
-            calculated.append(invariant_mass_sq_ij)
+        if self.use_m2:
+            m2_ij = self._log1p_clamp(m2_raw_ij) if self.use_log else m2_raw_ij
+            calculated.append(m2_ij)  # type: ignore[arg-type]
 
         if self.use_m_t:
             m_t_sq_ij = self._calculate_transverse_mass_sq_ij(pt, phi, i, j)
@@ -540,6 +552,21 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             if pz is None:
                 pz = self._calculate_pz(pt, eta)
             calculated.extend(self._calculate_fox_wolfram_ij(pt, phi, pz, i, j))
+
+        if self.met is not None:
+            f_i = met_features[:, i, :]  # type: ignore[index]  # (B, num_pairs, C)
+            f_j = met_features[:, j, :]  # type: ignore[index]  # (B, num_pairs, C)
+            calculated.extend(self.met.pair_channels(f_i, f_j))
+
+        if self.ftag is not None:
+            w = self.ftag.quantile_weight(flavor).masked_fill(mask, 0.0)  # (B, N)
+            w_i, w_j = w[:, i], w[:, j]  # (B, num_pairs)
+
+            m: torch.Tensor | None = None
+            if self.ftag.needs_mass:
+                m = m2_raw_ij.clamp(min=self.epsilon).sqrt()  # type: ignore[union-attr]
+
+            calculated.extend(self.ftag.pair_channels(w_i, w_j, m))
 
         pair_features = torch.stack(calculated, dim=-1)  # (B, num_pairs, C)
 
@@ -565,23 +592,21 @@ class PairwiseFeaturesEmbedder(nn.Module):
         num_heads: int,
         num_layers: int = 1,
         depth: int = 2,
-        input_affine: bool = False,
+        activation: str = "SwiGLU",
+        mult: float = 2.0,
+        dropout: float = 0.0,
         norm_type: str | None = None,
+        residual: bool = True,
+        input_affine: bool = False,
     ) -> None:
-        """`depth`-layer MLP trunk -> per-layer Linear embedding for pairwise features.
-
-        A shared `depth`-block `Linear -> SiLU` trunk feeds `num_layers` independent
-        `Linear(hidden_dim, num_heads)` heads. With `num_layers == 1` the
-        embedder produces a single bias tensor (the original behaviour);
-        with `num_layers > 1` it produces one bias per encoder layer so each
-        layer can specialize its read of the same physics features.
+        """Feed-forward shared linear -> per-layer Linear embedding for pairwise features.
 
         Parameters
         ----------
         input_dim : int
             Input feature dimension.
         hidden_dim : int
-            Hidden width of the MLP.
+            Shared linear width (the dim of the feed-forward stack).
         num_heads : int
             Output width — must match the encoder's number of attention heads
             so the result is consumable as a per-head additive bias.
@@ -589,14 +614,23 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Number of distinct head projections (one per encoder layer when
             `> 1`). Default `1` (a single shared bias).
         depth : int, optional
-            Number of `Linear -> SiLU` blocks in the shared trunk. Default `2`
-            reproduces the original two-layer trunk.
+            Number of stacked feed-forward blocks in the shared shared linear. Default `2`.
+        activation : str, optional
+            Feed-forward block variant, one of `"ReLU"`, `"GELU"`, `"GeGLU"`,
+            `"SwiGLU"` (case-insensitive). Default `"SwiGLU"`.
+        mult : float, optional
+            Hidden multiplier inside each feed-forward block. Default `2.0`.
+        dropout : float, optional
+            Dropout inside the feed-forward blocks. Default `0.0`.
+        norm_type : str | None, optional
+            Pre-normalization applied inside each feed-forward block.
+            `None` (default) adds no norm.
+        residual : bool, optional
+            Residual connection around each stacked feed-forward block.
+            Default `True`.
         input_affine : bool, optional
             Prepend a mask-safe learnable per-channel affine over the raw features.
             Default `False`.
-        norm_type : str | None, optional
-            Normalization applied to the hidden activations after each trunk block,
-            typically the backbone's `norm_type`. `None` (default) adds no norm.
 
         Note
         ----
@@ -612,13 +646,25 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         self.output_dim = num_heads
         self.num_layers = num_layers
-        self.shared_lin = build_pairwise_mlp(
-            input_dim,
-            hidden_dim,
-            depth,
-            input_affine=input_affine,
-            norm_type=norm_type,
+
+        shared_lin: list[nn.Module] = []
+        if input_affine:
+            shared_lin.append(PerChannelAffine(input_dim))
+
+        shared_lin.append(nn.Linear(input_dim, hidden_dim))
+        shared_lin.append(
+            select_ff_block(
+                activation,
+                dim=hidden_dim,
+                mult=mult,
+                dropout=dropout,
+                norm_type=norm_type,
+                depth=depth,
+                residual=residual,
+            )
         )
+        self.shared_lin = nn.Sequential(*shared_lin)
+
         self.head_projs = nn.ModuleList([nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)])
 
         self._force_is_in_onnx_export = False
@@ -649,7 +695,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         """Full NxN matrix processing (ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
-        # Shared trunk: (B, N, N, C) -> (B, N, N, hidden_dim)
+        # Shared shared linear: (B, N, N, C) -> (B, N, N, hidden_dim)
         h = self.shared_lin(pairwise_features)
 
         # Per-head projections: each (B, N, N, output_dim) -> (B, output_dim, N, N)
@@ -667,7 +713,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         # Get lower triangular indices including diagonal (self-interaction)
         i, j = torch.tril_indices(n, n, offset=0, device=pairwise_features.device)
 
-        # Shared trunk on lower triangle: (B, num_pairs, C) -> (B, num_pairs, hidden_dim)
+        # Shared shared linear on lower triangle: (B, num_pairs, C) -> (B, num_pairs, hidden_dim)
         h = self.shared_lin(pairwise_features[:, i, j, :])
 
         outputs: list[torch.Tensor] = []

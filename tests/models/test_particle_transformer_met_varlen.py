@@ -1,11 +1,12 @@
-"""Unit test: MET pairwise bias works on the varlen path.
+"""Unit test: MET pairwise channels work on the varlen path.
 
-MET now contributes only via the pairwise-bias term (the per-particle
-gated injection path was deleted). Construction with ``use_varlen=True``
-and a configured MET block must succeed; the bias computation runs
-against the dense intermediate produced by the varlen->dense conversion
-in ``ParticleTransformer.forward`` and is gated per-pair by the
-participating-modality mask.
+MET contributes static symmetric channels to the shared pairwise
+embedder (declared per-modality via ``ParticleFeatureSpec.met``).
+Construction with ``use_varlen=True`` and configured MET blocks must
+succeed; the channel computation runs against the dense intermediate
+produced by the varlen->dense conversion in
+``ParticleTransformer.forward`` and is gated per-pair, per-channel by
+the quantity-modality mask.
 """
 
 from __future__ import annotations
@@ -68,6 +69,18 @@ def _make_specs(
     """
     if only_modalities is None:
         only_modalities = list(FIELDS_PER_OBJ.keys())
+
+    met_config = (
+        METConfig(
+            event_modality="events",
+            pt="met",
+            phi="metphi",
+            quantities=("cos_dphi", "sin_dphi", "ln_m_t"),
+        )
+        if with_met
+        else None
+    )
+
     specs = [
         ParticleFeatureSpec(
             object_name=name,
@@ -76,25 +89,13 @@ def _make_specs(
             phi=f"{short}_phi",
             energy=f"{short}_e",
             quantities=("delta_r", "kt", "z", "m2"),
+            met=met_config,  # every participating modality contributes MET pairwise channels
         )
         for name, short in FIELDS_PER_OBJ.items()
         if name in only_modalities
     ]
 
-    met_config = (
-        METConfig(
-            event_modality="events",
-            pt="met",
-            phi="metphi",
-            quantities=("cos_dphi", "sin_dphi", "ln_m_t"),
-            modalities=None,  # all participating modalities contribute MET pairwise bias
-            pairwise_symmetric=True,
-        )
-        if with_met
-        else None
-    )
-
-    return ParticleAttentionConfig(specs=specs, met_config=met_config, per_layer_bias=False)
+    return ParticleAttentionConfig(specs=specs)
 
 
 def _make_model(
@@ -233,17 +234,16 @@ def _make_varlen_batch_with_met(
 
 
 def test_met_varlen_constructs_without_raising() -> None:
-    """Construction with both ``use_varlen=True`` and a MET block is allowed.
+    """Construction with both ``use_varlen=True`` and MET blocks is allowed.
 
-    Previously raised ``NotImplementedError`` at construction. The
-    backbone now builds the calculator + pairwise-bias modules
-    regardless of ``use_varlen``; injection is gone, so there is no
-    ``met_embedder`` / ``met_injector`` to check for.
+    The backbone builds the per-particle MET calculator and wires the
+    static MET channels into the shared pairwise calculator regardless
+    of ``use_varlen``.
     """
     model = _make_model(use_varlen=True, with_met=True)
     assert model._has_met is True
     assert hasattr(model, "met_calculator")
-    assert hasattr(model, "met_pairwise_bias")
+    assert model.pairwise_calculator.met is not None
 
 
 @pytest.mark.skipif(
@@ -291,8 +291,8 @@ def test_met_varlen_forward_runs_and_is_finite() -> None:
     assert torch.isfinite(logits).all()
 
 
-def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
-    """Direct unit test for the MET pairwise-bias path on varlen (CPU-safe).
+def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
+    """Direct unit test for the MET pairwise channels on varlen (CPU-safe).
 
     Drives the methods that compute the MET contribution without going
     through the JIT-compiled varlen attention kernel:
@@ -300,9 +300,10 @@ def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
       1. ``_extract_kinematics_varlen`` densifies packed varlen input.
       2. ``_compute_met_features`` reads `events['met']/['metphi']`
          and combines with kinematic ``(pt, phi)``.
-      3. ``met_pairwise_bias`` produces the per-head pair bias.
-      4. ``_apply_pair_gate`` zeros pairs whose modalities are
-         excluded from ``METConfig.modalities``.
+      3. ``pairwise_calculator`` appends the static MET pair channels
+         after the kinematic ones.
+      4. ``_apply_quantity_modality_gate`` zeros channels per pair by
+         modality membership.
     """
     model = _make_model(use_varlen=True, with_met=True)
     batch = _make_varlen_batch_with_met(
@@ -318,18 +319,21 @@ def test_met_varlen_pairwise_bias_runs_and_is_finite() -> None:
     assert B == 4
     assert N >= 1
 
-    met_features = model._compute_met_features(batch, kin)
+    pa = model.particle_attention
+    assert pa is not None and pa.met_config is not None
+    met_features = model._compute_met_features(batch, kin, pa.met_config, model.met_calculator)
     assert met_features.shape == (B, N, model.met_calculator.feature_dim)
     assert torch.isfinite(met_features).all()
 
-    met_bias = model.met_pairwise_bias(met_features, invalid)
-    assert met_bias.shape[0] == B
-    assert met_bias.shape[2] == N
-    assert met_bias.shape[3] == N
-    assert torch.isfinite(met_bias).all()
+    pair_features, pair_mask = model.pairwise_calculator(pt, eta, phi, energy, invalid, met_features=met_features)
+    # 4 kinematic channels + 2 channels per MET quantity
+    assert pair_features.shape == (B, N, N, 4 + 2 * model.met_calculator.feature_dim)
+    assert torch.isfinite(pair_features).all()
+    # masked pairs contribute zero MET channels
+    assert (pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0) == pair_features).all()
 
-    gated = model._apply_pair_gate(met_bias, model._met_modality_mask, modality_ids)
-    assert gated.shape == met_bias.shape
+    gated = model._apply_quantity_modality_gate(pair_features, modality_ids)
+    assert gated.shape == pair_features.shape
     assert torch.isfinite(gated).all()
 
 
@@ -436,14 +440,14 @@ def _batch_to_device(batch: dict, device: torch.device) -> dict:
 
 def test_met_varlen_matches_dense_in_construction() -> None:
     """Dense-with-MET and varlen-with-MET both construct successfully and
-    register the same MET modules (calculator + pairwise-bias).
+    register the same MET wiring (calculator + shared pairwise channels).
     """
     dense_model = _make_model(use_varlen=False, with_met=True)
     varlen_model = _make_model(use_varlen=True, with_met=True)
 
-    for attr in ("met_calculator", "met_pairwise_bias"):
-        assert hasattr(dense_model, attr)
-        assert hasattr(varlen_model, attr)
+    for model in (dense_model, varlen_model):
+        assert hasattr(model, "met_calculator")
+        assert model.pairwise_calculator.met is not None
 
     # Static dense scatter buffer exists on the dense path; on varlen
     # the index is computed dynamically per batch and isn't registered.
