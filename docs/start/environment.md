@@ -10,13 +10,12 @@ The repository ships `config.sh` as a ready-to-copy starting point.
 
 ## Required variables
 
-These six variables must be set. The setup script will print an error and abort if any of them is missing.
+These five variables must be set. The setup script will print an error and abort if any of them is missing.
 
 | Variable | Description |
 |---|---|
 | `ANALYSIS_ML_OUTPUT_DIR` | Root output directory. Logs, results, and models are written under subdirectories of this path. |
 | `ANALYSIS_ML_CONFIG_DIR` | Directory containing your YAML configuration files, e.g. `${ANALYSIS_ML_CODE_DIR}/ml_config/SeeSawML`. |
-| `ANALYSIS_ML_DATA_DIR` | Directory containing preprocessed HDF5 files produced by `seesawml convert`. |
 | `ANALYSIS_ML_RESULTS_DIR` | Directory where results (plots, evaluation metrics, weight pickles) are written. |
 | `ANALYSIS_ML_MODELS_DIR` | Directory where model checkpoints are saved. Typically `${ANALYSIS_ML_RESULTS_DIR}/models`. |
 | `ANALYSIS_ML_LOGS_DIR` | Directory where Hydra, MLflow, and stdout log files are written. Typically `${ANALYSIS_ML_RESULTS_DIR}/logs`. |
@@ -26,6 +25,7 @@ These six variables must be set. The setup script will print an error and abort 
 | Variable | Default | Description |
 |---|---|---|
 | `ANALYSIS_ML_VENV_PATH` | `.venv` inside the SeeSawML directory | Path to the Python virtual environment. Set this to keep the venv outside the repository tree. |
+| `ANALYSIS_ML_DATA_DIR` |  | Directory holding the preprocessed HDF5 files. Used as the output dir for `seesawml convert`, as the base for relative source paths (e.g. during training), and - when set - bind-mounted into the container and forwarded to the worker by `seesawml slurm` so the data is reachable on the node. Not needed for local runs where every source uses absolute paths. |
 | `ANALYSIS_ML_NTUPLES_DIR` |  | Base directory used by `seesawml convert` to resolve relative paths in `hdf5_config.sources[*].data.paths`. Not needed if every source uses absolute paths. |
 | `ANALYSIS_ML_USE_TMP` | unset | Set to `"1"` to stage ROOT and HDF5 files to `/tmp` before processing. Useful when data lives on a slow remote filesystem such as EOS. |
 | `ANALYSIS_ML_PYTHON` | `3.12` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |

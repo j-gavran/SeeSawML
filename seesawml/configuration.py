@@ -153,7 +153,7 @@ class Configuration:
                 if fs is not None and fs.get("save_path", None) is None:
                     fs.save_path = default_scaler_dir
 
-            stage_source_paths(self.dataset_config.sources, fallback_dir=os.environ["ANALYSIS_ML_DATA_DIR"])
+            stage_source_paths(self.dataset_config.sources, fallback_dir=os.environ.get("ANALYSIS_ML_DATA_DIR"))
 
         if verbose:
             logging.info(f"Saving mlflow logs in {self.experiment_config.save_dir}.")

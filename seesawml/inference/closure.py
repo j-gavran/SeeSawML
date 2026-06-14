@@ -426,10 +426,13 @@ def _build_tmp_analysis_yaml(
     Returns the open temp-file handle (caller must close it after the
     analysis run is done) and its path.
     """
+    results_path = os.environ["ANALYSIS_ML_RESULTS_DIR"]
+    data_path = os.environ.get("ANALYSIS_ML_DATA_DIR") or results_path
+
     common_block: dict[str, Any] = {
         "common": {
-            "results_path": os.environ["ANALYSIS_ML_RESULTS_DIR"],
-            "data_path": os.environ["ANALYSIS_ML_DATA_DIR"],
+            "results_path": results_path,
+            "data_path": data_path,
         }
     }
 

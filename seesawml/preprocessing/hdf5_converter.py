@@ -370,7 +370,12 @@ def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     output_dir = convert_config.get("output_dir")
     if output_dir is None:
-        output_dir = os.environ["ANALYSIS_ML_DATA_DIR"]
+        output_dir = os.environ.get("ANALYSIS_ML_DATA_DIR")
+        if output_dir is None:
+            raise RuntimeError(
+                "convert needs an output directory: set `hdf5_config.convert_config.output_dir` "
+                "in the config or export ANALYSIS_ML_DATA_DIR."
+            )
         logging.info(f"Using environment output dir: {output_dir}.")
     else:
         logging.info(f"Using output dir from config: {output_dir}.")
