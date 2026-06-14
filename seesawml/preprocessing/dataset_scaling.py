@@ -92,10 +92,9 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         scaler.feature_scale()  # fits + saves under primary.name
 
         for member in group[1:]:
-            for scalers in scaler.scalers.values():
-                categ = scalers.get("categ")
+            for categ in scaler.categ_scalers.values():
                 if categ is not None:
-                    categ.inverse_categories = []  # type: ignore[attr-defined]
+                    categ.inverse_categories = []
 
             scaler.postfix_prefix = member.name
             logging.info(f"Replicating fitted scalers under member name {member.name!r}.")
