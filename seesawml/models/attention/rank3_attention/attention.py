@@ -328,7 +328,7 @@ class Rank3Attend(nn.Module):
         # Softmax over (j, k) pairs.
         # All-masked rows (all -inf) → softmax gives NaN → nan_to_num → 0,
         # guaranteeing zero output for impossible tuples.
-        score_flat = score.reshape(B, H, N, -1)
+        score_flat = score.reshape(B, H, N, N * N)
         alpha = torch.nan_to_num(torch.softmax(score_flat, dim=-1), nan=0.0)
         return alpha.reshape(B, H, N, N, N)
 
@@ -1129,7 +1129,7 @@ class Rank3ClassAttend(nn.Module):
 
         # Softmax over all (j, k) pairs
         B, H = score.shape[:2]
-        score_flat = score.reshape(B, H, -1)
+        score_flat = score.reshape(B, H, N * N)
         alpha = torch.nan_to_num(torch.softmax(score_flat, dim=-1), nan=0.0).reshape(B, H, N, N)
         if not self.onnx_safe:
             self._last_alpha = alpha
