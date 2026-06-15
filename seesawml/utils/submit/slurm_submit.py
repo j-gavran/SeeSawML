@@ -3,9 +3,10 @@ import logging
 import os
 from pathlib import Path
 
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
+from seesawml.configuration import Configuration
 from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.condor_submit import _recover_top_level_flags
 from seesawml.utils.submit.slurm_handler import SlurmHandler
@@ -100,21 +101,17 @@ def _slurm_add_args(parser: argparse.ArgumentParser) -> None:
         "--bind /pscratch/sd/j/jgavrano/data:/data",
     )
     parser.add_argument(
-        "--requeue",
-        action="store_true",
-        help="Allow Slurm to requeue the job and forward --signal so Lightning can checkpoint first.",
-    )
-    parser.add_argument(
-        "--signal",
-        default="SIGUSR1@90",
-        type=str,
-        help="Signal Slurm sends before preemption (used with --requeue).",
-    )
-    parser.add_argument(
         "--in-memory",
         action="store_true",
         help="Put TMPDIR on /dev/shm (node-RAM tmpfs) instead of the scratch filesystem, "
         "binding the host /dev/shm into the container. Use when a dataset fits in node memory.",
+    )
+    parser.add_argument(
+        "-n",
+        "--n-resubmit",
+        default=0,
+        type=int,
+        help="Stitch N short allocations into one training run (train only).",
     )
 
 
@@ -166,6 +163,50 @@ def _inject_trainer_overrides(
     return injected
 
 
+def _resolve_run_name(cfg: DictConfig) -> str:
+    """Resolve the run name once, at submit time, so every chain link writes to the same checkpoint dir."""
+    return Configuration.from_omegaconf(cfg).set_run_name()
+
+
+def _inject_resubmit_overrides(
+    subcommand: str,
+    overrides: list[str],
+    n_resubmit: int,
+    run_name: str,
+) -> list[str]:
+    """Pin the run name and resume settings so every chain link continues the same training."""
+    if subcommand != "train" or n_resubmit < 2:
+        return overrides
+
+    return list(overrides) + [
+        f"++experiment_config.run_name={run_name}",
+        "++backbone_config.checkpoint.load=last.ckpt",
+        "++backbone_config.checkpoint.continue_training=true",
+        "++backbone_config.checkpoint.resume_if_exists=true",
+    ]
+
+
+def _build_resubmit_block(script_path: str, n_resubmit: int, last_ckpt: str) -> str:
+    """Bash prepended to the job body that self-resubmits the next chain link."""
+    if n_resubmit < 2:
+        return ""
+
+    return (
+        f'RESUBMIT_REMAINING="${{1:-{n_resubmit}}}"\n'
+        "# Progress gate: a non-first link continues only if the previous link checkpointed.\n"
+        f'if [ "${{RESUBMIT_REMAINING}}" -ne {n_resubmit} ] && [ ! -f "{last_ckpt}" ]; then\n'
+        f'    echo "No checkpoint at {last_ckpt} - previous link made no progress. Stopping chain."\n'
+        "    exit 0\n"
+        "fi\n"
+        "# Queue the next link before starting work (afternotok => runs only on timeout/failure).\n"
+        'if [ "${RESUBMIT_REMAINING}" -gt 1 ]; then\n'
+        "    NEXT=$((RESUBMIT_REMAINING - 1))\n"
+        f'    sbatch --dependency=afternotok:"${{SLURM_JOB_ID}}" "{script_path}" "${{NEXT}}" \\\n'
+        '        || echo "WARNING: could not queue next chain link"\n'
+        "fi\n\n"
+    )
+
+
 def _build_cli_invocation(subcommand: str, overrides: list[str], use_gpu: bool, gpus_per_node: int, nodes: int) -> str:
     top_flags = " ".join(_recover_top_level_flags())
     cli_args = " ".join(p for p in (top_flags, subcommand, " ".join(overrides)) if p)
@@ -206,7 +247,7 @@ def _build_job_body(
 
     body += f'export TMPDIR="{tmpdir}"\nexport SRUN_CPUS_PER_TASK="${{SLURM_CPUS_PER_TASK}}"\n\n'
 
-    gpu_flags = "--gpu --nccl-cu12 " if use_gpu else ""
+    gpu_flags = "--gpu --nccl-cu13 " if use_gpu else ""
     bind_lines = "".join(f"    -v {src}:{dst} \\\n" for src, dst in binds)
 
     env_fwd = "-e TMPDIR -e OMP_NUM_THREADS -e COLUMNS -e PYTHONFAULTHANDLER"
@@ -273,9 +314,6 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["job-name"] = tag
     handler["output"] = f"{log_path}/%x-%j.out"
     handler["error"] = f"{log_path}/%x-%j.err"
-    if args.requeue:
-        handler["requeue"] = None
-        handler["signal"] = args.signal
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
     overrides = _inject_trainer_overrides(
@@ -285,6 +323,21 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         gpus_per_node=gpus_per_node,
         use_gpu=use_gpu,
     )
+    n_resubmit = int(getattr(args, "n_resubmit", 0) or 0)
+    if n_resubmit >= 2 and args.subcommand != "train":
+        raise RuntimeError(f"--n-resubmit chains only `train`, not {args.subcommand!r}.")
+
+    resubmit_block = ""
+    if n_resubmit >= 2:
+        run_name = _resolve_run_name(cfg)
+        overrides = _inject_resubmit_overrides(args.subcommand, overrides, n_resubmit, run_name)
+        save_path = OmegaConf.select(cfg, "backbone_config.checkpoint.save_path") or os.path.join(
+            os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints", run_name
+        )
+        last_ckpt = os.path.join(save_path, "last.ckpt")
+        script_path = str(handler.batch_file_path(tag))
+        resubmit_block = _build_resubmit_block(script_path, n_resubmit, last_ckpt)
+
     cli_invocation = _build_cli_invocation(
         args.subcommand, overrides, use_gpu=use_gpu, gpus_per_node=gpus_per_node, nodes=args.nodes
     )
@@ -292,7 +345,7 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     seesawml_dir = str(Path(os.path.dirname(os.path.abspath(__file__))).parents[2])
     setup_script = f"{seesawml_dir}/seesawml/utils/setup/setup.sh"
 
-    body = _build_job_body(
+    body = resubmit_block + _build_job_body(
         image=args.image,
         base_dir=base_dir,
         binds=_collect_binds(args.bind, seesawml_dir),
@@ -303,6 +356,9 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     )
 
     logging.info(f"Staging `{args.subcommand} {' '.join(overrides)}` as tag {tag!r}")
+    if n_resubmit >= 2:
+        logging.info(f"Self-resubmitting chain: up to {n_resubmit} jobs of {args.time} each.")
+
     handler.send_job(body, tag)
 
 

@@ -1,5 +1,8 @@
+import json
 import logging
 import os
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import lightning as L
@@ -19,6 +22,40 @@ from omegaconf import DictConfig
 from seesawml.training.ema import EMACallback, LitEMACallback
 from seesawml.utils.helpers import log_device_info
 from seesawml.utils.loggers import CustomRichProgressBar
+
+
+def _build_periodic_checkpoint(
+    model_save_path: str,
+    every_n_train_steps: int | None,
+    train_time_interval_minutes: float | None,
+) -> ModelCheckpoint | None:
+    """A second ModelCheckpoint that refreshes `last.ckpt` on a step or wall-clock."""
+    if every_n_train_steps is None and train_time_interval_minutes is None:
+        return None
+
+    if every_n_train_steps is not None and train_time_interval_minutes is not None:
+        raise ValueError(
+            "Set only one of `every_n_train_steps` or `train_time_interval_minutes` for periodic checkpointing."
+        )
+
+    train_time_interval = (
+        timedelta(minutes=float(train_time_interval_minutes)) if train_time_interval_minutes is not None else None
+    )
+    ref = (
+        f"every {every_n_train_steps} steps"
+        if every_n_train_steps is not None
+        else f"every {train_time_interval_minutes} min"
+    )
+    logging.info(f"Periodic checkpoint enabled: refreshing last.ckpt {ref} (full state).")
+
+    return ModelCheckpoint(
+        dirpath=model_save_path,
+        save_top_k=0,  # rolling last.ckpt only - no monitored top-k, so no "metric not found" path
+        save_last=True,
+        save_weights_only=False,  # resuming needs optimizer/scheduler state
+        every_n_train_steps=every_n_train_steps,
+        train_time_interval=train_time_interval,
+    )
 
 
 def get_callbacks(
@@ -103,6 +140,14 @@ def get_callbacks(
             "the loaded model parameters."
         )
 
+    # optional second checkpoint that keeps `last.ckpt` fresh on a step/time
+    periodic_conf = training_conf.get("periodic_checkpointing", None) or {}
+    periodic_checkpoint = _build_periodic_checkpoint(
+        model_save_path=model_save_path,
+        every_n_train_steps=periodic_conf.get("every_n_train_steps", None),
+        train_time_interval_minutes=periodic_conf.get("train_time_interval_minutes", None),
+    )
+
     callbacks: list[L.Callback] = [
         DataModuleEpochHooks(),  # make sure set epoch hooks run
         LearningRateMonitor(logging_interval="step"),
@@ -123,11 +168,15 @@ def get_callbacks(
             mode=monitor_mode,
             monitor=monitor,
             save_top_k=training_conf.get("save_top_k", 3),
-            save_last=True,
+            save_last=False,  # periodic_checkpoint handles last.ckpt
         ),
         CustomRichProgressBar(refresh_rate=refresh_rate),
         *extra_callbacks,
     ]
+
+    if periodic_checkpoint is not None:
+        callbacks.append(periodic_checkpoint)
+
     return callbacks
 
 
@@ -160,6 +209,33 @@ def start_mlflow_system_metrics_monitor(
     monitor.start()
 
 
+def _load_logger_state(path: Path | None) -> dict[str, str]:
+    """Read the persisted logger ids (mlflow run / comet experiment) for resuming, or `{}`."""
+    if path is None or not path.exists():
+        return {}
+
+    try:
+        state = json.loads(path.read_text())
+        return state if isinstance(state, dict) else {}
+    except json.JSONDecodeError, OSError:
+        return {}
+
+
+def _save_logger_state(path: Path | None, updates: dict[str, str]) -> None:
+    """Merge `updates` into the persisted logger-id file so later runs can resume the it."""
+    if path is None:
+        return None
+
+    state = _load_logger_state(path)
+    state.update({k: v for k, v in updates.items() if v is not None})
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2))
+    except OSError as exc:
+        logging.warning(f"Could not persist logger state to {path}: {exc}")
+
+
 def get_logger(
     experiment_name: str,
     run_name: str,
@@ -167,15 +243,22 @@ def get_logger(
     comet_api_key: str | None = None,
     comet_project_name: str | None = None,
     mlflow_tracking_uri: str | None = None,
+    resume_state_path: Path | None = None,
 ) -> Logger:
+    state = _load_logger_state(resume_state_path)
+
     if comet_api_key is not None:
         logging.info("[green]Using Comet logger!")
+        experiment_key = state.get("comet_experiment_key", None)
         comet_logger = CometLogger(
             api_key=comet_api_key,
             project_name=comet_project_name,
             experiment_name=run_name,
+            experiment_key=experiment_key,
+            mode="get_or_create" if experiment_key else None,
         )
         setattr(comet_logger, "_run_name", run_name)
+        _save_logger_state(resume_state_path, {"comet_experiment_key": comet_logger.experiment.get_key()})
 
         return comet_logger
     else:
@@ -199,12 +282,16 @@ def get_logger(
             tracking_uri=mlflow_tracking_uri,
             artifact_location=save_dir,
             log_model=False,
+            run_id=state.get("mlflow_run_id"),
         )
 
         logging.disable(logging.NOTSET)
 
         root_logger.handlers = saved_handlers
         root_logger.setLevel(saved_level)
+
+        _ = mlf_logger.experiment  # force the run to start so run_id is populated
+        _save_logger_state(resume_state_path, {"mlflow_run_id": mlf_logger.run_id})
 
         start_mlflow_system_metrics_monitor(mlf_logger)
 

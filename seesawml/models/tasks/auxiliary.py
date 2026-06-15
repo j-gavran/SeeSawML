@@ -5,6 +5,7 @@ from typing import Any, Iterable, Mapping
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torchmetrics.functional.classification import binary_auroc
 
 from seesawml.models.tasks.base import HeadConfig, Task, build_head_config, make_head, register_task
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, OBJECTS_SHORT_NAMES
@@ -634,6 +635,15 @@ class WeightPredictionTask(Task):
     def _sign_target(w: torch.Tensor) -> torch.Tensor:
         return (w >= 0.0).to(w.dtype)
 
+    @staticmethod
+    def _sign_auc(sign_logit: torch.Tensor, sign_target: torch.Tensor) -> torch.Tensor:
+        """ROC AUC of the sign logit against the positive-weight target."""
+        target = (sign_target > 0.5).long().reshape(-1)
+        n_pos = int(target.sum())
+        if n_pos == 0 or n_pos == target.numel():
+            return sign_logit.new_tensor(0.5)
+        return binary_auroc(sign_logit.reshape(-1).float(), target)
+
     def _split_logits(self, logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         mu = logits[..., 0]
         sigma = F.softplus(logits[..., 1]) + self.sigma_min
@@ -654,14 +664,12 @@ class WeightPredictionTask(Task):
         mu, sigma, sign_logit = self._split_logits(logits)
 
         log_target = self._log_target(view.w).to(mu.dtype)
-        sign_target = self._sign_target(view.w).to(sign_logit.dtype)
-
-        sign_pred = (sign_logit > 0.0).to(sign_target.dtype)
+        sign_target = self._sign_target(view.w)
 
         return {
             "mae_log_w": (mu - log_target).abs().mean(),
             "sigma_log_w_mean": sigma.mean(),
-            "sign_acc": (sign_pred == sign_target).to(mu.dtype).mean(),
+            "sign_auc": self._sign_auc(sign_logit, sign_target),
         }
 
     @classmethod

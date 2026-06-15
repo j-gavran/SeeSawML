@@ -47,8 +47,12 @@ class SlurmHandler:
 
         return "\n".join(lines)
 
+    def batch_file_path(self, tag: str) -> Path:
+        """Path of the sbatch script written for `tag` (single source of the naming scheme)."""
+        return self.batch_path / f"sbatch_{tag}.sh"
+
     def _make_batch_file(self, command: str) -> Path:
-        batch_file = self.batch_path / f"sbatch_{self._tag}.sh"
+        batch_file = self.batch_file_path(self._tag)
 
         with batch_file.open("w") as fb:
             fb.write(

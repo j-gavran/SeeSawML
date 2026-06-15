@@ -139,7 +139,12 @@ class Configuration:
         with open_dict(self.backbone_config):
             ckpt = self.backbone_config.get("checkpoint", None)
             if ckpt is None:
-                self.backbone_config.checkpoint = {"save_path": None, "load": None, "continue_training": False}
+                self.backbone_config.checkpoint = {
+                    "save_path": None,
+                    "load": None,
+                    "continue_training": False,
+                    "resume_if_exists": False,
+                }
                 ckpt = self.backbone_config.checkpoint
 
             if ckpt.get("save_path", None) is None:

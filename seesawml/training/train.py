@@ -136,6 +136,7 @@ def _build_trainer(config: Configuration) -> L.Trainer:
         save_dir=save_dir,
         comet_api_key=exp.get("comet_api_key", None),
         comet_project_name=exp.get("comet_project_name", None),
+        resume_state_path=(Path(save_path) / "logger_state.json") if save_path else None,
     )
 
     return get_trainer(
@@ -146,11 +147,20 @@ def _build_trainer(config: Configuration) -> L.Trainer:
     )
 
 
+def _should_load_checkpoint(ckpt: str | None, resume_if_exists: bool) -> str | None:
+    """Resolve which checkpoint to load, or `None` to start fresh."""
+    if ckpt and resume_if_exists and not Path(ckpt).exists():
+        logging.warning(f"resume_if_exists: checkpoint {ckpt} not found. Starting fresh training.")
+        return None
+    return ckpt
+
+
 def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     _prepare_config(config)  # _build_trainer reads run_name, must be set first
 
-    ckpt = config.resolve_load_path()
+    resume_if_exists = bool(config.backbone_config.checkpoint.get("resume_if_exists", False))
+    ckpt = _should_load_checkpoint(config.resolve_load_path(), resume_if_exists)
     continue_training = bool(config.backbone_config.checkpoint.get("continue_training", False))
 
     if ckpt:
@@ -171,9 +181,12 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         written = write_resolved_config(cfg, Path(save_path) / "config.yaml")
         logging.info(f"Wrote resolved training config to {written}.")
 
+    # training must run in train mode when resuming
+    model.train()
+
     if ckpt and continue_training:
         logging.info(f"Resuming from checkpoint {ckpt}")
-        trainer.fit(model, dm, ckpt_path=ckpt)
+        trainer.fit(model, dm, ckpt_path=ckpt, weights_only=False)
     else:
         if ckpt:
             logging.info(f"Loading weights from {ckpt} (no resume)")
@@ -219,7 +232,8 @@ train = Command(
         "Checkpoint behaviour (requires `backbone_config.checkpoint`):\n"
         "  - continue_training=true   resume from checkpoint (restores optimizer, scheduler, step).\n"
         "  - continue_training=false  load weights only, start a fresh training run.\n"
-        "  - load unset               fresh training run, no checkpoint loaded."
+        "  - load unset               fresh training run, no checkpoint loaded.\n"
+        "  - resume_if_exists=true    if `load` is missing on disk, start fresh instead of erroring\n"
     ),
     run=_train_run,
 )

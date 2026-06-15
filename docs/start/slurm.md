@@ -60,9 +60,8 @@ Use `--` to separate the Slurm-side flags from the Hydra config overrides that a
 | `--time` | `01:00:00` | Walltime limit, `HH:MM:SS`. |
 | `--image` | `…/seesawml:latest` | `podman-hpc` image to run (pull it first). |
 | `-b` / `--bind` | _(auto)_ | Extra path to bind into the container (repeatable). The `ANALYSIS_ML_*_DIR` directories are bound automatically. |
-| `--requeue` | off | Allow Slurm to requeue the job and forward `--signal` so Lightning can checkpoint before preemption. |
-| `--signal` | `SIGUSR1@90` | Signal sent before preemption (used with `--requeue`). |
 | `--in-memory` | off | Put `TMPDIR` on `/dev/shm` (node RAM) instead of scratch. Use when the dataset fits in node memory. |
+| `-n` / `--n-resubmit` | `0` | Stitch `N` short jobs into one training run (train only). See [Self-resubmitting chains](#self-resubmitting-chains). |
 
 !!! note "How GPU jobs are launched"
     A Perlmutter GPU node has 4x A100 GPUs and 128 logical CPUs. GPU jobs run one `podman-hpc` container per node (`--ntasks-per-node=1`) and use `torchrun --nproc-per-node=<gpus>` to fork one rank per GPU inside that container - the ranks share a network namespace so the DDP rendezvous works over localhost. For a full-node run use `--gpus-per-node 4`; `experiment_config.devices`/`num_nodes` are injected to match for `train`/`validate`/`test`. Multi-node (`-N > 1`) uses `torchrun`'s `c10d` rendezvous at `$MASTER_ADDR:$MASTER_PORT`.
@@ -73,7 +72,7 @@ Use `--` to separate the Slurm-side flags from the Hydra config overrides that a
 |---|---|---|
 | `regular` | `gpu_regular` | Normal-priority production runs (default). |
 | `debug` | `gpu_debug` | Fast turnaround for short tests (≤ 30 min, ≤ 2 nodes). |
-| `preempt` | `gpu_preempt` | Discounted, preemptible - can be killed with ~1 min notice. Requires `--time` ≥ `02:00:00` and the `_g` account (handled automatically); pair with `--requeue` and a checkpoint-capable run. |
+| `preempt` | `gpu_preempt` | Discounted, preemptible - can be killed with ~1 min notice. Requires `--time` ≥ `02:00:00` and the `_g` account (handled automatically). Pair with `--n-resubmit` so the chain resumes from `last.ckpt` after each preemption. |
 | `interactive` | `gpu_interactive` | Interactive allocations (`salloc`). |
 | `shared` | `gpu_shared` | Fractional GPU (share a node) for small jobs. |
 
@@ -85,9 +84,15 @@ For a CPU job (`--gpus-per-node 0`) the plain QOS and base (non-`_g`) account ar
 !!! tip "Interactive node"
     A GPU interactive node can be started with:
     ```shell
-    salloc -N 1 -C gpu -G 1 -q interactive -t 01:00:00 -A <your_account>
+    salloc -N 1 -C gpu -G 4 -q interactive -t 01:00:00 -A <your_account>
     ```
     where `-A <your_account>` is the account to charge the compute time against. This is your NERSC project/allocation code (often something like m1234 or with a _g suffix for GPU hours), not your username.
+
+    Simiilarly, a CPU interactive node can be started with:
+    ```shell
+    salloc -N 1 -C cpu -q interactive -t 01:00:00 -A <your_account>
+    ```
+    which can be used for CPU-only tasks like data preprocessing. Note: the interactive QOS hands you a whole node exclusively (you pay for the entire node).
 
 ### Examples
 
@@ -110,6 +115,35 @@ Each command prints the path of the generated script and the `sbatch` line to ru
 ```
 Submit from a login node: sbatch /pscratch/sd/j/jgavrano/ml_output/slurm/batch/sbatch_seesawml_train.sh
 ```
+
+### Self-resubmitting chains
+
+Shorter jobs start sooner. To train for longer than a single allocation allows, use `--n-resubmit` to stitch several short jobs into one training run. Each job resumes from the previous job's `last.ckpt`, so the model keeps improving across the whole chain.
+
+`--n-resubmit N` makes the run up to `N` jobs long in total. With e.g. `--time 02:00:00 --n-resubmit 6` you get up to six 2-hour jobs, which is up to 12 hours of training. You still launch only the first job with the printed `sbatch` line. Each job queues the next one before it starts training, and the chain stops on its own.
+
+```shell
+# Up to six 2-hour jobs (12 h total), resuming from last.ckpt each time
+seesawml slurm train --time 02:00:00 --n-resubmit 6 -- experiment_config.run_name=my_long_run
+```
+
+The chain ends as soon as any one of these happens:
+
+- Training finishes (reaches `max_epochs` or early-stops). The job exits cleanly and Slurm drops the already-queued next job.
+- A job runs but produces no checkpoint, for example after a config error. The chain stops after that one job instead of burning all `N`.
+- All `N` jobs have run.
+
+!!! note "How the resume is wired"
+    The chain pins one run name so every job writes to the same checkpoint folder, and it sets `backbone_config.checkpoint.load` to `last.ckpt` with `continue_training=true` and `resume_if_exists=true`. The first job starts fresh because no `last.ckpt` exists yet, and later jobs resume. To train longer overall, raise `training_config.training.max_epochs`.
+
+!!! warning "Cancelling a chain"
+    `scancel <jobid>` stops one job, but the next one is already queued and will still run. To stop the whole chain, cancel by name with `scancel --name <tag>` (the tag defaults to `seesawml_train`). That cancels the running job and the pending successor together.
+
+!!! tip "Make sure each job leaves a checkpoint"
+    A link can only resume from a `last.ckpt` that a previous link actually wrote. By default that happens at the end of each validation epoch, so either choose `--time` comfortably larger than one epoch, or - for long epochs - turn on [periodic checkpointing](../config/training.md#periodic-checkpointing) so `last.ckpt` is refreshed every N steps or minutes regardless of epoch length. A link that produces no checkpoint stops the chain.
+
+!!! tip "Works on the `preempt` queue too"
+    `--n-resubmit` is also the way to use the discounted `preempt` queue. A preempted job stops in a non-success state, so Slurm releases the next link, which resumes from `last.ckpt`. Only a clean finish (training reaching `max_epochs`) ends the chain. Remember that `preempt` needs `--time` of at least 2 h.
 
 ## Monitoring jobs
 

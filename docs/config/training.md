@@ -11,9 +11,28 @@ Used by: `train`.
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
 | `save_top_k` | `1` | Number of best checkpoints to keep. |
+| `periodic_checkpointing` | `null` | Step or wall-clock cadence for refreshing `last.ckpt`. See [Periodic checkpointing](#periodic-checkpointing). |
 | `gradient_clip_val` | `null` | Gradient norm clip value. `null` disables. |
-| `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency; or an explicit `{source_idx: weight}` dict. |
-| `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency; `0.0` = uniform. |
+| `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. |
+| `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency, `0.0` = uniform. |
+
+### Periodic checkpointing
+
+By default `last.ckpt` is written by the monitored checkpoint at the end of each validation epoch. With large batches or models an epoch can take longer than a whole job, so the job may end (walltime or preemption) before any epoch boundary and leave no resumable `last.ckpt`. Set one of the keys under `periodic_checkpointing` to add a second checkpoint that refreshes `last.ckpt` on a step or wall-clock cadence instead.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `periodic_checkpointing.every_n_train_steps` | `null` | Refresh `last.ckpt` every N optimizer steps. |
+| `periodic_checkpointing.train_time_interval_minutes` | `null` | Refresh `last.ckpt` at the first batch past every N minutes. |
+
+```yaml
+training:
+  periodic_checkpointing:
+    every_n_train_steps: null         # set ONE of these
+    train_time_interval_minutes: 20
+```
+
+This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmitting-chains) usable for long epochs. Each chain link then resumes from the most recent step rather than the last completed epoch.
 
 ## `training.optimizer`
 

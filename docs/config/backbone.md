@@ -9,6 +9,7 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | `save_path` | `$ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>` | Directory where checkpoints are saved. |
 | `load` | `null` | Filename of the `.ckpt` to load, relative to `save_path` (or absolute path). |
 | `continue_training` | `false` | `true` resumes optimizer, scheduler, and step count. `false` loads weights only and starts a fresh run. |
+| `resume_if_exists` | `false` | `true` starts fresh instead of erroring when `load` is missing on disk (idempotent resume). Set automatically by [`seesawml slurm --n-resubmit`](../start/slurm.md#self-resubmitting-chains) so the first chain link starts fresh and later links resume. |
 
 ## `backbone`
 

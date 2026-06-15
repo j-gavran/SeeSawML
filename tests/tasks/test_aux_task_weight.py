@@ -164,7 +164,7 @@ def test_gradient_flows_through_all_heads() -> None:
     assert repr_.grad.abs().sum().item() > 0.0
 
 
-def test_metrics_report_log_mae_and_sign_accuracy() -> None:
+def test_metrics_report_log_mae_and_sign_auc() -> None:
     task = WeightPredictionTask()
     w = torch.tensor([1.0, -10.0])
     view = _View(w)
@@ -172,19 +172,32 @@ def test_metrics_report_log_mae_and_sign_accuracy() -> None:
     metrics = task.metrics(logits, view)
     assert "mae_log_w" in metrics
     assert "sigma_log_w_mean" in metrics
-    assert "sign_acc" in metrics
+    assert "sign_auc" in metrics
     assert metrics["mae_log_w"].item() == pytest.approx(0.0, abs=1e-6)
-    assert metrics["sign_acc"].item() == pytest.approx(1.0, abs=1e-6)
+    # perfect sign ranking (positives above negatives) -> AUC = 1.0
+    assert metrics["sign_auc"].item() == pytest.approx(1.0, abs=1e-6)
 
 
-def test_metrics_sign_acc_drops_when_sign_wrong() -> None:
+def test_metrics_sign_auc_drops_when_sign_wrong() -> None:
     task = WeightPredictionTask()
     w = torch.tensor([1.0, -1.0, 1.0, -1.0])
     view = _View(w)
     logits = _perfect_logits(task, w)
     logits[:, 2] = -logits[:, 2]
     metrics = task.metrics(logits, view)
-    assert metrics["sign_acc"].item() == pytest.approx(0.0, abs=1e-6)
+    # fully anti-ranked (negatives above positives) -> AUC = 0.0
+    assert metrics["sign_auc"].item() == pytest.approx(0.0, abs=1e-6)
+
+
+def test_metrics_sign_auc_chance_on_single_class_batch() -> None:
+    # AUC is undefined when only one sign is present; the metric returns
+    # 0.5 (chance) rather than corrupting the epoch average with a NaN/0.
+    task = WeightPredictionTask()
+    w = torch.tensor([1.0, 10.0, 100.0])  # all positive
+    view = _View(w)
+    logits = _perfect_logits(task, w)
+    metrics = task.metrics(logits, view)
+    assert metrics["sign_auc"].item() == pytest.approx(0.5, abs=1e-6)
 
 
 def test_invalid_log_base_raises() -> None:
