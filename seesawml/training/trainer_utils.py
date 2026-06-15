@@ -140,6 +140,8 @@ def get_callbacks(
             "the loaded model parameters."
         )
 
+    write_last = bool(training_conf.get("save_last", False))
+
     # optional second checkpoint that keeps `last.ckpt` fresh on a step/time
     periodic_conf = training_conf.get("periodic_checkpointing", None) or {}
     periodic_checkpoint = _build_periodic_checkpoint(
@@ -168,7 +170,7 @@ def get_callbacks(
             mode=monitor_mode,
             monitor=monitor,
             save_top_k=training_conf.get("save_top_k", 3),
-            save_last=False,  # periodic_checkpoint handles last.ckpt
+            save_last=write_last and periodic_checkpoint is None,
         ),
         CustomRichProgressBar(refresh_rate=refresh_rate),
         *extra_callbacks,

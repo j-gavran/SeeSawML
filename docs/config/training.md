@@ -11,6 +11,7 @@ Used by: `train`.
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
 | `save_top_k` | `1` | Number of best checkpoints to keep. |
+| `save_last` | `false` | Write a resumable `last.ckpt`. Off by default (only needed to resume/continue a run, useless for a normal local run). Set automatically by [`seesawml slurm --n-resubmit`](../start/slurm.md#self-resubmitting-chains). |
 | `periodic_checkpointing` | `null` | Step or wall-clock cadence for refreshing `last.ckpt`. See [Periodic checkpointing](#periodic-checkpointing). |
 | `gradient_clip_val` | `null` | Gradient norm clip value. `null` disables. |
 | `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. |
@@ -18,7 +19,7 @@ Used by: `train`.
 
 ### Periodic checkpointing
 
-By default `last.ckpt` is written by the monitored checkpoint at the end of each validation epoch. With large batches or models an epoch can take longer than a whole job, so the job may end (walltime or preemption) before any epoch boundary and leave no resumable `last.ckpt`. Set one of the keys under `periodic_checkpointing` to add a second checkpoint that refreshes `last.ckpt` on a step or wall-clock cadence instead.
+With [`save_last`](#training) on, `last.ckpt` is written by the monitored checkpoint at the end of each validation epoch. With large batches or models an epoch can take longer than a whole job, so the job may end (walltime or preemption) before any epoch boundary and leave no resumable `last.ckpt`. Set one of the keys under `periodic_checkpointing` to instead refresh `last.ckpt` on a step or wall-clock cadence - this owns `last.ckpt` whenever it is active, so it also covers the resume case on its own.
 
 | Key | Default | Description |
 |-----|---------|-------------|

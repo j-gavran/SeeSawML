@@ -183,6 +183,7 @@ def _inject_resubmit_overrides(
         "++backbone_config.checkpoint.load=last.ckpt",
         "++backbone_config.checkpoint.continue_training=true",
         "++backbone_config.checkpoint.resume_if_exists=true",
+        "++training_config.training.save_last=true",
     ]
 
 
