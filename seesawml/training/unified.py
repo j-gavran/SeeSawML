@@ -593,9 +593,10 @@ class UnifiedLightningModule(L.LightningModule):
 
         # phase 2 (rank 0 only)
         if is_rank_zero and self.plot_dir is not None:
+            plot_base = os.path.join(self.plot_dir, self.run_name) if self.run_name else self.plot_dir
             for tracker in self.trackers:
                 if tracker.plot_enabled:
-                    save_dir = os.path.join(self.plot_dir, tracker.task_name)
+                    save_dir = os.path.join(plot_base, tracker.task_name)
                     os.makedirs(save_dir, exist_ok=True)
 
                     postfix = f"{stage}_epoch_{self.current_epoch}_step_{self.global_step}"
