@@ -12,6 +12,8 @@ from typing import Any
 
 import torch
 from f9columnar.utils.loggers import get_progress
+from hydra import compose, initialize_config_dir
+from hydra.core.global_hydra import GlobalHydra
 from omegaconf import DictConfig, OmegaConf
 from rich import box
 from rich.console import Console
@@ -53,6 +55,38 @@ def get_commit_hash() -> str | None:
         return None
 
     return out.stdout.strip() or None
+
+
+def load_config(config_dir: str | Path, config_name: str, overrides: list[str] | None = None) -> DictConfig:
+    """Compose a Hydra config tree from disk.
+
+    Parameters
+    ----------
+    config_dir : str or pathlib.Path
+        Directory containing the entry-point YAML. Resolved to an absolute
+        path before being handed to Hydra.
+    config_name : str
+        File stem of the entry-point YAML, without the `.yaml` extension.
+    overrides : list of str, optional
+        Hydra-style `key=value` overrides applied after composition
+        (e.g. `["model_config.training.max_epochs=10"]`). Defaults to
+        `None`, treated as an empty list.
+
+    Returns
+    -------
+    omegaconf.DictConfig
+        The fully-resolved Hydra config tree.
+
+    """
+    if GlobalHydra.instance().is_initialized():
+        GlobalHydra.instance().clear()
+
+    config_dir_abs = str(Path(config_dir).resolve())
+
+    with initialize_config_dir(config_dir=config_dir_abs, version_base=None):
+        cfg = compose(config_name=config_name, overrides=overrides or [])
+
+    return cfg
 
 
 def write_resolved_config(cfg: DictConfig, file_path: str | Path) -> Path:

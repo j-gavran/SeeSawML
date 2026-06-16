@@ -6,13 +6,14 @@ from pathlib import Path
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
-from seesawml.configuration import Configuration
 from seesawml.utils.setup.run_setup import EXPORTED
-from seesawml.utils.submit.condor_submit import _recover_top_level_flags
+from seesawml.utils.submit.freeze import (
+    TRAINING_SUBCOMMANDS,
+    freeze_resolved_config,
+    recover_log_level_flag,
+    resolve_run_name,
+)
 from seesawml.utils.submit.slurm_handler import SlurmHandler
-
-# subcommands whose Trainer reads `experiment_config.{devices,num_nodes}`
-_TRAINING_SUBCOMMANDS = frozenset({"train", "validate", "test"})
 
 _DEFAULT_IMAGE = "gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:latest"
 
@@ -150,36 +151,34 @@ def _inject_trainer_overrides(
     gpus_per_node: int,
     use_gpu: bool,
 ) -> list[str]:
-    if subcommand not in _TRAINING_SUBCOMMANDS or not use_gpu:
+    if subcommand not in TRAINING_SUBCOMMANDS or not use_gpu:
         return overrides
 
     keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
     injected = list(overrides)
     if "experiment_config.devices" not in keys:
         injected.append(f"++experiment_config.devices={gpus_per_node}")
+
     if "experiment_config.num_nodes" not in keys:
         injected.append(f"++experiment_config.num_nodes={nodes}")
 
     return injected
 
 
-def _resolve_run_name(cfg: DictConfig) -> str:
-    """Resolve the run name once, at submit time, so every chain link writes to the same checkpoint dir."""
-    return Configuration.from_omegaconf(cfg).set_run_name()
-
-
 def _inject_resubmit_overrides(
     subcommand: str,
     overrides: list[str],
     n_resubmit: int,
-    run_name: str,
 ) -> list[str]:
-    """Pin the run name and resume settings so every chain link continues the same training."""
+    """Pin the resume settings so every chain link continues the same training.
+
+    The run name is pinned directly into the frozen config (see
+    `freeze_resolved_config`), not via an override, so it is not repeated here.
+    """
     if subcommand != "train" or n_resubmit < 2:
         return overrides
 
     return list(overrides) + [
-        f"++experiment_config.run_name={run_name}",
         "++backbone_config.checkpoint.load=last.ckpt",
         "++backbone_config.checkpoint.continue_training=true",
         "++backbone_config.checkpoint.resume_if_exists=true",
@@ -208,9 +207,17 @@ def _build_resubmit_block(script_path: str, n_resubmit: int, last_ckpt: str) -> 
     )
 
 
-def _build_cli_invocation(subcommand: str, overrides: list[str], use_gpu: bool, gpus_per_node: int, nodes: int) -> str:
-    top_flags = " ".join(_recover_top_level_flags())
-    cli_args = " ".join(p for p in (top_flags, subcommand, " ".join(overrides)) if p)
+def _build_cli_invocation(
+    subcommand: str,
+    tag: str,
+    frozen_dir: Path,
+    use_gpu: bool,
+    gpus_per_node: int,
+    nodes: int,
+) -> str:
+    log_flag = " ".join(recover_log_level_flag())
+    config_flags = f'--config-dir "{frozen_dir}" --config-name {tag}'
+    cli_args = " ".join(p for p in (config_flags, log_flag, subcommand) if p)
 
     if not use_gpu:
         launcher = "python -m seesawml.cli"
@@ -274,10 +281,16 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if not base_dir:
         raise RuntimeError("ANALYSIS_ML_OUTPUT_DIR is not set; cannot stage slurm job.")
 
+    config_dir = getattr(args, "config_dir", None)
+    config_name = getattr(args, "config_name", None)
+    if not config_dir or not config_name:
+        raise RuntimeError("config_dir/config_name are not set on the parsed args!")
+
     batch_dir = Path(base_dir) / "slurm"
     batch_path = batch_dir / "batch"
     log_path = batch_dir / "batch_logs"
-    for directory in (batch_path, log_path):
+    frozen_dir = batch_dir / "frozen_configs"
+    for directory in (batch_path, log_path, frozen_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     handler = SlurmHandler(
@@ -298,7 +311,8 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     constraint = args.constraint if args.constraint is not None else ("gpu" if use_gpu else "cpu")
 
-    tag = args.tag or f"seesawml_{args.subcommand}"
+    run_name = resolve_run_name(cfg) if args.subcommand in TRAINING_SUBCOMMANDS else None
+    tag = args.tag or run_name or f"seesawml_{args.subcommand}"
 
     account = f"{args.account}_g" if use_gpu and not args.account.endswith("_g") else args.account
 
@@ -330,8 +344,10 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     resubmit_block = ""
     if n_resubmit >= 2:
-        run_name = _resolve_run_name(cfg)
-        overrides = _inject_resubmit_overrides(args.subcommand, overrides, n_resubmit, run_name)
+        if run_name is None:
+            raise RuntimeError("--n-resubmit requires a resolved run_name (training subcommand only).")
+
+        overrides = _inject_resubmit_overrides(args.subcommand, overrides, n_resubmit)
         save_path = OmegaConf.select(cfg, "backbone_config.checkpoint.save_path") or os.path.join(
             os.environ["ANALYSIS_ML_MODELS_DIR"], "checkpoints", run_name
         )
@@ -339,8 +355,10 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         script_path = str(handler.batch_file_path(tag))
         resubmit_block = _build_resubmit_block(script_path, n_resubmit, last_ckpt)
 
+    frozen_path = freeze_resolved_config(config_dir, config_name, overrides, frozen_dir, tag, run_name)
+
     cli_invocation = _build_cli_invocation(
-        args.subcommand, overrides, use_gpu=use_gpu, gpus_per_node=gpus_per_node, nodes=args.nodes
+        args.subcommand, tag, frozen_dir, use_gpu=use_gpu, gpus_per_node=gpus_per_node, nodes=args.nodes
     )
 
     seesawml_dir = str(Path(os.path.dirname(os.path.abspath(__file__))).parents[2])
@@ -356,7 +374,7 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         in_memory=args.in_memory,
     )
 
-    logging.info(f"Staging `{args.subcommand} {' '.join(overrides)}` as tag {tag!r}")
+    logging.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     if n_resubmit >= 2:
         logging.info(f"Self-resubmitting chain: up to {n_resubmit} jobs of {args.time} each.")
 

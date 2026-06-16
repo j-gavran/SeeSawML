@@ -130,6 +130,7 @@ nav = [
       { "Condor Handler" = "api/utils/condor_handler.md" },
       { "Condor Submit" = "api/utils/condor_submit.md" },
       { Constants = "api/utils/constants.md" },
+      { Freeze = "api/utils/freeze.md" },
       { Helpers = "api/utils/helpers.md" },
       { Loggers = "api/utils/loggers.md" },
       { "Run Setup" = "api/utils/run_setup.md" },

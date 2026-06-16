@@ -1,7 +1,6 @@
 import argparse
 import logging
 import os
-import sys
 from pathlib import Path
 
 from omegaconf import DictConfig
@@ -9,9 +8,12 @@ from omegaconf import DictConfig
 from seesawml.commands import Command
 from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.condor_handler import CondorHandler
-
-# subcommands whose Trainer reads `experiment_config.{devices,num_nodes}`
-_TRAINING_SUBCOMMANDS = frozenset({"train", "validate", "test"})
+from seesawml.utils.submit.freeze import (
+    TRAINING_SUBCOMMANDS,
+    freeze_resolved_config,
+    recover_log_level_flag,
+    resolve_run_name,
+)
 
 
 def _condor_add_args(parser: argparse.ArgumentParser) -> None:
@@ -105,29 +107,8 @@ def _condor_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _recover_top_level_flags() -> list[str]:
-    """Recover top-level `seesawml` flags (e.g. `--config-name`) that the parent
-    CLI consumed before dispatching to `condor`, so we can re-emit them on the
-    remote worker. Keeps non-default values only.
-    """
-    pre = argparse.ArgumentParser(add_help=False)
-    pre.add_argument("--config-dir", default=None)
-    pre.add_argument("--config-name", default=None)
-    pre.add_argument("--log-level", default=None)
-    parsed, _ = pre.parse_known_args(sys.argv[1:])
-
-    flags: list[str] = []
-    if parsed.config_name is not None:
-        flags += ["--config-name", parsed.config_name]
-
-    if parsed.log_level is not None:
-        flags += ["--log-level", parsed.log_level]
-
-    return flags
-
-
 def _inject_trainer_overrides(subcommand: str, overrides: list[str], devices: int | None, use_gpu: bool) -> list[str]:
-    if subcommand not in _TRAINING_SUBCOMMANDS or not use_gpu:
+    if subcommand not in TRAINING_SUBCOMMANDS or not use_gpu:
         return overrides
 
     keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
@@ -140,7 +121,7 @@ def _inject_trainer_overrides(subcommand: str, overrides: list[str], devices: in
     return injected
 
 
-def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool, in_memory: bool) -> str:
+def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: bool, in_memory: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
     if in_memory:
         command += 'export TMPDIR="/dev/shm/seesawml-${USER:-job}-$$"\n'
@@ -169,9 +150,9 @@ def _build_remote_command(subcommand: str, subargs: list[str], use_gpu: bool, in
         command += 'echo "Checking CUDA version..."\n'
         command += "(nvcc --version || nvidia-smi)\n"
 
-    top_flags = " ".join(_recover_top_level_flags())
-    forwarded = " ".join(subargs)
-    cli_invocation = " ".join(p for p in ("python -m seesawml.cli", top_flags, subcommand, forwarded) if p)
+    log_flag = " ".join(recover_log_level_flag())
+    config_flags = f'--config-dir "{frozen_dir}" --config-name {tag}'
+    cli_invocation = " ".join(p for p in ("python -m seesawml.cli", config_flags, log_flag, subcommand) if p)
     command += 'echo "Running seesawml job"\n'
     command += f"{cli_invocation}\n"
     command += 'echo "Job done"\n'
@@ -189,10 +170,17 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if not base_dir:
         raise RuntimeError("ANALYSIS_ML_OUTPUT_DIR is not set; cannot stage condor job.")
 
+    config_dir = getattr(args, "config_dir", None)
+    config_name = getattr(args, "config_name", None)
+    if not config_dir or not config_name:
+        raise RuntimeError("config_dir/config_name are not set on the parsed args.")
+
     batch_dir = Path(base_dir) / "condor"
     batch_path = batch_dir / "batch"
     log_path = batch_dir / "batch_logs"
-    for directory in (batch_path, log_path):
+    frozen_dir = batch_dir / "frozen_configs"
+
+    for directory in (batch_path, log_path, frozen_dir):
         directory.mkdir(parents=True, exist_ok=True)
 
     handler = CondorHandler(
@@ -232,15 +220,20 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         use_gpu=bool(args.gpu),
     )
 
+    run_name = resolve_run_name(cfg) if args.subcommand in TRAINING_SUBCOMMANDS else None
+    tag = args.tag or run_name or f"seesawml_{args.subcommand}"
+
+    frozen_path = freeze_resolved_config(config_dir, config_name, overrides, frozen_dir, tag, run_name)
+
     command = _build_remote_command(
         args.subcommand,
-        overrides,
+        tag,
+        frozen_dir,
         use_gpu=bool(args.gpu),
         in_memory=args.in_memory,
     )
 
-    tag = args.tag or f"seesawml_{args.subcommand}"
-    logging.info(f"[condor] submitting `{args.subcommand} {' '.join(overrides)}` as tag {tag!r}")
+    logging.info(f"[condor] submitting `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     handler.send_job(command, tag)
 
 

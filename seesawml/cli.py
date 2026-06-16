@@ -6,8 +6,6 @@ from functools import cache
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 
-from hydra import compose, initialize_config_dir
-from hydra.core.global_hydra import GlobalHydra
 from hydra.errors import MissingConfigException
 from omegaconf import DictConfig
 from rich.console import Console
@@ -21,7 +19,7 @@ from seesawml.models.tasks.base import TASK_REGISTRY
 from seesawml.monitoring.trackers import TRACKER_REGISTRY
 from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
 from seesawml.registry import load_plugins, loaded_plugin_names
-from seesawml.utils.helpers import write_resolved_config
+from seesawml.utils.helpers import load_config, write_resolved_config
 from seesawml.utils.loggers import LOGGING_LEVEL, setup_logger
 
 
@@ -59,43 +57,6 @@ def get_command(name: str) -> Command:
         raise TypeError(f"entry point {name!r} resolved to {type(obj).__name__}. Expected `seesawml.commands.Command`.")
 
     return obj
-
-
-def load_config(config_dir: str | Path, config_name: str, overrides: list[str] | None = None) -> DictConfig:
-    """Compose a Hydra config tree from disk.
-
-    Resolves the `defaults:` chain rooted at `<config_dir>/<config_name>.yaml`
-    and applies any CLI `overrides` on top, returning the fully-merged config.
-    Clears the global Hydra singleton first so the call is safe to repeat
-    within a single process (e.g. from tests or notebooks).
-
-    Parameters
-    ----------
-    config_dir : str or pathlib.Path
-        Directory containing the entry-point YAML. Resolved to an absolute
-        path before being handed to Hydra.
-    config_name : str
-        File stem of the entry-point YAML, without the `.yaml` extension.
-    overrides : list of str, optional
-        Hydra-style `key=value` overrides applied after composition
-        (e.g. `["model_config.training.max_epochs=10"]`). Defaults to
-        `None`, treated as an empty list.
-
-    Returns
-    -------
-    omegaconf.DictConfig
-        The fully-resolved Hydra config tree.
-
-    """
-    if GlobalHydra.instance().is_initialized():
-        GlobalHydra.instance().clear()
-
-    config_dir_abs = str(Path(config_dir).resolve())
-
-    with initialize_config_dir(config_dir=config_dir_abs, version_base=None):
-        cfg = compose(config_name=config_name, overrides=overrides or [])
-
-    return cfg
 
 
 def _info_run(cfg: DictConfig, args: argparse.Namespace) -> None:
@@ -358,6 +319,11 @@ def main(argv: list[str] | None = None) -> int:
     yaml_level = cfg.get("min_logging_level", None) if isinstance(cfg, DictConfig) else None
     if yaml_level and yaml_level.lower() != pre_args.log_level.lower():
         logging.getLogger().setLevel(LOGGING_LEVEL[yaml_level.lower()])
+
+    # expose the resolved config source so submit commands (condor/slurm) can
+    # re-compose and freeze the exact config seen here at submit time
+    cmd_args.config_dir = config_dir
+    cmd_args.config_name = pre_args.config_name
 
     cmd.run(cfg, cmd_args)
 
