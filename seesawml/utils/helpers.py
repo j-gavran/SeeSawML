@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import multiprocessing
 import os
@@ -25,19 +26,48 @@ def get_hash_key(
     to_hash: bool = False,
     extra_str: str = "",
 ) -> str:
-    parts = [
-        os.environ.get("ANALYSIS_ML_DATA_DIR", ""),
-        dataset_conf.get("name", ""),
-        str(sorted(str(c) for c in dataset_conf.get("classes", []))),
-        str(sorted(str(f) for f in dataset_conf.get("features", []))),
-        extra_str,
-    ]
-    key = "|".join(parts)
+    if isinstance(dataset_conf, DictConfig):
+        dataset_dct = OmegaConf.to_container(dataset_conf, resolve=True)
+    else:
+        dataset_dct = OmegaConf.to_container(OmegaConf.create(dataset_conf), resolve=True)
+
+    hash_dct: dict[str, Any] = {
+        "data_dir": os.environ.get("ANALYSIS_ML_DATA_DIR", ""),
+        "name": dataset_dct.get("name", ""),
+        "extra_str": extra_str,
+    }
+
+    sources = dataset_dct.get("sources", None)
+    if sources is not None:
+        sources_name_dct: dict[str, Any] = {}
+        for src in sources:
+            src_name = src["name"]
+
+            if src_name in sources_name_dct:
+                raise ValueError(f"Duplicate source name {src_name!r} found in dataset config!")
+
+            sources_name_dct[src_name] = src
+
+        source_payload: dict[str, Any] = {}
+        for src_name, src in sources_name_dct.items():
+            data = src.get("data") or {}
+            source_payload[src_name] = {
+                "paths": sorted(data.get("paths") or []),
+                "key": data.get("key", ""),
+                "partitioned": src.get("partitioned"),
+                "processors": src.get("processors"),
+                "feature_scaling": src.get("feature_scaling"),
+            }
+
+        hash_dct["sources"] = source_payload
+
+    # hash a single JSON
+    hash_key = json.dumps(hash_dct, sort_keys=True, default=str)
 
     if to_hash:
-        return hashlib.md5(key.encode()).hexdigest()
+        return hashlib.md5(hash_key.encode()).hexdigest()
 
-    return key
+    return hash_key
 
 
 def get_commit_hash() -> str | None:
