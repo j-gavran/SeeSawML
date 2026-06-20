@@ -21,7 +21,7 @@ from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback, LitEMACallback
 from seesawml.utils.helpers import log_device_info
-from seesawml.utils.loggers import CustomRichProgressBar
+from seesawml.utils.progress_bar import CustomRichProgressBar
 
 
 def _build_periodic_checkpoint(

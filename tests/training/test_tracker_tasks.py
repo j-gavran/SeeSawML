@@ -7,7 +7,8 @@ from seesawml.monitoring.tracker_tasks import (
     MulticlassAUROCTrackerTask,
     MulticlassConfusionMatrixTrackerTask,
 )
-from seesawml.monitoring.trackers import TRACKER_REGISTRY, TrackerBuilder, TrackerTask, build_trackers, register_tracker
+from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask, build_trackers
+from seesawml.registry import TRACKER_REGISTRY, register_tracker
 
 
 class _View:

@@ -34,7 +34,7 @@ from seesawml.models.embeddings.embedders import TokenConditioning
 from seesawml.models.tasks.auxiliary import ConsistencyTask
 from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.unified import (
     UnifiedLightningModule,
     build_unified_module,
@@ -42,6 +42,7 @@ from seesawml.training.unified import (
     unpack_source_batch,
 )
 
+ensure_processors_registered()  # populate PROCESSORS_REGISTRY (lazy) before snapshotting it
 _ML_EXTRA_PROCESSORS = list(PROCESSORS_REGISTRY.values())
 
 
@@ -1309,9 +1310,11 @@ def test_partial_participation_side_modality_spec_raises(sources_cfg: dict) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_aux_tasks_registered_at_import() -> None:
-    """Importing :mod:`seesawml.models` triggers aux task registration."""
-    from seesawml.models.tasks.base import TASK_REGISTRY
+def test_aux_tasks_registered_after_load_registered() -> None:
+    """`load_registered()` registers the built-in aux tasks."""
+    from seesawml.registry import TASK_REGISTRY, load_registered
+
+    load_registered()
 
     expected = {
         "energy_momentum",

@@ -11,8 +11,8 @@ from seesawml.models.tasks.base import (
     Task,
     build_head_config,
     make_head,
-    register_task,
 )
+from seesawml.registry import register_task
 from seesawml.training.losses import select_nn_loss
 
 

@@ -22,7 +22,7 @@ from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_writer_branches
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import TmpStager, stage_source_paths
 
 
@@ -225,6 +225,7 @@ def _build_processors_graph(source: SourceConfig, writer_kwargs: dict[str, Any])
     cfg = _inject_into_processors_cfg(cfg, source.source_id, source.name, writer_kwargs)
 
     builder = AnalysisBuilder(cfg)
+    ensure_processors_registered()
     builder.add_processors(*PROCESSORS_REGISTRY.values())
 
     graph, _ = builder.build()

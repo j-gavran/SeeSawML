@@ -10,7 +10,7 @@ from torch import nn
 
 from seesawml.models.attention.config import build_attention_config
 from seesawml.models.attention.pooling import PoolingConfig
-from seesawml.models.backbone import BACKBONE_REGISTRY
+from seesawml.registry import BACKBONE_REGISTRY, ensure_backbones_registered
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.source_film import SourceFiLMConfig
 from seesawml.models.components.stream_fuser import StreamFuser, build_model_stream_fuser
@@ -45,6 +45,7 @@ def build_backbone(
     backbone_cfg = model_conf.backbone
     model_name = str(backbone_cfg.model)
 
+    ensure_backbones_registered()
     if model_name not in BACKBONE_REGISTRY:
         raise ValueError(
             f"Unknown backbone {model_name!r}; registered: {sorted(BACKBONE_REGISTRY)}. "

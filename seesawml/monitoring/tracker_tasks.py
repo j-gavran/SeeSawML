@@ -36,7 +36,8 @@ from seesawml.monitoring.tracker_plotting import (
     plot_significance_summary,
     rejection_at_efficiency,
 )
-from seesawml.monitoring.trackers import TrackerTask, register_tracker
+from seesawml.monitoring.trackers import TrackerTask
+from seesawml.registry import register_tracker
 
 
 def _state_is_empty(state: Any) -> bool:

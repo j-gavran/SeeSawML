@@ -20,7 +20,8 @@ import math
 import pytest
 import torch
 from seesawml.models.tasks.auxiliary import ResonanceRegressionTask
-from seesawml.models.tasks.base import TASK_REGISTRY, build_task
+from seesawml.models.tasks.base import build_task
+from seesawml.registry import TASK_REGISTRY
 from seesawml.utils.constants import DEFAULT_HIGGS_MASS_GEV
 
 _DEFAULT_Z_MASS_GEV = 91.1876  # PDG Z boson

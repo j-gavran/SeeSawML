@@ -12,6 +12,8 @@ from seesawml.models.components.activations import get_activation
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
 
+from seesawml.registry import TASK_REGISTRY, ensure_tasks_registered
+
 
 @dataclass(frozen=True)
 class HeadConfig:
@@ -274,28 +276,6 @@ def make_head(embedding_dim: int, dim_out: int, head_config: HeadConfig | None) 
     )
 
 
-TASK_REGISTRY: dict[str, type[Task]] = {}
-
-
-def register_task(cls: type[Task]) -> type[Task]:
-    """Decorator that adds a Task subclass to `TASK_REGISTRY`.
-
-    The registry key is `cls.name`. Re-registering the same class is
-    idempotent. Collisions with a *different* class raise `ValueError`.
-    """
-    if not cls.name:
-        raise ValueError(f"{cls.__name__}: must set `name` class attribute to register.")
-
-    existing = TASK_REGISTRY.get(cls.name)
-    if existing is not None and existing is not cls:
-        raise ValueError(
-            f"Task name {cls.name!r} already registered to {existing.__name__!r}; "
-            f"refusing to overwrite with {cls.__name__!r}."
-        )
-    TASK_REGISTRY[cls.name] = cls
-    return cls
-
-
 class TasksBuilder:
     """Build `Task` instances from YAML.
 
@@ -309,6 +289,7 @@ class TasksBuilder:
     """
 
     def __init__(self, configs: list[Mapping[str, Any]] | None = None) -> None:
+        ensure_tasks_registered()
         self._configs: list[dict[str, Any]] = [dict(c) for c in (configs or [])]
         self._registry: dict[str, type[Task]] = dict(TASK_REGISTRY)
 
@@ -374,6 +355,7 @@ def build_task(cfg: Mapping[str, Any] | None) -> Task:
         raise ValueError("build_task: config is None - provide a `task` block.")
 
     task_name = str(cfg.get("name", "")) or "classification"
+    ensure_tasks_registered()
     if task_name not in TASK_REGISTRY:
         raise ValueError(f"Unknown task {task_name!r}; registered: {sorted(TASK_REGISTRY)}.")
 

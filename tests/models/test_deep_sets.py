@@ -17,7 +17,8 @@ import pytest
 import torch
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.pooling import PoolingConfig
-from seesawml.models.backbone import BACKBONE_REGISTRY, Backbone
+from seesawml.models.backbone import Backbone
+from seesawml.registry import BACKBONE_REGISTRY
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import (

@@ -7,14 +7,13 @@ loss/metrics behaviour in isolation from any backbone or data module.
 import pytest
 import torch
 from seesawml.models.tasks.base import (
-    TASK_REGISTRY,
     Head,
     Task,
     WeightedLossBuffer,
     build_task,
     build_tasks,
-    register_task,
 )
+from seesawml.registry import TASK_REGISTRY, register_task
 from seesawml.models.tasks.classification import ClassificationTask
 
 

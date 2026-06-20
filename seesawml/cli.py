@@ -14,11 +14,15 @@ from rich.table import Table
 from rich.text import Text
 
 from seesawml.commands import COMMAND_REGISTRY, Command, register_command
-from seesawml.models.backbone import BACKBONE_REGISTRY
-from seesawml.models.tasks.base import TASK_REGISTRY
-from seesawml.monitoring.trackers import TRACKER_REGISTRY
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
-from seesawml.registry import load_plugins, loaded_plugin_names
+from seesawml.registry import (
+    BACKBONE_REGISTRY,
+    PROCESSORS_REGISTRY,
+    TASK_REGISTRY,
+    TRACKER_REGISTRY,
+    load_registered,
+    load_plugins,
+    loaded_plugin_names,
+)
 from seesawml.utils.helpers import load_config, write_resolved_config
 from seesawml.utils.loggers import LOGGING_LEVEL, setup_logger
 
@@ -60,6 +64,7 @@ def get_command(name: str) -> Command:
 
 
 def _info_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+    load_registered()
     plugins = loaded_plugin_names()
 
     logging.info(

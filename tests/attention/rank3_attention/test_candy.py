@@ -23,7 +23,7 @@ from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBl
 from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
 from seesawml.models.attention.rank3_attention.routing import RoutedRank3AttentionBlock, RoutingConfig
-from seesawml.models.backbone import BACKBONE_REGISTRY
+from seesawml.registry import BACKBONE_REGISTRY
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import ParticleEmbedder

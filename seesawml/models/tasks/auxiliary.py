@@ -7,7 +7,8 @@ import torch.nn.functional as F
 from torch import nn
 from torchmetrics.functional.classification import binary_auroc
 
-from seesawml.models.tasks.base import HeadConfig, Task, build_head_config, make_head, register_task
+from seesawml.models.tasks.base import HeadConfig, Task, build_head_config, make_head
+from seesawml.registry import register_task
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, OBJECTS_SHORT_NAMES
 
 

@@ -8,39 +8,7 @@ from f9columnar.processors import Processor
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 from f9columnar.utils.regex_helpers import extract_dataset_from_job
 
-PROCESSORS_REGISTRY: dict[str, type[Processor]] = {}
-
-
-def register_processor(processor_cls: type[Processor], name: str | None = None) -> type[Processor]:
-    """Add a `Processor` subclass to the SeeSawML :data:`PROCESSORS_REGISTRY`.
-
-    Doubles as a class decorator::
-
-        @register_processor
-        class MySourceProcessor(Processor):
-            ...
-
-    Parameters
-    ----------
-    processor_cls
-        The `Processor` subclass to register.
-    name
-        Registry key. Defaults to `processor_cls.__name__`.
-
-    """
-    if not isinstance(processor_cls, type) or not issubclass(processor_cls, Processor):
-        raise TypeError(f"register_processor expected a Processor subclass, got {processor_cls!r}.")
-
-    key = name or processor_cls.__name__
-    existing = PROCESSORS_REGISTRY.get(key)
-    if existing is not None and existing is not processor_cls:
-        raise ValueError(
-            f"Processor name {key!r} is already registered to {existing.__name__!r}; "
-            f"refusing to overwrite with {processor_cls.__name__!r}."
-        )
-
-    PROCESSORS_REGISTRY[key] = processor_cls
-    return processor_cls
+from seesawml.registry import register_processor
 
 
 _DEFAULT_STRIP_SUFFIXES: tuple[str, ...] = (

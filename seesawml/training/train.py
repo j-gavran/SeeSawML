@@ -11,7 +11,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.models.embeddings.composer import ComposerAux
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from seesawml.utils.helpers import write_resolved_config
@@ -24,6 +24,7 @@ def _build_dm(config: Configuration) -> LightningCombinedSourcesDataModule:
         raise TypeError(f"dataset_config must resolve to a dict, got {type(sources_yaml).__name__}.")
 
     dm_name = config.experiment_config.get("experiment_name", "seesawml")
+    ensure_processors_registered()
     return LightningCombinedSourcesDataModule(
         name=dm_name,
         config=sources_yaml,  # type: ignore[arg-type]

@@ -33,7 +33,8 @@ from seesawml.models.attention.pooling import (
     PoolingConfig,
     VarlenAttentionPooling,
 )
-from seesawml.models.backbone import Backbone, register_backbone
+from seesawml.models.backbone import Backbone
+from seesawml.registry import register_backbone
 from seesawml.models.components.moe import (
     LearnedMoEFFNAdapter,
     ModalityMoEFFN,

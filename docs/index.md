@@ -116,6 +116,10 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
 ---
 
+## Extending SeeSawML
+
+You can register your own models, tasks, trackers, processors, and commands through the [registry](api/configuration/registry.md). The [template repository](https://gitlab.cern.ch/ijs-f9-ljubljana/template-seesawml) is a complete, runnable example to copy from.
+
 ## Contributing
 
 All contributions are welcome. If you find a bug or have a feature request, please open an issue on the [GitLab repository](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML/-/issues/). If you would like to contribute code, fork the repository and submit a merge request. Please follow the existing code style, run the pre-commit hooks before submitting, and update the documentation when you add new features.

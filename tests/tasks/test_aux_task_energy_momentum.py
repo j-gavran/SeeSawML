@@ -25,7 +25,8 @@ from seesawml.models.tasks.auxiliary import (
     _signed_log1p,
     _sum_visible_4momentum,
 )
-from seesawml.models.tasks.base import TASK_REGISTRY, build_task
+from seesawml.models.tasks.base import build_task
+from seesawml.registry import TASK_REGISTRY
 
 
 # Reusable specs for the standard ttHcc layout.

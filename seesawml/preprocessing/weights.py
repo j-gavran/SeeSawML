@@ -12,7 +12,7 @@ from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.loggers import get_batch_progress
@@ -308,6 +308,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     extra_hash = get_hash_key(dataset_conf, to_hash=True)
 
+    ensure_processors_registered()
     builder = StaticCombinedSourcesBuilder(
         config=sources_conf,
         extra_hash=extra_hash,

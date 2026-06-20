@@ -16,7 +16,8 @@ import math
 import pytest
 import torch
 from seesawml.models.tasks.auxiliary import WeightPredictionTask
-from seesawml.models.tasks.base import TASK_REGISTRY, build_task
+from seesawml.models.tasks.base import build_task
+from seesawml.registry import TASK_REGISTRY
 
 
 class _View:

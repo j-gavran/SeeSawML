@@ -35,7 +35,7 @@ from seesawml.configuration import Configuration
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
 from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_to_dense_sdp
 from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
-from seesawml.preprocessing.source_processors import PROCESSORS_REGISTRY
+from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
 
 
@@ -923,6 +923,7 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         raise RuntimeError("inference_config.processors is required (preprocessing chain).")
 
     extra_proc_classes: list[type[Processor]] = []
+    ensure_processors_registered()
     for proc_cls in PROCESSORS_REGISTRY.values():
         extra_proc_classes.append(proc_cls)
 

@@ -133,6 +133,7 @@ nav = [
       { Freeze = "api/utils/freeze.md" },
       { Helpers = "api/utils/helpers.md" },
       { Loggers = "api/utils/loggers.md" },
+      { "Progress Bar" = "api/utils/progress_bar.md" },
       { "Run Setup" = "api/utils/run_setup.md" },
       { "Slurm Handler" = "api/utils/slurm_handler.md" },
       { "Slurm Submit" = "api/utils/slurm_submit.md" },

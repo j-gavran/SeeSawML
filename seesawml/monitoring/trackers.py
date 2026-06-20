@@ -6,6 +6,8 @@ from typing import Any, Mapping
 import torch
 from torchmetrics import Metric
 
+from seesawml.registry import TRACKER_REGISTRY, ensure_trackers_registered
+
 
 class TrackerTask(Metric):
     """Base class for one metric / one plot.
@@ -78,29 +80,11 @@ class TrackerTask(Metric):
         return []
 
 
-TRACKER_REGISTRY: dict[str, type[TrackerTask]] = {}
-
-
-def register_tracker(tracker_cls: type[TrackerTask]) -> type[TrackerTask]:
-    """Decorator that adds a TrackerTask subclass to `TRACKER_REGISTRY`."""
-    if not tracker_cls.kind:
-        raise ValueError(f"{tracker_cls.__name__}: must set `kind` class attribute to register.")
-
-    existing = TRACKER_REGISTRY.get(tracker_cls.kind)
-    if existing is not None and existing is not tracker_cls:
-        raise ValueError(
-            f"Tracker kind {tracker_cls.kind!r} already registered to {existing.__name__!r}; "
-            f"refusing to overwrite with {tracker_cls.__name__!r}."
-        )
-
-    TRACKER_REGISTRY[tracker_cls.kind] = tracker_cls
-    return tracker_cls
-
-
 class TrackerBuilder:
     """Build `TrackerTask` instances from a YAML config."""
 
     def __init__(self, config: Mapping[str, Mapping[str, Any]] | None = None) -> None:
+        ensure_trackers_registered()
         self._config: dict[str, dict[str, Any]] = {k: dict(v) for k, v in (config or {}).items()}
         self._registry: dict[str, type[TrackerTask]] = dict(TRACKER_REGISTRY)
 

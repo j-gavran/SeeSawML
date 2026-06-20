@@ -12,7 +12,7 @@ from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
 from seesawml.models.model_config import ModelConfig
-from seesawml.models.tasks.base import Head, Task  # noqa: F401
+from seesawml.models.tasks.base import Task
 
 
 class Backbone(ABC, nn.Module):
@@ -344,59 +344,3 @@ class Backbone(ABC, nn.Module):
     ) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
         pass
-
-
-BACKBONE_REGISTRY: dict[str, type[Backbone]] = {}
-
-
-def register_backbone(
-    backbone_cls: type[Backbone] | None = None,
-    *,
-    name: str | None = None,
-) -> type[Backbone]:
-    """Add a `Backbone` subclass to `BACKBONE_REGISTRY`.
-
-    Use as a class decorator (with or without an explicit name kwarg)
-    or imperatively:
-
-    ```python
-    @register_backbone
-    class MyBackbone(Backbone):
-        ...
-
-    @register_backbone(name="MyAlias")
-    class MyBackbone(Backbone):
-        ...
-
-    register_backbone(MyBackbone)
-    ```
-
-    The registry key defaults to `backbone_cls.__name__`.
-    """
-
-    def _do_register(cls: type[Backbone]) -> type[Backbone]:
-        if not isinstance(cls, type) or not issubclass(cls, Backbone):
-            raise TypeError(f"register_backbone expected a Backbone subclass, got {cls!r}.")
-
-        key = name or cls.__name__
-        existing = BACKBONE_REGISTRY.get(key)
-        if existing is not None and existing is not cls:
-            raise ValueError(
-                f"Backbone name {key!r} is already registered to {existing.__name__!r}; "
-                f"refusing to overwrite with {cls.__name__!r}."
-            )
-        BACKBONE_REGISTRY[key] = cls
-        return cls
-
-    # bare `@register_backbone` (no parens) - `backbone_cls` is the class.
-    if backbone_cls is not None:
-        return _do_register(backbone_cls)
-
-    # `@register_backbone(name=...)` - return the decorator.
-    return _do_register  # type: ignore[return-value]
-
-
-def register_backbones(*backbone_classes: type[Backbone]) -> None:
-    """Bulk-register Backbone subclasses under their class names."""
-    for cls in backbone_classes:
-        register_backbone(cls)

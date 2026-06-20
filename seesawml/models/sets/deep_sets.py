@@ -8,7 +8,8 @@ from torch import nn
 
 from seesawml.models.attention.config import AttentionEncoderConfig
 from seesawml.models.attention.pooling import AttentionPooling, MultiQueryCombiner, PoolingConfig
-from seesawml.models.backbone import Backbone, register_backbone
+from seesawml.models.backbone import Backbone
+from seesawml.registry import register_backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.norms import select_norm

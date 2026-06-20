@@ -11,8 +11,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import torch
-from f9columnar.utils.loggers import get_progress
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from omegaconf import DictConfig, OmegaConf
@@ -234,6 +232,8 @@ class TmpStager:
 
         logging.info(f"Staging {len(to_copy)} files from {source_dir} to {tmp_dir} ({len(existing)} already staged)...")
 
+        from f9columnar.utils.loggers import get_progress  # deferred: keeps the CLI import free of f9columnar
+
         with get_progress() as progress:
             task = progress.add_task("Staging", total=len(to_copy))
             for f in to_copy:
@@ -269,6 +269,8 @@ class TmpStager:
         files = os.listdir(self.output_dir)
 
         logging.info(f"Copying {len(files)} files from {self.output_dir} to {self._final_output_dir}...")
+
+        from f9columnar.utils.loggers import get_progress  # deferred: keeps the CLI import free of f9columnar
 
         with get_progress() as progress:
             task = progress.add_task("Copying", total=len(files))
@@ -355,6 +357,8 @@ def stage_source_paths(
 
 def log_device_info() -> None:
     """Log PyTorch and (if available) GPU information at training startup as a Rich table."""
+    import torch  # deferred: keeps `seesawml.utils.helpers` (and the CLI) torch-free until training
+
     try:
         console = Console()
 

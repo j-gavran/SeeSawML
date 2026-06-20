@@ -51,7 +51,7 @@ from seesawml.models.attention.rank3_attention.triplet_features import (
     TripletFeaturesCalculator,
     TripletFeaturesEmbedder,
 )
-from seesawml.models.backbone import register_backbone
+from seesawml.registry import register_backbone
 from seesawml.models.components.moe import LearnedMoEFFNAdapter, ModalityMoEFFNAdapter
 from seesawml.models.components.source_film import SourceFiLMBlockAdapter
 from seesawml.models.embeddings.config import DenseTokenStream
