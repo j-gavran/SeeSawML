@@ -66,10 +66,16 @@ name = "torch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
+[[tool.uv.index]]
+name = "torch-rocm72"
+url = "https://download.pytorch.org/whl/rocm7.2"
+explicit = true
+
 [project.optional-dependencies]
 torch-cpu = ["torch>=2.12.0,<2.13.0"]
 torch-cu126 = ["torch>=2.12.0,<2.13.0"]
 torch-cu130 = ["torch>=2.12.0,<2.13.0"]
+torch-rocm72 = ["torch>=2.12.0,<2.13.0", "triton-rocm"]
 f9columnar = ["f9columnar"]
 jupyter = [
     "ipython>=8.21.0,<9",
@@ -99,6 +105,7 @@ conflicts = [
         { extra = "torch-cpu" },
         { extra = "torch-cu126" },
         { extra = "torch-cu130" },
+        { extra = "torch-rocm72" },
     ],
 ]
 
@@ -107,6 +114,10 @@ torch = [
     { index = "torch-cpu", extra = "torch-cpu" },
     { index = "torch-cu126", extra = "torch-cu126" },
     { index = "torch-cu130", extra = "torch-cu130" },
+    { index = "torch-rocm72", extra = "torch-rocm72" },
+]
+triton-rocm = [
+    { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "2cce7b52441e277191316697b7159680f48cc5e7" }
 
