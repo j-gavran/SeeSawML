@@ -359,6 +359,69 @@ def _available_device_count(experiment_conf: Any) -> int:
     return 1
 
 
+def _parse_device_indices(devices: Any, count: int) -> list[int]:
+    """Parse an `experiment_config.devices` value into explicit CUDA indices.
+
+    Mirrors Lightning's `devices` shapes: `auto`/`-1` claim all visible devices,
+    a bare int `K` claims the first `K`, an explicit list/`"0,2"` string claims
+    exactly those indices. Indices are logical (post-`CUDA_VISIBLE_DEVICES`).
+    """
+    if isinstance(devices, bool):
+        return [0]
+
+    if isinstance(devices, int):
+        if devices == -1:
+            return list(range(count))
+        return list(range(min(devices, count)))
+
+    if isinstance(devices, str):
+        token = devices.strip().lower().replace(" ", "").strip("[]")
+        if token in ("auto", "-1", ""):
+            return list(range(count))
+
+        if "," in token:
+            return [int(x) for x in token.split(",") if x]
+
+        if token.isdigit():
+            return list(range(min(int(token), count)))
+
+        return list(range(count))
+
+    # list / tuple / OmegaConf ListConfig of device ids
+    return [int(x) for x in devices]
+
+
+def resolve_device_list(experiment_conf: Any) -> list[str]:
+    """Resolve `experiment_config` (accelerator + devices) into a device-string list.
+
+    Returns `["cpu"]` for CPU runs, otherwise an explicit `["cuda:0", "cuda:1", ...]`
+    list. Used to fan inference across GPUs (see InferenceServer's `devices` arg).
+    """
+    acc = str(experiment_conf.get("accelerator", "auto")).lower()
+    use_cuda = acc in ("gpu", "cuda") or (acc == "auto" and torch.cuda.is_available())
+    if not use_cuda:
+        return ["cpu"]
+
+    count = torch.cuda.device_count()
+    if count == 0:
+        logging.warning("Accelerator requests a GPU but torch.cuda.device_count() is 0, falling back to cuda:0.")
+        return ["cuda:0"]
+
+    indices = _parse_device_indices(experiment_conf.get("devices", "auto"), count)
+
+    # drop any out-of-range logical indices so a stale `devices: [0,2]` on a
+    # 2-GPU box surfaces a warning instead of a cryptic CUDA index error
+    valid = [i for i in indices if 0 <= i < count]
+    if len(valid) != len(indices):
+        logging.warning(f"Ignoring out-of-range device indices in {indices} (only {count} GPU(s) visible).")
+
+    if not valid:
+        logging.warning(f"No usable device indices resolved from devices={indices}, falling back to cuda:0.")
+        return ["cuda:0"]
+
+    return [f"cuda:{i}" for i in valid]
+
+
 def _is_distributed_run(experiment_conf: Any) -> bool:
     """Best-effort check for whether the run spawns more than one process."""
     if int(experiment_conf.get("num_nodes", 1)) > 1:

@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     default-jre-headless \
     git \
+    nvtop \
     rsync \
     xrootd-client \
     && rm -rf /var/lib/apt/lists/*

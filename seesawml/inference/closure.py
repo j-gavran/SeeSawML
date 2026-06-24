@@ -37,6 +37,7 @@ from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_
 from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
+from seesawml.training.trainer_utils import resolve_device_list
 
 
 class InputBranchesHandler(Processor):
@@ -908,10 +909,15 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     save_path.mkdir(parents=True, exist_ok=True)
 
     # GPU server: dataloader workers send (X, *Xs) tensors here, get logits back over IPC queues
+    num_workers = int(dataloader_config["num_workers"])
+    inference_devices = resolve_device_list(config.experiment_config)
+    if num_workers == 0 and len(inference_devices) > 1:
+        inference_devices = inference_devices[:1]
+
     inference_server = InferenceServer(
         models={"model": model_module},
-        device="cuda:0" if config.experiment_config.accelerator == "gpu" else "cpu",
-        num_workers=int(dataloader_config["num_workers"]),
+        devices=inference_devices,
+        num_workers=num_workers,
         server_id="closure_server",
         multiprocessing_context=str(dataloader_config["multiprocessing_context"]),
     )
