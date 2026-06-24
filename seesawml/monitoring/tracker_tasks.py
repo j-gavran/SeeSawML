@@ -15,7 +15,7 @@ from torchmetrics.classification import (
 )
 from torchmetrics.utilities import dim_zero_cat
 
-from seesawml.analysis.significance import binned_significance, compute_signal_score, scan_significance
+from seesawml.analysis.significance import binned_significance, compute_signal_score
 from seesawml.models.components.moe import MoEFFN
 from seesawml.monitoring.tracker_plotting import (
     REJECTION_WORKING_POINTS,
@@ -56,6 +56,38 @@ def _resolve_class_labels(class_labels: Mapping[str, int] | list[str] | None, n_
         return {str(c): i for i, c in enumerate(class_labels)}
 
     return dict(class_labels)
+
+
+def _parse_signal_groups(
+    cls_name: str,
+    signal_groups: Mapping[str, Mapping[str, list[str]]],
+    class_labels: Mapping[str, int],
+) -> dict[str, dict[str, list[int]]]:
+    """Validate a `signal_groups` mapping and resolve names to class indices."""
+    if not signal_groups:
+        raise ValueError(f"{cls_name}: `signal_groups` is required and non-empty.")
+
+    parsed: dict[str, dict[str, list[int]]] = {}
+    for group_name, spec in signal_groups.items():
+        sig_names = list(spec.get("signal", []))
+        bkg_names = list(spec.get("background", []))
+        if not sig_names or not bkg_names:
+            raise ValueError(
+                f"{cls_name}: signal group {group_name!r} needs both `signal` and `background` non-empty class lists."
+            )
+
+        unknown = set(sig_names + bkg_names) - set(class_labels.keys())
+        if unknown:
+            raise ValueError(
+                f"{cls_name}: signal group {group_name!r} references unknown classes "
+                f"{sorted(unknown)} (known: {sorted(class_labels)})."
+            )
+
+        sig_idx = [class_labels[c] for c in sig_names]
+        bkg_idx = [class_labels[c] for c in bkg_names]
+        parsed[str(group_name)] = {"signal": sig_idx, "background": bkg_idx}
+
+    return parsed
 
 
 @register_tracker
@@ -726,7 +758,7 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
 
 @register_tracker
 class SignificanceTrackerTask(TrackerTask):
-    """Asimov significance vs threshold + binned significance, per signal group.
+    """Binned Asimov significance per signal group.
 
     YAML
     ----
@@ -746,17 +778,22 @@ class SignificanceTrackerTask(TrackerTask):
             background: [ttbar_bb_HF1b1B, ttbar_bb_HF2bNo1B,
                          ttbar_enhanced_HF1c1C, ttbar_enhanced_HF2cNo1C,
                          ttbar_enhanced_HFlight]
-        n_bins: 10
-        weight_scale: 1.0              # multiply per-event w (e.g. lumi correction)
+        n_bins: 50                     # fine pre-merge grid
+        neff_threshold: 10.0           # merge until N_eff >= 10 (scale-invariant)
+        sb_threshold: 2.0              # and S+B >= 2 nominal MC events
+        weight_scale: 1.0              # scale yields entering Z (e.g. lumi correction)
         plot: true
     ```
 
     Notes
     -----
     The tracker reads MC weights from `view.w` (already populated by the
-    pipeline's `WeightsProcessor`). Multiply by `weight_scale` if your
-    val/test split is a fraction of the full sample and you want the
-    significance to reflect full-lumi yields.
+    pipeline's `WeightsProcessor`). The rebinning criteria are evaluated on
+    the unscaled weights, so `neff_threshold` counts effective events and
+    `sb_threshold` counts nominal MC events. `weight_scale` is applied only to
+    the yields that enter the significance formula, e.g. when the val/test
+    split is a fraction of the full sample and `Z` should reflect full-lumi
+    yields.
     """
 
     kind = "Significance"
@@ -768,13 +805,12 @@ class SignificanceTrackerTask(TrackerTask):
         n_classes: int | None = None,
         name: str = "significance",
         plot: bool = False,
-        n_bins: int = 10,
+        n_bins: int = 50,
         weight_scale: float = 1.0,
+        neff_threshold: float | None = None,
+        sb_threshold: float | None = None,
     ) -> None:
         super().__init__(name=name, plot=plot)
-
-        if not signal_groups:
-            raise ValueError(f"{type(self).__name__}: `signal_groups` is required and non-empty.")
 
         # `n_classes` is optional - if absent we infer it from `classes` / the first batch's logits dimension
         if n_classes is not None:
@@ -785,41 +821,20 @@ class SignificanceTrackerTask(TrackerTask):
             resolved_n = 0
 
         self.class_labels = _resolve_class_labels(classes, resolved_n)
-
-        # `signal_groups[group] = {signal: [...], background: [...]}`
-        # validate names match `class_labels` and pre-resolve to indices
-        self.signal_groups: dict[str, dict[str, list[int]]] = {}
-        for group_name, spec in signal_groups.items():
-            sig_names = list(spec.get("signal", []))
-            bkg_names = list(spec.get("background", []))
-            if not sig_names or not bkg_names:
-                raise ValueError(
-                    f"{type(self).__name__}: signal group {group_name!r} needs both "
-                    "`signal` and `background` non-empty class lists."
-                )
-
-            sig_idx = [self.class_labels[c] for c in sig_names if c in self.class_labels]
-            bkg_idx = [self.class_labels[c] for c in bkg_names if c in self.class_labels]
-
-            unknown = set(sig_names + bkg_names) - set(self.class_labels.keys())
-            if unknown:
-                raise ValueError(
-                    f"{type(self).__name__}: signal group {group_name!r} references unknown classes "
-                    f"{sorted(unknown)} (known: {sorted(self.class_labels)})."
-                )
-
-            self.signal_groups[str(group_name)] = {"signal": sig_idx, "background": bkg_idx}
+        self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         self.n_bins = int(n_bins)
         self.weight_scale = float(weight_scale)
+        self.neff_threshold = None if neff_threshold is None else float(neff_threshold)
+        self.sb_threshold = None if sb_threshold is None else float(sb_threshold)
 
         # gathered across ranks at compute time
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
 
-        # group -> (scan, binned, fpr, tpr); fpr/tpr feed the bkg-rejection curve
-        self._cached: dict[str, tuple[Any, Any, np.ndarray, np.ndarray]] = {}
+        # group -> binned significance result (cached for plotting)
+        self._cached: dict[str, Any] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
@@ -836,32 +851,31 @@ class SignificanceTrackerTask(TrackerTask):
 
         y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
         y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
-        weights = dim_zero_cat(self._weight_chunks).detach().cpu().numpy() * self.weight_scale
+        weights = dim_zero_cat(self._weight_chunks).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
 
         for group_name, idx in self.signal_groups.items():
             sig_idx = idx["signal"]
-            bkg_idx = idx["background"]
 
-            scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+            scores = compute_signal_score(y_pred, sig_idx, idx["background"])
             is_signal = np.isin(y_true, sig_idx)
 
-            scan = scan_significance(scores, weights, is_signal)
-            binned = binned_significance(scores, weights, is_signal, n_bins=self.n_bins)
+            binned = binned_significance(
+                scores,
+                weights,
+                is_signal,
+                n_bins=self.n_bins,
+                score_range=(0.0, 1.0),
+                neff_threshold=self.neff_threshold,
+                sb_threshold=self.sb_threshold,
+                weight_scale=self.weight_scale,
+            )
 
-            out[f"max_{group_name}"] = torch.tensor(float(scan.max_significance))
             out[f"integrated_{group_name}"] = torch.tensor(float(binned.integrated_significance))
 
-            # background rejection at fixed signal efficiency: signal group vs the
-            # explicit background group (unweighted event-fraction efficiencies)
-            in_play = is_signal | np.isin(y_true, bkg_idx)
-            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
-            for eff, value in rej.items():
-                out[f"rej_eff{int(round(eff * 100))}_{group_name}"] = torch.tensor(value)
-
-            self._cached[group_name] = (scan, binned, fpr, tpr)
+            self._cached[group_name] = binned
 
         return out
 
@@ -873,32 +887,20 @@ class SignificanceTrackerTask(TrackerTask):
         if not self.plot_enabled or not self._cached:
             return None
 
-        for group_name, (scan, binned, fpr, tpr) in self._cached.items():
+        for group_name, binned in self._cached.items():
             plot_significance_summary(
-                scan.thresholds,
-                scan.significances,
-                scan.max_significance,
-                scan.optimal_threshold,
                 binned.integrated_significance,
-                binned.bin_centers,
+                binned.bin_edges,
                 binned.bin_significances,
                 group_name,
                 save_dir,
                 postfix,
             )
 
-            if fpr.size:
-                group_postfix = f"{group_name}_{postfix}" if postfix else group_name
-                plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, group_postfix)
-
 
 @register_tracker
 class PerSourceSignificanceTrackerTask(TrackerTask):
-    """Asimov significance scan and binned `Z`, computed and plotted per source name.
-
-    Same configuration as [`SignificanceTrackerTask`][seesawml.monitoring.tracker_tasks.SignificanceTrackerTask].
-    Scalars are emitted as `max_<group>_<source>` and `integrated_<group>_<source>`.
-    """
+    """Binned Asimov `Z`, computed and plotted per source name."""
 
     kind = "PerSourceSignificance"
 
@@ -909,13 +911,12 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         n_classes: int | None = None,
         name: str = "per_source_significance",
         plot: bool = False,
-        n_bins: int = 10,
+        n_bins: int = 50,
         weight_scale: float = 1.0,
+        neff_threshold: float | None = None,
+        sb_threshold: float | None = None,
     ) -> None:
         super().__init__(name=name, plot=plot)
-
-        if not signal_groups:
-            raise ValueError(f"{type(self).__name__}: `signal_groups` is required and non-empty.")
 
         if n_classes is not None:
             resolved_n = int(n_classes)
@@ -925,30 +926,12 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             resolved_n = 0
 
         self.class_labels = _resolve_class_labels(classes, resolved_n)
-
-        self.signal_groups: dict[str, dict[str, list[int]]] = {}
-        for group_name, spec in signal_groups.items():
-            sig_names = list(spec.get("signal", []))
-            bkg_names = list(spec.get("background", []))
-            if not sig_names or not bkg_names:
-                raise ValueError(
-                    f"{type(self).__name__}: signal group {group_name!r} needs both "
-                    "`signal` and `background` non-empty class lists."
-                )
-
-            unknown = set(sig_names + bkg_names) - set(self.class_labels.keys())
-            if unknown:
-                raise ValueError(
-                    f"{type(self).__name__}: signal group {group_name!r} references unknown classes "
-                    f"{sorted(unknown)} (known: {sorted(self.class_labels)})."
-                )
-
-            sig_idx = [self.class_labels[c] for c in sig_names if c in self.class_labels]
-            bkg_idx = [self.class_labels[c] for c in bkg_names if c in self.class_labels]
-            self.signal_groups[str(group_name)] = {"signal": sig_idx, "background": bkg_idx}
+        self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         self.n_bins = int(n_bins)
         self.weight_scale = float(weight_scale)
+        self.neff_threshold = None if neff_threshold is None else float(neff_threshold)
+        self.sb_threshold = None if sb_threshold is None else float(sb_threshold)
 
         # gathered across ranks at compute time; per-source slicing inside compute()
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
@@ -956,8 +939,8 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-        # source -> group -> (scan, binned, fpr, tpr)
-        self._cached: dict[str, dict[str, tuple[Any, Any, np.ndarray, np.ndarray]]] = {}
+        # source -> group -> binned significance result
+        self._cached: dict[str, dict[str, Any]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
@@ -976,7 +959,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
         probs_all = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
         target_all = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
-        weights_all = dim_zero_cat(self._weight_chunks).detach().cpu().numpy() * self.weight_scale
+        weights_all = dim_zero_cat(self._weight_chunks).detach().cpu().numpy()
         sids_all = dim_zero_cat(self._source_ids).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
@@ -990,27 +973,27 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             y_true = target_all[mask]
             w = weights_all[mask]
 
-            per_group: dict[str, tuple[Any, Any, np.ndarray, np.ndarray]] = {}
+            per_group: dict[str, Any] = {}
             for group_name, idx in self.signal_groups.items():
                 sig_idx = idx["signal"]
-                bkg_idx = idx["background"]
 
-                scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+                scores = compute_signal_score(y_pred, sig_idx, idx["background"])
                 is_signal = np.isin(y_true, sig_idx)
 
-                scan = scan_significance(scores, w, is_signal)
-                binned = binned_significance(scores, w, is_signal, n_bins=self.n_bins)
+                binned = binned_significance(
+                    scores,
+                    w,
+                    is_signal,
+                    n_bins=self.n_bins,
+                    score_range=(0.0, 1.0),
+                    neff_threshold=self.neff_threshold,
+                    sb_threshold=self.sb_threshold,
+                    weight_scale=self.weight_scale,
+                )
 
-                out[f"max_{group_name}_{label}"] = torch.tensor(float(scan.max_significance))
                 out[f"integrated_{group_name}_{label}"] = torch.tensor(float(binned.integrated_significance))
 
-                # background rejection at fixed signal efficiency (unweighted), per source
-                in_play = is_signal | np.isin(y_true, bkg_idx)
-                fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
-                for eff, value in rej.items():
-                    out[f"rej_eff{int(round(eff * 100))}_{group_name}_{label}"] = torch.tensor(value)
-
-                per_group[group_name] = (scan, binned, fpr, tpr)
+                per_group[group_name] = binned
 
             self._cached[label] = per_group
 
@@ -1025,22 +1008,201 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             return None
 
         for label, per_group in self._cached.items():
-            for group_name, (scan, binned, fpr, tpr) in per_group.items():
+            for group_name, binned in per_group.items():
                 source_postfix = f"{label}_{postfix}" if postfix else label
                 plot_significance_summary(
-                    scan.thresholds,
-                    scan.significances,
-                    scan.max_significance,
-                    scan.optimal_threshold,
                     binned.integrated_significance,
-                    binned.bin_centers,
+                    binned.bin_edges,
                     binned.bin_significances,
                     group_name,
                     save_dir,
                     source_postfix,
                 )
 
+
+@register_tracker
+class BackgroundRejectionTrackerTask(TrackerTask):
+    """Background rejection at fixed signal efficiency, per signal group.
+
+    YAML
+    ----
+    ```yaml
+    trackers:
+      background_rejection:
+        kind: BackgroundRejection
+        classes: *classes
+        signal_groups: *signal_groups   # same schema as Significance
+        plot: true
+    ```
+    """
+
+    kind = "BackgroundRejection"
+
+    def __init__(
+        self,
+        signal_groups: Mapping[str, Mapping[str, list[str]]],
+        classes: Mapping[str, int] | list[str] | None = None,
+        n_classes: int | None = None,
+        name: str = "background_rejection",
+        plot: bool = False,
+    ) -> None:
+        super().__init__(name=name, plot=plot)
+
+        if n_classes is not None:
+            resolved_n = int(n_classes)
+        elif classes is not None:
+            resolved_n = len(classes)
+        else:
+            resolved_n = 0
+
+        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
+
+        # rejection is unweighted, so no weight state is gathered
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+
+        # group -> (fpr, tpr) for the rejection-vs-efficiency curve
+        self._cached: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def update(self, logits: torch.Tensor, view: Any) -> None:
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
+
+        self._probs_chunks.append(probs)
+        self._target_chunks.append(target)
+
+    def compute(self) -> dict[str, torch.Tensor]:
+        if _state_is_empty(self._probs_chunks):
+            return {}
+
+        y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+
+        out: dict[str, torch.Tensor] = {}
+        self._cached.clear()
+
+        for group_name, idx in self.signal_groups.items():
+            sig_idx = idx["signal"]
+            bkg_idx = idx["background"]
+
+            scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+            is_signal = np.isin(y_true, sig_idx)
+            in_play = is_signal | np.isin(y_true, bkg_idx)
+
+            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+            for eff, value in rej.items():
+                out[f"rej_eff{int(round(eff * 100))}_{group_name}"] = torch.tensor(value)
+
+            self._cached[group_name] = (fpr, tpr)
+
+        return out
+
+    def reset(self) -> None:
+        super().reset()
+        self._cached.clear()
+
+    def plot(self, save_dir: str, postfix: str = "") -> None:
+        if not self.plot_enabled or not self._cached:
+            return None
+
+        for group_name, (fpr, tpr) in self._cached.items():
+            if fpr.size:
+                group_postfix = f"{group_name}_{postfix}" if postfix else group_name
+                plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, group_postfix)
+
+
+@register_tracker
+class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
+    """Background rejection at fixed signal efficiency, computed per source name."""
+
+    kind = "PerSourceBackgroundRejection"
+
+    def __init__(
+        self,
+        signal_groups: Mapping[str, Mapping[str, list[str]]],
+        classes: Mapping[str, int] | list[str] | None = None,
+        n_classes: int | None = None,
+        name: str = "per_source_background_rejection",
+        plot: bool = False,
+    ) -> None:
+        super().__init__(name=name, plot=plot)
+
+        if n_classes is not None:
+            resolved_n = int(n_classes)
+        elif classes is not None:
+            resolved_n = len(classes)
+        else:
+            resolved_n = 0
+
+        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
+
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
+
+        # source -> group -> (fpr, tpr)
+        self._cached: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
+
+    def update(self, logits: torch.Tensor, view: Any) -> None:
+        probs = torch.softmax(logits.detach(), dim=-1)
+        target = view.y.detach().long()
+        sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
+
+        self._probs_chunks.append(probs)
+        self._target_chunks.append(target)
+        self._source_ids.append(sids)
+
+    def compute(self) -> dict[str, torch.Tensor]:
+        if _state_is_empty(self._probs_chunks):
+            return {}
+
+        probs_all = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        target_all = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        sids_all = dim_zero_cat(self._source_ids).detach().cpu().numpy()
+
+        out: dict[str, torch.Tensor] = {}
+        self._cached.clear()
+
+        for sid in np.unique(sids_all).tolist():
+            label = self._key_for(int(sid))
+            mask = sids_all == sid
+
+            y_pred = probs_all[mask]
+            y_true = target_all[mask]
+
+            per_group: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+            for group_name, idx in self.signal_groups.items():
+                sig_idx = idx["signal"]
+                bkg_idx = idx["background"]
+
+                scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+                is_signal = np.isin(y_true, sig_idx)
+                in_play = is_signal | np.isin(y_true, bkg_idx)
+
+                fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+                for eff, value in rej.items():
+                    out[f"rej_eff{int(round(eff * 100))}_{group_name}_{label}"] = torch.tensor(value)
+
+                per_group[group_name] = (fpr, tpr)
+
+            self._cached[label] = per_group
+
+        return out
+
+    def reset(self) -> None:
+        super().reset()
+        self._cached.clear()
+
+    def plot(self, save_dir: str, postfix: str = "") -> None:
+        if not self.plot_enabled or not self._cached:
+            return None
+
+        for label, per_group in self._cached.items():
+            for group_name, (fpr, tpr) in per_group.items():
                 if fpr.size:
+                    source_postfix = f"{label}_{postfix}" if postfix else label
                     plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, f"{group_name}_{source_postfix}")
 
 

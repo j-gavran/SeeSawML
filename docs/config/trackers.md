@@ -37,7 +37,7 @@ These keys apply to every tracker entry.
 | `plot` | `false` | When `true`, the tracker writes plots into `plot_dir/<name>/` at the end of each eval epoch. When `false`, only scalars are logged. |
 
 !!! note "Tracker output goes to the validation logger"
-    Trackers see the **eval-stage** batches only (val and test). Training-time metrics live on each `Task` and are logged separately. Use trackers for things you want to monitor but that are too expensive (AUROC scans, significance scans) or too noisy (per-class F1) to compute every training step.
+    Trackers see the **eval-stage** batches only (val and test). Training-time metrics live on each `Task` and are logged separately. Use trackers for things you want to monitor but that are too expensive (AUROC, binned significance) or too noisy (per-class F1) to compute every training step.
 
 !!! tip "Per-tracker plot directory"
     The trainer creates `plot_dir/<tracker name>/` for each tracker that sets `plot: true`. Some trackers also write into sibling directories (`<name>_weighted/`, `multiclass_score/`, `one_vs_rest/`, ...). Those siblings are picked up automatically through each tracker's `extra_save_dirs` hook and uploaded as MLflow artifacts.
@@ -56,8 +56,10 @@ These keys apply to every tracker entry.
 | `PerSourceMulticlassF1Score` | [`PerSourceMulticlassF1ScoreTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceMulticlassF1ScoreTrackerTask) | Macro F1 broken down by source name. |
 | `PerSourceMulticlassAUROC` | [`PerSourceMulticlassAUROCTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceMulticlassAUROCTrackerTask) | OVR AUROC + plots broken down by source name. |
 | `PerSourceMulticlassConfusionMatrix` | [`PerSourceMulticlassConfusionMatrixTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceMulticlassConfusionMatrixTrackerTask) | Per-source multiclass confusion matrix (unweighted + weighted). |
-| `Significance` | [`SignificanceTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.SignificanceTrackerTask) | Asimov significance scan and binned $Z$ per signal group. |
+| `Significance` | [`SignificanceTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.SignificanceTrackerTask) | Binned Asimov $Z$ per signal group, with minimum-statistics rebinning. |
 | `PerSourceSignificance` | [`PerSourceSignificanceTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceSignificanceTrackerTask) | Same as `Significance`, broken down by source name. |
+| `BackgroundRejection` | [`BackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.BackgroundRejectionTrackerTask) | Background rejection at fixed signal efficiency per signal group. |
+| `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
 | `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
 
@@ -136,12 +138,37 @@ These accept the same `n_classes` / `classes` fields as the all-events variants,
 
 ## Significance
 
-Asimov significance against a configurable set of **signal groups**. For each group, the tracker computes a single signal score over the listed signal classes and a background score over the listed background classes, then reports:
+Asimov significance against a configurable set of **signal groups**. For each group, the tracker computes a single signal score over the listed signal classes, bins it over the fixed `(0, 1)` score range, and reports `integrated_<group>` — the quadrature sum $\sqrt{\sum_i Z_i^2}$ of the per-bin Asimov $Z$.
 
-- `max_<group>` - the highest single-bin Asimov $Z$ from a fine-grained threshold scan,
-- `integrated_<group>` - the quadrature sum $\sqrt{\sum_i Z_i^2}$ across `n_bins` equal-width bins of the discriminant.
+When `plot: true`, each group gets a two-page summary PDF of the per-bin $Z$ with the integrated $Z$ overlaid: one page with a linear $y$-axis and one with a log $y$-axis.
 
-When `plot: true`, each group gets a two-panel summary plot (scan curve + binned-$Z$ histogram).
+### Asimov formula
+
+Each bin's significance uses the asymptotic profile-likelihood formula:
+
+$$
+Z = \sqrt{2 \left[ (s + b) \ln\left(1 + \frac{s}{b}\right) - s \right]}
+$$
+
+where $s$ is the weighted signal yield and $b$ is the weighted background yield in that bin. $Z$ can be read as the number of standard deviations by which the data would deviate from the background-only hypothesis if signal is present at the expected rate. $Z = 5$ corresponds to a p-value of approximately $3 \times 10^{-7}$, the conventional discovery threshold in particle physics.
+
+Edge cases handled automatically:
+
+- **$b \leq 0$:** returns $Z = 0$. Removing all background is unphysical and would naively give infinite significance.
+- **$s < 0$:** clips to $s = 0$. Negative signal yields can occur from negative MC weights in NLO generators such as MC@NLO.
+
+### Signal score
+
+The signal score for each event is the sum of softmax probabilities over all signal classes in the group:
+
+$$
+\text{score} = \sum_{i \in \text{signal}} P_i
+$$
+
+This gives a single value in $[0, 1]$ representing how signal-like an event is. Only classes listed under `signal` or `background` in the group contribute — events from other classes are excluded when computing that group's significance.
+
+!!! note "Minimum-statistics rebinning"
+    The score is first histogrammed on a fine `n_bins` grid, then adjacent bins are merged until each surviving bin satisfies the requested floors. `neff_threshold` requires a minimum background effective sample size $N_\text{eff} = (\sum w)^2 / \sum w^2$, and `sb_threshold` requires a minimum signal+background yield. Both criteria are evaluated on the **unscaled** weights, so `neff_threshold` counts effective events and `sb_threshold` counts nominal MC events, independent of `weight_scale`. This keeps the signal-rich tail from being dominated by one or two near-empty bins. Set both to `null` to keep the fixed-range binning without merging.
 
 ### `Significance`
 
@@ -150,8 +177,10 @@ When `plot: true`, each group gets a two-panel summary plot (scan curve + binned
 | `signal_groups` | (required) | Map of group name to `{signal: [class_names], background: [class_names]}`. Both lists must be non-empty. |
 | `classes` | `null` | Class labels for resolving `signal` / `background` class names to indices. Ordered list or `{name: idx}` map. Required when class names are used. |
 | `n_classes` | inferred | Number of classes. Inferred from `len(classes)` when omitted. |
-| `n_bins` | `10` | Number of equal-width bins for `integrated_<group>`. |
-| `weight_scale` | `1.0` | Multiplier applied to per-event `view.w`. Use to project a fractional val / test split up to full-luminosity yields. See the tip below. |
+| `n_bins` | `50` | Number of equal-width bins in the fine pre-merge grid over `(0, 1)`. |
+| `neff_threshold` | `null` | Minimum background $N_\text{eff}$ per bin. Scale-invariant. |
+| `sb_threshold` | `null` | Minimum signal+background yield per bin, in nominal MC events. |
+| `weight_scale` | `1.0` | Factor applied to the per-bin yields entering the Asimov formula. Use to project a fractional val / test split up to full-luminosity yields. See the tip below. |
 
 !!! tip "Projecting to full luminosity"
     The Asimov formula scales as $Z \propto \sqrt{w}$ in the event weight, so setting `weight_scale: k` rescales $Z$ by $\sqrt{k}$. Pick `k` from the `StageSplitProcessor` split fraction:
@@ -164,7 +193,27 @@ When `plot: true`, each group gets a two-panel summary plot (scan curve + binned
 
 ### `PerSourceSignificance`
 
-Same configuration as `Significance`. Accumulates and reports per source name: scalars are emitted as `max_<group>_<source>` and `integrated_<group>_<source>`, and plots are suffixed by source name.
+Same configuration as `Significance`. Accumulates and reports per source name: scalars are emitted as `integrated_<group>_<source>`, and plots are suffixed by source name.
+
+### MC weights
+
+All significance calculations use MC event weights from `view.w` (populated by `WeightsProcessor`). The weighted sum $s = \sum w_i$ represents the expected number of events in the analysis region, normalised to the target luminosity — for example, training on Run 2 data scaled to 140 fb$^{-1}$ gives significance at that luminosity. The `weight_scale` field lets you project a fractional validation split back up to full-sample yields without re-running on all data.
+
+## Background rejection
+
+Background rejection $1 / \varepsilon_\text{bkg}$ at fixed signal-efficiency working points, for the same **signal groups** as the significance trackers. Events are restricted to the declared signal and background classes, and the efficiencies are unweighted event fractions, so `weight_scale` does not apply. Each group emits `rej_eff<NN>_<group>` (for `NN` in 30, 50, 70, 85) and, when `plot: true`, a rejection-vs-efficiency curve.
+
+### `BackgroundRejection`
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `signal_groups` | (required) | Same schema as `Significance`. Reuse a YAML anchor to share the definition. |
+| `classes` | `null` | Class labels for resolving class names to indices. |
+| `n_classes` | inferred | Number of classes. Inferred from `len(classes)` when omitted. |
+
+### `PerSourceBackgroundRejection`
+
+Same configuration as `BackgroundRejection`. Scalars are emitted as `rej_eff<NN>_<group>_<source>`, and plots are suffixed by source name. A group whose events are a single class for a given source (only signal or only background) is skipped for that source.
 
 ## Plot-only diagnostics
 
@@ -261,9 +310,11 @@ Plots per-expert token-fraction histograms for every `MoEFFN` block in the model
         classes: *classes
         plot: true
         task: classification
-        n_bins: 10
+        n_bins: 50
+        neff_threshold: 10.0
+        sb_threshold: 2.0
         weight_scale: 10.0           # val=[0] of divisor=10 -> Z * sqrt(10)
-        signal_groups:
+        signal_groups: &signal_groups
           ttH_cc:
             signal: [ttH_cc]
             background:
@@ -275,6 +326,13 @@ Plots per-expert token-fraction histograms for every `MoEFFN` block in the model
               - ttbar_enhanced_HF1c1C
               - ttbar_enhanced_HF2cNo1C
               - ttbar_enhanced_HFlight
+
+      per_source_background_rejection:
+        kind: PerSourceBackgroundRejection
+        classes: *classes
+        plot: true
+        task: classification
+        signal_groups: *signal_groups
 
       moe_expert_histogram:
         kind: MoEExpertHistogram

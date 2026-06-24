@@ -893,72 +893,60 @@ def plot_group_one_vs_rest_discriminant(
 
 @handle_plot_exception
 def plot_significance_summary(
-    scan_thresholds: np.ndarray,
-    scan_significances: np.ndarray,
-    max_significance: float,
-    optimal_threshold: float,
     integrated_significance: float,
-    bin_centers: np.ndarray,
+    bin_edges: np.ndarray,
     bin_significances: np.ndarray,
     name: str,
     save_path: str,
     save_postfix: str,
 ) -> None:
-    """Plot significance scan and binned significance summary."""
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-
-    # Left: Threshold scan
-    ax1 = axes[0]
-    ax1.plot(scan_thresholds, scan_significances, color="C0", lw=2.5)
-    ax1.axvline(optimal_threshold, color="C1", ls="--", lw=2.0, label=f"Optimal cut = {optimal_threshold:.3f}")
-    mu_upper_max = 1.645 / max_significance if max_significance > 0 else float("inf")
-    ax1.axhline(max_significance, color="C2", ls=":", lw=1.5, label=f"Max Z = {max_significance:.3f}")
-    ax1.text(
-        0.95,
-        0.05,
-        f"Expected (approx.) 95% CL: $\\mu$ < {mu_upper_max:.2f}",
-        transform=ax1.transAxes,
-        fontsize=11,
-        ha="right",
-        va="bottom",
-        bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
-    )
-    ax1.set_xlabel("Signal Score Threshold", fontsize=14)
-    ax1.set_ylabel("Significance (Asimov)", fontsize=14)
-    ax1.set_ylim(bottom=0.0)
-    ax1.legend(loc="best", fontsize=11)
-    ax1.set_title("Threshold Scan", fontsize=14, loc="right")
-    atlas_label(ax1, loc=1, fontsize=14)
-
-    # Right: Binned significance
-    ax2 = axes[1]
-    width = bin_centers[1] - bin_centers[0] if len(bin_centers) > 1 else 0.1
-    ax2.bar(bin_centers, bin_significances, width=width * 0.8, color="C0", alpha=0.7, label="Per-bin Z")
+    """Plot the per-bin and integrated binned Asimov significance."""
     mu_upper_int = 1.645 / integrated_significance if integrated_significance > 0 else float("inf")
-    ax2.axhline(
-        integrated_significance, color="C3", ls="-", lw=2.5, label=f"Integrated Z = {integrated_significance:.3f}"
-    )
-    ax2.text(
-        0.95,
-        0.05,
-        f"Expected (approx.) 95% CL: $\\mu$ < {mu_upper_int:.2f}",
-        transform=ax2.transAxes,
-        fontsize=11,
-        ha="right",
-        va="bottom",
-        bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
-    )
-    ax2.set_xlabel("Signal Score Bin Center", fontsize=14)
-    ax2.set_ylabel("Significance (Asimov)", fontsize=14)
-    ax2.set_ylim(bottom=0.0)
-    ax2.legend(loc="best", fontsize=11)
-    ax2.set_title("Binned Significance", fontsize=14, loc="right")
-    atlas_label(ax2, loc=1, fontsize=14)
+    has_positive = bool(np.any(bin_significances > 0.0)) or integrated_significance > 0.0
 
-    fig.suptitle(name, fontsize=16)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
+    def _draw(ax: plt.Axes, log_y: bool) -> None:
+        ax.stairs(
+            bin_significances,
+            bin_edges,
+            color="C0",
+            lw=2.0,
+            baseline=None if (log_y and has_positive) else 0.0,
+            label="Per-bin Z",
+        )
+        ax.axhline(
+            integrated_significance, color="C3", ls="-", lw=2.5, label=f"Integrated Z = {integrated_significance:.3f}"
+        )
+        ax.text(
+            0.95,
+            0.05,
+            f"Expected (approx.) 95% CL: $\\mu$ < {mu_upper_int:.2f}",
+            transform=ax.transAxes,
+            fontsize=11,
+            ha="right",
+            va="bottom",
+            bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
+        )
+        ax.set_xlabel("Signal Score", fontsize=14)
+        ax.set_ylabel("Significance (Asimov)", fontsize=14)
 
-    save_plot(fig, f"{save_path}/significance_summary_{name}_{save_postfix}.pdf", use_format="pdf")
+        if log_y and has_positive:
+            ax.set_yscale("log")
+            ax.set_title(f"Binned Significance (log $y$): {name}", fontsize=14, loc="right")
+        else:
+            ax.set_ylim(bottom=0.0)
+            ax.set_title(f"Binned Significance: {name}", fontsize=14, loc="right")
+
+        ax.legend(loc="best", fontsize=11)
+        atlas_label(ax, loc=1, fontsize=14)
+
+    out_path = f"{save_path}/significance_summary_{name}_{save_postfix}.pdf"
+    with PdfPages(out_path) as pdf:
+        for log_y in (False, True):
+            fig, ax = plt.subplots(figsize=(7.0, 6.25))
+            _draw(ax, log_y)
+            fig.tight_layout()
+            pdf.savefig(fig)
+            plt.close(fig)
 
 
 @handle_plot_exception

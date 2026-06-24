@@ -31,7 +31,6 @@ nav = [
   ] },
   { Evaluation = [
     { Discriminants = "evaluation/discriminants.md" },
-    { Significance = "evaluation/significance.md" },
     { "Exporting to ONNX" = "evaluation/onnx.md" },
   ] },
   { "Config Reference" = [
