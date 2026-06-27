@@ -129,6 +129,8 @@ analysis stack, so the saving is in skipping the other three domains, not in
 avoiding torch.
 """
 
+from __future__ import annotations
+
 from importlib import import_module
 from importlib.metadata import entry_points
 from os import environ

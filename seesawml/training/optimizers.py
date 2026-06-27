@@ -2,8 +2,6 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
-# see: https://huggingface.co/docs/bitsandbytes/optimizers
-import bitsandbytes as bnb
 import torch
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
@@ -18,6 +16,9 @@ def _load_bnb_optimizer(optimizer_name: str) -> type[torch.optim.Optimizer] | No
     bnb_class_name = _BNB_OPTIMIZERS.get(optimizer_name)
     if bnb_class_name is None:
         return None
+
+    # see: https://huggingface.co/docs/bitsandbytes/optimizers
+    import bitsandbytes as bnb
 
     return getattr(bnb.optim, bnb_class_name)
 

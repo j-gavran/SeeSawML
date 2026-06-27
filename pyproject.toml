@@ -117,7 +117,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "b3f9c4ae80d9abe28414b2117b1f33c5b0ca465a" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "7edc2a60fc7fab8865b857554956f0c6b26dc37a" }
 
 # This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
 hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c", marker = "python_full_version >= '3.14'" }

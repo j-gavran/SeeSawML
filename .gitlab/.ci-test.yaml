@@ -31,6 +31,8 @@ test:
         - tests/attention/rank3_attention/test_routing.py
         - tests/attention/rank3_attention/test_triplet_features.py
         # inference tests
+        - tests/inference/test_closure_dataset_grouping.py
+        - tests/inference/test_closure_settings.py
         - tests/inference/test_focal_gamma_auto_load.py
         - tests/inference/test_focal_wrapper_integration.py
         - tests/inference/test_inference_config.py

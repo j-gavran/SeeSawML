@@ -80,6 +80,7 @@ nav = [
     ] },
     { Inference = [
       { Closure = "api/inference/closure.md" },
+      { "Closure Settings Tests" = "api/inference/test_closure_settings.md" },
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
       { Wrapper = "api/inference/wrapper.md" },
