@@ -20,12 +20,18 @@ SEESAWML_DIR="$(cd "$(dirname "$_seesawml_setup_script")/../../.." && pwd)"
 unset _seesawml_setup_script
 echo "SeeSawML project root: ${SEESAWML_DIR}"
 
+# project that uv operates on
+SEESAWML_PROJECT_DIR="${SEESAWML_PROJECT_DIR:-$SEESAWML_DIR}"
+if [ "$SEESAWML_PROJECT_DIR" != "$SEESAWML_DIR" ]; then
+    echo "uv project root: ${SEESAWML_PROJECT_DIR}"
+fi
+
 # detect if running inside the SeeSawML container (system-wide packages, no venv needed)
 if [ -n "$SEESAWML_DOCKER" ]; then
     echo "Running inside SeeSawML container"
 
     # container must be run with --writable-tmpfs to allow system installs
-    uv pip install --system --break-system-packages --no-cache --link-mode=copy -e "$SEESAWML_DIR" --no-deps
+    uv pip install --system --break-system-packages --no-cache --link-mode=copy -e "$SEESAWML_PROJECT_DIR" --no-deps
 
     if [ -n "$ANALYSIS_COLUMNAR_DEV" ]; then
         echo "Installing F9Columnar in editable mode from ${ANALYSIS_COLUMNAR_DEV}"
@@ -44,19 +50,40 @@ else
 
     echo "Setting up ML environment with uv (Python ${PYTHON_VERSION}, ${TORCH_EXTRA})"
 
-    VENV_PATH="${UV_PROJECT_ENVIRONMENT:-${SEESAWML_DIR}/.venv}"
+    VENV_PATH="${UV_PROJECT_ENVIRONMENT:-${SEESAWML_PROJECT_DIR}/.venv}"
+
+    # append "<flag> <word>" to _uv_sync_args for each word in a space-separated list
+    _add_sync_flag() {
+        local flag="$1" rest="$2" word
+        while [ -n "$rest" ]; do
+            word="${rest%% *}"                                    # first word
+            case "$rest" in *' '*) rest="${rest#* }" ;; *) rest="" ;; esac
+            [ -n "$word" ] && _uv_sync_args+=("$flag" "$word")
+        done
+    }
+
+    # dependency groups and extras to sync (space-separated lists from the env)
+    _sync_groups="${SEESAWML_SYNC_GROUPS-dev docs}"
+    _sync_extras="${SEESAWML_SYNC_EXTRAS-f9columnar}"
+
+    _uv_sync_args=(--python "$PYTHON_VERSION" --extra "$TORCH_EXTRA")
+    _add_sync_flag --group "$_sync_groups"
 
     # ANALYSIS_COLUMNAR_DEV: path to a local F9Columnar clone for editable development
     if [ -n "$ANALYSIS_COLUMNAR_DEV" ]; then
-        uv sync --python "$PYTHON_VERSION" --group dev --group docs --extra "$TORCH_EXTRA" --inexact --project "$SEESAWML_DIR"
+        # editable F9Columnar replaces the pinned one, so skip the f9columnar extra
+        uv sync "${_uv_sync_args[@]}" --inexact --project "$SEESAWML_PROJECT_DIR"
         source "$VENV_PATH/bin/activate"
 
         echo "Installing F9Columnar in editable mode from ${ANALYSIS_COLUMNAR_DEV}"
         uv pip install -e "$ANALYSIS_COLUMNAR_DEV"
     else
-        uv sync --python "$PYTHON_VERSION" --group dev --group docs --extra "$TORCH_EXTRA" --extra f9columnar --project "$SEESAWML_DIR"
+        _add_sync_flag --extra "$_sync_extras"
+        uv sync "${_uv_sync_args[@]}" --project "$SEESAWML_PROJECT_DIR"
         source "$VENV_PATH/bin/activate"
     fi
+    unset _sync_groups _sync_extras _uv_sync_args
+    unset -f _add_sync_flag
 fi
 
 seesawml_setup
