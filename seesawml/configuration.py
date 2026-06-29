@@ -26,7 +26,8 @@ class Configuration:
                       ├─ tasks_config: <recipe>        # tasks + classes
                       ├─ training_config: <schedule>   # optimizer, scheduler, EMA, ...
                       ├─ trackers_config: <recipe>     # tracker tasks
-                      └─ inference_config: <recipe>    # optional, used by `closure` and `onnx-export`
+                      ├─ inference_config: <recipe>    # optional, used by `closure` and `onnx-export`
+                      └─ analysis_config: <recipe>     # optional, used by external analysis scripts
     """
 
     experiment_config: DictConfig
@@ -38,6 +39,7 @@ class Configuration:
     training_config: DictConfig
     hdf5_config: DictConfig | None = None
     inference_config: DictConfig | None = None
+    analysis_config: DictConfig | None = None
 
     @classmethod
     def from_omegaconf(cls, cfg: DictConfig) -> Configuration:
@@ -52,6 +54,7 @@ class Configuration:
             training_config=cfg.training_config,
             hdf5_config=cfg.get("hdf5_config", None),
             inference_config=cfg.get("inference_config", None),
+            analysis_config=cfg.get("analysis_config", None),
         )
 
     @staticmethod
