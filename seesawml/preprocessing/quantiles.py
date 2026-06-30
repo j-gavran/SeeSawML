@@ -12,7 +12,12 @@ from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.models.embeddings.scaler import get_quantile_bins_path
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
-from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
+from seesawml.preprocessing.source_groups import (
+    add_merge_source_ids_arg,
+    group_sources_by_id,
+    log_group_summary,
+    resolve_merge_source_ids,
+)
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.loggers import get_batch_progress
@@ -66,7 +71,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # group sources for the optional `--merge-source-ids` pooling - without the flag,
     # each source is its own group
-    groups = group_sources_by_id(sources_conf.sources, merge=bool(getattr(args, "merge_source_ids", False)))
+    groups = group_sources_by_id(sources_conf.sources, merge=resolve_merge_source_ids(args, sources_yaml))
     log_group_summary(groups, action="quantiles")
 
     for group in groups:

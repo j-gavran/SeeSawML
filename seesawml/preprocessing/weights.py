@@ -11,7 +11,12 @@ from omegaconf import DictConfig, OmegaConf
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
-from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
+from seesawml.preprocessing.source_groups import (
+    add_merge_source_ids_arg,
+    group_sources_by_id,
+    log_group_summary,
+    resolve_merge_source_ids,
+)
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
@@ -326,7 +331,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # pass 1: accumulate per-source stats - with `--merge-source-ids`, sources sharing a
     # `source_id` are pooled into one accumulator
-    groups = group_sources_by_id(sources_conf.sources, merge=bool(getattr(args, "merge_source_ids", False)))
+    groups = group_sources_by_id(sources_conf.sources, merge=resolve_merge_source_ids(args, sources_yaml))
     log_group_summary(groups, action="weights")
 
     stats_by_source: dict[str, dict[str, Any]] = {}

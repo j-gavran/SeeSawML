@@ -9,7 +9,12 @@ from omegaconf import DictConfig, OmegaConf
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
-from seesawml.preprocessing.source_groups import add_merge_source_ids_arg, group_sources_by_id, log_group_summary
+from seesawml.preprocessing.source_groups import (
+    add_merge_source_ids_arg,
+    group_sources_by_id,
+    log_group_summary,
+    resolve_merge_source_ids,
+)
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import get_hash_key
 
@@ -39,7 +44,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         extra_processors=list(PROCESSORS_REGISTRY.values()),
     )
 
-    if not bool(getattr(args, "merge_source_ids", False)):
+    if not resolve_merge_source_ids(args, sources_yaml):
         # default per-source path: one DatasetScaler per source name.
         logging.info("Fitting per-source scalers.")
         ms_scaler.feature_scale()

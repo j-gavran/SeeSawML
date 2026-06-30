@@ -1,6 +1,6 @@
 import argparse
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from f9columnar.ml.sources import SourceConfig
@@ -36,6 +36,14 @@ def log_group_summary(groups: list[list["SourceConfig"]], action: str) -> None:
         logging.info(f"  source_id={g[0].source_id}: {names} (primary={g[0].name!r})")
 
     return None
+
+
+def resolve_merge_source_ids(args: argparse.Namespace, dataset_yaml: dict[str, Any]) -> bool:
+    """Resolve the merge-source-ids decision from the CLI flag and the dataset config."""
+    if bool(getattr(args, "merge_source_ids", False)):
+        return True
+
+    return bool(dataset_yaml.get("merge_source_ids", False))
 
 
 def add_merge_source_ids_arg(parser: argparse.ArgumentParser) -> None:
