@@ -11,6 +11,10 @@ Used by: `scale`, `quantiles`, `weights`, `train`, `validate`, `test`.
 | `mixing` | (required) | How batches are assembled across sources (see [Mixing](#mixing)). |
 | `weights_calc` | `null` | Settings for `seesawml weights` (see [Weights calculation](#weights-calculation)). |
 | `preprocessing_overrides` | `null` | Optional dataloader overrides used only by `scale`, `quantiles`, and `weights` (see [Preprocessing overrides](#preprocessing-overrides)). |
+| `merge_source_ids` | `false` | Pool sources that share an `id` during preprocessing (`scale`, `quantiles`, `weights`, `prepare`). Same effect as passing `--merge-source-ids` on the command line. Ignored by training. |
+
+!!! note "How `merge_source_ids` pools sources"
+    With the merge enabled, sources sharing an `id` form one group. The preprocessing result (scalers, quantile bins, weight statistics) is fitted once on the union of the group's events and then saved under each member's source name. The first member in YAML order acts as the primary and provides the group's `collate` and `feature_scaling` settings. Use this when multiple source names represent the same physics, for example different run periods.
 
 ## Sources
 

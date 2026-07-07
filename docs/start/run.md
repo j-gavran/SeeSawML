@@ -35,7 +35,10 @@ Positional `key=value` arguments after the command override any config field wit
 
 ## Preprocessing
 
-`scale`, `quantiles`, and `weights` all accept `--merge-source-ids`: pool sources that share a `source_id` and write the same result under each member name. Use when multiple source names represent the same physics (e.g. different run periods).
+`scale`, `quantiles`, `weights`, and `prepare` all accept `--merge-source-ids`: pool sources that share a `source_id`, fit on the union of the group's events, and write the same result under each member name. Use when multiple source names represent the same physics (e.g. different run periods).
+
+!!! note "Setting the merge in YAML instead"
+    Instead of passing the flag on every command, set `merge_source_ids: true` at the top level of `dataset_config`. All preprocessing commands then pick it up automatically. Setting either the flag or the YAML key enables the merge. See the [dataset config reference](../config/dataset.md#top-level).
 
 ### `seesawml convert`
 
@@ -65,6 +68,15 @@ Cache per-source class counts and/or compute MC sum-of-weights.
 | `--mc` | Compute per-source MC sum-of-weights and per-class normalization statistics. Required when `use_mc_weights: true` and `mc_weight_normalization: true` is set on a task. Required for some discriminant variables. |
 
 `--class` and `--mc` can be passed together. Writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
+
+### `seesawml prepare`
+
+Run the full preprocessing pipeline in one shot: `scale`, then `weights`, then `quantiles`.
+
+Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to the weights step) plus `--merge-source-ids`, which applies to all three steps. Equivalent to running the three commands by hand, so it needs the same config as each individual step.
+
+!!! note "A failing step does not stop the pipeline"
+    If one step fails, the remaining steps still run. The command exits with an error at the end listing which steps failed.
 
 ---
 

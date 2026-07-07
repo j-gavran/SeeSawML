@@ -10,6 +10,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 | Compute feature scalers | `seesawml scale` | Optional - only needed when using continuous feature scaling |
 | Compute quantile bins | `seesawml quantiles` | Optional - only needed for quantile transforms |
 | Compute class / MC weights | `seesawml weights` | Optional - only needed when using class/MC weights |
+| All preprocessing at once | `seesawml prepare` | Optional shortcut - runs scale, weights, and quantiles in sequence |
 | Train | `seesawml train` | |
 | Export to ONNX | `seesawml onnx-export` | |
 | Closure test | `seesawml closure` | |
@@ -47,6 +48,13 @@ seesawml weights
 ```
 
 Computes per-source class weights and MC event weights from the source files and writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
+
+!!! tip "One-shot preprocessing"
+    Steps 2 to 4 can be run with a single command:
+    ```shell
+    seesawml prepare
+    ```
+    This runs `scale`, then `weights`, then `quantiles` in sequence. See the [command reference](run.md#seesawml-prepare) for details.
 
 ### 5. Train
 
