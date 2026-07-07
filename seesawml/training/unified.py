@@ -420,10 +420,14 @@ class UnifiedLightningModule(L.LightningModule):
             loss_norms.append(norm)
             weights.append(bs)
 
-            all_logits.append({k: v.detach().clone() for k, v in logits_dict.items()})
-            all_aug_logits.append(aug_logits_per_task)
-            all_views.append(view)
             all_raw_losses.append(raw_loss_per_task)
+
+            # logits/views/aug-logits are only used by the val/test metric and
+            # tracker passes below, so skip cloning them on the training path
+            if stage != "train":
+                all_logits.append({k: v.detach().clone() for k, v in logits_dict.items()})
+                all_aug_logits.append(aug_logits_per_task)
+                all_views.append(view)
 
         total_bs = sum(weights)
         norm_sum = torch.stack(loss_norms).sum().clamp_min(torch.finfo(loss_norms[0].dtype).eps)
@@ -446,6 +450,7 @@ class UnifiedLightningModule(L.LightningModule):
                 sync_dist=True,
             )
             self._log_per_task_losses(stage, all_raw_losses, weights)
+
         elif stage == "val":
             self.log(
                 "val_metrics/loss",
@@ -461,6 +466,7 @@ class UnifiedLightningModule(L.LightningModule):
             for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
                 self._log_task_metrics("val", logits_dict, aug_logits_per_task, view)
                 self._update_trackers(logits_dict, view)
+
         elif stage == "test":
             self.log("test_metrics/loss", loss, batch_size=total_bs, sync_dist=True)
             self._log_per_task_losses(stage, all_raw_losses, weights)
