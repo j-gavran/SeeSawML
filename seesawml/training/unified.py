@@ -23,6 +23,8 @@ from seesawml.training.lr_schedulers import select_nn_lr_scheduler
 from seesawml.training.mc_weights import add_mc_weight_normalization
 from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_param_groups
 from seesawml.training.source_weights import add_source_weights
+from seesawml.training.z_per_class import add_z_per_class
+from seesawml.training.weight_regression_staged import freeze_for_weight_regression
 from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
 
 
@@ -926,10 +928,17 @@ def build_unified_module(
     is rebuilt from its captured state instead of re-reading per-source
     pickles, allowing any user to load a checkpoint without access
     to the training host's auxiliary files.
+
+    Staged weight-regression. When `model_conf.training.weight_regression_staged`
+    is truthy (default: absent/false -> joint training), the built module is passed
+    through `freeze_for_weight_regression` so only the `mean_weight_regression`
+    head(s) train (the backbone + classifier head are frozen). This is the opt-in
+    decoupled regime; the default joint-training path is unchanged.
     """
     add_class_weights(model_conf, dataset_conf)
     add_source_weights(model_conf, dataset_conf)
     add_mc_weight_normalization(model_conf, dataset_conf)
+    add_z_per_class(model_conf, dataset_conf)
 
     builder = TasksBuilder.from_model_conf(model_conf)
     if extra_tasks:
@@ -957,7 +966,7 @@ def build_unified_module(
 
     trackers = build_trackers(trackers_cfg, extra_trackers=extra_trackers) if trackers_cfg else []
 
-    return UnifiedLightningModule(
+    module = UnifiedLightningModule(
         model_conf=model_conf,
         sources_conf=sources_conf,
         tasks=tasks,
@@ -967,3 +976,15 @@ def build_unified_module(
         plot_dir=plot_dir,
         composer_aux=composer_aux,
     )
+
+    # Optional, OFF-by-default staged weight-regression: freeze the backbone +
+    # classifier head so only the mean_weight_regression head trains. Joint
+    # training (the default) leaves the module untouched.
+    training_cfg = model_conf.get("training", None) if hasattr(model_conf, "get") else None
+    staged = False
+    if training_cfg is not None and hasattr(training_cfg, "get"):
+        staged = bool(training_cfg.get("weight_regression_staged", False))
+    if staged:
+        freeze_for_weight_regression(module)
+
+    return module

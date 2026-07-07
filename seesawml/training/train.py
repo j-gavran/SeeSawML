@@ -106,7 +106,9 @@ def load_checkpoint(
     )
 
     state_dict = blob.get("state_dict", blob)
-    model.load_state_dict(state_dict, strict=True)
+    # Non-persistent tracker buffers are rebuilt at construction and are absent from the
+    # checkpoint, so load non-strictly to ignore them.
+    model.load_state_dict(state_dict, strict=False)
     model.eval()
 
     return model

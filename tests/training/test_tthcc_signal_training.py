@@ -1180,8 +1180,9 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
             "head": {"n_layers": 0, "dropout": 0.0, "norm_type": "RMSNorm", "act_out": None, "init_std": 0.02},
         },
         {
-            "name": "weight_prediction",
+            "name": "mean_weight_regression",
             "lambda": 0.1,
+            "standardize_by_z": False,
             "head": {"n_layers": 0, "dropout": 0.0, "norm_type": "RMSNorm", "act_out": None, "init_std": 0.02},
         },
     ]
@@ -1193,7 +1194,7 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
     assert backbone.pool.num_queries == 2
-    assert {t.name for t in classifier._tasks} == {"classification", "weight_prediction"}
+    assert {t.name for t in classifier._tasks} == {"classification", "mean_weight_regression"}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
@@ -1209,11 +1210,10 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
         out = classifier(view.inputs, source_ids=view.source_ids)
 
     assert out["classification"].shape == (view.y.shape[0], len(_CLASSES))
-    # WeightPredictionTask is three-headed: scalar 0 = mu (log|w|), scalar 1 = rho
-    # (mapped to sigma via softplus), scalar 2 = sign logit (BCE on w>0).
-    assert out["weight_prediction"].shape == (view.y.shape[0], 3)
+    # MeanWeightRegressionTask emits one conditional-mean column per class.
+    assert out["mean_weight_regression"].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(out["classification"]).all()
-    assert torch.isfinite(out["weight_prediction"]).all()
+    assert torch.isfinite(out["mean_weight_regression"]).all()
 
 
 def test_partial_participation_pairwise_only_on_listed_modalities(sources_cfg: dict) -> None:
@@ -1319,7 +1319,7 @@ def test_aux_tasks_registered_after_load_registered() -> None:
     expected = {
         "energy_momentum",
         "resonance_regression",
-        "weight_prediction",
+        "mean_weight_regression",
         "phi_rotation_consistency",
         "pt_smearing_consistency",
         "particle_dropout_consistency",
@@ -1426,31 +1426,6 @@ def test_resonance_regression_task_runs_end_to_end(sources_cfg: dict) -> None:
     )
     higgs_task = next(t for t in classifier._tasks if t.name == "resonance_regression")
     assert higgs_task.signal_class_indices == [0]
-
-    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
-    payload, *_ = next(iter(dm._build_dataloader("train")))
-
-    classifier.train()
-    loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
-
-
-def test_weight_prediction_task_runs_end_to_end(sources_cfg: dict) -> None:
-    cfg = OmegaConf.create(
-        _multi_task_cfg(
-            [
-                {
-                    "name": "weight_prediction",
-                    "lambda": 0.05,
-                    "log_base": 10.0,
-                    "head": _aux_task_head(),
-                }
-            ]
-        )
-    )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1583,8 +1558,9 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
             "head": _aux_task_head(),
         },
         {
-            "name": "weight_prediction",
+            "name": "mean_weight_regression",
             "lambda": 0.05,
+            "standardize_by_z": False,
             "head": _aux_task_head(),
         },
         {
@@ -1735,8 +1711,9 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
         _multi_task_cfg(
             [
                 {
-                    "name": "weight_prediction",
+                    "name": "mean_weight_regression",
                     "lambda": 0.05,
+                    "standardize_by_z": False,
                     "head": _aux_task_head(),
                 }
             ]
@@ -1760,5 +1737,5 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     classifier.training_step(payload, batch_idx=0)
 
     assert "train_metrics/classification_loss" in captured
-    assert "train_metrics/weight_prediction_loss" in captured
+    assert "train_metrics/mean_weight_regression_loss" in captured
     assert "train_metrics/loss" in captured

@@ -29,7 +29,7 @@ Set `name` (or its alias `kind`) on each entry to select which task to build. Th
 | `classification` | [`ClassificationTask`](../api/models/tasks/#seesawml.models.tasks.classification.ClassificationTask) | Main supervised objective. Multiclass softmax or binary logit. |
 | `energy_momentum` | [`EnergyMomentumTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.EnergyMomentumTask) | Regress per-event total visible 4-momentum. |
 | `resonance_regression` | [`ResonanceRegressionTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ResonanceRegressionTask) | Regress an invariant-mass resonance on signal events. |
-| `weight_prediction` | [`WeightPredictionTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.WeightPredictionTask) | Regress the magnitude and sign of the MC event weight. |
+| `mean_weight_regression` | [`MeanWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression.MeanWeightRegressionTask) | Regress the class-conditional mean MC weight $\mathbb{E}[W \mid x, K{=}k]$ for the [factorized MC-weight correction](../evaluation/weight_correction.md). |
 | `phi_rotation_consistency` | [`PhiRotationConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PhiRotationConsistencyTask) | InfoNCE invariance under a per-event $\phi$ rotation. |
 | `pt_smearing_consistency` | [`PtSmearingConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PtSmearingConsistencyTask) | InfoNCE invariance under multiplicative $p_T$ noise. |
 | `particle_dropout_consistency` | [`ParticleDropoutConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ParticleDropoutConsistencyTask) | InfoNCE invariance under random per-particle dropout. |
@@ -46,7 +46,7 @@ These keys are accepted on every task entry.
 | `name` | (required) | Task kind. Looks up the `Task` subclass in the registry. `kind` is accepted as a synonym. |
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
-| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification` and the three consistency tasks. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `weight_prediction`) currently reject this. |
+| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification` and the three consistency tasks. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`) currently reject this. |
 | `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
@@ -207,19 +207,28 @@ Both branches operate in `log1p`-mass space and are restricted to signal events,
       consistency_modality: bb_pair
     ```
 
-### `weight_prediction`
+### `mean_weight_regression`
 
-Regress the per-event MC weight `view.w`. The head is three-scalar: a magnitude `mu` in $\log_b(|w| + \varepsilon)$ space, a `rho` mapped to $\sigma$ for the magnitude Gaussian NLL, and a sign logit for a BCE classifier against `w >= 0`.
+Regress the class-conditional mean MC weight $\bar w_k(x) = \mathbb{E}[W \mid x, K{=}k]$ for the [factorized MC-weight correction](../evaluation/weight_correction.md). The head emits one scalar per class and is trained with **plain MSE** against the signed weight of the realized class — the weight is the *target*, never a loss multiplier.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `log_base` | `10.0` | Base of the magnitude log transform. Must be `> 1`. |
-| `mag_weight` | `1.0` | Coefficient on the magnitude NLL branch. |
-| `sign_weight` | `1.0` | Coefficient on the sign BCE branch. Set to `0.0` if the sample has no NLO subtraction events (no negative weights). |
-| `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)` in the magnitude branch. |
+| `classes` | (falls back to top-level `classes`) | Class list; its length $K$ **must** equal the composition classifier's. |
+| `standardize_by_z` | `true` | Target is $W / Z_k$, so the head learns $\approx 1$. `false` regresses the raw signed $W$. |
+| `lambda` | `1.0` | Per-task loss weight. |
+| `nll` | `false` | Train with a beta-NLL loss (per-class variance) instead of plain MSE; also `loss: nll` (or `beta_nll`). The composition still uses only the mean — see the note below. |
+| `beta` | `0.5` | Beta-NLL exponent in $[0, 1]$; used only when `nll: true`. |
+| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$ ($2K$ on the `nll` path). |
 
-!!! note "Why split sign and magnitude"
-    NLO MC samples can carry physical negative weights from real-virtual subtractions. Treating $\log|w|$ separately from the sign keeps the magnitude regression well-defined (`log` of a negative is undefined) and preserves the sign as a meaningful per-event label.
+The per-class $Z_k$ (used for the $W/Z_k$ standardization) is resolved and baked onto the task automatically by the training pre-pass; you do not set it by hand.
+
+!!! note "Optional `nll` mode (beta-NLL)"
+    By default the head trains with **plain MSE**, whose population minimizer is the conditional mean — usually all you need. `nll: true` instead emits a per-class variance $\sigma_k^2$ and trains with the **beta-NLL** loss (Seitzer et al. 2022),
+    $$\mathcal{L} = (\sigma_k^2)^{\beta}\Big[\tfrac{1}{2}\tfrac{(W-\mu_k)^2}{\sigma_k^2} + \tfrac{1}{2}\log\sigma_k^2\Big],$$
+    with the $(\sigma_k^2)^{\beta}$ factor stop-gradient'd. For any $\beta\in[0,1]$ the $\mu_k$ minimizer is still the unbiased $\mathbb{E}[W\mid x,k]$ (the variance reweights the *gradient*, not the *location*), so the composed posterior is unchanged; it only down-weights high-variance events while training. $\beta=0.5$ is the Seitzer default; plain MSE is the recommended starting point.
+
+!!! warning "The classifier this composes with must be unweighted"
+    The composition $\pi \propto q(k\mid x)\,\bar w_k(x)$ is only correct when the classifier learned the raw sampling posterior $q(k\mid x)$. Train the `classification` head with plain CE — no `use_mc_weights`, `class_weights`, `per_source_class_weight`, or focal — or the correction double-counts the MC weight. Class weights (which reshape the CE prior) address a different problem and must not be combined with the composition. `learnable_weight: true` is rejected on this task. See the [MC-weight correction guide](../evaluation/weight_correction.md) for the full recipe.
 
 ## Consistency tasks
 

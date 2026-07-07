@@ -25,6 +25,14 @@ from seesawml.inference.wrapper import (
     InferenceConfig,
     InferenceJaggedModality,
     InferenceWrapper,
+    MultiTaskInferenceWrapper,
+    WeightCorrectionConfig,
+)
+from seesawml.inference.weight_correction import (
+    DeployPhysicalPosterior,
+    DeploySignalScore,
+    resolve_export_weight_correction,
+    weight_correction_metadata,
 )
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.training.train import load_checkpoint
@@ -45,7 +53,7 @@ def _jagged_input_name(m: InferenceJaggedModality) -> str:
 class ONNXMetadata:
     """Metadata to write alongside the exported ONNX graph for downstream users."""
 
-    output: Literal["probabilities", "logits"]
+    output: Literal["probabilities", "logits", "physical_posterior", "signal_score"]
     model_type: Literal["jagged"] = "jagged"
     commit_hash: str | None = None
     class_labels: dict[str, int] = field(default_factory=dict)
@@ -55,6 +63,12 @@ class ONNXMetadata:
     source_name: str | None = None
     source_id: int | None = None
     task_name: str | None = None
+    # Provenance for the factorized MC-weight correction baked into the graph. ``None``
+    # for a raw / focal-corrected export. When set, a consumer can tell the composed
+    # physical posterior (or signal score) from raw classifier probabilities, and can
+    # read back the exact mode / Z / eps / head names the graph was built with. This
+    # closes the provenance gap: the correction is no longer invisible in the sidecar.
+    weight_correction: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -79,6 +93,8 @@ class ONNXMetadata:
 
         if self.max_objects is not None:
             out["max_objects"] = self.max_objects
+        if self.weight_correction is not None:
+            out["weight_correction"] = self.weight_correction
 
         if self.training_yields is not None:
             out["training_yields"] = self.training_yields
@@ -95,10 +111,16 @@ def _build_metadata(
     cfg: InferenceConfig,
     max_objects: dict[str, int],
     class_labels: dict[str, int] | None,
+    output_override: Literal["probabilities", "logits", "physical_posterior", "signal_score"] | None = None,
+    weight_correction: dict[str, Any] | None = None,
     training_yields: dict[str, float] | None = None,
     source_id: int | None = None,
 ) -> ONNXMetadata:
-    output: Literal["probabilities", "logits"] = "probabilities" if cfg.num_classes is not None else "logits"
+    output: Literal["probabilities", "logits", "physical_posterior", "signal_score"]
+    if output_override is not None:
+        output = output_override
+    else:
+        output = "probabilities" if cfg.num_classes is not None else "logits"
 
     feature_names: dict[str, list[str]] = {}
 
@@ -127,6 +149,7 @@ def _build_metadata(
         class_labels=dict(class_labels or {}),
         feature_names=feature_names,
         max_objects=metadata_max_objects,
+        weight_correction=weight_correction,
         training_yields=training_yields,
         source_name=cfg.source_name,
         source_id=source_id,
@@ -297,6 +320,21 @@ class ONNXExporter:
     dummy_batch_size : int
         Trace-time batch dimension. The exported graph keeps axis 0 dynamic
         regardless, so this only affects tracing.
+    signal_mask : list[bool] | None
+        When the factorized MC-weight correction is enabled, optionally reduce the
+        composed posterior to a 1-D signal score by summing the flagged (length-``K``)
+        columns (exports :class:`DeploySignalScore` instead of the full ``(B, K)``
+        :class:`DeployPhysicalPosterior`). Ignored when no `weight_correction` is set.
+
+    Notes
+    -----
+    When `inference_cfg.weight_correction` is enabled, the exported graph is the
+    **composed physical posterior** (or signal score): the wrapper is a
+    :class:`~seesawml.inference.wrapper.MultiTaskInferenceWrapper` and the traced module
+    is a :class:`DeployPhysicalPosterior` / :class:`DeploySignalScore`. The ONNX input is
+    still features-only (no MC weight, no label); the weight head is internal to the graph.
+    `inference_cfg.weight_correction.z_per_class` must already be resolved (the CLI fills
+    it from the checkpoint blob when omitted).
     """
 
     def __init__(
@@ -310,6 +348,7 @@ class ONNXExporter:
         config_yaml: str | Path | None = None,
         opset: int = _DEFAULT_OPSET,
         dummy_batch_size: int = 2,
+        signal_mask: list[bool] | None = None,
     ) -> None:
         self.backbone = backbone
         self.inference_cfg = inference_cfg
@@ -322,11 +361,57 @@ class ONNXExporter:
         self.class_labels = dict(class_labels or {})
         self.training_yields = training_yields
 
-        self.wrapper: InferenceWrapper = InferenceWrapper(backbone=backbone, cfg=inference_cfg)
+        wc = inference_cfg.weight_correction
+        self._weight_correction: WeightCorrectionConfig | None = wc
+        self._deploy_module: nn.Module | None = None
+        # output kind drives the output tensor name + metadata `output` field
+        self._output_kind: Literal["probabilities", "logits", "physical_posterior", "signal_score"]
+
+        if self._weight_correction is not None:
+            self.wrapper: InferenceWrapper = MultiTaskInferenceWrapper(backbone=backbone, cfg=inference_cfg)
+        else:
+            self.wrapper = InferenceWrapper(backbone=backbone, cfg=inference_cfg)
+            self._output_kind = "probabilities" if inference_cfg.num_classes is not None else "logits"
 
         self._ml_mass_idx: int | None = None
         if inference_cfg.ml_mass is not None:
+            if self._weight_correction is not None:
+                # ml_mass overwrites a flat column before slicing; composing it with the
+                # multitask deploy graph is untested for v1, so refuse it loudly rather
+                # than risk a silently-wrong nested override.
+                raise ValueError(
+                    "ONNXExporter: `ml_mass` together with `weight_correction` is not supported in v1 "
+                    "(the parametric-mass override composed with the factorized deploy graph is untested). "
+                    "Export the composed posterior without `ml_mass`, or the parametric model without the "
+                    "weight correction."
+                )
             self._ml_mass_idx = self._find_ml_mass_idx(inference_cfg)
+
+        if self._weight_correction is not None:
+            self._build_deploy_module(signal_mask)
+
+    def _build_deploy_module(self, signal_mask: list[bool] | None) -> None:
+        """Construct the composed deploy module (posterior or signal score)."""
+        wc = self._weight_correction
+        assert wc is not None  # guarded by caller
+
+        if wc.z_per_class is None:
+            raise ValueError(
+                "ONNXExporter: weight_correction is enabled but `z_per_class` is unresolved (None). "
+                "The CLI resolves it from the checkpoint blob via `resolve_z_per_class_from_blob`; when "
+                "constructing the exporter directly, pass the per-class Z explicitly on the config."
+            )
+
+        inner = self.wrapper
+        if not isinstance(inner, MultiTaskInferenceWrapper):
+            raise TypeError("ONNXExporter: composed export requires a MultiTaskInferenceWrapper.")
+
+        if signal_mask is not None:
+            self._deploy_module = DeploySignalScore(inner, wc, list(wc.z_per_class), signal_mask)
+            self._output_kind = "signal_score"
+        else:
+            self._deploy_module = DeployPhysicalPosterior(inner, wc, list(wc.z_per_class))
+            self._output_kind = "physical_posterior"
 
     @staticmethod
     def _find_ml_mass_idx(cfg: InferenceConfig) -> int:
@@ -361,7 +446,13 @@ class ONNXExporter:
         return names
 
     def _output_name(self) -> str:
-        return "probs" if self.inference_cfg.num_classes is not None else "logits"
+        if self._output_kind == "signal_score":
+            return "score"
+        if self._output_kind == "logits":
+            return "logits"
+        # both "probabilities" (raw softmax/sigmoid) and "physical_posterior" (composed)
+        # are probability vectors the C++ side reads from the same "probs" tensor.
+        return "probs"
 
     def _dynamic_axes(self) -> dict[str, dict[int, str]]:
         axes: dict[str, dict[int, str]] = {}
@@ -418,10 +509,18 @@ class ONNXExporter:
             device=device,
         )
 
+        # `swap_varlen_to_dense_sdp` reassigns `self.wrapper.backbone` in place; the
+        # deploy module (when present) holds the SAME wrapper as its `inner`, so the
+        # dense rebuild propagates without rewiring.
         swap_varlen_to_dense_sdp(self.wrapper)
         _force_math_sdp_backend(self.wrapper)
 
-        traced_module: nn.Module = self.wrapper
+        # The composed deploy module wraps `self.wrapper`; trace it instead so the
+        # graph output is the physical posterior / signal score (still features-only in).
+        traced_module: nn.Module = self._deploy_module if self._deploy_module is not None else self.wrapper
+        if self._deploy_module is not None:
+            traced_module.eval()
+
         if self._ml_mass_idx is not None:
             ml_mass = self.inference_cfg.ml_mass
             if ml_mass is None:
@@ -453,10 +552,18 @@ class ONNXExporter:
                 dynamo=False,
             )
 
+        weight_correction_md: dict[str, Any] | None = None
+        if self._weight_correction is not None and self._weight_correction.z_per_class is not None:
+            weight_correction_md = weight_correction_metadata(
+                self._weight_correction, self._weight_correction.z_per_class
+            )
+
         metadata = _build_metadata(
             self.inference_cfg,
             max_objects=self.max_objects,
             class_labels=self.class_labels,
+            output_override=self._output_kind,
+            weight_correction=weight_correction_md,
             training_yields=self.training_yields,
             source_id=int(self.wrapper._source_id_buffer),
         )
@@ -665,13 +772,19 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     # first (set by `calibrate.py`), then falls back to the training config's
     # `loss.loss_params.gamma` if `loss.focal_calibration: true` was set. An
     # explicit `inference.focal_gamma` in the export YAML always wins.
-    resolved_gamma = resolve_focal_gamma_from_blob(ckpt_blob, override=inference_cfg.focal_gamma)
-    if resolved_gamma is not None and inference_cfg.focal_gamma is None:
-        logging.info(
-            f"ONNX export: auto-detected focal_gamma={resolved_gamma} from checkpoint. "
-            "Set `backbone_config.inference.focal_gamma` to override.",
-        )
-        inference_cfg.focal_gamma = resolved_gamma
+    wc_enabled = inference_cfg.weight_correction is not None
+    if wc_enabled:
+        # Skip focal auto-detection: the correction and focal are mutually exclusive, so a stale
+        # training-config gamma must not silently set focal_gamma here.
+        resolve_export_weight_correction(inference_cfg, ckpt_blob)
+    else:
+        resolved_gamma = resolve_focal_gamma_from_blob(ckpt_blob, override=inference_cfg.focal_gamma)
+        if resolved_gamma is not None and inference_cfg.focal_gamma is None:
+            logging.info(
+                f"ONNX export: auto-detected focal_gamma={resolved_gamma} from checkpoint. "
+                "Set `backbone_config.inference.focal_gamma` to override.",
+            )
+            inference_cfg.focal_gamma = resolved_gamma
 
     composer_max_tokens: dict[str, int] = {}
     composer_cfg = model_conf.get("composer")
@@ -692,12 +805,20 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         run_name = cfg.experiment_config.get("run_name") if "experiment_config" in cfg else None
         name = run_name or Path(ckpt_path).stem
 
-    name = f"{name}_{inference_cfg.source_name}_{inference_cfg.task}"
+    # For a composed export the K output columns are the *classifier* task's classes, so
+    # the human-readable labels (and the file-name suffix) come from `classifier_task`.
+    label_task = (
+        str(inference_cfg.weight_correction.classifier_task)
+        if wc_enabled and inference_cfg.weight_correction is not None
+        else inference_cfg.task
+    )
 
-    class_labels = _resolve_class_labels(model_conf, inference_cfg.task)
-    if not class_labels and inference_cfg.num_classes is not None:
+    name = f"{name}_{inference_cfg.source_name}_{label_task}"
+
+    class_labels = _resolve_class_labels(model_conf, label_task)
+    if not class_labels and (inference_cfg.num_classes is not None or wc_enabled):
         logging.warning(
-            f"ONNX export: no `classes` list found for task {inference_cfg.task!r} in "
+            f"ONNX export: no `classes` list found for task {label_task!r} in "
             "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
         )
 

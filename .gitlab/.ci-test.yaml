@@ -39,6 +39,8 @@ test:
         - tests/inference/test_ml_score_wrapper_integration.py
         - tests/inference/test_onnx_export.py
         - tests/inference/test_valid_mask_filter.py
+        - tests/inference/test_weight_correction_closure_path.py
+        - tests/inference/test_weight_correction_export.py
         # model tests
         - tests/models/test_backbone.py
         - tests/models/test_categorical.py
@@ -65,13 +67,17 @@ test:
         - tests/tasks/test_aux_task_resonance.py
         - tests/tasks/test_aux_task_symmetry.py
         - tests/tasks/test_aux_task_unified_integration.py
-        - tests/tasks/test_aux_task_weight.py
         - tests/tasks/test_tasks.py
+        - tests/tasks/test_nll_weight_head.py
+        - tests/tasks/test_weight_regression_task.py
         # training tests
         - tests/training/test_calibrate_cli.py
         - tests/training/test_ema.py
         - tests/training/test_focal_calibration.py
         - tests/training/test_tracker_tasks.py
+        - tests/training/test_weight_composition.py
+        - tests/training/test_weight_correction_trackers.py
+        - tests/training/test_z_per_class.py
         # dataset tests
         - tests/dataset/test_tthcc_signal_converter.py
         # pipeline integration tests

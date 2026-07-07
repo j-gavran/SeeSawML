@@ -241,6 +241,31 @@ See the [discriminants reference](../evaluation/discriminants/) for the complete
 !!! note "Prior-corrected discriminants need MC yields"
     Discriminants whose name contains `prior_corrected` use per-class MC training yields read from the **model** (frozen onto the checkpoint at training time) for each scored source — no external pickle. Closure fails fast before the first event loop if a source carries no yields, or if the trained head is wider than the training `classes` (a `LabelProcessor` `other_label`/offset would otherwise silently pair priors with the wrong class).
 
+### `weight_correction` (closure)
+
+Optional block that turns on the [factorized MC-weight correction](../evaluation/weight_correction.md): closure scores the **composed physical posterior** $\pi(k\mid x) = q(k\mid x)\,\bar w_k(x) / \sum_j q(j\mid x)\,\bar w_j(x)$ instead of the raw classifier posterior. The block's **presence** turns it on — there is no `enabled` flag; omit the block to run the ordinary single-task path. When present, closure builds a multi-task wrapper (raw `dict[task -> logits]`) and wraps it in a `FactorizedPosteriorWrapper` emitting $\log\pi$, so the downstream `MLScoreProcessor` softmax is the exact simplex identity.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `mode` | `full` | `full` composes $q \cdot \bar w$ (floored at $\varepsilon Z_k$); `const_z` is the $\bar w_k \equiv Z_k$ limit $\operatorname{softmax}(z + \log Z)$. |
+| `classifier_task` | (required) | Task name of the unweighted $q(k\mid x)$ head. |
+| `weight_task` | (required) | Task name of the `mean_weight_regression` head. Needed even for `const_z` to recover the baked $Z_k$. |
+| `eps` | `1.0e-4` | Inference floor: $\bar w_k \leftarrow \max(\bar w_k,\ \varepsilon Z_k)$. Must be `> 0`. |
+| `standardize_by_z` | `true` | Must match how the weight head was trained. |
+| `z_per_class` | `null` | Explicit length-$K$ list. Omit to recover the value baked onto the checkpoint by the training pre-pass. |
+
+!!! warning "Mutually exclusive with focal, and read from `inference_config`"
+    A `weight_correction` block and a non-zero `focal_gamma` are rejected together (both rewrite the posterior). Closure resolves this block from the top-level `inference_config`; placing it only under the ONNX export block (`backbone_config.inference`) is silently ignored.
+
+```yaml
+weight_correction:
+  mode: full
+  classifier_task: cls
+  weight_task: wreg
+  eps: 1.0e-4
+  standardize_by_z: true
+```
+
 ### Putting it together
 
 !!! example "Full closure config for a 1L `ttH_cc` analysis"
@@ -352,3 +377,19 @@ The sidecar carries the resolved `source_id`, `task_name`, class labels, and the
 
 !!! tip "Choosing the source to export"
     `source_id` is optional. When omitted it is derived from `source_name` via the backbone's name-to-id map. If you set both, they must agree or the export fails loudly, which catches a mistyped pair early.
+
+### `weight_correction` (export)
+
+`onnx-export` reads the same `weight_correction` block documented for [closure](#weight_correction-closure). When the block is present, the CLI export emits the composed **physical posterior** $\pi(k\mid x)$ (shape $(B, K)$) rather than the raw classifier probabilities — features-only, with the weight head internal to the graph — and the provenance is recorded in the `_metadata.json` sidecar. The `weight_correction` block takes the [same keys as closure](#weight_correction-closure); there is no extra export-only config key.
+
+!!! note "Signal score (programmatic)"
+    A 1-D signal score $\sum_{k\in\text{signal}}\pi(k\mid x)$ (shape $(B, 1)$ — the "sum the signal nodes" discriminant for a cut or limit fit) is **not** a CLI config option; it is produced by constructing the exporter directly:
+    ```python
+    ONNXExporter(..., output_override="signal_score", signal_mask=[False, True, True, ...])
+    ```
+    where `signal_mask` is a length-$K$ boolean selector of the signal classes. A CLI export always yields the full `physical_posterior`.
+
+!!! warning "`ml_mass` cannot be combined with `weight_correction` on export"
+    The parametric-mass override composed with the deploy graph is untested, so `onnx-export` rejects the pair (closure allows it). Export the composed posterior without `ml_mass`, or the parametric model without the correction.
+
+See the [ONNX weight-correction provenance](../evaluation/onnx.md#weight-correction-provenance) for the metadata fields, and the [MC-weight correction guide](../evaluation/weight_correction.md#setup) for the deploy modules.

@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from seesawml.calibration.focal_calibration import focal_posterior_correction
+from seesawml.calibration.weight_composition import WeightCorrectionConfig
 
 
 @dataclass
@@ -118,6 +119,15 @@ def infer_modalities_from_embedders(
     return flat, jagged
 
 
+def _parse_focal_gamma(raw_value: Any) -> float | None:
+    """Parse `focal_gamma`, rejecting booleans (YAML `true` would silently become gamma=1.0)."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool):
+        raise ValueError(f"focal_gamma must be a number or null, got the boolean {raw_value!r}.")
+    return float(raw_value)
+
+
 @dataclass
 class InferenceConfig:
     """User-configurable single-source / single-task wrapping spec.
@@ -167,6 +177,23 @@ class InferenceConfig:
     # model's underconfident outputs at `gamma > 0`. Requires `num_classes` to
     # be set (raw-logits mode is incompatible with a probability-space correction).
     focal_gamma: float | None = None
+    # Factorized MC-weight correction (Eq. (star), see
+    # `seesawml.calibration.weight_composition`). When present + enabled, the deploy
+    # graph composes the physical posterior from an unweighted classifier head and a
+    # conditional-mean weight head instead of exposing one task's probabilities. The
+    # MC weight is NEVER an ONNX input. Mutually exclusive with `focal_gamma` (both
+    # rewrite the same posterior; stacking them double-corrects).
+    weight_correction: WeightCorrectionConfig | None = None
+
+    def __post_init__(self) -> None:
+        # focal_gamma is the identity at 0/None, so only a positive gamma clashes with the
+        # weight correction (both rewrite the posterior). `focal_gamma: 0` stays allowed.
+        focal_active = self.focal_gamma is not None and self.focal_gamma > 0.0
+        if self.weight_correction is not None and focal_active:
+            raise ValueError(
+                "focal_gamma > 0 and weight_correction are mutually exclusive (both rewrite the posterior); "
+                "pick one, or set focal_gamma: 0 to disable focal alongside the correction."
+            )
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> InferenceConfig:
@@ -211,7 +238,8 @@ class InferenceConfig:
         num_classes = raw.get("num_classes")
         ml_mass = raw.get("ml_mass")
         source_id_raw = raw.get("source_id")
-        focal_gamma_raw = raw.get("focal_gamma")
+        focal_gamma_raw = _parse_focal_gamma(raw.get("focal_gamma"))
+        weight_correction = WeightCorrectionConfig.from_raw(raw.get("weight_correction"))
 
         return cls(
             source_id=int(source_id_raw) if source_id_raw is not None else None,
@@ -221,7 +249,8 @@ class InferenceConfig:
             ml_mass=float(ml_mass) if ml_mass is not None else None,
             flat=flat,
             jagged=jagged,
-            focal_gamma=float(focal_gamma_raw) if focal_gamma_raw is not None else None,
+            focal_gamma=focal_gamma_raw,
+            weight_correction=weight_correction,
         )
 
     @classmethod
@@ -245,7 +274,8 @@ class InferenceConfig:
         num_classes = inference_raw.get("num_classes")
         ml_mass = inference_raw.get("ml_mass")
         source_id_raw = inference_raw.get("source_id")
-        focal_gamma_raw = inference_raw.get("focal_gamma")
+        focal_gamma_raw = _parse_focal_gamma(inference_raw.get("focal_gamma"))
+        weight_correction = WeightCorrectionConfig.from_raw(inference_raw.get("weight_correction"))
 
         return cls(
             source_id=int(source_id_raw) if source_id_raw is not None else None,
@@ -255,7 +285,8 @@ class InferenceConfig:
             ml_mass=float(ml_mass) if ml_mass is not None else None,
             flat=flat,
             jagged=jagged,
-            focal_gamma=float(focal_gamma_raw) if focal_gamma_raw is not None else None,
+            focal_gamma=focal_gamma_raw,
+            weight_correction=weight_correction,
         )
 
 
@@ -436,7 +467,15 @@ class InferenceWrapper(nn.Module):
 
         return probs
 
-    def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+    def _run_backbone(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Slice the ONNX inputs, pin the source, run the backbone, return the raw per-task dict.
+
+        This is the shared input-handling path: `forward` (single-task) selects +
+        activates one task from it; `MultiTaskInferenceWrapper.forward` returns it
+        verbatim for the factorized composition. Keeping it here means both wrappers
+        slice features identically and pin the same source_id with the same dynamic
+        batch axis (`ref.shape[:1]`).
+        """
         # signature is `forward(X, *Xs)` when flat modalities exist, else `forward(*Xs)`
         has_flat = self._flat_total_cols > 0
         if has_flat:
@@ -471,5 +510,22 @@ class InferenceWrapper(nn.Module):
                 f"(got {type(per_task_logits).__name__})."
             )
 
+        return per_task_logits
+
+    def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+        per_task_logits = self._run_backbone(*tensors)
         logits = self._select_logits(per_task_logits)
         return self._activate(logits)
+
+
+class MultiTaskInferenceWrapper(InferenceWrapper):
+    """Like `InferenceWrapper`, but `forward` returns the FULL per-task dict (raw, no activation).
+
+    The `FactorizedPosteriorWrapper` composition needs both the classifier and weight heads from
+    one forward pass, so unlike the parent this does not select/activate a single task. Everything
+    else (input slicing, pinned `source_id`, source-name resolution) is inherited; only the output
+    differs. `cfg.task` is unused but still required by `InferenceConfig`.
+    """
+
+    def forward(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:  # type: ignore[override]
+        return self._run_backbone(*tensors)

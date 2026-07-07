@@ -324,7 +324,7 @@ def ensure_tasks_registered() -> None:
     if _builtins_loaded["tasks"]:
         return None
 
-    from seesawml.models.tasks import auxiliary, classification  # noqa: F401
+    from seesawml.models.tasks import auxiliary, classification, weight_regression  # noqa: F401
 
     _builtins_loaded["tasks"] = True
 
@@ -334,7 +334,7 @@ def ensure_trackers_registered() -> None:
     if _builtins_loaded["trackers"]:
         return None
 
-    from seesawml.monitoring import tracker_tasks  # noqa: F401
+    from seesawml.monitoring import tracker_tasks, weight_correction_trackers  # noqa: F401
 
     _builtins_loaded["trackers"] = True
 

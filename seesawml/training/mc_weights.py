@@ -188,7 +188,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
         if not hasattr(task_cfg, "get"):
             continue
 
-        if task_cfg.name == "classification" and task_cfg.get("per_source_mc_weight_yields", None) is None:
+        if task_cfg.get("name") == "classification" and task_cfg.get("per_source_mc_weight_yields", None) is None:
             weight_yields = _extract_source_weight_yields(dataset_conf)
             if weight_yields is not None:
                 _set_task_field(task_cfg, "per_source_mc_weight_yields", weight_yields)

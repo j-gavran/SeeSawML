@@ -62,7 +62,7 @@ Each export bundle is single-source and single-task. The `source_name`, `source_
 | Field | Type | Description |
 |---|---|---|
 | `model_type` | `"jagged"` | Always `"jagged"`. TNAnalysis's `MLManagerFactory` dispatches to `JaggedMLManager` based on this key. SeeSawML exports the flat slice (if any) through the same jagged pipeline as an `events` input. |
-| `output` | `"probabilities"` or `"logits"` | `"probabilities"` means sigmoid/softmax is applied inside the ONNX graph. `"logits"` means raw model output. The jagged C++ path requires `"probabilities"`. |
+| `output` | `"probabilities"`, `"logits"`, `"physical_posterior"`, or `"signal_score"` | `"probabilities"` means sigmoid/softmax is applied inside the ONNX graph; `"logits"` is raw model output. `"physical_posterior"` and `"signal_score"` are the [MC-weight-corrected](weight_correction.md) outputs (see [Weight-correction provenance](#weight-correction-provenance)). The jagged C++ path requires `"probabilities"`. |
 | `class_labels` | `dict[str, int]` | Mapping from class name to output index. |
 | `feature_names` | `dict[str, list[str]]` | Column names per input, in the exact order the model expects them. Keys are bare modality names (`jets`, `electrons`, `events`, ...) - the C++ side strips the `X_` prefix from each ONNX input tensor name to derive these. For jagged inputs the last entry is the type/valid field (configurable via `valid_type_field`, defaults to `"valid"`). |
 | `max_objects` | `dict[str, int]` | Padding dimension per jagged input, keyed by the same bare modality name as `feature_names`. Omitted for pure-flat exports. |
@@ -82,6 +82,30 @@ These fields pin the single source and task the bundle was exported for, plus en
 
 !!! warning "Metadata key naming"
     The metadata dict keys (`jets`, `events`, ...) are *not* the ONNX input tensor names (`X_jets`, `X_events`, ...). TNAnalysis enumerates the ONNX session's inputs, strips the `X_` prefix from each tensor name, and uses the result as the lookup key into `feature_names` and `max_objects`. SeeSawML's `onnx_export.py` applies the same strip when writing the JSON so the two sides agree.
+
+## Weight-correction provenance
+
+When the export bakes in the [factorized MC-weight correction](weight_correction.md), the graph output is one of two things rather than raw classifier probabilities:
+
+- `output: physical_posterior` — the full composed posterior $\pi(k\mid x)$, shape $(B, K)$ (one probability per class);
+- `output: signal_score` — the signal classes' probabilities summed into a single signal-vs-background discriminant $\sum_{k\in\text{signal}}\pi(k\mid x)$, shape $(B, 1)$ (the "sum the signal nodes" score used for a cut or a limit fit).
+
+The ONNX input is still **features-only** — no MC weight, no label — because the weight head is internal to the graph.
+
+Since the output tensor name is unchanged, a consumer tells a composed posterior from raw probabilities by reading the `weight_correction` block that `onnx-export` **automatically writes** into the sidecar for corrected exports:
+
+| Field | Type | Description |
+|---|---|---|
+| `method` | `"factorized_mc_weight"` | Identifies the correction. |
+| `mode` | `"full"` or `"const_z"` | The composition mode baked into the graph. |
+| `classifier_task` | `str` | The $q(k\mid x)$ head whose classes are the $K$ output columns. |
+| `weight_task` | `str` or `null` | The `mean_weight_regression` head. `null` in `const_z` (the weight head is not evaluated). |
+| `eps` | `float` | Inference floor factor ($\bar w_k \leftarrow \max(\bar w_k, \varepsilon Z_k)$). |
+| `standardize_by_z` | `bool` | Whether the weight head was trained on the $W / Z_k$ target. |
+| `z_per_class` | `list[float]` | The per-class $Z_k$ baked into the graph. |
+
+!!! note "Class labels come from the classifier task"
+    For a composed export the `class_labels` and the file-name suffix are taken from the `classifier_task` — its classes are the $K$ columns of the composed posterior. The `signal_mask` used by `signal_score` is **not** serialized into the metadata.
 
 ## C++ Inference in TNAnalysis
 

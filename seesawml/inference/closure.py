@@ -41,6 +41,12 @@ from seesawml.inference.closure_plotting import (
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
 from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_to_dense_sdp
 from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
+from seesawml.inference.weight_correction import (
+    WeightCorrectionPlan,
+    apply_weight_correction,
+    build_weight_correction_inner,
+    resolve_weight_correction,
+)
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
 from seesawml.training.trainer_utils import resolve_device_list
@@ -107,11 +113,16 @@ class ClosureModel:
         labels_dict: dict[str, int] | None,
         embedders_cfg: dict[str, dict[str, Any]],
         composer_max_tokens: dict[str, int],
+        blob: dict[str, Any] | None = None,
     ) -> None:
         self.backbone = backbone
         self.labels_dict = labels_dict
         self.embedders_cfg = embedders_cfg
         self.composer_max_tokens = composer_max_tokens
+        # Slim checkpoint view ({"hyper_parameters": ...}), consumed ONLY by the optional
+        # factorized MC-weight correction to recover the per-class Z_k baked at train time
+        # and to flag a weighted classifier. `None`/unused on the default closure path.
+        self.blob = blob
 
     @classmethod
     def load(cls, config: Configuration) -> ClosureModel:
@@ -148,6 +159,9 @@ class ClosureModel:
             labels_dict=cls._labels_dict(model_conf),
             embedders_cfg=embedders_cfg,
             composer_max_tokens=composer_max_tokens,
+            # `_find_task_cfg` reads `blob["hyper_parameters"]["model_conf"].tasks`; the
+            # Lightning hparams are exactly that hyper_parameters mapping.
+            blob={"hyper_parameters": lmodule.hparams},
         )
 
     @staticmethod
@@ -226,12 +240,32 @@ class ClosureModel:
 
         return ModelInputSpec(flat=flat, jagged=jagged)
 
-    def build_inference_module(self, inference_cfg: InferenceConfig) -> torch.nn.Module:
-        """Wrap the backbone for single-source / single-task dense inference."""
+    def build_inference_module(
+        self, inference_cfg: InferenceConfig, weight_plan: WeightCorrectionPlan | None = None
+    ) -> torch.nn.Module:
+        """Wrap the backbone for single-source / single-task dense inference.
+
+        When ``weight_plan`` is set (resolved by ``resolve_weight_correction`` from
+        ``inference_config.weight_correction``), the scoring graph is the factorized MC-weight
+        composition: a multi-task wrapper (raw ``dict[task -> logits]``) fed into a
+        ``FactorizedPosteriorWrapper`` emitting ``log pi(k|x)``. ``weight_plan is None`` (the
+        default) leaves the single-task ``InferenceWrapper`` path below untouched.
+        """
         if not self.composer_max_tokens and inference_cfg.jagged:
             raise ValueError("Closure plot requires `model_conf.composer.expected_max_tokens` for jagged padding.")
 
-        wrapped = InferenceWrapper(backbone=self.backbone, cfg=inference_cfg)
+        # The composition needs RAW per-task logits: force `num_classes: null` so no wrapper-side
+        # softmax fires (FactorizedPosteriorWrapper(output_log=True) emits log pi and the downstream
+        # MLScoreProcessor softmax is then the exact simplex identity).
+        if weight_plan is not None:
+            inference_cfg.num_classes = None
+
+        # Default path: one task's logits (InferenceWrapper). The MC-weight composition needs every
+        # head, so it uses the multi-task wrapper (raw `dict[task -> logits]`) instead.
+        if weight_plan is not None:
+            wrapped = build_weight_correction_inner(backbone=self.backbone, inference_cfg=inference_cfg)
+        else:
+            wrapped = InferenceWrapper(backbone=self.backbone, cfg=inference_cfg)
         wrapped.eval()
         swap_varlen_to_dense_sdp(wrapped)
 
@@ -255,6 +289,12 @@ class ClosureModel:
                 ml_mass_feature_idx=ml_mass_idx,
                 ml_mass=inference_cfg.ml_mass,
             )
+            model_module.eval()
+
+        # Outermost wrapper for the composition: logits -> corrected log-posteriors, so the
+        # downstream MLScoreProcessor softmax is an exact identity on them.
+        if weight_plan is not None:
+            model_module = apply_weight_correction(model_module, weight_plan)
             model_module.eval()
 
         return model_module
@@ -903,7 +943,23 @@ class ClosureJob:
     def run_inference(self, model: ClosureModel, config: Configuration) -> str:
         """Run one full inference event loop and merge the hists. Returns the merged-store path."""
         inference_cfg = model.resolve_inference_cfg(self.cfg, self.source.name)
-        model_module = model.build_inference_module(inference_cfg)
+
+        # Optional factorized MC-weight posterior correction. Absent / `enabled: false`
+        # -> `weight_plan` is None and `build_inference_module` takes the default path.
+        weight_correction_raw = self.cfg.inference_config.get("weight_correction", None)
+        weight_correction_block: dict[str, Any] | None = None
+        if weight_correction_raw is not None:
+            wc_container = OmegaConf.to_container(weight_correction_raw, resolve=True)
+            if not isinstance(wc_container, dict):
+                raise RuntimeError("inference_config.weight_correction must be a mapping.")
+            weight_correction_block = {str(k): v for k, v in wc_container.items()}
+        # Closure applies no focal correction (focal_gamma is cleared in resolve_inference_cfg), so
+        # pass focal_gamma=None; `resolve_weight_correction` still enforces the mutual exclusion.
+        weight_plan = resolve_weight_correction(
+            weight_correction_block, model.blob, inference_cfg, None, self.source.name
+        )
+
+        model_module = model.build_inference_module(inference_cfg, weight_plan=weight_plan)
         input_spec = model.build_input_spec(inference_cfg, self._sort_by_variable())
 
         # per-class MC-weight sums for prior-corrected discriminants (frozen training yields)

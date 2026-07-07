@@ -16,6 +16,7 @@ Used by: `train`.
 | `gradient_clip_val` | `null` | Gradient norm clip value. `null` disables. |
 | `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. |
 | `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency, `0.0` = uniform. |
+| `weight_regression_staged` | `false` | Freeze the backbone and every non-weight head so only the `mean_weight_regression` head trains. Off by default (joint training). See [Weight-regression staged training](#weight-regression-staged-training). |
 
 ### Periodic checkpointing
 
@@ -34,6 +35,26 @@ training:
 ```
 
 This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmitting-chains) usable for long epochs. Each chain link then resumes from the most recent step rather than the last completed epoch.
+
+## Weight-regression staged training
+
+These knobs support the [factorized MC-weight correction](../evaluation/weight_correction.md), whose `mean_weight_regression` head learns the class-conditional mean MC weight.
+
+**The $Z_k$ normalization is computed automatically.** When a [`mean_weight_regression`](tasks.md#mean_weight_regression) task is present, training resolves the per-class signed-weight means $Z_k$ from the MC-weight pickles (written by [`seesawml weights`](../start/run.md#seesawml-weights)) and bakes them onto the checkpoint, so closure and export recover the same values. A non-positive $Z_k$ is a hard error (set `standardize_by_z: false` to regress the raw weight for a near-cancelling class).
+
+**Staged (decoupled) training is opt-in.** The correction's clean noise-confinement statement is exact when the weight head is fit on a frozen classifier representation, and only approximate under joint training. Joint is the default; set `weight_regression_staged: true` to freeze the backbone body and every non-weight head so only the `mean_weight_regression` head(s) train.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `weight_regression_staged` | `false` | Freeze the backbone and non-weight heads, training only the `mean_weight_regression` head. Raises if no such task exists (it would otherwise freeze every parameter). |
+
+```yaml
+training:
+  weight_regression_staged: true
+```
+
+!!! note "Joint training is untouched by default"
+    With `weight_regression_staged` absent or `false`, the module is built exactly as for any other multi-task run — the flag only engages the freeze. See the [MC-weight correction guide](../evaluation/weight_correction.md) for when to prefer the staged regime.
 
 ## `training.optimizer`
 
