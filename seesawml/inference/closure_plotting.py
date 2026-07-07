@@ -109,7 +109,8 @@ def _multi_plot_with_signal_overrides(
                     multi_yields_str += f"config: {config}\n\n"
                     multi_yields_str += yields_str + "\n\n"
 
-    return multi_yields_str
+    # blocks are joined with "\n\n" separators, leave exactly one final newline
+    return multi_yields_str.rstrip("\n") + "\n" if multi_yields_str else multi_yields_str
 
 
 def _plot_merged_hists(
