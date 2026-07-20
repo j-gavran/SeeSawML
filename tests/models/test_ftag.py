@@ -503,7 +503,6 @@ def _make_model(*, with_ftag: bool, dim: int = 16, heads: int = 2):
         composer=composer,
         stream_fuser=None,
         use_varlen=False,
-        modality_dropout_p=0.0,
     )
     model.eval()
     return model

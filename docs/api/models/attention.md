@@ -24,6 +24,6 @@
     options:
         show_root_heading: true
 
-::: seesawml.models.attention.flex_varlen
+::: seesawml.models.attention.flash_bias_triton
     options:
         show_root_heading: true

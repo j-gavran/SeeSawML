@@ -372,7 +372,6 @@ def _model_config(
                 "sdp_backend": {"enable_math": True},
             },
             "depth": 1,
-            "modality_dropout_p": 0.0,
             "pooling": {"kind": pooling, "mode": pooling_mode},
             "particle_attention": {
                 "embedding_dim": embedding_dim,

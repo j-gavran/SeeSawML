@@ -1,15 +1,10 @@
-from typing import Callable, Sequence
+from typing import Sequence
 
 import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from seesawml.models.attention.attend import build_adjacency_mask
-from seesawml.models.attention.flex_varlen import (
-    FlexVarlenContext,
-    build_flex_varlen_self_context,
-    make_pairwise_bias_score_mod,
-)
 from seesawml.models.attention.layers import Attention, ClassAttention, VarlenAttention, _AttentionBase
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.components.ff_blocks import select_ff_block
@@ -41,11 +36,13 @@ class _AttentionBlockBase(nn.Module):
         drop_path_rate: float = 0.0,
         layer_scale_init: float | None = None,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.residual = residual
         self.is_class_attention = class_attention
         self.side_group_name = side_group_name
+        self.varlen_backend = varlen_backend
 
         attn_cls = self._class_attention_cls if class_attention else self._attention_cls
         if attn_cls is None:
@@ -61,6 +58,7 @@ class _AttentionBlockBase(nn.Module):
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
             sdp_backend=sdp_backend,
+            varlen_backend=varlen_backend,
         )
 
         self.ff = select_ff_block(
@@ -212,11 +210,10 @@ class VarlenAttentionBlock(_AttentionBlockBase):
     def forward(
         self,
         stream: VarlenTokenStream,
-        ctx: FlexVarlenContext,
-        score_mod: Callable | None = None,
+        bias: torch.Tensor | None = None,
     ) -> VarlenTokenStream:
         x = stream.tokens
-        attn_out = self.attn(x, ctx, score_mod=score_mod)
+        attn_out = self.attn(x, stream.cu_seqlens, stream.max_seqlen, bias=bias)
 
         if self.residual:
             x = x + self._apply_residual_mods(attn_out, self.layer_scale_attn, self.drop_path_attn)
@@ -265,6 +262,7 @@ class AttentionEncoder(nn.Module):
         drop_path_rates: Sequence[float] | None = None,
         layer_scale_init: float | None = None,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
         gradient_checkpointing: bool = False,
     ) -> None:
         super().__init__()
@@ -297,6 +295,7 @@ class AttentionEncoder(nn.Module):
                     drop_path_rate=(drop_path_rates[i] if drop_path_rates is not None else 0.0),
                     layer_scale_init=layer_scale_init,
                     sdp_backend=sdp_backend,
+                    varlen_backend=varlen_backend,
                 )
             )
 
@@ -361,22 +360,14 @@ class VarlenAttentionEncoder(AttentionEncoder):
         stream: VarlenTokenStream,
         bias: torch.Tensor | list[torch.Tensor] | None = None,
     ) -> VarlenTokenStream:
-        ctx = build_flex_varlen_self_context(stream.cu_seqlens, stream.tokens.shape[0])
-
         per_layer_bias = self._resolve_bias_per_layer(bias)
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
 
         for layer, b in zip(self.layers, per_layer_bias, strict=True):
-            score_mod: Callable | None
-            if b is None:
-                score_mod = None
-            else:
-                score_mod = make_pairwise_bias_score_mod(b, ctx.seq_id, ctx.local_pos)
-
             if use_ckpt:
-                stream = self._ckpt_varlen(layer, stream, ctx, score_mod)
+                stream = self._ckpt_varlen(layer, stream, b)
             else:
-                stream = layer(stream, ctx, score_mod=score_mod)
+                stream = layer(stream, bias=b)
 
         return stream
 
@@ -385,7 +376,6 @@ class VarlenAttentionEncoder(AttentionEncoder):
         self,
         layer: nn.Module,
         stream: VarlenTokenStream,
-        ctx: FlexVarlenContext,
-        score_mod: Callable | None,
+        bias: torch.Tensor | None,
     ) -> VarlenTokenStream:
-        return checkpoint(layer, stream, ctx, score_mod=score_mod, use_reentrant=False)
+        return checkpoint(layer, stream, bias, use_reentrant=False)

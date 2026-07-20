@@ -1,0 +1,263 @@
+"""Numerics tests for the varlen flash-bias Triton kernel.
+
+Every case checks the forward output and all gradients (dq, dk, dv, dbias)
+against a per-sample dense softmax-attention reference computed in fp32.
+Skips on machines without CUDA (Triton is GPU-only).
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+HAS_CUDA = torch.cuda.is_available()
+requires_cuda = pytest.mark.skipif(not HAS_CUDA, reason="the Triton kernel requires CUDA")
+
+if HAS_CUDA:
+    from seesawml.models.attention.flash_bias_triton import (
+        flash_bias_varlen_attention,
+        flash_bias_varlen_self_attention,
+    )
+
+DEV = "cuda"
+
+
+def _make_pack(lens: list[int], H: int, D: int, dtype: torch.dtype, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    gen = torch.Generator(device=DEV).manual_seed(seed)
+    T = sum(lens)
+    cu = torch.zeros(len(lens) + 1, dtype=torch.int32, device=DEV)
+    cu[1:] = torch.tensor(lens, device=DEV, dtype=torch.int32).cumsum(0)
+    x = torch.randn(T, H, D, device=DEV, dtype=dtype, generator=gen)
+    return x, cu
+
+
+def _reference(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_q: torch.Tensor,
+    cu_k: torch.Tensor,
+    bias: torch.Tensor | None,
+    scale: float,
+) -> torch.Tensor:
+    """Per-sample dense softmax attention in fp32."""
+    B = cu_q.shape[0] - 1
+    outs = []
+    for b in range(B):
+        qs, qe = int(cu_q[b]), int(cu_q[b + 1])
+        ks, ke = int(cu_k[b]), int(cu_k[b + 1])
+        if qe == qs:
+            continue
+        qb, kb, vb = q[qs:qe].float(), k[ks:ke].float(), v[ks:ke].float()
+        if ke == ks:
+            outs.append(torch.zeros_like(qb))
+            continue
+        logits = torch.einsum("qhd,khd->hqk", qb, kb) * scale
+        if bias is not None:
+            logits = logits + bias[b, :, : qe - qs, : ke - ks].float()
+        attn = logits.softmax(dim=-1)
+        outs.append(torch.einsum("hqk,khd->qhd", attn, vb))
+    if not outs:
+        return q.new_zeros(0, q.shape[1], q.shape[2], dtype=torch.float32)
+    return torch.cat(outs, dim=0)
+
+
+def _run_case(
+    lens_q: list[int],
+    lens_k: list[int] | None,
+    H: int,
+    D: int,
+    dtype: torch.dtype,
+    with_bias: bool,
+    atol: float,
+    rtol: float,
+    bias_dtype: torch.dtype | None = None,
+) -> None:
+    lens_k = lens_k if lens_k is not None else lens_q
+    q, cu_q = _make_pack(lens_q, H, D, dtype, seed=0)
+    k, cu_k = _make_pack(lens_k, H, D, dtype, seed=1)
+    v, _ = _make_pack(lens_k, H, D, dtype, seed=2)
+    q.requires_grad_(True)
+    k.requires_grad_(True)
+    v.requires_grad_(True)
+
+    B = len(lens_q)
+    mq, mk = max(lens_q), max(lens_k) if lens_k else 0
+    scale = D**-0.5
+
+    bias = None
+    if with_bias:
+        gen = torch.Generator(device=DEV).manual_seed(3)
+        bias = torch.randn(B, H, mq, mk, device=DEV, dtype=bias_dtype or dtype, generator=gen)
+        bias.requires_grad_(True)
+
+    out = flash_bias_varlen_attention(q, k, v, cu_q, cu_k, mq, mk, bias=bias, softmax_scale=scale)
+    do = torch.randn_like(out)
+    out.backward(do)
+    grads = [t.grad for t in (q, k, v)] + ([bias.grad] if bias is not None else [])
+
+    # fp32 reference on detached leaves
+    q_ref = q.detach().float().requires_grad_(True)
+    k_ref = k.detach().float().requires_grad_(True)
+    v_ref = v.detach().float().requires_grad_(True)
+    b_ref = bias.detach().float().requires_grad_(True) if bias is not None else None
+    ref = _reference(q_ref, k_ref, v_ref, cu_q, cu_k, b_ref, scale)
+    ref.backward(do.float())
+    ref_grads = [t.grad for t in (q_ref, k_ref, v_ref)] + ([b_ref.grad] if b_ref is not None else [])
+
+    torch.testing.assert_close(out.float(), ref, atol=atol, rtol=rtol)
+    for name, got, want in zip(["dq", "dk", "dv", "dbias"], grads, ref_grads):
+        torch.testing.assert_close(got.float(), want, atol=atol * 4, rtol=rtol, msg=lambda m: f"{name}: {m}")
+
+
+TINY = [3, 12, 1, 7, 9]  # physics-like ragged event sizes
+
+
+@requires_cuda
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_self_attention_fp32(with_bias: bool) -> None:
+    _run_case(TINY, None, H=8, D=16, dtype=torch.float32, with_bias=with_bias, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+@pytest.mark.parametrize(
+    "dtype,atol",
+    [(torch.bfloat16, 3e-2), (torch.float16, 6e-3)],
+)
+def test_self_attention_half_precision(dtype: torch.dtype, atol: float) -> None:
+    _run_case(TINY, None, H=8, D=16, dtype=dtype, with_bias=True, atol=atol, rtol=atol)
+
+
+@requires_cuda
+def test_fp32_bias_with_bf16_qkv() -> None:
+    """The pairwise embedder may emit an fp32 bias under bf16 autocast."""
+    _run_case(
+        TINY, None, H=8, D=16, dtype=torch.bfloat16, with_bias=True, atol=3e-2, rtol=3e-2, bias_dtype=torch.float32
+    )
+
+
+@requires_cuda
+@pytest.mark.parametrize("head_dim", [24, 80, 128])
+def test_non_power_of_two_and_max_head_dims(head_dim: int) -> None:
+    _run_case([5, 2, 17], None, H=2, D=head_dim, dtype=torch.float32, with_bias=True, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+def test_sequences_crossing_block_boundaries() -> None:
+    _run_case([130, 257, 64, 100], None, H=4, D=32, dtype=torch.float32, with_bias=True, atol=3e-4, rtol=3e-4)
+
+
+@requires_cuda
+def test_cross_attention_pooling_shape() -> None:
+    """Fixed query count per sample against a ragged key pack (attention pooling)."""
+    _run_case([4, 4, 4], [9, 1, 23], H=8, D=16, dtype=torch.float32, with_bias=True, atol=1e-4, rtol=1e-4)
+    _run_case([1, 1, 1, 1], [3, 30, 2, 11], H=8, D=16, dtype=torch.float32, with_bias=False, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+def test_cross_attention_with_empty_kv_sample() -> None:
+    """A sample with zero keys must produce a zero output row block."""
+    _run_case([2, 3, 2], [4, 0, 6], H=4, D=16, dtype=torch.float32, with_bias=True, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+def test_single_token_events() -> None:
+    _run_case([1], None, H=8, D=16, dtype=torch.float32, with_bias=True, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+def test_repeated_runs_are_bit_identical() -> None:
+    """No autotune/race nondeterminism: fwd and all grads are bit-stable."""
+    torch.manual_seed(1)
+    lens = [12, 3, 129, 64, 1, 33] * 4
+    cu = torch.zeros(len(lens) + 1, dtype=torch.int32, device=DEV)
+    cu[1:] = torch.tensor(lens, device=DEV, dtype=torch.int32).cumsum(0)
+    T, H, D, B, L = int(cu[-1]), 8, 16, len(lens), max(lens)
+
+    q = torch.randn(T, H, D, device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn_like(q, requires_grad=True)
+    bias = torch.randn(B, H, L, L, device=DEV, dtype=torch.bfloat16, requires_grad=True)
+    do = torch.randn(T, H, D, device=DEV, dtype=torch.bfloat16)
+
+    ref: tuple[torch.Tensor, ...] | None = None
+    for _ in range(5):
+        for t in (q, k, v, bias):
+            t.grad = None
+        out = flash_bias_varlen_self_attention(q, k, v, cu, L, bias=bias)
+        out.backward(do)
+        cur = (out.detach().clone(), q.grad.clone(), k.grad.clone(), v.grad.clone(), bias.grad.clone())
+        if ref is None:
+            ref = cur
+            continue
+        for name, a, b in zip(["out", "dq", "dk", "dv", "dbias"], ref, cur):
+            assert torch.equal(a, b), f"{name} not bit-identical across runs"
+
+
+@requires_cuda
+def test_no_cross_sample_leakage() -> None:
+    """Perturbing sample j must not change sample i's output."""
+    lens = [5, 7, 4]
+    q, cu = _make_pack(lens, 4, 16, torch.float32, seed=0)
+    k, _ = _make_pack(lens, 4, 16, torch.float32, seed=1)
+    v, _ = _make_pack(lens, 4, 16, torch.float32, seed=2)
+
+    out = flash_bias_varlen_self_attention(q, k, v, cu, max(lens))
+
+    k2 = k.clone()
+    k2[int(cu[1]) : int(cu[2])] += 100.0  # blow up sample 1's keys
+    out2 = flash_bias_varlen_self_attention(q, k2, v, cu, max(lens))
+
+    torch.testing.assert_close(out[: int(cu[1])], out2[: int(cu[1])])
+    torch.testing.assert_close(out[int(cu[2]) :], out2[int(cu[2]) :])
+    assert not torch.allclose(out[int(cu[1]) : int(cu[2])], out2[int(cu[1]) : int(cu[2])])
+
+
+@requires_cuda
+def test_max_seqlen_overestimate_is_valid() -> None:
+    """An over-large max_seqlen (static cap) must not change the result."""
+    lens = [3, 9, 5]
+    q, cu = _make_pack(lens, 4, 16, torch.float32, seed=0)
+    k, _ = _make_pack(lens, 4, 16, torch.float32, seed=1)
+    v, _ = _make_pack(lens, 4, 16, torch.float32, seed=2)
+    bias = torch.randn(3, 4, 32, 32, device=DEV)
+
+    tight = flash_bias_varlen_self_attention(q, k, v, cu, max(lens), bias=bias)
+    loose = flash_bias_varlen_self_attention(q, k, v, cu, 32, bias=bias)
+    torch.testing.assert_close(tight, loose)
+
+
+@requires_cuda
+class TestValidation:
+    def _qkv(self):
+        q, cu = _make_pack([3, 4], 2, 16, torch.float32, seed=0)
+        return q, q.clone(), q.clone(), cu
+
+    def test_rejects_wrong_bias_shape(self) -> None:
+        q, k, v, cu = self._qkv()
+        bad = torch.randn(2, 3, 4, 4, device=DEV)  # H mismatch
+        with pytest.raises(ValueError, match="bias must be"):
+            flash_bias_varlen_self_attention(q, k, v, cu, 4, bias=bad)
+
+    def test_rejects_too_small_bias(self) -> None:
+        q, k, v, cu = self._qkv()
+        bad = torch.randn(2, 2, 3, 3, device=DEV)  # smaller than max_seqlen
+        with pytest.raises(ValueError, match="smaller than"):
+            flash_bias_varlen_self_attention(q, k, v, cu, 4, bias=bad)
+
+    def test_rejects_non_int32_cu_seqlens(self) -> None:
+        q, k, v, cu = self._qkv()
+        with pytest.raises(ValueError, match="int32"):
+            flash_bias_varlen_self_attention(q, k, v, cu.long(), 4)
+
+    def test_rejects_mismatched_sample_counts(self) -> None:
+        q, k, v, cu = self._qkv()
+        cu_k = torch.tensor([0, 3, 5, 7], dtype=torch.int32, device=DEV)
+        with pytest.raises(ValueError, match="same number of samples"):
+            flash_bias_varlen_attention(q, k, v, cu, cu_k, 4, 4)
+
+    def test_rejects_head_dim_over_128(self) -> None:
+        q = torch.randn(4, 2, 160, device=DEV)
+        cu = torch.tensor([0, 4], dtype=torch.int32, device=DEV)
+        with pytest.raises(ValueError, match="head dim"):
+            flash_bias_varlen_self_attention(q, q, q, cu, 4)

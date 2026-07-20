@@ -221,7 +221,6 @@ def _make_model(*, injection_mode: str | None, dim: int = 16) -> ParticleTransfo
         composer=composer,
         stream_fuser=None,
         use_varlen=False,
-        modality_dropout_p=0.0,
     ).eval()
 
 

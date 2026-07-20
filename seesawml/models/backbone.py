@@ -85,7 +85,6 @@ class Backbone(ABC, nn.Module):
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
         use_varlen: bool = False,
-        modality_dropout_p: float = 0.0,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         source_film_config: SourceFiLMConfig | None = None,
@@ -105,7 +104,6 @@ class Backbone(ABC, nn.Module):
         self.use_varlen = use_varlen
         self.source_conditioning_config = source_conditioning_config or SourceConditioningConfig()
         self.model_config = model_config
-        self.modality_dropout_p = float(modality_dropout_p)
         self.moe_config = moe_config
         self.source_film_config = source_film_config
 
@@ -170,11 +168,6 @@ class Backbone(ABC, nn.Module):
         # pooling
         self.pooling_config: PoolingConfig = pooling_config if pooling_config is not None else PoolingConfig()
 
-        # per-modality token ranges in the post-prepend dense stream - used by `_apply_modality_dropout`
-        self._modality_token_ranges: dict[str, tuple[int, int]] = (
-            self._build_modality_token_ranges() if self.composer is not None else {}
-        )
-
     def _setup_composer_projection(self, composer: Composer | None, embedding_dim: int) -> None:
         if composer is None or composer.dim == embedding_dim:
             self._project_to_backbone = False
@@ -210,95 +203,6 @@ class Backbone(ABC, nn.Module):
                 "Composer is flat-only but the StreamFuser does not prepend any of the side "
                 f"modalities ({side_names}) onto the main stream."
             )
-
-    def _build_modality_token_ranges(self) -> dict[str, tuple[int, int]]:
-        """`name -> (start, stop)` layout of every named modality in the
-        post-prepend dense stream: each prepended event-kind side embedder and
-        each main particle modality. CLS and registers are excluded.
-        """
-        if self.composer is None:
-            return {}
-
-        ranges: dict[str, tuple[int, int]] = {}
-        offset = 0
-
-        if self.stream_fuser is not None:
-            for name in self.stream_fuser.pre_backbone_groups:
-                if name == "cls":
-                    offset += self.composer._n_cls
-                    continue
-
-                if name == "registers":
-                    offset += self.composer._n_registers
-                    continue
-
-                n_side = self.composer._n_side_per_embedder.get(name, 0)
-                if n_side > 0 and name in self.composer.side_names:
-                    ranges[name] = (offset, offset + n_side)
-
-                offset += n_side
-
-        for name in self.composer.main_names:
-            cap = self.composer.expected_max_tokens.get(name)
-            if cap is None:
-                raise RuntimeError(
-                    f"modality token layout requires `composer.expected_max_tokens[{name!r}]` to be set!"
-                )
-
-            ranges[name] = (offset, offset + cap)
-            offset += cap
-
-        return ranges
-
-    def _apply_modality_dropout(self, stream: DenseTokenStream) -> DenseTokenStream:
-        """Per-event, per-modality Bernoulli dropout with inverted-keep rescaling.
-
-        Surviving modalities are scaled by `1 / (1 - p)` so the
-        train-time expected per-modality activation magnitude matches
-        the eval-time magnitude (where every modality is kept). Mirrors
-        standard `nn.Dropout`'s inverted-keep convention.
-
-        The "rescue" step guarantees every event keeps at least one
-        modality (otherwise an unlucky Bernoulli sample at high `p`
-        would feed an empty sequence to attention).
-        """
-        ranges = list(self._modality_token_ranges.values())
-
-        if not ranges:
-            return stream
-
-        B, N, _ = stream.tokens.shape
-        device = stream.tokens.device
-        n_mods = len(ranges)
-
-        keep = (torch.rand(B, n_mods, device=device) > self.modality_dropout_p).to(stream.tokens.dtype)
-
-        row_has_any = keep.sum(dim=1, keepdim=True) > 0.0
-        rescue_idx = torch.randint(0, n_mods, (B,), device=device)
-        rescue = torch.zeros_like(keep)
-        rescue.scatter_(1, rescue_idx.unsqueeze(1), 1.0)
-        keep = torch.where(row_has_any, keep, rescue)
-
-        keep_p = float(self.modality_dropout_p)
-        if keep_p > 0.0:
-            keep = keep / (1.0 - keep_p)
-
-        token_keep = stream.tokens.new_ones(B, N, 1)
-        for i, (start, stop) in enumerate(ranges):
-            token_keep[:, start:stop, :] = keep[:, i : i + 1].unsqueeze(-1)
-
-        new_tokens = stream.tokens * token_keep
-        new_valid = stream.valid & (token_keep.squeeze(-1) > 0)
-
-        return DenseTokenStream(
-            tokens=new_tokens,
-            valid=new_valid,
-            modality_ids=stream.modality_ids,
-            kinematics=stream.kinematics,
-            has_kin=stream.has_kin,
-            side=stream.side,
-            known_max_seqlen=stream.known_max_seqlen,
-        )
 
     def _pre_main_encoder_hook(
         self,

@@ -1,11 +1,8 @@
-from typing import Callable
-
 import torch
 from einops import rearrange
 from torch import nn
 
 from seesawml.models.attention.attend import Attend, VarlenAttend
-from seesawml.models.attention.flex_varlen import FlexVarlenContext, FlexVarlenCrossContext
 from seesawml.models.components.norms import select_norm
 
 
@@ -31,6 +28,7 @@ class _AttentionBase(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.heads = heads
@@ -53,6 +51,7 @@ class _AttentionBase(nn.Module):
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
             sdp_backend=sdp_backend,
+            varlen_backend=varlen_backend,
         )
 
 
@@ -105,7 +104,7 @@ class Attention(_AttentionBase):
 
 
 class VarlenAttention(_AttentionBase):
-    """Variable-length self-attention via flex_attention."""
+    """Variable-length self-attention via the flash-bias varlen kernel."""
 
     _attend_cls: type[nn.Module] = VarlenAttend
     attend: VarlenAttend
@@ -113,9 +112,12 @@ class VarlenAttention(_AttentionBase):
     def forward(
         self,
         x: torch.Tensor,
-        ctx: FlexVarlenContext,
-        score_mod: Callable | None = None,
+        cu_seqlens: torch.Tensor,
+        max_seqlen: int,
+        bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """`x`: packed `(T_total, D)`. `bias`: optional additive `(B, H, L, L)`
+        attention-logit bias in per-sample local coordinates."""
         if self.pre_norm:
             x = self.norm(x)
 
@@ -123,7 +125,7 @@ class VarlenAttention(_AttentionBase):
         k, v = self.to_kv(x).chunk(2, dim=-1)
 
         q, k, v = (rearrange(t, "n (h d) -> n h d", h=self.heads) for t in (q, k, v))
-        attn = self.attend.forward_self(q, k, v, self.scale, ctx, score_mod=score_mod)
+        attn = self.attend.forward_self(q, k, v, self.scale, cu_seqlens, max_seqlen, bias=bias)
 
         out = rearrange(attn, "n h d -> n (h d)")
         return self.to_out(out)
@@ -188,6 +190,7 @@ class CrossAttention(_AttentionBase):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__(
             dim,
@@ -199,6 +202,7 @@ class CrossAttention(_AttentionBase):
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
             sdp_backend=sdp_backend,
+            varlen_backend=varlen_backend,
         )
         if pre_norm:
             self.context_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
@@ -235,12 +239,12 @@ class CrossAttention(_AttentionBase):
 
 
 class VarlenCrossAttention(_AttentionBase):
-    """Variable-length cross-attention via flex_attention.
+    """Variable-length cross-attention via the flash-bias varlen kernel.
 
     Queries come from a packed stream `x` of length `T_q`, keys/values from
-    a separate packed stream `context` of length `T_k`. Cross-sample leakage
-    is blocked by the `FlexVarlenCrossContext.block_mask`, which gates
-    attention on `seq_id_q == seq_id_k`.
+    a separate packed stream `context` of length `T_k`. The i-th sequence of
+    the query pack attends only to the i-th sequence of the key pack - the
+    kernel never crosses `cu_seqlens` boundaries.
     """
 
     _attend_cls: type[nn.Module] = VarlenAttend
@@ -257,6 +261,7 @@ class VarlenCrossAttention(_AttentionBase):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__(
             dim,
@@ -268,6 +273,7 @@ class VarlenCrossAttention(_AttentionBase):
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
             sdp_backend=sdp_backend,
+            varlen_backend=varlen_backend,
         )
         if pre_norm:
             self.context_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
@@ -276,7 +282,10 @@ class VarlenCrossAttention(_AttentionBase):
         self,
         x: torch.Tensor,
         context: torch.Tensor,
-        ctx: FlexVarlenCrossContext,
+        cu_seqlens_q: torch.Tensor,
+        cu_seqlens_k: torch.Tensor,
+        max_seqlen_q: int,
+        max_seqlen_k: int,
     ) -> torch.Tensor:
         if self.pre_norm:
             x = self.norm(x)
@@ -286,7 +295,7 @@ class VarlenCrossAttention(_AttentionBase):
         k, v = self.to_kv(context).chunk(2, dim=-1)
 
         q, k, v = (rearrange(t, "n (h d) -> n h d", h=self.heads) for t in (q, k, v))
-        attn = self.attend.forward_cross(q, k, v, self.scale, ctx)
+        attn = self.attend.forward_cross(q, k, v, self.scale, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k)
 
         out = rearrange(attn, "n h d -> n (h d)")
         return self.to_out(out)

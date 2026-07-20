@@ -145,6 +145,7 @@ nav = [
       { "Slurm Handler" = "api/utils/slurm_handler.md" },
       { "Slurm Submit" = "api/utils/slurm_submit.md" },
       { Tuning = "api/utils/tuning.md" },
+      { "Varlen Ops" = "api/utils/varlen_ops.md" },
     ] },
   ] },
 ]

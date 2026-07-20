@@ -10,12 +10,12 @@ from torch import nn
 
 from seesawml.models.attention.config import build_attention_config
 from seesawml.models.attention.pooling import PoolingConfig
-from seesawml.registry import BACKBONE_REGISTRY, ensure_backbones_registered
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.source_film import SourceFiLMConfig
 from seesawml.models.components.stream_fuser import StreamFuser, build_model_stream_fuser
 from seesawml.models.embeddings.composer import Composer, ComposerAux, build_model_composer
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
+from seesawml.registry import BACKBONE_REGISTRY, ensure_backbones_registered
 
 if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
@@ -117,12 +117,21 @@ def build_backbone(
         tasks=tasks,
         model_config=model_config,
         use_varlen=_uses_varlen(sources_conf),
-        modality_dropout_p=float(backbone_cfg.get("modality_dropout_p", 0.0)),
         source_conditioning_config=source_conditioning_config,
         moe_config=moe_cfg,
         source_film_config=source_film_config,
         pooling_config=PoolingConfig.from_yaml(backbone_cfg.get("pooling", None)),
     )
+
+    if attn_config is not None:
+        block_cfg = attn_config.block
+        if getattr(backbone, "use_varlen", False):
+            logging.info(f"Attention backend: packed varlen path with the {block_cfg.varlen_backend!r} kernel.")
+        elif block_cfg.sdp_backend and any(block_cfg.sdp_backend.values()):
+            enabled = sorted(k for k, v in block_cfg.sdp_backend.items() if v)
+            logging.info(f"Attention backend: dense SDPA with enabled kernels {enabled}.")
+        else:
+            logging.info("Attention backend: dense manual (einsum) attention, no sdp_backend set.")
 
     if backbone_cfg.get("compile", False):
         compile_kwargs = OmegaConf.to_container(backbone_cfg.get("compile_kwargs", {}), resolve=True) or {}
@@ -131,6 +140,20 @@ def build_backbone(
 
             # hack to make varlen models compile without triton errors
             _inductor_cfg.triton.coalesce_tiling_analysis = False
+
+            if compile_kwargs.get("fullgraph", False):
+                logging.warning(
+                    "compile_kwargs.fullgraph=true is incompatible with the varlen path "
+                    "(the attention kernel runs outside the compiled graph). Forcing fullgraph=false."
+                )
+                compile_kwargs["fullgraph"] = False
+
+            if compile_kwargs.get("dynamic") is False:
+                logging.warning(
+                    "compile_kwargs.dynamic=false recompiles on every new packed length on the "
+                    "varlen path and will exhaust the recompile limit. Forcing dynamic=true."
+                )
+                compile_kwargs["dynamic"] = True
 
         recompile_limit = int(backbone_cfg.get("recompile_limit", 8))
         torch._dynamo.config.recompile_limit = recompile_limit

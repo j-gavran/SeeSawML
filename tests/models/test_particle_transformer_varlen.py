@@ -17,7 +17,7 @@ Exercises the data flow that ``use_varlen=True`` uses without MET:
   emit the combined-reorder metadata.
 
 A CUDA-gated end-to-end test exercises the full forward through
-``flex_attention``; CPU runs only the data-plane methods.
+the varlen Triton kernel; CPU runs only the data-plane methods.
 """
 
 from __future__ import annotations
@@ -125,7 +125,6 @@ def _make_model(
         composer=composer,
         stream_fuser=None,
         use_varlen=use_varlen,
-        modality_dropout_p=0.0,
     )
     model.eval()
     return model
@@ -348,10 +347,10 @@ def test_dense_extract_kinematics_dispatches_on_cu_seqlens() -> None:
 
 def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
     """End-to-end exercise of the varlen pairwise-bias data flow without
-    running the flex-attention encoder: extract varlen kinematics, build
-    the pairwise bias, and verify it scatters onto the main-stream positions
+    running the varlen encoder: extract varlen kinematics, build the
+    pairwise bias, and verify it scatters onto the main-stream positions
     (`n_pre..n_pre + max_combined`) with zeros outside — matching the
-    per-event compact layout that `LayoutConverter._varlen_to_dense` produces.
+    per-sample local coordinates of the packed stream.
     """
     jet_lens = [3, 1, 4, 2]
     el_lens = [1, 2, 0, 1]
@@ -366,20 +365,10 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
     N = n_pre + max_combined
     H = model.pairwise_embedder.output_dim
 
-    # `_build_pairwise_bias` only reads `stream.tokens.shape[1]` from the
-    # second argument; build a minimal stand-in to avoid running the
-    # full composer.
-    class _FakeStream:
-        def __init__(self, B: int, N: int, D: int) -> None:
-            self.tokens = torch.zeros(B, N, D)
-
-    assert model.composer is not None
-    fake_stream = _FakeStream(B=B, N=N, D=model.composer.dim)  # type: ignore[arg-type]
-
     with torch.no_grad():
         kin = model._extract_kinematics(batch)
         scatter_index = model._varlen_scatter_index(kin)
-        bias = model._build_pairwise_bias(kin, fake_stream, scatter_index=scatter_index)  # type: ignore[arg-type]
+        bias = model._build_pairwise_bias(kin, N, scatter_index=scatter_index)
 
     assert isinstance(bias, torch.Tensor)
     assert bias.shape == (B, H, N, N)
@@ -405,7 +394,7 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
 
 def test_varlen_extract_kinematics_rejects_missing_metadata() -> None:
     """Without `batch['metadata']`, the varlen path raises before the encoder
-    runs — so the diagnostic is on CPU and doesn't need flex_attention.
+    runs — so the diagnostic is on CPU and doesn't need the GPU kernel.
     """
     model = _make_model(use_varlen=True)
     batch = _make_varlen_batch([2, 1], [1, 0], [0, 1])
@@ -465,9 +454,9 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="varlen flex_attention requires CUDA")
-def test_varlen_forward_end_to_end_flex_attention() -> None:
-    """Full forward on a varlen batch through the flex_attention encoder."""
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
+def test_varlen_forward_end_to_end() -> None:
+    """Full forward on a varlen batch through the flash-bias varlen encoder."""
     jet_lens = [3, 1, 4, 2]
     el_lens = [1, 2, 0, 1]
     mu_lens = [0, 1, 2, 2]
@@ -477,14 +466,8 @@ def test_varlen_forward_end_to_end_flex_attention() -> None:
     batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=11)
     batch = _batch_to_device(batch, device)
 
-    try:
-        with torch.no_grad():
-            out = model(batch)
-    except Exception as exc:
-        msg = str(exc)
-        if "Inductor" in type(exc).__name__ or "flex_attention" in msg or "inductor" in msg:
-            pytest.skip(f"flex_attention compile failed in this env: {type(exc).__name__}")
-        raise
+    with torch.no_grad():
+        out = model(batch)
 
     assert isinstance(out, dict)
     # Single ClassificationTask -> single per-task entry. n_classes=3.
@@ -492,3 +475,61 @@ def test_varlen_forward_end_to_end_flex_attention() -> None:
     logits = out[primary]
     assert logits.shape == (len(jet_lens), 3)
     assert torch.isfinite(logits).all()
+
+
+def _make_cross_pool_model(dim: int = 32, heads: int = 2, dim_head: int = 16) -> ParticleTransformer:
+    """Cross-attention-pooled variant: logits read the encoder output, so
+    gradient-flow tests can see the pairwise bias (the CLS variant above has
+    no class-attention tail and its readout never touches main tokens)."""
+    from seesawml.models.attention.pooling import PoolingConfig
+
+    embedders = {name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()}
+    composer = Composer(
+        embedders=embedders,
+        dim=dim,
+        expected_max_tokens=dict(CAPS),
+        add_cls=False,
+        n_registers=0,
+        needs_kinematics=False,
+    )
+    attn_block = AttentionBlockConfig(
+        embedding_dim=dim,
+        heads=heads,
+        dim_head=dim_head,
+        attn_dropout=0.0,
+        ff_hidden_mult=2,
+        ff_dropout=0.0,
+        ff_block_variant="SwiGLU",
+        norm_type="RMSNorm",
+        qk_norm_type="RMSNorm",
+        talking_heads=False,
+        sdp_backend={"enable_math": True},
+    )
+    return ParticleTransformer(
+        attn_config=AttentionEncoderConfig(block=attn_block, depth=2),
+        tasks=ClassificationTask(n_classes=3),
+        model_config=ParticleTransformerConfig(particle_attention=_make_specs(None)),
+        composer=composer,
+        use_varlen=True,
+        pooling_config=PoolingConfig(kind="cross"),
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
+def test_varlen_backward_reaches_pairwise_embedder() -> None:
+    """The kernel's dbias path must deliver gradients to the pairwise
+    embedder through the full varlen model."""
+    device = torch.device("cuda")
+    model = _make_cross_pool_model().to(device).train()
+    batch = _batch_to_device(_make_varlen_batch([3, 1, 4, 2], [1, 2, 0, 1], [0, 1, 2, 2], seed=7), device)
+
+    loss = next(iter(model(batch).values())).square().sum()
+    loss.backward()
+
+    for name, p in model.pairwise_embedder.named_parameters():
+        assert p.grad is not None, f"no grad for pairwise_embedder.{name}"
+        assert torch.isfinite(p.grad).all(), f"non-finite grad for pairwise_embedder.{name}"
+        assert p.grad.abs().sum() > 0, f"zero grad for pairwise_embedder.{name}"
+
+    for name, p in model.main_encoder.named_parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all(), f"bad grad for main_encoder.{name}"

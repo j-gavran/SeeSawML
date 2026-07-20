@@ -176,8 +176,6 @@ class TestAttentionBlockClassAttention:
 @pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
 class TestVarlenAttentionBlock:
     def test_preserves_stream_shape(self) -> None:
-        from seesawml.models.attention.flex_varlen import build_flex_varlen_self_context
-
         block = (
             VarlenAttentionBlock(
                 embedding_dim=32,
@@ -197,10 +195,33 @@ class TestVarlenAttentionBlock:
             max_seqlen=5,
             modality_ids=torch.zeros(8, dtype=torch.long, device="cuda"),
         )
-        ctx = build_flex_varlen_self_context(cu, t_total=8)
-        out = block(stream, ctx=ctx)
+        out = block(stream)
         assert out.tokens.shape == stream.tokens.shape
         assert torch.equal(out.cu_seqlens, stream.cu_seqlens)
+
+    def test_preserves_stream_shape_with_bias(self) -> None:
+        block = (
+            VarlenAttentionBlock(
+                embedding_dim=32,
+                heads=2,
+                dim_head=16,
+                mlp_dim=32,
+                attn_dropout=0.0,
+                ff_dropout=0.0,
+            )
+            .to("cuda")
+            .eval()
+        )
+        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
+        stream = VarlenTokenStream(
+            tokens=torch.randn(8, 32, device="cuda"),
+            cu_seqlens=cu,
+            max_seqlen=5,
+            modality_ids=torch.zeros(8, dtype=torch.long, device="cuda"),
+        )
+        bias = torch.randn(2, 2, 5, 5, device="cuda")
+        out = block(stream, bias=bias)
+        assert out.tokens.shape == stream.tokens.shape
 
     def test_class_attention_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="does not support class_attention"):

@@ -14,7 +14,6 @@
 | `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each phi block. `null` disables. |
 | `set_pooling` | `mean` | How to collapse per-token features to one per-event vector. One of `mean`, `sum`, `max`, `attention`. |
 | `source_conditioning_mode` | `additive` | `additive`, `film`, or `null`. |
-| `modality_dropout_p` | `0.0` | Per-event modality dropout probability. |
 | `compile` | `true` | `torch.compile` the backbone. |
 | `compile_kwargs.dynamic` | `false` | Set `true` if sequence length varies at runtime. |
 

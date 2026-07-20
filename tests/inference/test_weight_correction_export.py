@@ -135,7 +135,6 @@ def _make_multitask_backbone(seed: int = 0) -> DeepSets:
         composer=composer,
         stream_fuser=None,
         use_varlen=False,
-        modality_dropout_p=0.0,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
         source_film_config=None,

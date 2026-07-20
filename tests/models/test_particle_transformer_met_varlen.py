@@ -148,7 +148,6 @@ def _make_model(
         composer=composer,
         stream_fuser=None,
         use_varlen=use_varlen,
-        modality_dropout_p=0.0,
     )
     model.eval()
     return model
@@ -248,18 +247,15 @@ def test_met_varlen_constructs_without_raising() -> None:
 
 @pytest.mark.skipif(
     not torch.cuda.is_available(),
-    reason="varlen forward uses flex_attention, which JIT-compiles via torch.inductor "
-    "and isn't reliable on the CPU build path; require CUDA for this test.",
+    reason="the varlen forward runs the flash-bias Triton kernel, which is GPU-only.",
 )
 def test_met_varlen_forward_runs_and_is_finite() -> None:
     """End-to-end varlen forward with MET produces finite logits.
 
-    Drives a 4-event batch through the full pipeline: composer ->
-    varlen->dense conversion -> kinematics + MET injection -> dense->varlen
-    -> encoder -> pool -> head. The injection scatter uses the dynamic
-    ``_varlen_scatter_index`` for the per-batch ``max_combined`` width;
-    on the old code that hardcoded ``self._scatter_index`` (which isn't
-    registered on the varlen path) this would AttributeError.
+    Drives a 4-event batch through the full packed pipeline: composer ->
+    kinematics + varlen MET injection -> flash-bias encoder -> pool -> head.
+    The injection gathers each packed token's MET embedding from the
+    per-batch ``max_combined``-wide local layout.
     """
     device = torch.device("cuda")
     model = _make_model(use_varlen=True, with_met=True).to(device)
@@ -271,19 +267,8 @@ def test_met_varlen_forward_runs_and_is_finite() -> None:
     )
     batch = _batch_to_device(batch, device)
 
-    try:
-        with torch.no_grad():
-            out = model(batch)
-    except Exception as exc:
-        # flex_attention/inductor compilation can fail on certain
-        # torch + Python combinations independent of the MET-varlen
-        # plumbing under test. Skip rather than fail when we hit one
-        # of those env-specific compile errors so this test stays
-        # honest about what it actually validates.
-        msg = str(exc)
-        if "Inductor" in type(exc).__name__ or "flex_attention" in msg or "inductor" in msg:
-            pytest.skip(f"flex_attention compile failed in this env: {type(exc).__name__}")
-        raise
+    with torch.no_grad():
+        out = model(batch)
 
     primary = next(iter(out))
     logits = out[primary]

@@ -4,6 +4,8 @@ from typing import Sequence
 
 from omegaconf import DictConfig
 
+from seesawml.models.attention.attend import VARLEN_BACKENDS
+
 
 @dataclass
 class AttentionBlockConfig:
@@ -18,8 +20,12 @@ class AttentionBlockConfig:
     qk_norm_type: str | None = "RMSNorm"
     talking_heads: bool = False
     sdp_backend: dict[str, bool] | None = None
+    varlen_backend: str = "triton"
 
     def __post_init__(self):
+        if self.varlen_backend not in VARLEN_BACKENDS:
+            raise ValueError(f"varlen_backend must be one of {VARLEN_BACKENDS}, got {self.varlen_backend!r}.")
+
         inner_dim = self.dim_head * self.heads
 
         if inner_dim == self.embedding_dim:
@@ -109,6 +115,7 @@ def build_attention_config(backbone: DictConfig, depth: int | None = None) -> At
         qk_norm_type=attention.get("qk_norm_type", "RMSNorm"),
         talking_heads=attention.get("talking_heads", False),
         sdp_backend=attention.get("sdp_backend", None),
+        varlen_backend=attention.get("varlen_backend", "triton"),
     )
 
     encoder = AttentionEncoderConfig(

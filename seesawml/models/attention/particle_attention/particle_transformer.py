@@ -34,7 +34,6 @@ from seesawml.models.attention.pooling import (
     VarlenAttentionPooling,
 )
 from seesawml.models.backbone import Backbone
-from seesawml.registry import register_backbone
 from seesawml.models.components.moe import (
     LearnedMoEFFNAdapter,
     ModalityMoEFFN,
@@ -48,8 +47,9 @@ from seesawml.models.components.stream_fuser import FusionContext, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
-from seesawml.models.embeddings.layout import LayoutConverter
 from seesawml.models.model_config import ModelConfig
+from seesawml.registry import register_backbone
+from seesawml.utils.varlen_ops import varlen_seq_index
 
 if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
@@ -83,7 +83,6 @@ class ParticleTransformer(Backbone):
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
         use_varlen: bool = False,
-        modality_dropout_p: float = 0.0,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         source_film_config: SourceFiLMConfig | None = None,
@@ -104,14 +103,11 @@ class ParticleTransformer(Backbone):
             composer=composer,
             stream_fuser=stream_fuser,
             use_varlen=use_varlen,
-            modality_dropout_p=modality_dropout_p,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
             source_film_config=source_film_config,
             pooling_config=pooling_config,
         )
-
-        self.layout_converter = LayoutConverter()
 
         # particle attention (pairwise-bias + optional MET)
         self.particle_attention = model_config.particle_attention
@@ -141,6 +137,7 @@ class ParticleTransformer(Backbone):
             drop_path_rates=attn_config.drop_path_rates,
             layer_scale_init=attn_config.layer_scale_init,
             sdp_backend=block_config.sdp_backend,
+            varlen_backend=block_config.varlen_backend,
             gradient_checkpointing=attn_config.gradient_checkpointing,
         )
 
@@ -524,6 +521,7 @@ class ParticleTransformer(Backbone):
             qk_norm_type=block_config.qk_norm_type,
             talking_heads=block_config.talking_heads,
             sdp_backend=block_config.sdp_backend,
+            varlen_backend=block_config.varlen_backend,
         )
 
         if self.pooling_config.mode == "multi_query":
@@ -563,44 +561,42 @@ class ParticleTransformer(Backbone):
         self._current_kin = kin
 
         # 2. Composer -> DenseTokenStream | VarlenTokenStream
-        any_stream = self.composer(batch, source_name=source_name)
+        stream = self.composer(batch, source_name=source_name)
 
         # 2b. Attach per-sample source_ids so TokenConditioning can broadcast them.
         if source_ids is not None:
-            any_stream.source_ids = source_ids
-            any_stream.source_name_indices = self._current_source_name_indices
+            stream.source_ids = source_ids
+            stream.source_name_indices = self._current_source_name_indices
 
         # 3. Project composer output up/down to the backbone's embedding_dim
         if self._project_to_backbone:
-            any_stream.tokens = self.composer_projection(any_stream.tokens)
-            if any_stream.side is not None:
-                any_stream.side.tokens = self.composer_projection(any_stream.side.tokens)
+            stream.tokens = self.composer_projection(stream.tokens)
+            if stream.side is not None:
+                stream.side.tokens = self.composer_projection(stream.side.tokens)
 
         # 4. Add per-token modality (+ optional source) conditioning.
-        any_stream = self.token_conditioning(any_stream)
+        stream = self.token_conditioning(stream)
 
-        # 4b. varlen -> dense boundary
-        if isinstance(any_stream, VarlenTokenStream):
-            dense_stream = self.layout_converter(any_stream)
-        else:
-            dense_stream = any_stream
-
-        # 5. StreamFuser pre-backbone (e.g. prepend `event` into main)
+        # 5. StreamFuser pre-backbone (e.g. prepend `event` into main).
+        # Varlen streams stay packed end-to-end - side tokens are inserted
+        # at the start of every packed sequence.
         fusion_ctx: FusionContext | None = None
         if self.stream_fuser is not None:
-            dense_stream, fusion_ctx = self.stream_fuser.pre_backbone(dense_stream)
+            stream, fusion_ctx = self.stream_fuser.pre_backbone(stream)
 
         # 5b. Save post-conditioning, post-fusion modality_ids for modality MoE
         # and the per-(source, modality) MoE diagnostics. This must run AFTER
         # the fuser since pre_backbone prepends side groups (e.g. `event`)
-        # into the main stream and grows N.
-        self._current_modality_ids = dense_stream.modality_ids
+        # into the main stream and grows the token count. Dense streams carry
+        # `(B, N)` ids, varlen streams packed `(T,)` ids.
+        self._current_modality_ids = stream.modality_ids
 
-        # 6. Modality dropout
-        if self.modality_dropout_p > 0.0 and self.training:
-            dense_stream = self._apply_modality_dropout(dense_stream)
+        is_varlen_stream = isinstance(stream, VarlenTokenStream)
 
-        # 7. Optional pairwise bias (kinematic + MET + ftag channels, runs in dense layout).
+        # 6. Optional pairwise bias (kinematic + MET + ftag channels). The
+        # bias lives in per-sample local coordinates: on the varlen path this
+        # matches the packed layout directly (particles sit at local offset
+        # `n_pre + k`), on the dense path it matches the padded token axis.
         bias: torch.Tensor | list[torch.Tensor] | None = None
         if kin is not None and self.particle_attention is not None:
             met_features = None
@@ -608,74 +604,54 @@ class ParticleTransformer(Backbone):
             if met_cfg is not None:
                 met_features = self._compute_met_features(batch, kin, met_cfg, self.met_calculator)
 
-            scatter_index = self._varlen_scatter_index(kin) if self.use_varlen else None
+            if is_varlen_stream:
+                scatter_index = self._varlen_scatter_index(kin)
+                n_total = self._n_pre + kin[0].shape[1]
+            else:
+                scatter_index = None
+                n_total = stream.tokens.shape[1]
+
             bias = self._build_pairwise_bias(
                 kin,
-                dense_stream,
+                n_total,
                 met_features=met_features,
                 scatter_index=scatter_index,
             )
 
-            # 7a. MET token-injection (opt-in via `particle_attention.met_injection`).
-            # Runs in dense layout - varlen path injects on the dense stream
-            # before the varlen kernel sees it.
+            # 6a. MET token-injection (opt-in via `particle_attention.met_injection`)
             inj_cfg = self.particle_attention.met_injection
             if inj_cfg is not None:
                 inj_features = self._compute_met_features(batch, kin, inj_cfg, self.met_injection_calculator)
-                dense_stream = self._inject_met(dense_stream, kin, inj_features, scatter_index)
+                if is_varlen_stream:
+                    stream = self._inject_met_varlen(stream, kin, inj_features)
+                else:
+                    stream = self._inject_met(stream, kin, inj_features, scatter_index)
 
-        # 7b. Pre-main-encoder hook - subclasses (CANDY) override to stash
+        # 6b. Pre-main-encoder hook - subclasses (CANDY) override to stash
         # per-forward state on `self` for blocks installed in the encoder to
         # consume via backbone backref. Default: pass-through.
-        self._pre_main_encoder_hook(kin, dense_stream)
+        self._pre_main_encoder_hook(kin, stream)
 
-        # 8. Main self-attention encoder
-        varlen_stream: VarlenTokenStream | None = None
-        skip_layout_convert = self.pooling_config.kind == "cross" and self.use_varlen
-        if self.use_varlen:
-            valid = dense_stream.valid
-            varlen_stream = self.layout_converter(dense_stream)
+        # 7. Main self-attention encoder (packed flash-bias kernel on varlen,
+        # SDPA/manual attention on dense - same weights either way)
+        stream = self.main_encoder(stream, bias=bias)
 
-            varlen_bias: torch.Tensor | list[torch.Tensor] | None
-            if bias is None:
-                varlen_bias = None
-            elif isinstance(bias, list):
-                varlen_bias_list: list[torch.Tensor] = []
-                for b in bias:
-                    varlen_bias_list.append(
-                        self.layout_converter.dense_bias_to_varlen(b, valid, varlen_stream.max_seqlen)  # type: ignore[union-attr]
-                    )
-                varlen_bias = varlen_bias_list
-            else:
-                varlen_bias = self.layout_converter.dense_bias_to_varlen(bias, valid, varlen_stream.max_seqlen)  # type: ignore[union-attr]
-
-            varlen_stream = self.main_encoder(varlen_stream, bias=varlen_bias)
-            if not skip_layout_convert:
-                dense_stream = self.layout_converter(varlen_stream)
-        else:
-            dense_stream = self.main_encoder(dense_stream, bias=bias)
-
-        if varlen_stream is not None and skip_layout_convert:
-            any_stream = varlen_stream
-        else:
-            any_stream = dense_stream
-
-        # 9. StreamFuser post-backbone (split prepended groups, run class-attn tail)
+        # 8. StreamFuser post-backbone (split prepended groups, run class-attn tail)
         if self.stream_fuser is not None and self.pooling_config.kind == "class":
-            any_stream = self.stream_fuser.post_backbone(any_stream, fusion_ctx)  # type: ignore[arg-type]
+            stream = self.stream_fuser.post_backbone(stream, fusion_ctx)  # type: ignore[arg-type]
 
-        # 9b. Subclass hook between StreamFuser post_backbone and the pooling tail.
+        # 8b. Subclass hook between StreamFuser post_backbone and the pooling tail.
         # At this point CLS lives in `any_stream.side["cls"]` (for class pooling)
         # and main particles are in `any_stream.tokens`. CANDY uses this to run its
         # class-attention rank-3 readout (CLS reads particle pairs in O(N²)) before
         # the final CLS pool.
-        any_stream = self._post_main_encoder_hook(any_stream, bias=bias)
+        stream = self._post_main_encoder_hook(stream, bias=bias)
 
-        # 10. Per-task heads: pool once, then route the pooled features
+        # 9. Per-task heads: pool once, then route the pooled features
         # through each task's head (heads live in self.heads, keyed by
         # task name). Returns dict[task_name -> logits]
         if self.pooling_config.kind == "cross":
-            pooled_full = self._pool_cross(any_stream)  # (B, Q, D)
+            pooled_full = self._pool_cross(stream)  # (B, Q, D)
             if self.pooling_config.mode == "per_task":  # `(B, n_tasks, D)` each task reads its own query slot
                 per_task_logits: dict[str, torch.Tensor] = {}
                 for i, (name, head) in enumerate(self.heads.items()):
@@ -686,6 +662,7 @@ class ParticleTransformer(Backbone):
             if self.pooling_config.mode == "multi_query":
                 if self.query_combiner is None:
                     raise RuntimeError("pooling.mode='multi_query' but no query combiner was built!")
+
                 # `(B, n_tasks * n_queries, D)` -> combine each task's
                 # `n_queries`-query block into its own `(B, D)` vector
                 combined = self.query_combiner.combine_blocks(pooled_full)  # (B, n_tasks, D)
@@ -697,16 +674,9 @@ class ParticleTransformer(Backbone):
 
             pooled = pooled_full[:, 0]  # shared: returns a single `(B, D)`, feeds every task's head
         else:
-            # Class pooling never reads from varlen - StreamFuser post_backbone has
-            # already converted back to dense. Verify and narrow the union type
-            # widened by `_post_main_encoder_hook`'s signature.
-            if not isinstance(any_stream, DenseTokenStream):
-                raise RuntimeError(
-                    f"Class pooling requires a DenseTokenStream after the post-encoder hook, "
-                    f"got {type(any_stream).__name__}. The StreamFuser tail must convert varlen "
-                    "back to dense before pooling."
-                )
-            pooled = self._pool_cls(any_stream)
+            # CLS lives in `side` (always dense), so class pooling reads it
+            # the same way from dense and varlen streams.
+            pooled = self._pool_cls(stream)
 
         per_task_logits = {}
         for name, head in self.heads.items():
@@ -714,7 +684,7 @@ class ParticleTransformer(Backbone):
 
         return per_task_logits
 
-    def _pool_cls(self, stream: DenseTokenStream) -> torch.Tensor:
+    def _pool_cls(self, stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
         """Return per-event pooled features from the CLS side token."""
         if stream.side is None or "cls" not in stream.side.slices:
             raise RuntimeError("ParticleTransformer expects the composer to have a CLS side token!")
@@ -999,6 +969,35 @@ class ParticleTransformer(Backbone):
         new_tokens = self.met_injector(stream.tokens, met_full)
         return replace(stream, tokens=new_tokens)
 
+    def _inject_met_varlen(
+        self,
+        stream: VarlenTokenStream,
+        kin: Kinematics,
+        met_features: torch.Tensor,
+    ) -> VarlenTokenStream:
+        """Varlen counterpart of `_inject_met`: gather each packed particle
+        token's MET embedding from the `(B, N_part)` local layout.
+
+        Particle `k` of a sample sits at local position `n_pre + k` in the
+        packed stream, so the gather is a direct local-coordinate lookup.
+        Prepended side tokens (local position < `n_pre`) receive nothing.
+        """
+        invalid = kin[4]  # (B, N_part) - True = padded
+
+        met_emb = self.met_embedder(met_features, mask=invalid)  # (B, N_part, D)
+        met_emb = met_emb * (~invalid).unsqueeze(-1).to(met_emb.dtype)
+
+        seq_id, local_pos = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
+        lp = local_pos - self._n_pre
+        take = (lp >= 0) & (lp < met_emb.shape[1])
+
+        # compile friendly clamped gather + mask multiply instead of `met_pack[take] = ...`
+        lp_safe = lp.clamp(min=0, max=met_emb.shape[1] - 1)
+        met_pack = met_emb[seq_id, lp_safe].to(stream.tokens.dtype) * take.unsqueeze(-1)
+
+        new_tokens = self.met_injector(stream.tokens, met_pack)
+        return replace(stream, tokens=new_tokens)
+
     def _varlen_scatter_index(
         self,
         kin: Kinematics,
@@ -1015,10 +1014,16 @@ class ParticleTransformer(Backbone):
     def _build_pairwise_bias(
         self,
         kin: Kinematics,
-        stream: DenseTokenStream,
+        n_total: int,
         met_features: torch.Tensor | None = None,
         scatter_index: torch.Tensor | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
+        """Build the pairwise bias and scatter it to `(B, H, n_total, n_total)`.
+
+        `n_total` is the per-sample local width of the full token stream
+        (prepended side tokens + particle slots): the padded token-axis
+        length on the dense path, `n_pre + max_combined` on the varlen path.
+        """
         pt, eta, phi, energy, invalid, modality_ids, flavor = kin
 
         # full channel stack (kinematic + MET + ftag) from the no-grad calculator
@@ -1041,11 +1046,11 @@ class ParticleTransformer(Backbone):
         else:
             idx = self._scatter_index
 
-        return self._finalize_bias(bias, idx, stream.tokens.shape[1])
+        return self._finalize_bias(bias, idx, n_total)
 
     def _apply_quantity_modality_gate(self, pair_features: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
         """Zero out per-pair channels that neither token's modality enables."""
-        # `_quantity_modality_mask` is a (n_modalities, C) bool buffer.
+        # `_quantity_modality_mask` is a (n_modalities, C) bool buffer
         per_token = self._quantity_modality_mask[modality_ids]  # (B, N, C)
         gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
         return pair_features * gate.to(pair_features.dtype)
@@ -1056,10 +1061,7 @@ class ParticleTransformer(Backbone):
         idx: torch.Tensor,
         n_total: int,
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Scatter the bias to the full stream layout.
-
-        Handles single or per-layer pairwise biases.
-        """
+        """Scatter the bias to the full stream layout. Handles single or per-layer pairwise biases."""
         if isinstance(bias, list):
             out: list[torch.Tensor] = []
             for b in bias:

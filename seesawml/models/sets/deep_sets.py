@@ -18,7 +18,7 @@ from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
-from seesawml.models.embeddings.layout import LayoutConverter
+from seesawml.utils.varlen_ops import pad_stream_to_dense
 from seesawml.models.model_config import ModelConfig
 
 if TYPE_CHECKING:
@@ -277,7 +277,7 @@ class DeepSets(Backbone):
 
     1. `Composer` -> token stream (dense or varlen).
     2. `TokenConditioning` adds modality + optional per-source embeddings.
-    3. Varlen -> dense conversion: `DeepSets` runs internally in dense layout
+    3. Varlen -> dense padding: `DeepSets` runs internally in dense layout
        so it can interoperate with `StreamFuser.pre_backbone` (prepending
        event/register side tokens) and modality dropout.
     4. Phi encoder: stack of `DeepSetsBlock` (pre-norm SwiGLU/GeGLU/GELU
@@ -306,7 +306,6 @@ class DeepSets(Backbone):
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
         use_varlen: bool = False,
-        modality_dropout_p: float = 0.0,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         source_film_config: SourceFiLMConfig | None = None,
@@ -332,7 +331,6 @@ class DeepSets(Backbone):
             composer=composer,
             stream_fuser=stream_fuser,
             use_varlen=use_varlen,
-            modality_dropout_p=modality_dropout_p,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
             source_film_config=source_film_config,
@@ -358,7 +356,6 @@ class DeepSets(Backbone):
         )
 
         self.set_pooling: str = ds_config.set_pooling
-        self.layout_converter = LayoutConverter()
 
         # phi encoder (per-token MLP stack)
         self.phi = DeepSetsEncoder(
@@ -449,7 +446,7 @@ class DeepSets(Backbone):
 
         # 5. Varlen -> dense, DeepSets runs the encoder + pool in dense layout
         if isinstance(any_stream, VarlenTokenStream):
-            dense_stream = self.layout_converter(any_stream)
+            dense_stream = pad_stream_to_dense(any_stream)
         else:
             dense_stream = any_stream
 
@@ -458,31 +455,27 @@ class DeepSets(Backbone):
         if self.stream_fuser is not None:
             dense_stream, _ = self.stream_fuser.pre_backbone(dense_stream)
 
-        # 7. Modality dropout
-        if self.modality_dropout_p > 0.0 and self.training:
-            dense_stream = self._apply_modality_dropout(dense_stream)
-
-        # 8. phi encoder
+        # 7. phi encoder
         tokens = dense_stream.tokens
         valid = dense_stream.valid
 
         tokens = self.phi(tokens, mask=valid)
 
-        # 9. Final pre-pool norm
+        # 8. Final pre-pool norm
         norm_mask = valid if self.final_norm_needs_mask else None
         tokens = self.final_norm(tokens, mask=norm_mask)
 
         dense_stream.tokens = tokens
 
-        # 10. Pool
+        # 9. Pool
         pooled = self._pool(dense_stream)
 
-        # 11. rho decoder. Per-task and multi_query attention pooling produce a
+        # 10. rho decoder. Per-task and multi_query attention pooling produce a
         # `(B, n_tasks, D)` stack (one vector per task) and rho broadcasts over
         # the task axis. Every other pooling produces a single `(B, D)` vector.
         decoded = self.rho(pooled)
 
-        # 12. Per-task heads
+        # 11. Per-task heads
         per_task_logits: dict[str, torch.Tensor] = {}
 
         per_task_pool = self.set_pooling == "attention" and self.pooling_config.mode in ("per_task", "multi_query")

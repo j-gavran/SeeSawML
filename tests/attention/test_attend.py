@@ -169,8 +169,29 @@ class TestAttend:
         with pytest.raises(ValueError, match="invalid key"):
             Attend(heads=2, dim_head=8, sdp_backend={"not_a_real_backend": True})
 
+    @pytest.mark.parametrize("sdp_backend", [None, {"enable_math": True}], ids=["manual", "sdp-math"])
+    def test_all_masked_row_bias_grad_is_finite(self, sdp_backend: dict[str, bool] | None) -> None:
+        """Padded (all-masked) query rows softmax to NaN internally. The
+        forward is guarded, but the bias gradient must also stay finite -
+        adding the bias after `masked_fill` used to leak the NaN backward
+        into the pairwise embedder."""
+        torch.manual_seed(0)
+        B, H, N, D = 2, 2, 5, 8
+        att = Attend(heads=H, dim_head=D, dropout_p=0.0, sdp_backend=sdp_backend)
+        q, k, v = _make_qkv(B, H, N, N, D)
 
-@pytest.mark.skipif(not HAS_CUDA, reason="varlen path requires flex_attention + CUDA")
+        valid = torch.tensor([[True, True, True, False, False], [True] * 5])
+        mask = (~valid)[:, None, :, None] | (~valid)[:, None, None, :]  # (B, 1, N, N)
+        bias = torch.randn(B, H, N, N, requires_grad=True)
+
+        out = att(q, k, v, scale=D**-0.5, mask=mask, bias=bias)
+        assert torch.isfinite(out).all()
+
+        out.square().sum().backward()
+        assert bias.grad is not None and torch.isfinite(bias.grad).all()
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="varlen path requires the Triton kernel + CUDA")
 class TestVarlenAttend:
     def _make_packed(self, T: int, H: int, Dh: int) -> tuple[torch.Tensor, ...]:
         q = torch.randn(T, H, Dh, device="cuda")
@@ -179,28 +200,31 @@ class TestVarlenAttend:
         return q, k, v
 
     def test_forward_self_shape(self) -> None:
-        from seesawml.models.attention.flex_varlen import build_flex_varlen_self_context
-
         H, Dh = 4, 16
         cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        ctx = build_flex_varlen_self_context(cu, t_total=8)
         att = VarlenAttend(heads=H, dim_head=Dh, dropout_p=0.0).to("cuda").eval()
         q, k, v = self._make_packed(8, H, Dh)
-        out = att.forward_self(q, k, v, scale=Dh**-0.5, ctx=ctx)
+        out = att.forward_self(q, k, v, scale=Dh**-0.5, cu_seqlens=cu, max_seqlen=5)
+        assert out.shape == (8, H, Dh)
+
+    def test_forward_self_with_bias_shape(self) -> None:
+        H, Dh = 4, 16
+        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
+        bias = torch.randn(2, H, 5, 5, device="cuda")
+        att = VarlenAttend(heads=H, dim_head=Dh, dropout_p=0.0).to("cuda").eval()
+        q, k, v = self._make_packed(8, H, Dh)
+        out = att.forward_self(q, k, v, scale=Dh**-0.5, cu_seqlens=cu, max_seqlen=5, bias=bias)
         assert out.shape == (8, H, Dh)
 
     def test_forward_cross_shape(self) -> None:
-        from seesawml.models.attention.flex_varlen import build_flex_varlen_cross_context
-
         H, Dh = 4, 16
         cu_q = torch.tensor([0, 2, 5], dtype=torch.int32, device="cuda")
         cu_k = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        ctx = build_flex_varlen_cross_context(cu_q, cu_k, t_q=5, t_k=8)
         att = VarlenAttend(heads=H, dim_head=Dh, dropout_p=0.0).to("cuda").eval()
         q = torch.randn(5, H, Dh, device="cuda")
         k = torch.randn(8, H, Dh, device="cuda")
         v = torch.randn(8, H, Dh, device="cuda")
-        out = att.forward_cross(q, k, v, scale=Dh**-0.5, ctx=ctx)
+        out = att.forward_cross(q, k, v, Dh**-0.5, cu_q, cu_k, 3, 5)
         assert out.shape == (5, H, Dh)
 
     def test_talking_heads_unsupported(self) -> None:

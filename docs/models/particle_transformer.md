@@ -153,7 +153,7 @@ Available options are:
 - `EFFICIENT_ATTENTION` is the implementation from the facebook xformers library.
 - `CUDNN_ATTENTION` is the implementation from the Nvidia CuDNN library.
 
-SDP can be configured under `backbone.sdp_backend`. When `null` (default), PyTorch selects the backend automatically.
+SDP can be configured under `backbone.attention.sdp_backend`. When `null` (default), the manual einsum attention runs instead of SDPA - at the small sequence lengths typical for event data this is often faster than the fused kernels.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -166,6 +166,15 @@ See [PyTorch documentation](https://docs.pytorch.org/docs/stable/generated/torch
 
 !!! note "Talking Heads and SDPA"
     `talking_heads: true` is not compatible with `sdp_backend` kernels. Talking heads requires the manual attention path.
+
+## Variable-Length Attention
+
+With `collate.layout: varlen` in the dataset config, events are packed end to end into one `(T, D)` buffer with `cu_seqlens` boundaries instead of being padded to a common length. The model never converts back to the padded layout - embedding, attention, MET injection, and pooling all work directly on the pack.
+
+Attention on the packed layout runs through the kernel named by [`backbone.attention.varlen_backend`](../config/backbone.md#backboneattentionvarlen_backend). The default `triton` backend is an in-house flash-attention kernel with support for the trainable additive pairwise bias, including its gradient. The bias stays in per-sample local coordinates: the kernel maps each packed token to its sample and local position and reads the matching bias entry, so rows past an event's own length are never touched.
+
+!!! note "Same weights, both layouts"
+    The dense and varlen paths share the same modules and parameters, so a checkpoint trained on the varlen layout runs unchanged on the dense path. This is what [ONNX export](../evaluation/onnx.md) relies on: training uses the packed Triton kernel, the exported graph uses dense SDPA.
 
 ## References
 

@@ -220,7 +220,7 @@ def _force_math_sdp_backend(model: nn.Module) -> int:
 
 
 def _is_varlen_backbone(backbone: nn.Module) -> bool:
-    """True if the backbone's encoder runs through `flex_attention` (`VarlenAttend`)."""
+    """True if the backbone's encoder runs through the packed varlen kernel (`VarlenAttend`)."""
     if getattr(backbone, "use_varlen", False):
         return True
     return any(isinstance(m, VarlenAttend) for m in backbone.modules())
@@ -236,7 +236,6 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
         "composer": getattr(backbone, "composer", None),
         "stream_fuser": getattr(backbone, "stream_fuser", None),
         "use_varlen": False,
-        "modality_dropout_p": float(getattr(backbone, "modality_dropout_p", 0.0)),
         "source_conditioning_config": getattr(backbone, "source_conditioning_config", None),
         "moe_config": getattr(backbone, "moe_config", None),
         "source_film_config": getattr(backbone, "source_film_config", None),
@@ -246,7 +245,7 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
     if kwargs["attn_config"] is None:
         kwargs["embedding_dim"] = getattr(backbone, "embedding_dim", None)
 
-    dense = cls(**{k: v for k, v in kwargs.items() if v is not None or k in ("use_varlen", "modality_dropout_p")})
+    dense = cls(**{k: v for k, v in kwargs.items() if v is not None or k == "use_varlen"})
 
     missing, unexpected = dense.load_state_dict(backbone.state_dict(), strict=False)
 
@@ -268,8 +267,8 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
 def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
     """Swap a varlen-built backbone to the dense SDP path in-place.
 
-    The varlen path uses `VarlenAttend` (flex_attention with packed
-    `cu_seqlens` + `combined_perm`); the dense path uses regular
+    The varlen path uses `VarlenAttend` (the flash-bias Triton kernel over
+    packed `cu_seqlens` + `combined_perm`); the dense path uses regular
     `Attend` modules over `(B, N, F)` tensors with a boolean valid mask.
     The dense rebuild copies all trained weights and shares the same
     backbone class - only `use_varlen` flips. Returns `True` if a swap
@@ -281,7 +280,7 @@ def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
     if not _is_varlen_backbone(wrapper.backbone):
         return False
 
-    logging.info("Backbone built on flex-varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
+    logging.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
     wrapper.backbone = _rebuild_dense_for_export(wrapper.backbone)
     return True
 

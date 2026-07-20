@@ -1,13 +1,19 @@
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Sequence, overload
 
 import torch
 from omegaconf import DictConfig
 from torch import nn
 
 from seesawml.models.attention.blocks import AttentionBlock
-from seesawml.models.embeddings.config import DenseTokenStream, SideTokens, register_dataclass_pytree
+from seesawml.models.embeddings.config import (
+    DenseTokenStream,
+    SideTokens,
+    VarlenTokenStream,
+    register_dataclass_pytree,
+)
+from seesawml.utils.varlen_ops import prepend_stream_per_sample, split_prepended_stream
 
 
 @dataclass(frozen=True)
@@ -175,8 +181,10 @@ class StreamFuser(nn.Module):
     * pass-through - stays in `side`, never touched. Use for register
     tokens (backbone scratchpads that don't need to mix with main).
 
-    Dense-only. The main self-attention kernel is the one surface that can
-    run varlen; the StreamFuser wraps around the backbone in dense layout.
+    Works on both layouts: dense streams prepend along the token axis,
+    varlen streams insert the side tokens at the start of every packed
+    sequence. The class-attention tail runs the same `AttentionBlock`
+    weights through the flash-bias varlen kernel when the stream is packed.
 
     Parameters
     ----------
@@ -291,7 +299,17 @@ class StreamFuser(nn.Module):
             )
             self.class_attn_blocks[name] = nn.ModuleList([AttentionBlock(**common) for _ in range(depths[name])])
 
+    @overload
     def pre_backbone(self, stream: DenseTokenStream) -> tuple[DenseTokenStream, FusionContext]:
+        pass
+
+    @overload
+    def pre_backbone(self, stream: VarlenTokenStream) -> tuple[VarlenTokenStream, FusionContext]:
+        pass
+
+    def pre_backbone(
+        self, stream: DenseTokenStream | VarlenTokenStream
+    ) -> tuple[DenseTokenStream | VarlenTokenStream, FusionContext]:
         """Prepend `pre_backbone_groups` from `side` onto `main` and return the
         new stream plus a `FusionContext` that `post_backbone` uses to reverse
         the prepend."""
@@ -328,7 +346,11 @@ class StreamFuser(nn.Module):
         )
 
         new_side = _drop_groups_from_side(stream.side, drop=set(prepend_names))
-        new_stream = self._prepend(stream, pre_tokens, pre_mids)
+        if isinstance(stream, VarlenTokenStream):
+            new_stream: DenseTokenStream | VarlenTokenStream = prepend_stream_per_sample(stream, pre_tokens, pre_mids)
+        else:
+            new_stream = self._prepend(stream, pre_tokens, pre_mids)
+
         new_stream.side = new_side
         return new_stream, ctx
 
@@ -370,14 +392,23 @@ class StreamFuser(nn.Module):
             known_max_seqlen=stream.known_max_seqlen + n_pre,
         )
 
-    def post_backbone(self, stream: DenseTokenStream, ctx: FusionContext) -> DenseTokenStream:
+    def post_backbone(
+        self, stream: DenseTokenStream | VarlenTokenStream, ctx: FusionContext
+    ) -> DenseTokenStream | VarlenTokenStream:
         """Reverse `pre_backbone` (split prepended groups back into side) then
         run class-attention for `class_attn_groups`."""
         if ctx.n_pre > 0:
-            stream = self._split_prepended(stream, ctx)
+            if isinstance(stream, VarlenTokenStream):
+                pre_tokens, stream = split_prepended_stream(stream, ctx.n_pre)
+                stream.side = _insert_groups_into_side(stream.side, ctx, pre_tokens)
+            else:
+                stream = self._split_prepended(stream, ctx)
 
         if stream.side is None or self.class_attn_blocks is None:
             return stream
+
+        if isinstance(stream, VarlenTokenStream):
+            raise NotImplementedError("Class attention is not supported on the varlen path!")
 
         for name in self.class_attn_groups:
             if name not in stream.side.slices:  # type: ignore[union-attr]

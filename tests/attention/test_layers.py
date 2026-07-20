@@ -136,13 +136,18 @@ class TestCrossAttention:
 @pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
 class TestVarlenAttention:
     def test_output_shape(self) -> None:
-        from seesawml.models.attention.flex_varlen import build_flex_varlen_self_context
-
         layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
         cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
         x = torch.randn(8, 32, device="cuda")
-        ctx = build_flex_varlen_self_context(cu, t_total=8)
-        out = layer(x, ctx)
+        out = layer(x, cu, 5)
+        assert out.shape == (8, 32)
+
+    def test_output_shape_with_bias(self) -> None:
+        layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
+        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
+        x = torch.randn(8, 32, device="cuda")
+        bias = torch.randn(2, 2, 5, 5, device="cuda")
+        out = layer(x, cu, 5, bias=bias)
         assert out.shape == (8, 32)
 
 
@@ -153,13 +158,10 @@ class TestVarlenCrossAttention:
         assert hasattr(layer, "context_norm")
 
     def test_output_shape(self) -> None:
-        from seesawml.models.attention.flex_varlen import build_flex_varlen_cross_context
-
         layer = VarlenCrossAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
         cu_q = torch.tensor([0, 2, 5], dtype=torch.int32, device="cuda")
         cu_k = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
         x = torch.randn(5, 32, device="cuda")
         ctx_tokens = torch.randn(8, 32, device="cuda")
-        ctx = build_flex_varlen_cross_context(cu_q, cu_k, t_q=5, t_k=8)
-        out = layer(x, ctx_tokens, ctx)
+        out = layer(x, ctx_tokens, cu_q, cu_k, 3, 5)
         assert out.shape == (5, 32)

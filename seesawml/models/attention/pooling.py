@@ -5,7 +5,6 @@ import torch
 from torch import nn
 
 from seesawml.models.attention.attend import build_adjacency_mask
-from seesawml.models.attention.flex_varlen import build_flex_varlen_cross_context
 from seesawml.models.attention.layers import CrossAttention, VarlenCrossAttention
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
@@ -153,6 +152,7 @@ class AttentionPooling(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
@@ -195,6 +195,7 @@ class VarlenAttentionPooling(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
@@ -209,19 +210,25 @@ class VarlenAttentionPooling(nn.Module):
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
             sdp_backend=sdp_backend,
+            varlen_backend=varlen_backend,
         )
 
     def forward(self, stream: VarlenTokenStream) -> torch.Tensor:
         B = stream.cu_seqlens.shape[0] - 1
         device = stream.tokens.device
         t_q = B * self.num_queries
-        t_k = stream.tokens.shape[0]
 
         q_packed = self.queries.unsqueeze(0).expand(B, -1, -1).reshape(t_q, -1)
-        cu_seqlens_q = torch.arange(B + 1, device=device, dtype=stream.cu_seqlens.dtype) * self.num_queries
+        cu_seqlens_q = torch.arange(B + 1, device=device, dtype=torch.int32) * self.num_queries
 
-        ctx = build_flex_varlen_cross_context(cu_seqlens_q, stream.cu_seqlens, t_q, t_k)
-        out = self.attn(q_packed, stream.tokens, ctx)  # (t_q, D)
+        out = self.attn(
+            q_packed,
+            stream.tokens,
+            cu_seqlens_q,
+            stream.cu_seqlens,
+            self.num_queries,
+            stream.max_seqlen,
+        )  # (t_q, D)
         return out.view(B, self.num_queries, -1)
 
 
@@ -362,6 +369,7 @@ class FieldAttentionPool(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
+        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         if not modality_names:
