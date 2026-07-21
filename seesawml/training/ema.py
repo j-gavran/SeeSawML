@@ -7,14 +7,13 @@ During validation, a second copy (backup) is briefly held. Total overhead
 is 2x model size permanently, 3x during validation.
 """
 
+from __future__ import annotations
+
 import logging
 from typing import Any
 
 import lightning as L
 import torch
-from lightning.pytorch.callbacks import EMAWeightAveraging as LitEMACallback
-
-__all__ = ["EMACallback", "LitEMACallback"]
 
 
 class EMACallback(L.Callback):
@@ -134,6 +133,108 @@ class EMACallback(L.Callback):
         self._initialized = False
         self._step: int = 0
         self._reset_done: bool = False
+
+    @classmethod
+    def from_schedule(
+        cls,
+        steps_per_epoch: int | None,
+        epochs: int | None,
+        pct_start: float | None,
+        decay: float | None = None,
+        window_pct: float | None = None,
+        warmup_power: float = 2.0 / 3.0,
+        min_decay: float = 0.0,
+        reset_at_step: int | None = None,
+        decay_after_reset: float | None = None,
+    ) -> EMACallback:
+        """Build an EMA callback from an OneCycleLR-style schedule description.
+
+        Describes the warmup the same way `OneCycleLR` describes the LR cycle:
+        the run length via `steps_per_epoch` and `epochs`, and the warmup
+        length as a fraction `pct_start` of the total steps. The raw warmup
+        ramp then crosses the target decay exactly at
+        $t_w = \\text{pct\\_start} \\cdot \\text{total\\_steps}$, after which the
+        clamp holds it there. This fixes `warmup_gamma` in closed form:
+
+        $$
+        \\gamma = \\frac{t_w}{(1 - \\alpha)^{-1/p} - 1}
+        $$
+
+        The target decay can be given directly (`decay`) or derived from the
+        averaging window expressed as a fraction of the run (`window_pct`):
+
+        $$
+        \\alpha = 1 - \\frac{1}{\\text{window\\_pct} \\cdot \\text{total\\_steps}}
+        $$
+
+        Parameters
+        ----------
+        steps_per_epoch : int
+            Optimizer steps per epoch. Keep equal to the scheduler value.
+        epochs : int
+            Total training epochs. `total_steps = steps_per_epoch * epochs`.
+        pct_start : float
+            Fraction of `total_steps` in (0, 1) at which the warmup ramp
+            reaches the target decay.
+        decay : float | None
+            Target EMA decay in (0, 1). Set either this or `window_pct`.
+        window_pct : float | None
+            Averaging window as a fraction of `total_steps` in (0, 1).
+            Derives `decay` via the window relation above. Set either this
+            or `decay`.
+        warmup_power : float
+            Ramp shape exponent. Must be > 0 in this style (a zero power
+            disables the ramp, which contradicts `pct_start`).
+        min_decay, reset_at_step, decay_after_reset
+            Passed through unchanged, see the class docstring.
+        """
+        if steps_per_epoch is None or epochs is None or pct_start is None:
+            raise ValueError("Schedule-style EMA config requires steps_per_epoch, epochs and pct_start.")
+
+        if not 0.0 < pct_start < 1.0:
+            raise ValueError(f"pct_start must be in (0, 1), got {pct_start}.")
+
+        if decay is not None and window_pct is not None:
+            raise ValueError("Set exactly one of decay or window_pct, got both.")
+
+        if warmup_power <= 0.0:
+            raise ValueError(f"warmup_power must be > 0, got {warmup_power}.")
+
+        total_steps = steps_per_epoch * epochs
+
+        if window_pct is not None:
+            if not 0.0 < window_pct < 1.0:
+                raise ValueError(f"window_pct must be in (0, 1), got {window_pct}.")
+
+            window_steps = window_pct * total_steps
+            if window_steps <= 1.0:
+                raise ValueError(
+                    f"window_pct * total_steps must be > 1 step, got {window_steps:.2f} "
+                    f"(window_pct={window_pct}, total_steps={total_steps})."
+                )
+            decay = 1.0 - 1.0 / window_steps
+
+        elif decay is None:
+            raise ValueError("Set exactly one of decay or window_pct, got neither.")
+
+        warmup_steps = pct_start * total_steps
+        warmup_gamma = warmup_steps / ((1.0 - decay) ** (-1.0 / warmup_power) - 1.0)
+
+        logging.info(
+            f"EMA resolved: total_steps={total_steps}, "
+            f"warmup ends at step {round(warmup_steps)} ({100.0 * pct_start:.1f}% of training), "
+            f"decay={decay:.6f} (window ~{1.0 / (1.0 - decay):.0f} steps), "
+            f"warmup_gamma={warmup_gamma:.4f}."
+        )
+
+        return cls(
+            decay=decay,
+            warmup_gamma=warmup_gamma,
+            warmup_power=warmup_power,
+            min_decay=min_decay,
+            reset_at_step=reset_at_step,
+            decay_after_reset=decay_after_reset,
+        )
 
     def _effective_decay(self) -> float:
         """Step-dependent decay (timm-style warmup).

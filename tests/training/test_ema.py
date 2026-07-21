@@ -86,6 +86,65 @@ class TestEMADecayValidation:
             EMACallback(decay=1.5)
 
 
+class TestEMAFromSchedule:
+    def test_reproduces_hand_tuned_gamma(self) -> None:
+        # base_training.yaml legacy values: decay=0.999, warmup_gamma=0.310
+        # correspond to the ramp reaching the ceiling at ~9800 of 204800 steps.
+        cb = EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=0.0479, decay=0.999)
+        assert cb.decay == 0.999
+        assert cb.warmup_gamma == pytest.approx(0.310, rel=0.01)
+        assert cb.warmup_power == pytest.approx(2.0 / 3.0)
+
+    def test_window_pct_derives_decay(self) -> None:
+        # window = 0.01 * 100_000 = 1000 steps -> decay = 1 - 1/1000
+        cb = EMACallback.from_schedule(steps_per_epoch=1000, epochs=100, pct_start=0.05, window_pct=0.01)
+        assert cb.decay == pytest.approx(0.999)
+
+    def test_ramp_reaches_decay_at_pct_start(self) -> None:
+        cb = EMACallback.from_schedule(steps_per_epoch=100, epochs=100, pct_start=0.1, decay=0.999)
+        warmup_end = 1000  # 0.1 * 10_000
+
+        cb._step = warmup_end // 2
+        assert cb._effective_decay() < 0.999
+
+        cb._step = warmup_end
+        assert cb._effective_decay() == pytest.approx(0.999, abs=1e-9)
+
+        cb._step = 2 * warmup_end
+        assert cb._effective_decay() == 0.999
+
+    def test_gamma_scales_linearly_with_run_length(self) -> None:
+        short = EMACallback.from_schedule(steps_per_epoch=1000, epochs=10, pct_start=0.05, decay=0.999)
+        long = EMACallback.from_schedule(steps_per_epoch=1000, epochs=100, pct_start=0.05, decay=0.999)
+        assert long.warmup_gamma == pytest.approx(10.0 * short.warmup_gamma)
+
+    def test_missing_required_raises(self) -> None:
+        with pytest.raises(ValueError, match="requires steps_per_epoch"):
+            EMACallback.from_schedule(steps_per_epoch=None, epochs=50, pct_start=0.05, decay=0.999)
+        with pytest.raises(ValueError, match="requires steps_per_epoch"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=None, decay=0.999)
+
+    def test_decay_and_window_pct_exclusive(self) -> None:
+        with pytest.raises(ValueError, match="exactly one"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=0.05, decay=0.999, window_pct=0.01)
+        with pytest.raises(ValueError, match="exactly one"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=0.05)
+
+    def test_pct_start_out_of_range_raises(self) -> None:
+        with pytest.raises(ValueError, match="pct_start"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=0.0, decay=0.999)
+        with pytest.raises(ValueError, match="pct_start"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=1.0, decay=0.999)
+
+    def test_zero_warmup_power_raises(self) -> None:
+        with pytest.raises(ValueError, match="warmup_power"):
+            EMACallback.from_schedule(steps_per_epoch=4096, epochs=50, pct_start=0.05, decay=0.999, warmup_power=0.0)
+
+    def test_tiny_window_raises(self) -> None:
+        with pytest.raises(ValueError, match="window_pct"):
+            EMACallback.from_schedule(steps_per_epoch=10, epochs=1, pct_start=0.5, window_pct=0.05)
+
+
 class TestEMAInitShadow:
     def test_shadow_matches_params(self) -> None:
         model = _SimpleModule()

@@ -144,18 +144,62 @@ weights are swapped into the model so that metrics reflect the averaged paramete
 swapped back out before the next training step. Checkpoints also save the shadow weights,
 so inference uses the averaged model.
 
+Configure the decay warmup the same way as the `OneCycleLR` scheduler block: describe the
+run by steps per epoch and epochs, and the warmup length as a fraction of the run. The
+raw decay parameters are derived from these, so there is nothing to hand-solve.
+
 | Key | Default | Description |
 |-----|---------|-------------|
-| `decay` | (required) | EMA decay. Effective window $\approx 1/(1-\text{decay})$ steps. |
+| `steps_per_epoch` | (required) | Optimizer steps per epoch. Keep equal to the scheduler value. |
+| `epochs` | (required) | Total training epochs. `total_steps = steps_per_epoch * epochs`. |
+| `pct_start` | (required) | Fraction of total steps in (0, 1) at which the warmup ramp reaches the target decay. |
+| `decay` | `null` | Target EMA decay. Set exactly one of `decay` or `window_pct`. |
+| `window_pct` | `null` | Averaging window as a fraction of total steps. Derives `decay`. |
+| `warmup_power` | `0.6667` | Ramp shape exponent (> 0). `2/3` matches Adam's default EMA warmup. |
 | `min_decay` | `0.0` | Minimum decay during warmup. `0.0` lets decay grow from 0. |
-| `warmup_gamma` | `1.0` | Warmup scale factor. |
-| `warmup_power` | `0.6667` | Warmup exponent. `2/3` matches Adam's default EMA warmup. |
 | `reset_at_step` | `null` | One-time shadow weight reset at this global step (WSD cooldown boundary). `null` disables. |
 | `decay_after_reset` | `null` | EMA decay to use after the reset fires. `null` keeps `decay`. |
 
+!!! example "EMA config"
+    ```yaml
+    ema:
+      steps_per_epoch: 4096   # keep equal to the OneCycleLR value
+      epochs: 50
+      pct_start: 0.048        # warmed up after ~4.8% of training
+      window_pct: 0.0049      # ~1000-step averaging window -> decay ~0.999
+    ```
+
+The derived values are logged at startup. With $T$ the total steps,
+$w$ = `window_pct`, $t_w$ = `pct_start` $\cdot\ T$ and $p$ = `warmup_power`,
+the resolver computes
+
+$$
+\alpha = 1 - \frac{1}{w \cdot T}
+\qquad
+\gamma = \frac{t_w}{(1 - \alpha)^{-1/p} - 1}
+$$
+
+so that the raw warmup ramp crosses the target decay exactly at step $t_w$, after which
+the clamp holds it there.
+
+!!! tip "Sizing the schedule"
+    A window of roughly 0.5-2% of the total steps is a practical starting point, so
+    `window_pct` between `0.005` and `0.02`. A larger window produces smoother shadow
+    weights but makes the EMA lag further behind the model as it converges. Set
+    `pct_start` to 5-10% so the EMA is fully warmed up for most of the run. Because both
+    knobs are fractions, a base config can fix them once and channel configs only need to
+    override `steps_per_epoch` and `epochs` to match their scheduler.
+
+!!! warning "Config inheritance"
+    Exactly one of `decay` or `window_pct` must be set. When a channel config inherits a
+    base that sets one of the pair and switches to the other, it must null out the key it
+    replaces. `warmup_gamma` is no longer a config key - it is derived from `pct_start`,
+    so remove it from any old config (a leftover value is ignored, not read).
+
 ### Warmup formula
 
-The effective decay at step $t$ is
+The config above resolves to a decay $\alpha$ and a scale $\gamma$. The effective decay
+the callback applies at step $t$ is
 
 $$
 d(t) = 1 - \left(1 + \frac{t}{\gamma}\right)^{-p}
@@ -165,10 +209,9 @@ $$
 \alpha_t = \operatorname{clamp}(d(t),\ \alpha_{\min},\ \alpha)
 $$
 
-where $\gamma$ = `warmup_gamma`, $p$ = `warmup_power` (default $\tfrac{2}{3}$),
-$\alpha_{\min}$ = `min_decay`, and $\alpha$ = `decay`.
-At step 0, $\alpha_0 = \alpha_{\min}$. As $t \to \infty$, $d(t) \to 1$ and the clamp
-holds $\alpha_t$ at $\alpha$.
+where $p$ = `warmup_power`, $\alpha_{\min}$ = `min_decay`, and $\alpha$ is the target
+decay. At step 0, $\alpha_0 = \alpha_{\min}$. As $t \to \infty$, $d(t) \to 1$ and the
+clamp holds $\alpha_t$ at $\alpha$.
 
 $\alpha_t$ is the decay used directly in the shadow weight update each step:
 
@@ -177,65 +220,17 @@ $$
 $$
 
 where $\theta$ is the current model parameters. During warmup $\alpha_t$ is small, so
-the shadow tracks the model closely. After the ramp it stabilizes at `decay` and the
-shadow averages over a window of $\approx 1/(1-\alpha)$ steps.
+the shadow tracks the model closely. After the ramp it stabilizes at the target decay
+and the shadow averages over a window of $\approx 1/(1-\alpha)$ steps.
 
-### Setting `decay`
-
-`decay` is the asymptotic ceiling the ramp approaches. It also sets the **EMA averaging
-window** - the characteristic number of steps over which the shadow weights are averaged:
-
-$$
-\text{window} = \frac{1}{1 - \texttt{decay}}
-$$
+The target decay sets the **EMA averaging window** - the characteristic number of steps
+over which the shadow weights are averaged, $\text{window} = 1/(1 - \alpha)$:
 
 | `decay` | window | character |
 |---|---|---|
 | 0.990 | 100 steps | very responsive, tracks model closely |
 | 0.999 | 1 000 steps | moderate |
 | 0.9999 | 10 000 steps | slow, lags behind recent updates |
-
-A larger window produces smoother shadow weights but makes the EMA less responsive to
-recent model changes. The window should be small relative to the LR-decay phase so the
-EMA can track the model as it converges.
-
-!!! tip "Sizing the window"
-    A window of roughly 0.5-2% of the LR-decay steps is a practical starting point:
-
-    ```python
-    lr_decay_steps = total_steps * (1 - pct_start)   # e.g. 63700 * 0.97 ≈ 61 800
-    window = lr_decay_steps * 0.01                   # 618 steps -> decay ≈ 0.9984
-    decay  = 1 - 1 / window
-    ```
-
-### Setting `warmup_gamma`
-
-`warmup_gamma` stretches the time axis of the ramp. Larger $\gamma$ means a slower ramp
-and the ceiling is reached later. The ceiling step $t^*$ (where the clamp first bites) is
-
-$$
-t^* = \gamma \left[\left(\frac{1}{1 - \texttt{decay}}\right)^{1/p} - 1\right]
-$$
-
-For `decay=0.999`, `warmup_power=2/3`:
-
-$$
-t^* \approx \gamma \times 31622
-\qquad \Longrightarrow \qquad
-\gamma = \frac{t^*}{31622}
-$$
-
-!!! tip "Choosing the ceiling step"
-    Set $t^*$ to 5-10% of `total_steps`, well before the bulk of LR decay has elapsed,
-    so the EMA is fully warmed up for most of training.
-
-    For a general `decay` and `warmup_power`:
-
-    ```python
-    t_star       = total_steps * 0.05
-    scale        = (1 / (1 - decay)) ** (1 / warmup_power) - 1
-    warmup_gamma = t_star / scale
-    ```
 
 ### Setting `reset_at_step` and `decay_after_reset`
 

@@ -10,7 +10,7 @@ import lightning.fabric.utilities.distributed as dist
 import mlflow
 import torch
 from f9columnar.ml.callbacks import DataModuleEpochHooks
-from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.callbacks import EMAWeightAveraging, ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
@@ -19,7 +19,7 @@ from lightning.pytorch.strategies import DDPStrategy
 from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
-from seesawml.training.ema import EMACallback, LitEMACallback
+from seesawml.training.ema import EMACallback
 from seesawml.utils.helpers import log_device_info
 from seesawml.utils.progress_bar import CustomRichProgressBar
 
@@ -84,28 +84,19 @@ def get_callbacks(
     use_lit_ema = lit_ema_config is not None
 
     if use_ema:
-        ema_decay = ema_config.get("decay", 0.9999)
-        warmup_gamma = ema_config.get("warmup_gamma", 1.0)
-        warmup_power = ema_config.get("warmup_power", 2.0 / 3.0)
-        min_decay = ema_config.get("min_decay", 0.0)
-        reset_at_step = ema_config.get("reset_at_step", None)
-        decay_after_reset = ema_config.get("decay_after_reset", None)
-        extra_callbacks.append(
-            EMACallback(
-                decay=ema_decay,
-                warmup_gamma=warmup_gamma,
-                warmup_power=warmup_power,
-                min_decay=min_decay,
-                reset_at_step=reset_at_step,
-                decay_after_reset=decay_after_reset,
-            )
+        ema_callback = EMACallback.from_schedule(
+            steps_per_epoch=ema_config.get("steps_per_epoch", None),
+            epochs=ema_config.get("epochs", None),
+            pct_start=ema_config.get("pct_start", None),
+            decay=ema_config.get("decay", None),
+            window_pct=ema_config.get("window_pct", None),
+            warmup_power=ema_config.get("warmup_power", 2.0 / 3.0),
+            min_decay=ema_config.get("min_decay", 0.0),
+            reset_at_step=ema_config.get("reset_at_step", None),
+            decay_after_reset=ema_config.get("decay_after_reset", None),
         )
-        logging.info(
-            f"EMA callback enabled (decay={ema_decay}, "
-            f"warmup_gamma={warmup_gamma}, warmup_power={warmup_power}, "
-            f"min_decay={min_decay}, reset_at_step={reset_at_step}, "
-            f"decay_after_reset={decay_after_reset})."
-        )
+        logging.info("EMA callback enabled.")
+        extra_callbacks.append(ema_callback)
 
     if use_lit_ema:
         lit_ema_decay = lit_ema_config.get("decay", 0.999)
@@ -115,7 +106,7 @@ def get_callbacks(
         lit_ema_device = lit_ema_config.get("device", None)
         lit_ema_use_buffers = lit_ema_config.get("use_buffers", True)
         extra_callbacks.append(
-            LitEMACallback(
+            EMAWeightAveraging(
                 device=lit_ema_device,
                 use_buffers=lit_ema_use_buffers,
                 decay=lit_ema_decay,

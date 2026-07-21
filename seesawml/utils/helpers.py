@@ -18,6 +18,15 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+# custom OmegaConf resolvers available in every config
+if not OmegaConf.has_resolver("len"):
+    # `${len:<list>}` -> list length
+    OmegaConf.register_new_resolver("len", lambda items: len(items))
+
+if not OmegaConf.has_resolver("exclude"):
+    # `${exclude:<list>,<drop>}` -> list without the dropped items (e.g. background = classes minus the signal)
+    OmegaConf.register_new_resolver("exclude", lambda items, drop: [x for x in items if x not in drop])
+
 
 def get_hash_key(
     dataset_conf: DictConfig | Mapping[str, Any],
