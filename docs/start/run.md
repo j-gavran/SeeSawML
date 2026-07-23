@@ -126,6 +126,49 @@ Reads the checkpoint specified by `backbone_config.checkpoint.load` (or `load_ch
 
 ---
 
+## Checkpoint Combination
+
+### `seesawml topk-model-average`
+
+Combine the top-k checkpoints of a training run into a single new checkpoint.
+
+Training saves the k best checkpoints ranked by the monitored metric (see `save_top_k` in the [training config reference](../config/training.md)). Because the monitor is noisy on its plateau, the single best checkpoint is partly a lucky draw. This command combines all top-k checkpoints in a run directory into one model, which averages that noise away.
+
+```bash
+seesawml topk-model-average <checkpoint_dir>
+seesawml topk-model-average <checkpoint_dir> --ensemble --ensemble-mode mean_prob
+```
+
+The positional `checkpoint_dir` is the run directory holding the top-k `*.ckpt` files. Every `*.ckpt` inside is a candidate except `last.ckpt` and previous outputs of this command, so re-running it is safe.
+
+| Flag | Default | Description |
+|---|---|---|
+| `-o` / `--output-name` | `topk_average.ckpt`, or `topk_ensemble.ckpt` with `--ensemble` | Filename of the output checkpoint written into the directory. |
+| `-k` / `--top-k` | use all | Keep only the best K checkpoints, ranked by the monitor value parsed from the filename. |
+| `--top-k-mode` | `min` | Whether a lower (`min`) or higher (`max`) monitor value is better. Match it to the training `monitor_mode`. |
+| `--ensemble` | off | Build a prediction ensemble over the checkpoints instead of averaging their weights. |
+| `--ensemble-mode` | `mean_prob` | How the ensemble combines member outputs per event. One of `mean_prob`, `mean_logit`, `max_confidence`. |
+
+!!! warning "Match `--top-k-mode` to your monitor"
+    The default `min` fits loss-like monitors. When training monitors significance (`monitor_mode: max`), pass `--top-k-mode max` together with `--top-k`, otherwise the worst checkpoints are selected.
+
+**Weight averaging** (the default) averages the `state_dict` float tensors of all top-k checkpoints. Everything else (epoch counters, `hyper_parameters`, non-float buffers) is taken from the member with the best monitor value parsed from its filename. Optimizer, scheduler, and callback states are dropped since they do not correspond to the averaged weights. The result is an ordinary checkpoint that `validate`, `closure`, `calibrate`, and `onnx-export` consume directly.
+
+**Ensemble mode** (`--ensemble`) keeps all member models and combines their predictions per event instead:
+
+- `mean_prob` averages softmax probabilities and returns log-probs, so downstream argmax and softmax behave exactly like logits
+- `mean_logit` averages raw logits
+- `max_confidence` returns, per event, the logits of the member whose top class probability is highest
+
+The ensemble checkpoint is inference-only. `validate`, `test`, and `closure` detect it and rebuild the ensemble automatically when it is set as `backbone_config.checkpoint.load`.
+
+`onnx-export` also consumes the ensemble checkpoint directly. The exported graph runs all members and combines them exactly like the Python model, so the C++ side needs no changes.
+
+!!! note "Averaging is cheap, ensembling is not"
+    The averaged model costs the same as a single model at inference. The ensemble runs every member per event, so an ensemble of 5 checkpoints is 5x slower and 5x larger. Try the average first and reach for the ensemble only if it wins in validation.
+
+---
+
 ## Inference
 
 ### `seesawml onnx-export`

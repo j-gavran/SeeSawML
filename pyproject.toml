@@ -206,5 +206,6 @@ download-open-data = "seesawml.scripts.download_open_data:download_open_data_cmd
 condor = "seesawml.utils.submit.condor_submit:condor"
 slurm = "seesawml.utils.submit.slurm_submit:slurm"
 onnx-export = "seesawml.inference.onnx_export:onnx_export"
+topk-model-average = "seesawml.inference.topk_model_average:topk_model_average"
 closure = "seesawml.inference.closure:closure"
 calibrate = "seesawml.calibration.calibrate:calibrate"

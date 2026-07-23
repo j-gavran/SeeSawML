@@ -21,6 +21,12 @@ from seesawml.calibration.gamma import resolve_focal_gamma_from_blob
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
+from seesawml.inference.weight_correction import (
+    DeployPhysicalPosterior,
+    DeploySignalScore,
+    resolve_export_weight_correction,
+    weight_correction_metadata,
+)
 from seesawml.inference.wrapper import (
     InferenceConfig,
     InferenceJaggedModality,
@@ -28,13 +34,8 @@ from seesawml.inference.wrapper import (
     MultiTaskInferenceWrapper,
     WeightCorrectionConfig,
 )
-from seesawml.inference.weight_correction import (
-    DeployPhysicalPosterior,
-    DeploySignalScore,
-    resolve_export_weight_correction,
-    weight_correction_metadata,
-)
 from seesawml.models.attention.attend import Attend, VarlenAttend
+from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
 
@@ -228,6 +229,11 @@ def _is_varlen_backbone(backbone: nn.Module) -> bool:
 
 def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
     """Reconstruct `backbone` with `use_varlen=False` and copy the trained weights."""
+    # an ensemble delegates backbone attributes to its first member
+    if isinstance(backbone, CheckpointEnsemble):
+        members = [_rebuild_dense_for_export(member) for member in backbone.models]
+        return CheckpointEnsemble(members, mode=backbone.mode)
+
     cls = type(backbone)
     kwargs: dict[str, Any] = {
         "tasks": list(getattr(backbone, "tasks", [])),

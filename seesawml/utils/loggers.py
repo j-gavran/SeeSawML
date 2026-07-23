@@ -192,6 +192,7 @@ def setup_logger(
     )
 
     logging.getLogger("numexpr").setLevel(logging.WARNING)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
 
     import lightning_utilities.core.rank_zero as _rz_module
 

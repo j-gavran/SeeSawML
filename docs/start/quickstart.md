@@ -12,6 +12,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 | Compute class / MC weights | `seesawml weights` | Optional - only needed when using class/MC weights |
 | All preprocessing at once | `seesawml prepare` | Optional shortcut - runs scale, weights, and quantiles in sequence |
 | Train | `seesawml train` | |
+| Combine top-k checkpoints | `seesawml topk-model-average` | Optional - average or ensemble the best checkpoints of a run |
 | Export to ONNX | `seesawml onnx-export` | |
 | Closure test | `seesawml closure` | |
 

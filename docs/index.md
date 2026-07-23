@@ -38,6 +38,7 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
     Prepare: `convert` · `scale` · `quantiles` · `weights`<br>
     Train & evaluate: `train` · `test` · `closure`<br>
+    Combine: `topk-model-average`<br>
     Export: `onnx-export`
 
     [Reference](start/run.md)

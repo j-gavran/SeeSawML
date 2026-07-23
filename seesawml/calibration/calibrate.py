@@ -121,6 +121,12 @@ def calibrate_model(config: DictConfig) -> None:
 
     blob = torch.load(ckpt_path, map_location="cpu", weights_only=False)
 
+    if "ensemble" in blob:
+        raise ValueError(
+            f"{ckpt_path} is a `topk-model-average --ensemble` checkpoint, which cannot be calibrated. "
+            "Calibrate the averaged checkpoint or the individual members instead."
+        )
+
     override = calib_config.get("gamma", None)
     gamma = resolve_focal_gamma_from_blob(blob, override=float(override) if override is not None else None)
     if gamma is None:

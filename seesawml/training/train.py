@@ -12,6 +12,7 @@ from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
+from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from seesawml.utils.helpers import write_resolved_config
@@ -104,6 +105,11 @@ def load_checkpoint(
         plot_dir=plot_dir,
         composer_aux=composer_aux,
     )
+
+    if "ensemble" in blob:
+        model.model = CheckpointEnsemble.load(ckpt_path, blob=blob)
+        model.eval()
+        return model
 
     state_dict = blob.get("state_dict", blob)
     # Non-persistent tracker buffers are rebuilt at construction and are absent from the

@@ -56,6 +56,7 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | `ff_block_variant` | `SwiGLU` | FFN activation. One of `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
 | `norm_type` | `RMSNorm` | Pre-norm type. One of `RMSNorm`, `LayerNorm`. |
 | `qk_norm_type` | `RMSNorm` | Per-head QK normalization. One of `RMSNorm`, `LayerNorm`, `null`. |
+| `gated` | `false` | Elementwise sigmoid gate on the attention output. Each head's SDPA output is multiplied by `sigmoid(x W_g)` computed from the pre-normed query-side input, so a token can scale down (or shut off) what attention writes into its residual stream. Adds one `dim x inner_dim` linear per layer. |
 | `drop_path_rate` | `0.0` | Stochastic depth drop probability, linearly scaled across layers. |
 | `first_attn_no_residual` | `false` | Remove residual on the first attention block. Can help with convergence at high depth. |
 | `gradient_checkpointing` | `false` | Recompute activations on backward pass (~30% overhead, ~60% memory saving). |
