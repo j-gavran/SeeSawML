@@ -45,6 +45,27 @@ def _make_dense(
 
 
 class TestAttentionBlockSelf:
+    def test_gated_reaches_attention_layer(self) -> None:
+        block = AttentionBlock(
+            embedding_dim=16, heads=2, dim_head=8, mlp_dim=32, attn_dropout=0.0, ff_dropout=0.0, gated=True
+        )
+        assert block.attn.gated
+        assert hasattr(block.attn, "to_gate")
+
+    def test_gated_encoder_gates_every_layer(self) -> None:
+        encoder = AttentionEncoder(
+            embedding_dim=16,
+            depth=3,
+            heads=2,
+            dim_head=8,
+            mlp_dim=32,
+            attn_dropout=0.0,
+            ff_dropout=0.0,
+            class_attention=True,
+            gated=True,
+        )
+        assert all(layer.attn.gated for layer in encoder.layers)
+
     def test_preserves_stream_shape(self) -> None:
         block = AttentionBlock(
             embedding_dim=16, heads=2, dim_head=8, mlp_dim=32, attn_dropout=0.0, ff_dropout=0.0

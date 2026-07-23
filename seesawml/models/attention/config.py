@@ -19,6 +19,7 @@ class AttentionBlockConfig:
     norm_type: str = "RMSNorm"
     qk_norm_type: str | None = "RMSNorm"
     talking_heads: bool = False
+    gated: bool = False
     sdp_backend: dict[str, bool] | None = None
     varlen_backend: str = "triton"
 
@@ -114,6 +115,7 @@ def build_attention_config(backbone: DictConfig, depth: int | None = None) -> At
         norm_type=attention.get("norm_type", "RMSNorm"),
         qk_norm_type=attention.get("qk_norm_type", "RMSNorm"),
         talking_heads=attention.get("talking_heads", False),
+        gated=attention.get("gated", False),
         sdp_backend=attention.get("sdp_backend", None),
         varlen_backend=attention.get("varlen_backend", "triton"),
     )

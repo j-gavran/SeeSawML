@@ -11,7 +11,7 @@ class _AttentionBase(nn.Module):
 
     Dense and varlen paths share parameters. A varlen-trained checkpoint
     can be loaded into the dense wrappers and produce numerically
-    equivalent outputs up to FP precision — the invariant that makes ONNX
+    equivalent outputs up to FP precision - this makes ONNX
     deployment on CPU portable from GPU training.
     """
 
@@ -27,6 +27,7 @@ class _AttentionBase(nn.Module):
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
+        gated: bool = False,
         sdp_backend: dict[str, bool] | None = None,
         varlen_backend: str = "triton",
     ) -> None:
@@ -34,6 +35,7 @@ class _AttentionBase(nn.Module):
         self.heads = heads
         self.dim_head = dim_head
         self.pre_norm = pre_norm
+        self.gated = gated
         self.scale = dim_head**-0.5
 
         if pre_norm:
@@ -44,6 +46,9 @@ class _AttentionBase(nn.Module):
         self.to_kv = nn.Linear(dim, inner_dim * 2, bias=False)
         self.to_out = nn.Linear(inner_dim, dim, bias=False)
 
+        if gated:
+            self.to_gate = nn.Linear(dim, inner_dim, bias=False)
+
         self.attend = self._attend_cls(
             heads,
             dim_head,
@@ -53,6 +58,15 @@ class _AttentionBase(nn.Module):
             sdp_backend=sdp_backend,
             varlen_backend=varlen_backend,
         )
+
+    def _gate(self, out: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        """Gate the concatenated head output with `sigmoid(x W_g)`, where `x`
+        is the pre-normed query-side input. Elementwise on the full inner dim,
+        so equivalent to gating each head's SDPA output before concatenation."""
+        if not self.gated:
+            return out
+
+        return out * torch.sigmoid(self.to_gate(x))
 
 
 class Attention(_AttentionBase):
@@ -100,7 +114,7 @@ class Attention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
-        return self.to_out(out)
+        return self.to_out(self._gate(out, x))
 
 
 class VarlenAttention(_AttentionBase):
@@ -128,7 +142,7 @@ class VarlenAttention(_AttentionBase):
         attn = self.attend.forward_self(q, k, v, self.scale, cu_seqlens, max_seqlen, bias=bias)
 
         out = rearrange(attn, "n h d -> n (h d)")
-        return self.to_out(out)
+        return self.to_out(self._gate(out, x))
 
 
 class ClassAttention(_AttentionBase):
@@ -165,7 +179,7 @@ class ClassAttention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
-        return self.to_out(out)
+        return self.to_out(self._gate(out, x))
 
 
 class CrossAttention(_AttentionBase):
@@ -189,6 +203,7 @@ class CrossAttention(_AttentionBase):
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
+        gated: bool = False,
         sdp_backend: dict[str, bool] | None = None,
         varlen_backend: str = "triton",
     ) -> None:
@@ -201,6 +216,7 @@ class CrossAttention(_AttentionBase):
             norm_type=norm_type,
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
+            gated=gated,
             sdp_backend=sdp_backend,
             varlen_backend=varlen_backend,
         )
@@ -235,7 +251,7 @@ class CrossAttention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, mask=mask)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
-        return self.to_out(out)
+        return self.to_out(self._gate(out, x))
 
 
 class VarlenCrossAttention(_AttentionBase):
@@ -260,6 +276,7 @@ class VarlenCrossAttention(_AttentionBase):
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
+        gated: bool = False,
         sdp_backend: dict[str, bool] | None = None,
         varlen_backend: str = "triton",
     ) -> None:
@@ -272,6 +289,7 @@ class VarlenCrossAttention(_AttentionBase):
             norm_type=norm_type,
             qk_norm_type=qk_norm_type,
             talking_heads=talking_heads,
+            gated=gated,
             sdp_backend=sdp_backend,
             varlen_backend=varlen_backend,
         )
@@ -298,4 +316,4 @@ class VarlenCrossAttention(_AttentionBase):
         attn = self.attend.forward_cross(q, k, v, self.scale, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k)
 
         out = rearrange(attn, "n h d -> n (h d)")
-        return self.to_out(out)
+        return self.to_out(self._gate(out, x))

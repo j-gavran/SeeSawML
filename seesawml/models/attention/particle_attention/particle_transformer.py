@@ -134,6 +134,7 @@ class ParticleTransformer(Backbone):
             norm_type=block_config.norm_type,
             qk_norm_type=block_config.qk_norm_type,
             talking_heads=block_config.talking_heads,
+            gated=block_config.gated,
             drop_path_rates=attn_config.drop_path_rates,
             layer_scale_init=attn_config.layer_scale_init,
             sdp_backend=block_config.sdp_backend,

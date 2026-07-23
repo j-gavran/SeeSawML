@@ -98,7 +98,8 @@ def _copy_block_params(src: torch.nn.Module, dst: torch.nn.Module) -> None:
 @requires_cuda
 @pytest.mark.parametrize("with_bias", [False, True])
 @pytest.mark.parametrize("qk_norm", [None, "RMSNorm"])
-def test_self_attention_parity(with_bias: bool, qk_norm: str | None) -> None:
+@pytest.mark.parametrize("gated", [False, True])
+def test_self_attention_parity(with_bias: bool, qk_norm: str | None, gated: bool) -> None:
     """Single VarlenAttentionBlock (self-attention) matches the dense AttentionBlock."""
     torch.manual_seed(0)
 
@@ -117,6 +118,7 @@ def test_self_attention_parity(with_bias: bool, qk_norm: str | None) -> None:
             attn_dropout=0.0,
             ff_dropout=0.0,
             qk_norm_type=qk_norm,
+            gated=gated,
             sdp_backend={"enable_math": True},
         )
         .to(DEVICE)
@@ -133,6 +135,7 @@ def test_self_attention_parity(with_bias: bool, qk_norm: str | None) -> None:
             attn_dropout=0.0,
             ff_dropout=0.0,
             qk_norm_type=qk_norm,
+            gated=gated,
         )
         .to(DEVICE)
         .to(DTYPE)

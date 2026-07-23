@@ -74,6 +74,54 @@ class TestAttention:
         assert out.shape == (1, 4, 16)
 
 
+class TestGatedAttention:
+    def test_gated_creates_gate_projection(self) -> None:
+        gated = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True)
+        plain = Attention(dim=16, heads=2, dim_head=8, dropout=0.0)
+        assert hasattr(gated, "to_gate")
+        assert not hasattr(plain, "to_gate")
+
+    def test_zero_gate_weights_halve_the_output(self) -> None:
+        """With `to_gate` zeroed the gate score is sigmoid(0) = 0.5 everywhere,
+        and since `to_out` has no bias the output is exactly half the ungated one."""
+        torch.manual_seed(0)
+        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
+        torch.nn.init.zeros_(layer.to_gate.weight)
+        x = torch.randn(2, 5, 16)
+        out_gated = layer(x)
+        layer.gated = False
+        out_plain = layer(x)
+        torch.testing.assert_close(out_gated, 0.5 * out_plain)
+
+    def test_gate_changes_output(self) -> None:
+        torch.manual_seed(0)
+        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
+        x = torch.randn(2, 5, 16)
+        out_gated = layer(x)
+        layer.gated = False
+        out_plain = layer(x)
+        assert not torch.allclose(out_gated, out_plain)
+
+    def test_gated_class_attention_shape(self) -> None:
+        layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
+        cls = torch.randn(2, 3, 16)
+        main = torch.randn(2, 7, 16)
+        assert layer(cls, context=main).shape == cls.shape
+
+    def test_gated_cross_attention_shape(self) -> None:
+        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
+        x = torch.randn(2, 3, 16)
+        ctx = torch.randn(2, 7, 16)
+        assert layer(x, ctx).shape == x.shape
+
+    @pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
+    def test_gated_varlen_shape(self) -> None:
+        layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0, gated=True).to("cuda").eval()
+        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
+        x = torch.randn(8, 32, device="cuda")
+        assert layer(x, cu, 5).shape == (8, 32)
+
+
 class TestClassAttention:
     def test_output_shape_matches_cls_tokens(self) -> None:
         layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
