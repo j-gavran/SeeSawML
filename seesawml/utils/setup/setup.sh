@@ -6,9 +6,6 @@ if ! command -v uv >/dev/null 2>&1; then
     export PATH="$HOME/.local/bin:$PATH"
 fi
 
-# enable the extra-build-dependencies feature used to build hydra-core (setuptools<81 for pkg_resources)
-export UV_PREVIEW_FEATURES="extra-build-dependencies"
-
 # resolve SeeSawML project root from this script's location (seesawml/utils/setup/setup.sh)
 # BASH_SOURCE works in bash; in zsh $0 is the sourced file path
 if [ -n "${BASH_SOURCE[0]:-}" ]; then

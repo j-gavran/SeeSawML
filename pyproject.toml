@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.12.0,<2.13.0",
+    "torch>=2.13.0,<2.14.0",
     "lightning>=2.5.3,<3",
     "mlflow==3.10.1",
     "comet_ml>=3.49.9,<4",
@@ -35,8 +35,8 @@ dependencies = [
     "atlasopenmagic>=1.3.0,<2",
     "pytorch-optimizer>=3.7.0,<4",
     "pytdigest>=0.1.4,<1",
-    "hydra-core>=1.3.3,<1.4; python_full_version < '3.14'",
-    "hydra-core>=1.3.3; python_full_version >= '3.14'",
+    "hydra-core==1.4.0.dev6",
+    "omegaconf>=2.4.0.dev13",
     "bitsandbytes>=0.49.2,<1",
     "nvidia-ml-py==13.595.45",
     "kernels>=0.16,<1",
@@ -73,10 +73,10 @@ url = "https://download.pytorch.org/whl/rocm7.2"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.12.0,<2.13.0"]
-torch-cu126 = ["torch>=2.12.0,<2.13.0"]
-torch-cu130 = ["torch>=2.12.0,<2.13.0"]
-torch-rocm72 = ["torch>=2.12.0,<2.13.0", "triton-rocm"]
+torch-cpu = ["torch>=2.13.0,<2.14.0"]
+torch-cu126 = ["torch>=2.13.0,<2.14.0"]
+torch-cu130 = ["torch>=2.13.0,<2.14.0"]
+torch-rocm72 = ["torch>=2.13.0,<2.14.0", "triton-rocm"]
 f9columnar = ["f9columnar"]
 jupyter = [
     "ipython>=8.21.0,<9",
@@ -99,8 +99,6 @@ docs = [
 ]
 
 [tool.uv]
-extra-build-dependencies = { hydra-core = ["setuptools<81"] }
-
 conflicts = [
     [
         { extra = "torch-cpu" },
@@ -118,10 +116,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "0a81696d613dfa994c9f9e856bd7e2f2a1fb8de2" }
-
-# This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
-hydra-core = { git = "https://github.com/facebookresearch/hydra.git", rev = "1ac07c7c001f73b2a6cdbc4c2ad700287cdf592c", marker = "python_full_version >= '3.14'" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "004f808520e831eeb2da0d68d8fc69692e06a042" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
