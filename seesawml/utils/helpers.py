@@ -18,6 +18,9 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+_UNSTAGED_PATHS: dict[str, str] = {}
+
+
 # custom OmegaConf resolvers available in every config
 if not OmegaConf.has_resolver("len"):
     # `${len:<list>}` -> list length
@@ -26,6 +29,11 @@ if not OmegaConf.has_resolver("len"):
 if not OmegaConf.has_resolver("exclude"):
     # `${exclude:<list>,<drop>}` -> list without the dropped items (e.g. background = classes minus the signal)
     OmegaConf.register_new_resolver("exclude", lambda items, drop: [x for x in items if x not in drop])
+
+
+def unstaged_path(path: str) -> str:
+    """Return the location `path` was staged from, or `path` itself if it was never staged."""
+    return _UNSTAGED_PATHS.get(path, path)
 
 
 def get_hash_key(
@@ -59,7 +67,7 @@ def get_hash_key(
         for src_name, src in sources_name_dct.items():
             data = src.get("data") or {}
             source_payload[src_name] = {
-                "paths": sorted(data.get("paths") or []),
+                "paths": sorted(unstaged_path(p) for p in (data.get("paths") or [])),
                 "key": data.get("key", ""),
                 "partitioned": src.get("partitioned"),
                 "processors": src.get("processors"),
@@ -323,6 +331,9 @@ def stage_source_paths(
     rewrite is a no-op for absolute paths and a plain `os.path.join` for
     relative ones.
 
+    Each rewrite is recorded in `_UNSTAGED_PATHS` so that [`get_hash_key`][] hashes
+    the pre-staging location instead of the tmp copy - see the note there.
+
     Parameters
     ----------
     sources : Any
@@ -349,7 +360,8 @@ def stage_source_paths(
             if os.path.isabs(p):
                 src_dir = os.path.dirname(p)
                 basename = os.path.basename(p)
-                resolved.append(os.path.join(_stager_input(_get_stager(src_dir, stagers)), basename))
+                unstaged = p
+                staged = os.path.join(_stager_input(_get_stager(src_dir, stagers)), basename)
             else:
                 if fallback_dir is None:
                     raise RuntimeError(
@@ -357,7 +369,11 @@ def stage_source_paths(
                         "but none was provided (set ANALYSIS_ML_NTUPLES_DIR or "
                         "ANALYSIS_ML_DATA_DIR depending on the command)."
                     )
-                resolved.append(os.path.join(_stager_input(_get_stager(fallback_dir, stagers)), p))
+                unstaged = os.path.join(fallback_dir, p)
+                staged = os.path.join(_stager_input(_get_stager(fallback_dir, stagers)), p)
+
+            _UNSTAGED_PATHS[staged] = unstaged
+            resolved.append(staged)
 
         source.data.paths = resolved
 
