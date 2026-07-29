@@ -25,6 +25,7 @@ TransformKind = Literal[
     "quantile_piecewise",
     "learnable_piecewise",
     "learnable_periodic",
+    "onehot",
 ]
 
 VARIABLE_KINDS: frozenset[str] = frozenset(get_args(VariableKind))

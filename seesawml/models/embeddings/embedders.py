@@ -1,12 +1,13 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import RMSNorm
-from seesawml.models.embeddings.categorical import PerSourceCategoricalEmbedding
+from seesawml.models.embeddings.categorical import PerSourceCategoricalEmbedding, PerSourceCategoricalOneHot
 from seesawml.models.embeddings.config import (
     NN_SCALER_TRANSFORMS,
     PERIODIC_TRANSFORMS,
@@ -99,6 +100,8 @@ class FieldEmbedder(nn.Module):
       (default) or `"cat"` (concatenate, then project back to `dim`).
     """
 
+    _float_probe: torch.Tensor
+
     def __init__(
         self,
         fields: list[FieldSpec],
@@ -108,6 +111,7 @@ class FieldEmbedder(nn.Module):
         per_field_weight: bool = False,
         fuse_norm_type: str | None = None,
         field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        skip_embedder: bool = False,
     ) -> None:
         super().__init__()
         if not fields:
@@ -116,11 +120,19 @@ class FieldEmbedder(nn.Module):
         self.fields = list(fields)
         self.dim = dim
         self.modality_name = modality_name
+        self.skip_embedder = skip_embedder  # skips the to sequence embedder
         self.encoders = nn.ModuleDict()
+
+        _skipped_width = 0  # only used when skip_embedder=True, to track the total width of the skipped encodings
 
         for f in self.fields:
             if f.kind == "continuous":
-                if f.transform in PIECEWISE_TRANSFORMS:
+                if self.skip_embedder:
+                    if f.transform in PIECEWISE_TRANSFORMS or f.transform in PERIODIC_TRANSFORMS:
+                        raise ValueError(f"{f.name}: transform {f.transform!r} cannot be skipped.")
+
+                    _skipped_width += 2 if f.transform == "periodic" else 1
+                elif f.transform in PIECEWISE_TRANSFORMS:
                     self.encoders[f.name] = build_piecewise_encoder(f.transform, f.piecewise, dim, f.name)
                 elif f.transform in PERIODIC_TRANSFORMS:
                     self.encoders[f.name] = build_periodic_encoder(f.transform, f.periodic, dim, f.name)
@@ -131,27 +143,60 @@ class FieldEmbedder(nn.Module):
                 if f.cardinalities_per_source is None:
                     raise ValueError(f"{f.name}: categorical requires `cardinalities_per_source`!")
 
-                self.encoders[f.name] = PerSourceCategoricalEmbedding(
-                    field_name=f.name,
-                    embedding_dim=dim,
-                    cardinalities_per_source=f.cardinalities_per_source,
-                )
+                if f.transform == "onehot":
+                    if not self.skip_embedder:
+                        raise ValueError(f"{f.name}: transform 'onehot' needs skip_embedder=True.")
+
+                    onehot = PerSourceCategoricalOneHot(
+                        field_name=f.name,
+                        embedding_dim=dim,
+                        cardinalities_per_source=f.cardinalities_per_source,
+                    )
+                    _skipped_width += onehot.n_slots
+                    self.encoders[f.name] = onehot
+                elif f.transform in {"none", "table"}:
+                    if self.skip_embedder:
+                        raise ValueError(
+                            f"{f.name}: skip_embedder=True is incompatible with categorical table embedding."
+                        )
+
+                    self.encoders[f.name] = PerSourceCategoricalEmbedding(
+                        field_name=f.name,
+                        embedding_dim=dim,
+                        cardinalities_per_source=f.cardinalities_per_source,
+                    )
+                else:
+                    raise ValueError(
+                        f"{f.name}: categorical transform must be 'none', 'table', or 'onehot', got {f.transform!r}."
+                    )
             elif f.kind == "vector":
+                if self.skip_embedder:
+                    raise ValueError(f"{f.name} cannot be skipped.")
+
                 if f.dim is None:
-                    raise ValueError(f"{f.name}: vector requires dim")
+                    raise ValueError(f"{f.name}: vector requires dim.")
 
                 self.encoders[f.name] = nn.Linear(f.dim, dim)
             else:
-                raise ValueError(f"unknown field kind: {f.kind}")
+                raise ValueError(f"unknown field kind: {f.kind}.")
 
-        self.per_field_norm: nn.ModuleDict | None = (
-            nn.ModuleDict({f.name: RMSNorm(dim) for f in self.fields}) if per_field_norm else None
-        )
+        # normed before the sum, so no field drowns the others out by magnitude
+        self.per_field_norm: nn.ModuleDict | None = None
+        if per_field_norm:
+            norms = nn.ModuleDict()
+            for f in self.fields:
+                norms[f.name] = RMSNorm(dim)
+
+            self.per_field_norm = norms
 
         # learnable per-field scalar weight
-        self.per_field_weight: nn.ParameterDict | None = (
-            nn.ParameterDict({f.name: nn.Parameter(torch.ones(())) for f in self.fields}) if per_field_weight else None
-        )
+        self.per_field_weight: nn.ParameterDict | None = None
+        if per_field_weight:
+            weights = nn.ParameterDict()
+            for f in self.fields:
+                weights[f.name] = nn.Parameter(torch.ones(()))
+
+            self.per_field_weight = weights
 
         self.fuse_norm: nn.Module | None
         if fuse_norm_type is None:
@@ -164,12 +209,21 @@ class FieldEmbedder(nn.Module):
             raise ValueError(f"fuse_norm_type must be 'LayerNorm', 'RMSNorm', or None, got {fuse_norm_type!r}.")
 
         # optional per-modality field_fuser net (combine mode + post-combine feed-forward)
-        field_fuser_cfg = (
-            field_fuser if isinstance(field_fuser, FieldFuserConfig) else build_field_fuser_config(field_fuser)
-        )
-        self.fuse_mode: str = "sum"
+        field_fuser_cfg: FieldFuserConfig | None
+        if isinstance(field_fuser, FieldFuserConfig):
+            field_fuser_cfg = field_fuser
+        else:
+            field_fuser_cfg = build_field_fuser_config(field_fuser)
+
+        # default to sum unless skip_embedder (cat is only valid with skip_embedder)
+        self.fuse_mode: str = "cat" if self.skip_embedder else "sum"
+
         self.cat_proj: nn.Module | None = None
         self.field_fuser_net: nn.Module | None = None
+
+        # projection is needed to get to `dim` that the model expects
+        if self.skip_embedder:
+            self.cat_proj = nn.Linear(_skipped_width, dim)
 
         if field_fuser_cfg is not None:
             if self.fuse_norm is not None and field_fuser_cfg.norm_type is not None:
@@ -190,6 +244,8 @@ class FieldEmbedder(nn.Module):
                 depth=field_fuser_cfg.depth,
                 residual=field_fuser_cfg.residual,
             )
+
+        self.register_buffer("_float_probe", torch.empty(0), persistent=False)
 
         self._init_weights()
 
@@ -248,7 +304,7 @@ class FieldEmbedder(nn.Module):
         """
         if f.kind == "continuous":
             if not x.is_floating_point():
-                x = x.to(torch.float32)
+                x = x.to(self._float_probe.dtype)
 
             valid = batch.get("valid", None)
             field_invalid = ~valid if valid is not None else None
@@ -259,7 +315,8 @@ class FieldEmbedder(nn.Module):
                 h = self.encoders[f.name](x, invalid=field_invalid)
             else:
                 h = self._apply_transform(x, f, invalid=field_invalid)
-                h = self.encoders[f.name](h)
+                if not self.skip_embedder:
+                    h = self.encoders[f.name](h)
 
         elif f.kind == "categorical":
             h = self.encoders[f.name](x.to(torch.long), source_name=source_name)
@@ -288,12 +345,18 @@ class FieldEmbedder(nn.Module):
         (currently `PerSourceQuantilePiecewiseEncodingLayer`), the
         rest ignore the kwarg.
         """
+        acc: torch.Tensor
         if self.fuse_mode == "cat":
+            combined = self.encode_stacked(batch, source_name=source_name)
+
             if self.cat_proj is None:
                 raise RuntimeError("FieldEmbedder: `cat` fuse mode requires a `cat_proj` projection!")
 
-            stacked = self.encode_stacked(batch, source_name=source_name)  # [..., F, dim]
-            acc: torch.Tensor = self.cat_proj(stacked.flatten(-2, -1))  # [..., dim]
+            # skipping leaves the fields already side by side, otherwise they are stacked
+            if not self.skip_embedder:
+                combined = combined.flatten(-2, -1)  # [..., F, dim] -> [..., F * dim]
+
+            acc = self.cat_proj(combined)
         else:
             summed: torch.Tensor | None = None
             for f in self.fields:
@@ -335,13 +398,13 @@ class FieldEmbedder(nn.Module):
         contributions: list[torch.Tensor] = []
         for f in self.fields:
             if f.name not in batch:
-                raise RuntimeError(
-                    f"FieldEmbedder.encode_stacked: field '{f.name}' missing from batch. "
-                    f"Stacked path requires all configured fields to be present (static F)."
-                )
+                raise RuntimeError(f"FieldEmbedder.encode_stacked: field '{f.name}' missing from batch. ")
 
             h = self._encode_field(f, batch[f.name], batch, source_name)
             contributions.append(h)
+
+        if self.skip_embedder:
+            return torch.cat(contributions, dim=-1)
 
         # stack on a new axis just before the dim axis, giving `(..., F, dim)`
         return torch.stack(contributions, dim=-2)
@@ -375,6 +438,7 @@ class EventEmbedder(nn.Module):
         per_field_weight: bool = False,
         fuse_norm_type: str | None = None,
         field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        skip_embedder: bool = False,
     ) -> None:
         super().__init__()
         if n_tokens < 1:
@@ -388,6 +452,7 @@ class EventEmbedder(nn.Module):
             per_field_weight=per_field_weight,
             fuse_norm_type=fuse_norm_type,
             field_fuser=field_fuser,
+            skip_embedder=skip_embedder,
         )
         self.dim = dim
         self.out_dim = dim
@@ -399,7 +464,7 @@ class EventEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: "nn.Module | None" = None,
+        field_pool: nn.Module | None = None,
         modality_name: str | None = None,
     ) -> DenseTokenStream:
         if field_pool is not None:
@@ -449,6 +514,7 @@ class ParticleEmbedder(nn.Module):
         per_field_weight: bool = False,
         fuse_norm_type: str | None = None,
         field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        skip_embedder: bool = False,
     ) -> None:
         super().__init__()
         self.field_embed = FieldEmbedder(
@@ -459,6 +525,7 @@ class ParticleEmbedder(nn.Module):
             per_field_weight=per_field_weight,
             fuse_norm_type=fuse_norm_type,
             field_fuser=field_fuser,
+            skip_embedder=skip_embedder,
         )
         self.dim = dim
         self.out_dim = dim
@@ -477,9 +544,9 @@ class ParticleEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: "nn.Module | None" = None,
+        field_pool: nn.Module | None = None,
         modality_name: str | None = None,
-    ):
+    ) -> DenseTokenStream | VarlenTokenStream:
         if "cu_seqlens" in batch:
             return self._forward_varlen(
                 batch, source_name=source_name, field_pool=field_pool, modality_name=modality_name
@@ -491,7 +558,7 @@ class ParticleEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: "nn.Module | None" = None,
+        field_pool: nn.Module | None = None,
         modality_name: str | None = None,
     ) -> DenseTokenStream:
         valid = batch["valid"]  # [B, N] bool
@@ -530,7 +597,7 @@ class ParticleEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: "nn.Module | None" = None,
+        field_pool: nn.Module | None = None,
         modality_name: str | None = None,
     ) -> VarlenTokenStream:
         if field_pool is not None:

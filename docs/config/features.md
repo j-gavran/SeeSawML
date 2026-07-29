@@ -34,6 +34,7 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
 | `per_field_weight` | `false` | Multiply each field's embedding by a learnable scalar (initialized to `1.0`) before summing. Lets the model learn explicit per-field importance weights. |
 | `fuse_norm_type` | `RMSNorm` | Norm applied to the summed embedding. `RMSNorm`, `LayerNorm`, or `null` to disable. |
 | `field_fuser` | `null` | Optional per-modality feed-forward net applied after the fields are combined, plus a `sum`/`cat` combine mode. See [The field_fuser net](#the-field_fuser-net). |
+| `skip_embedder` | `false` | Drop the per-field encoders: concatenate the transformed values at their own widths and project once to `dim`. Required by the `onehot` transform. See [Skipping the per-field embedder](#skipping-the-per-field-embedder). |
 
 !!! note "Why two embedder kinds"
     `particle` produces `(B, N, dim)` (dense padded) or `(T, dim)` (varlen) tokens that join the main self-attention sequence. `event` always produces `(B, n_tokens, dim)` side tokens that bypass the varlen pack and feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
@@ -76,6 +77,16 @@ By default a modality's fields are summed into one token and normed (`fuse_norm_
         - {name: jet_phi, kind: continuous, transform: periodic}
     ```
 
+#### Skipping the per-field embedder
+
+By default every field is encoded into `dim` on its own and the results are summed, so the first layer is forced to treat the fields additively. `skip_embedder: true` removes that layer: each field contributes its transformed value at its natural width, the widths are concatenated, and a single `nn.Linear` projects the result to `dim`. One shared projection replaces the per-field ones, and it sees the fields side by side rather than pre-summed.
+
+| Field | Concatenated width |
+|---|---|
+| `continuous`, `transform: periodic` | 2 - the $\sin$ and $\cos$ columns |
+| `continuous`, any other fixed transform | 1 - the transformed scalar |
+| `categorical`, `transform: onehot` | one column per category, plus the invalid slot |
+
 ### Embedder kinds
 
 | `kind` | Class | Output shape | Token role |
@@ -99,7 +110,7 @@ Each entry in `fields` defines one input feature.
 #### Field kinds
 
 - **`continuous`** - scalar floating-point features. Goes through `transform` and then a per-field encoder (a 2-layer MLP for `none`/`log`/`log1p`/`tanh`/`standard`/`minmax`/`periodic`, or one of the learned encoders for the piecewise / learnable-periodic transforms).
-- **`categorical`** - integer category IDs. Goes through a per-source [`PerSourceCategoricalEmbedding`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalEmbedding) table whose size per source is auto-derived from the fitted categorical scalers. **Requires** `seesawml scale` to have been run for every source - the composer will refuse to build otherwise.
+- **`categorical`** - integer category IDs, encoded one of two ways. With `transform: none` (or `table`) it goes through a per-source [`PerSourceCategoricalEmbedding`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalEmbedding), a learned table that has to see a category before it says anything about it. With [`transform: onehot`](#transforms) it goes through [`PerSourceCategoricalOneHot`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalOneHot) instead, which learns nothing and gives every category a column of its own, leaving the response to the network downstream. Suits a field with few categories and no order worth encoding, such as a track count.
 
 ### Transforms
 
@@ -118,6 +129,7 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
 | `quantile_piecewise` | `seesawml quantiles` | Quantile-binning + piecewise-linear ramps from pre-fitted boundaries. See [Piecewise spec](#piecewise-spec). |
 | `learnable_piecewise` | no | Learnable bin boundaries instead of pre-fitted ones. Init from a uniform grid. |
 | `learnable_periodic` | no | Learnable-frequency Fourier features $[\sin(2\pi c_i x), \cos(2\pi c_i x)]$ with $c_i$ random-init from $\mathcal{N}(0, \sigma_{\text{init}}^2)$. |
+| `onehot` | `seesawml scale` | **`categorical` only.** One column per category plus one for the invalid slot, and nothing learned. Needs [`skip_embedder: true`](#skipping-the-per-field-embedder), since the width is the category count rather than `dim`. |
 
 !!! tip "Choosing a transform"
     Plain `log` is a robust default for strictly-positive heavy-tailed features (`pt`, `e`, `met`). Use `periodic` for $\phi$ and any other genuinely angular feature. Reach for `quantile_piecewise` when a feature's distribution has multiple modes or sharp tails - the encoder gets one ramp per quantile bin and can learn an arbitrary monotone-or-not mapping. `learnable_periodic` is useful when a feature carries multiscale structure (e.g. $\eta$).
