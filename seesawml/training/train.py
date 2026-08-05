@@ -70,8 +70,15 @@ def load_checkpoint(
     plot_dir: str | None = None,
     run_name: str | None = None,
     disable_compile: bool = False,
+    disable_trackers: bool = False,
 ) -> UnifiedLightningModule:
-    """Build a `UnifiedLightningModule` from a self-contained Lightning checkpoint."""
+    """Build a `UnifiedLightningModule` from a self-contained Lightning checkpoint.
+
+    ``disable_trackers`` is for inference-only consumers. Trackers are training
+    instrumentation, are not needed to run the backbone, and may refer to kinds
+    retired after a checkpoint was written. Training/resume loads remain strict
+    by default.
+    """
     if not Path(ckpt_path).exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
@@ -96,6 +103,14 @@ def load_checkpoint(
         logging.info("Disabling `backbone.compile` for the rebuilt module.")
         with open_dict(model_conf):
             model_conf.backbone.compile = False
+
+    if disable_trackers and model_conf.get("trackers"):
+        logging.info("Disabling training trackers for the inference-only checkpoint load.")
+        if OmegaConf.is_config(model_conf):
+            with open_dict(model_conf):
+                model_conf.trackers = {}
+        else:
+            model_conf["trackers"] = {}
 
     model = build_unified_module(
         model_conf=model_conf,

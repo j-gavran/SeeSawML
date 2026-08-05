@@ -210,7 +210,7 @@ def _load_logger_state(path: Path | None) -> dict[str, str]:
     try:
         state = json.loads(path.read_text())
         return state if isinstance(state, dict) else {}
-    except json.JSONDecodeError, OSError:
+    except (json.JSONDecodeError, OSError):
         return {}
 
 

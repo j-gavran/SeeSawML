@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import awkward as ak
 import torch
@@ -40,12 +40,11 @@ from seesawml.inference.closure_plotting import (
 )
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
 from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_to_dense_sdp
-from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
-from seesawml.inference.weight_correction import (
-    WeightCorrectionPlan,
-    apply_weight_correction,
-    build_weight_correction_inner,
-    resolve_weight_correction,
+from seesawml.inference.wrapper import (
+    WRAPPER_OVERRIDE_KEYS,
+    InferenceConfig,
+    InferenceWrapper,
+    reject_removed_inference_keys,
 )
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
@@ -113,16 +112,11 @@ class ClosureModel:
         labels_dict: dict[str, int] | None,
         embedders_cfg: dict[str, dict[str, Any]],
         composer_max_tokens: dict[str, int],
-        blob: dict[str, Any] | None = None,
     ) -> None:
         self.backbone = backbone
         self.labels_dict = labels_dict
         self.embedders_cfg = embedders_cfg
         self.composer_max_tokens = composer_max_tokens
-        # Slim checkpoint view ({"hyper_parameters": ...}), consumed ONLY by the optional
-        # factorized MC-weight correction to recover the per-class Z_k baked at train time
-        # and to flag a weighted classifier. `None`/unused on the default closure path.
-        self.blob = blob
 
     @classmethod
     def load(cls, config: Configuration) -> ClosureModel:
@@ -132,7 +126,7 @@ class ClosureModel:
         if not ckpt:
             raise ValueError("Checkpoint is not specified in `backbone_config.checkpoint.load`.")
 
-        lmodule = load_checkpoint(ckpt, disable_compile=True)
+        lmodule = load_checkpoint(ckpt, disable_compile=True, disable_trackers=True)
 
         model_conf = lmodule.hparams.get("model_conf")
         if model_conf is None:
@@ -159,9 +153,6 @@ class ClosureModel:
             labels_dict=cls._labels_dict(model_conf),
             embedders_cfg=embedders_cfg,
             composer_max_tokens=composer_max_tokens,
-            # `_find_task_cfg` reads `blob["hyper_parameters"]["model_conf"].tasks`; the
-            # Lightning hparams are exactly that hyper_parameters mapping.
-            blob={"hyper_parameters": lmodule.hparams},
         )
 
     @staticmethod
@@ -185,25 +176,32 @@ class ClosureModel:
         own conditioning + priors.
 
         `inference_config.num_classes: null` makes the wrapper return raw logits so MLScoreProcessor
-        applies the activation. A focal_gamma carried over from the export block would make the
-        wrapper try to activate (invalid with num_classes=null), so it is cleared here.
+        applies the activation.
         """
         backbone_dct = OmegaConf.to_container(cfg.backbone_config.inference, resolve=True)
         overrides = OmegaConf.to_container(cfg.inference_config, resolve=True)
 
         if not isinstance(backbone_dct, dict) or not isinstance(overrides, dict):
             raise ValueError("backbone_config.inference and inference_config must both be mappings.")
+        backbone_dct = cast(dict[str, Any], backbone_dct)
+        overrides = cast(dict[str, Any], overrides)
+
+        # `inference_config` also contains closure-only plotting and event-loop settings,
+        # therefore only the wrapper override subset is merged below.  Removed wrapper
+        # schema must nevertheless fail before that filter or a stale block silently turns
+        # a requested composed posterior into a plain-classifier closure.
+        reject_removed_inference_keys(overrides, "closure inference_config")
 
         merged: dict[str, Any] = dict(backbone_dct)
-        for key in ("source_id", "source_name", "task", "num_classes", "ml_mass"):
+        # `source_name` is excluded: the per-job source name below always wins
+        # (`inference_config.source_name` may be the multi-source list driving the jobs).
+        for key in sorted(WRAPPER_OVERRIDE_KEYS - {"source_name"}):
             if key in overrides:
                 merged[key] = overrides[key]
 
         merged["source_name"] = str(source_name)
 
-        inference_cfg = InferenceConfig.from_embedders(self.embedders_cfg, merged)
-        inference_cfg.focal_gamma = None
-        return inference_cfg
+        return InferenceConfig.from_embedders(self.embedders_cfg, merged)
 
     def build_input_spec(
         self, inference_cfg: InferenceConfig, sort_by_variable: dict[str, str] | None = None
@@ -240,32 +238,19 @@ class ClosureModel:
 
         return ModelInputSpec(flat=flat, jagged=jagged)
 
-    def build_inference_module(
-        self, inference_cfg: InferenceConfig, weight_plan: WeightCorrectionPlan | None = None
-    ) -> torch.nn.Module:
+    def build_inference_module(self, inference_cfg: InferenceConfig) -> torch.nn.Module:
         """Wrap the backbone for single-source / single-task dense inference.
 
-        When ``weight_plan`` is set (resolved by ``resolve_weight_correction`` from
-        ``inference_config.weight_correction``), the scoring graph is the factorized MC-weight
-        composition: a multi-task wrapper (raw ``dict[task -> logits]``) fed into a
-        ``FactorizedPosteriorWrapper`` emitting ``log pi(k|x)``. ``weight_plan is None`` (the
-        default) leaves the single-task ``InferenceWrapper`` path below untouched.
+        In composed mode (`weight_task` set) the `InferenceWrapper` removes the
+        classifier's stored per-source class-weight tilt (`log c_sk`, from
+        `class_weights: auto`) before multiplying in the conditional means, so its
+        output needs no extra closure-side handling. The plain path applies no tilt
+        removal -- it exposes the trained task's logits/probabilities as-is.
         """
         if not self.composer_max_tokens and inference_cfg.jagged:
             raise ValueError("Closure plot requires `model_conf.composer.expected_max_tokens` for jagged padding.")
 
-        # The composition needs RAW per-task logits: force `num_classes: null` so no wrapper-side
-        # softmax fires (FactorizedPosteriorWrapper(output_log=True) emits log pi and the downstream
-        # MLScoreProcessor softmax is then the exact simplex identity).
-        if weight_plan is not None:
-            inference_cfg.num_classes = None
-
-        # Default path: one task's logits (InferenceWrapper). The MC-weight composition needs every
-        # head, so it uses the multi-task wrapper (raw `dict[task -> logits]`) instead.
-        if weight_plan is not None:
-            wrapped = build_weight_correction_inner(backbone=self.backbone, inference_cfg=inference_cfg)
-        else:
-            wrapped = InferenceWrapper(backbone=self.backbone, cfg=inference_cfg)
+        wrapped = InferenceWrapper(backbone=self.backbone, cfg=inference_cfg)
         wrapped.eval()
         swap_varlen_to_dense_sdp(wrapped)
 
@@ -289,12 +274,6 @@ class ClosureModel:
                 ml_mass_feature_idx=ml_mass_idx,
                 ml_mass=inference_cfg.ml_mass,
             )
-            model_module.eval()
-
-        # Outermost wrapper for the composition: logits -> corrected log-posteriors, so the
-        # downstream MLScoreProcessor softmax is an exact identity on them.
-        if weight_plan is not None:
-            model_module = apply_weight_correction(model_module, weight_plan)
             model_module.eval()
 
         return model_module
@@ -944,22 +923,7 @@ class ClosureJob:
         """Run one full inference event loop and merge the hists. Returns the merged-store path."""
         inference_cfg = model.resolve_inference_cfg(self.cfg, self.source.name)
 
-        # Optional factorized MC-weight posterior correction. Absent / `enabled: false`
-        # -> `weight_plan` is None and `build_inference_module` takes the default path.
-        weight_correction_raw = self.cfg.inference_config.get("weight_correction", None)
-        weight_correction_block: dict[str, Any] | None = None
-        if weight_correction_raw is not None:
-            wc_container = OmegaConf.to_container(weight_correction_raw, resolve=True)
-            if not isinstance(wc_container, dict):
-                raise RuntimeError("inference_config.weight_correction must be a mapping.")
-            weight_correction_block = {str(k): v for k, v in wc_container.items()}
-        # Closure applies no focal correction (focal_gamma is cleared in resolve_inference_cfg), so
-        # pass focal_gamma=None; `resolve_weight_correction` still enforces the mutual exclusion.
-        weight_plan = resolve_weight_correction(
-            weight_correction_block, model.blob, inference_cfg, None, self.source.name
-        )
-
-        model_module = model.build_inference_module(inference_cfg, weight_plan=weight_plan)
+        model_module = model.build_inference_module(inference_cfg)
         input_spec = model.build_input_spec(inference_cfg, self._sort_by_variable())
 
         # per-class MC-weight sums for prior-corrected discriminants (frozen training yields)
@@ -1035,7 +999,11 @@ class ClosureJob:
             raise RuntimeError(f"inference_config.processors must be a chain, got {last_pre_node!r}.")
 
         # MLScoreProcessor packs (X, *Xs) and runs inference, needs class labels + class weights
-        is_multiclass = inference_cfg.num_classes is None or inference_cfg.num_classes > 2
+        # A composed posterior is a softmax path even at K=2 (the wrapper never uses
+        # the single-logit sigmoid convention in composed mode).
+        is_multiclass = (
+            inference_cfg.weight_task is not None or inference_cfg.num_classes is None or inference_cfg.num_classes > 2
+        )
         ml_score = MLScoreProcessor(
             input_spec=input_spec,
             discriminants=self.settings.discriminant_configs,

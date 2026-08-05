@@ -337,14 +337,20 @@ Two independent weight mechanisms can be combined:
 | Pickle | Triggered by | Used by |
 |--------|--------------|---------|
 | `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` and `source_weights: auto` in `tasks_config`. |
-| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | `use_mc_weights: true` in `tasks_config`. Stores per-class sums, sum of squares, and a clipping threshold. |
+| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | MC-loss normalization, frozen training yields, and both weight-regression pre-passes. Stores per-class counts, signed and squared sums, normalization values, and `median_abs_w`. |
 
 Both pickles use the same content hash so they stay consistent. Re-run `seesawml weights` whenever the dataset config or the input files change.
+
+The MC cache carries both scales the [weight heads](tasks.md#weight-regression-heads)
+use: the signed mean $Z_{sk}$ (from `sum_w` and `counts`) and the robust
+$\lambda_{sk}=\operatorname{median}|W|$ (from `median_abs_w`). The training pre-pass
+resolves them before task construction and freezes them into the saved config, so
+loading a checkpoint does not need the preprocessing pickles.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `class` | `false` | Compute per-source per-class event counts. Required when any task sets `class_weights: auto` or `source_weights: auto`. |
-| `mc` | `false` | Compute per-source per-class MC weight statistics. Required when any task sets `use_mc_weights: true`. |
+| `mc` | `false` | Compute per-source per-class MC weight statistics. Required when any task sets `use_mc_weights: true`, when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
 
 ### How `class_weights: auto` is applied

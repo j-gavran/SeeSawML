@@ -29,7 +29,8 @@ Set `name` (or its alias `kind`) on each entry to select which task to build. Th
 | `classification` | [`ClassificationTask`](../api/models/tasks/#seesawml.models.tasks.classification.ClassificationTask) | Main supervised objective. Multiclass softmax or binary logit. |
 | `energy_momentum` | [`EnergyMomentumTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.EnergyMomentumTask) | Regress per-event total visible 4-momentum. |
 | `resonance_regression` | [`ResonanceRegressionTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ResonanceRegressionTask) | Regress an invariant-mass resonance on signal events. |
-| `mean_weight_regression` | [`MeanWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression.MeanWeightRegressionTask) | Regress the class-conditional mean MC weight $\mathbb{E}[W \mid x, K{=}k]$ for the [factorized MC-weight correction](../evaluation/weight_correction.md). |
+| `mean_weight_regression` | [`MeanWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression.MeanWeightRegressionTask) | Direct regression of the class-conditional mean signed MC weight, by MSE or opt-in beta-NLL. Composes the [physical posterior at inference](inference.md#composed-posterior). |
+| `mdn_weight_regression` | [`MDNWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression_mdn.MDNWeightRegressionTask) | Mixture density of the signed MC weight in per-(source, class) asinh units; its closed-form mean composes the same posterior. |
 | `phi_rotation_consistency` | [`PhiRotationConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PhiRotationConsistencyTask) | InfoNCE invariance under a per-event $\phi$ rotation. |
 | `pt_smearing_consistency` | [`PtSmearingConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PtSmearingConsistencyTask) | InfoNCE invariance under multiplicative $p_T$ noise. |
 | `particle_dropout_consistency` | [`ParticleDropoutConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ParticleDropoutConsistencyTask) | InfoNCE invariance under random per-particle dropout. |
@@ -46,7 +47,7 @@ These keys are accepted on every task entry.
 | `name` | (required) | Task kind. Looks up the `Task` subclass in the registry. `kind` is accepted as a synonym. |
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
-| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification` and the three consistency tasks. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`) currently reject this. |
+| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification` and the three consistency tasks. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`, `mdn_weight_regression`) currently reject this. |
 | `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
@@ -70,6 +71,12 @@ The projection head sits between the backbone's pooled per-event features `(B, e
 | `output_dropout` | `true` | Apply dropout after the final block's projection. |
 | `act_out` | `null` | Output activation. `null` returns raw logits (correct for `ce` and BCE-with-logits losses). |
 | `init_std` | `0.02` | Std for truncated-normal initialization of the final projection. Bias is zero-initialized. |
+| `detach_features` | `false` | Feed the head `pooled.detach()`, so the head's gradient never reaches the shared backbone. The trainer clips such a head's parameters as a separate group. |
+| `embedding_residual` | `false` | Add a LayerNorm'd masked mean of the post-composer embedding tokens to the head's input, giving the head a view of the inputs upstream of the encoder. |
+| `detach_embedding_residual` | `true` | Detach that residual. With `detach_features` this makes the head a pure probe. Set to `false` to let the head's loss train the embedders through the residual. |
+
+!!! note "Head input options apply to every task"
+    `detach_features`, `embedding_residual` and `detach_embedding_residual` are wrappers around the built head, so any task can use them. `embedding_residual` needs a backbone that supplies the pool -- `ParticleTransformer` and `DeepSets` both do.
 
 !!! note "Residual connections"
     A residual is added only around blocks whose input and output widths are equal. When `hidden_dim` differs from the backbone embedding dim, the last block changes width and runs without a residual, while the earlier blocks keep theirs.
@@ -96,7 +103,7 @@ The main supervised task. Multiclass when `len(classes) > 2`, binary otherwise.
 | `classes` | (required) | Class list for this task. Length sets `n_classes`. Falls back to the top-level `classes`. |
 | `n_classes` | (required if `classes` absent) | Plain integer alternative when class names aren't needed. |
 | `loss` | (falls back to global `training.loss`) | Loss block, see [`loss`](#loss). |
-| `class_weights` | `null` | Per-class loss reweighting. `auto` computes power-scaled inverse-frequency weights from the count pickles produced by `seesawml weights --class`. A `{class_name: weight}` dict applies an explicit shared-across-sources weight vector through `loss_params.weight`. |
+| `class_weights` | `null` | Per-class loss reweighting. `auto` computes power-scaled inverse-frequency weights per source from the count pickles produced by `seesawml weights --class`. When a weight head is composed at inference, the wrapper removes this known tilt, so `auto` is also the right choice for MC-weighted models. A `{class_name: weight}` dict applies an explicit shared-across-sources weight vector through `loss_params.weight`. |
 | `class_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency (equal gradient mass per class), `0.5` = sqrt scaling, `0.0` = uniform. |
 | `use_mc_weights` | `false` | Multiply the per-event loss by the MC weight `view.w`. Pair with the per-source per-class normalization pickles from `seesawml weights --mc` to keep the average normalized weight $\sim 1$ inside each cell. |
 
@@ -110,14 +117,15 @@ The main supervised task. Multiclass when `len(classes) > 2`, binary otherwise.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `loss_name` | `ce` | Loss function. `ce` = cross-entropy, `focal` = focal loss, or any class name exposed by the [losses module](../api/training/losses/#seesawml.training.losses). |
-| `loss_params.label_smoothing` | `0.0` | Label smoothing factor for `ce`. |
-| `loss_params.focal_gamma` | `2.0` | Focusing parameter for `focal`. |
-| `loss_params.weight` | `null` | Explicit per-class weight vector. Mutually exclusive with task-level `class_weights`. |
+| `loss_name` | `ce` | Loss function. `ce` = cross-entropy, `sigmoid_focal` = binary focal loss, `multiclass_focal` = multiclass focal loss, or any supported class name exposed by the [losses module](../api/training/losses/#seesawml.training.losses). |
+| `loss_params` | `{}` | Kwargs forwarded to the loss, e.g. `label_smoothing` for `ce` or `gamma` for the focal losses. `weight` (an explicit per-class weight vector) is mutually exclusive with task-level `class_weights`. |
 
 ## Auxiliary regression tasks
 
-Three regression heads share a common shape: a small Gaussian likelihood in a transformed target space. Each head emits two scalars per output component, a mean `mu` and a raw scale `rho`. The scale is mapped to a strictly-positive standard deviation through
+The auxiliary regression heads below share a common shape: a small Gaussian likelihood
+in a transformed target space. Each head emits two scalars per output component, a mean
+`mu` and a raw scale `rho`. The scale is mapped to a strictly-positive standard deviation
+through
 
 $$
 \sigma = \operatorname{softplus}(\rho) + \sigma_{\min}
@@ -207,28 +215,147 @@ Both branches operate in `log1p`-mass space and are restricted to signal events,
       consistency_modality: bb_pair
     ```
 
+## Weight-regression heads
+
+Learn the class-conditional mean MC weight $\bar w_k(x) = \mathbb{E}[W \mid x, K{=}k]$.
+At inference the [`InferenceWrapper` composition](inference.md#composed-posterior)
+multiplies it into the classifier posterior, giving the physical posterior
+$\pi(k\mid x) \propto \bar w_k(x)\, q(k\mid x)$.
+
+A classifier trained on cross-entropy counts every event once, but MC weights vary by
+orders of magnitude between and within classes (k-factor slices, campaigns,
+negative-weight NLO events), so the classifier posterior is not the physical mixture.
+Predicting the mean weight per event and folding it in at inference recovers the
+physical answer without changing how the classifier trains.
+
+Two task kinds provide the mean: [`mean_weight_regression`](#mean_weight_regression)
+regresses it directly, [`mdn_weight_regression`](#mdn_weight_regression) fits the full
+conditional density in asinh space and reads the mean off in closed form. The wrapper,
+the trackers, and the ONNX export consume either one the same way, and the training
+pre-pass resolves the statistics the selected head needs from the
+[`seesawml weights --mc`](../start/run.md#seesawml-weights) caches.
+
+<figure markdown="span">
+  ![Weight regression wiring](../images/weight_regression.png){ width="800" }
+  <figcaption>How the weight head hangs off the shared model. Solid arrows carry
+  gradient, dotted arrows are detached, dashed arrows run only at inference.</figcaption>
+</figure>
+
+With the probe settings used in the examples below (`detach_features: true`,
+`embedding_residual: true` in the [`head`](#head) block), only the classifier trains the
+backbone: the weight head reads the pooled features through detached connections.
+
 ### `mean_weight_regression`
 
-Regress the class-conditional mean MC weight $\bar w_k(x) = \mathbb{E}[W \mid x, K{=}k]$ for the [factorized MC-weight correction](../evaluation/weight_correction.md). The head emits one scalar per class and is trained with **plain MSE** against the signed weight of the realized class — the weight is the *target*, never a loss multiplier.
+The head emits one raw number per class, the conditional mean of the **signed** weight,
+and only the realized class's column enters the loss. With the default
+`standardize_by_z: true` the target is $W / Z_{sk}$, where
+$Z_{sk} = \mathbb{E}[W\mid s,k]$ is frozen from the MC-weight pickles by the training
+pre-pass, so the head output $g$ learns $O(1)$ numbers and the readout multiplies $Z$ back:
+
+$$
+\mathcal{L}_{\mathrm{MSE}} = \big(g[y] - W/Z_y\big)^2,
+\qquad
+\bar w_k(x) = Z_{sk}\, g_k(x).
+$$
+
+With `nll: true` the head emits $2K$ values (means and log-variances) and trains with
+beta-NLL ([Seitzer et al.](https://arxiv.org/abs/2203.09168)) instead of MSE; the
+composition still reads only the $K$ means.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `classes` | (falls back to top-level `classes`) | Class list; its length $K$ **must** equal the composition classifier's. |
-| `standardize_by_z` | `true` | Target is $W / Z_k$, so the head learns $\approx 1$. `false` regresses the raw signed $W$. |
+| `classes` | (falls back to top-level `classes`) | Class list. Its length $K$ **must** equal the classification task's. |
+| `n_classes` | -- | Alternative to `classes` when the names are not needed. Must be $\ge 2$. |
 | `lambda` | `1.0` | Per-task loss weight. |
-| `nll` | `false` | Train with a beta-NLL loss (per-class variance) instead of plain MSE; also `loss: nll` (or `beta_nll`). The composition still uses only the mean — see the note below. |
-| `beta` | `0.5` | Beta-NLL exponent in $[0, 1]$; used only when `nll: true`. |
-| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$ ($2K$ on the `nll` path). |
+| `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$; composition then requires an explicit finite, positive $Z$ table. |
+| `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` and the legacy `heteroscedastic: true` select the same mode. |
+| `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
+| `task_name` | `mean_weight_regression` | Name override. Set it to `weight_reg` to match the `weight_task` key used by the wrapper and the trackers. |
+| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, or $2K$ in `nll` mode, and `act_out` must stay `null`. |
 
-The per-class $Z_k$ (used for the $W/Z_k$ standardization) is resolved and baked onto the task automatically by the training pre-pass; you do not set it by hand.
+The pre-pass writes the resolved $Z$ tables into the saved config as `z_per_class`
+(pooled) and `z_per_source_class`. Per-class $Z$ differs by era, so era-conditioned
+models use the per-source rows.
 
-!!! note "Optional `nll` mode (beta-NLL)"
-    By default the head trains with **plain MSE**, whose population minimizer is the conditional mean — usually all you need. `nll: true` instead emits a per-class variance $\sigma_k^2$ and trains with the **beta-NLL** loss (Seitzer et al. 2022),
-    $$\mathcal{L} = (\sigma_k^2)^{\beta}\Big[\tfrac{1}{2}\tfrac{(W-\mu_k)^2}{\sigma_k^2} + \tfrac{1}{2}\log\sigma_k^2\Big],$$
-    with the $(\sigma_k^2)^{\beta}$ factor stop-gradient'd. For any $\beta\in[0,1]$ the $\mu_k$ minimizer is still the unbiased $\mathbb{E}[W\mid x,k]$ (the variance reweights the *gradient*, not the *location*), so the composed posterior is unchanged; it only down-weights high-variance events while training. $\beta=0.5$ is the Seitzer default; plain MSE is the recommended starting point.
+!!! example "A weighted two-task config"
+    ```yaml
+    tasks:
+      - name: classification
+        lambda: 1.0
+        classes: *classes
+        loss:
+          loss_name: ce
+        class_weights: auto
+        head: *head
 
-!!! warning "The classifier this composes with must be unweighted"
-    The composition $\pi \propto q(k\mid x)\,\bar w_k(x)$ is only correct when the classifier learned the raw sampling posterior $q(k\mid x)$. Train the `classification` head with plain CE — no `use_mc_weights`, `class_weights`, `per_source_class_weight`, or focal — or the correction double-counts the MC weight. Class weights (which reshape the CE prior) address a different problem and must not be combined with the composition. `learnable_weight: true` is rejected on this task. See the [MC-weight correction guide](../evaluation/weight_correction.md) for the full recipe.
+      - kind: mean_weight_regression
+        task_name: weight_reg
+        lambda: 1.0
+        classes: *classes
+        standardize_by_z: true
+        nll: false
+        head:
+          n_layers: 2
+          act_out: null
+          detach_features: true
+          embedding_residual: true
+    ```
+
+### `mdn_weight_regression`
+
+The MDN fits the signed weight in $t=\operatorname{asinh}(W/\lambda_{sk})$ space with
+$M$ Gaussian components per class, where $\lambda_{sk}=\operatorname{median}|W|$ is
+resolved per source and class by the training pre-pass. The density loss handles
+negative NLO weights without using them as loss multipliers, and the physical
+conditional mean and variance are analytic:
+
+$$
+\mathbb{E}[W\mid x,k]
+=\lambda_{sk}\sum_m \pi_{km}\sinh(\mu_{km})e^{\sigma_{km}^2/2},
+\qquad
+\operatorname{Var}(W\mid x,k)
+=\lambda_{sk}^2\operatorname{Var}(\sinh t\mid x,k).
+$$
+
+Monitoring exports the variance as `modeled_variance_<class>`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `classes` | (falls back to top-level `classes`) | Class list; its length is the classifier width $K$. |
+| `n_classes` | -- | Alternative to `classes`; must be $\ge 2$. |
+| `lambda` | `1.0` | Per-task loss weight. |
+| `n_components` | `8` | Gaussian components per class. |
+| `sigma_eps` | `0.05` | Positive component-scale floor in asinh units. |
+| `sigma_max` | `6.0` | Component-scale ceiling for the moment readout; bounds the $e^{\sigma^2/2}$ amplification. The NLL sees the uncapped scale, so watch the `sigma_at_cap_frac` metric (fraction of component scales above the cap). |
+| `entropy_floor` | disabled | Optional `{tau, anneal_epochs}` training-only entropy bonus. Its coefficient anneals linearly from `tau` to zero. |
+| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$, the mean initialization, and the label-shift $Z$ from the MC-weight caches; the resolved tables are frozen into the saved config. Raises when a `(source, class)` cell has no events. |
+| `task_name` | `mdn_weight_regression` | Name override used by wrapper/tracker `weight_task`. |
+| `head` | `null` | Projection head block. Output width is $3KM$ (mixture logits, means, raw scales), and `act_out` must remain `null`. |
+
+!!! example "MDN alternative"
+    ```yaml
+    - kind: mdn_weight_regression
+      task_name: weight_reg
+      classes: *classes
+      n_components: 8
+      sigma_eps: 0.05
+      sigma_max: 6.0
+      lambda_from_weights: true
+      entropy_floor:
+        tau: 0.01
+        anneal_epochs: 10
+      head:
+        n_layers: 2
+        act_out: null
+        detach_features: true
+        embedding_residual: true
+    ```
+
+!!! warning "Composition needs an unweighted count posterior"
+    `class_weights: auto` is fine because the wrapper removes its stored tilt exactly.
+    `use_mc_weights`, manual loss weights, label smoothing, and focal training losses
+    are not removable this way and trigger a warning when a weight head is composed.
 
 ## Consistency tasks
 

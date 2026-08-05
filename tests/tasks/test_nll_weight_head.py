@@ -1,178 +1,189 @@
-r"""Unit tests for the OPT-IN nll beta-NLL mode of
-:class:`seesawml.models.tasks.weight_regression.MeanWeightRegressionTask` and the
-``mu``-slicing it requires downstream.
+r"""Regression tests for the opt-in beta-NLL direct weight head.
 
-The nll head emits ``2K = [mu_0..mu_{K-1}, log_var_0..log_var_{K-1}]`` and
-trains with beta-NLL. The composition + trackers consume only the mean block ``mu_k`` via
-:func:`seesawml.calibration.weight_composition.weight_head_mean`. These tests pin the
-contract the adversarial review flagged as untested:
+This restores the still-valid coverage from the deleted legacy test on the current
+`WeightHead` API. Composition parity and tracker integration now live in
+`tests/inference/test_composed_wrapper.py` and `tests/training/test_composed_tracker.py`;
+this file pins the task-local K/2K layout, config aliases, beta-NLL gradients, and
+physical variance readout.
 
-  (i)   weight_head_mean: identity for width K, first-K for 2K, raises on other widths;
-  (ii)  output_dim = 2K when nll, K otherwise; from_config detection;
-  (iii) the beta-NLL minimizer is the conditional MEAN (not the median) on skewed data,
-        for beta in {0, 0.5, 1}, with exp(s) -> the conditional variance;
-  (iv)  WeightHeadClosureTrackerTask emits ``sigma2_<class>`` = E[exp(s)] for a 2K head
-        and omits it for a plain-K head, with closure scalars unaffected;
-  (v)   FactorizedPosteriorWrapper composition with a 2K weight head equals composition
-        with its K mu-block (the 2K head never leaks into pi).
+The NLL head emits `2K = [mu_0, ..., mu_(K-1), log_var_0, ..., log_var_(K-1)]`.
+Only beta=1 gives exact finite-sample aggregate mean closure when the predicted
+variance varies from event to event. Beta 0 and 0.5 still target the conditional mean
+pointwise, but their aggregate bias gradient is variance-weighted.
 """
 
-from typing import Any
+import math
 
 import pytest
 import torch
-from torch import nn
 
-from seesawml.calibration.weight_composition import (
-    FactorizedPosteriorWrapper,
-    weight_head_mean,
-)
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
-from seesawml.monitoring.weight_correction_trackers import WeightHeadClosureTrackerTask
 
 
 class _View:
     def __init__(self, y: torch.Tensor, w: torch.Tensor) -> None:
         self.y = y.long()
-        self.w = w.double()
+        self.w = w.float()
         self.inputs: dict = {}
 
 
-# (i) -----------------------------------------------------------------------------------
-def test_weight_head_mean_identity_slice_and_raise() -> None:
-    K = 4
-    gK = torch.randn(7, K)
-    g2K = torch.randn(7, 2 * K)
-    assert weight_head_mean(gK, K) is gK  # plain head: returned unchanged (same object)
-    sliced = weight_head_mean(g2K, K)
-    assert sliced.shape == (7, K) and torch.equal(sliced, g2K[:, :K])
-    with pytest.raises(ValueError):
-        weight_head_mean(torch.randn(7, 3 * K), K)  # malformed width -> loud failure
+@pytest.mark.parametrize(
+    "selector",
+    [
+        pytest.param({"nll": True}, id="nll-flag"),
+        pytest.param({"loss": "nll"}, id="loss-nll"),
+        pytest.param({"loss": "beta_nll"}, id="loss-beta-nll"),
+        pytest.param({"loss": "NLL"}, id="loss-case-insensitive"),
+        pytest.param({"loss": "  beta_NLL  "}, id="loss-whitespace"),
+        pytest.param({"heteroscedastic": True}, id="legacy-heteroscedastic"),
+    ],
+)
+def test_from_config_nll_selectors_build_a_2k_head(selector: dict[str, object]) -> None:
+    base = {"classes": ["a", "b", "c"], "z_per_class": [0.1, 0.2, 0.3]}
+    task = MeanWeightRegressionTask.from_config({**base, **selector})
+
+    assert task.nll
+    assert task.output_dim == 6
+    assert task.build_head(embedding_dim=5)(torch.randn(4, 5)).shape == (4, 6)
 
 
-# (ii) ----------------------------------------------------------------------------------
-def test_output_dim_and_from_config_detection() -> None:
-    Z = [1e-3, 1e-2, 0.5]
-    assert MeanWeightRegressionTask(n_classes=3, z_per_class=Z, nll=True).output_dim == 6
-    assert MeanWeightRegressionTask(n_classes=3, z_per_class=Z).output_dim == 3  # plain
-    base = {"classes": ["a", "b", "c"], "z_per_class": Z}
-    assert MeanWeightRegressionTask.from_config({**base, "nll": True}).nll
-    assert MeanWeightRegressionTask.from_config({**base, "loss": "nll"}).nll
-    assert MeanWeightRegressionTask.from_config({**base, "loss": "beta_nll"}).nll
-    t_def = MeanWeightRegressionTask.from_config(base)
-    assert not t_def.nll and t_def.beta == 0.5
-    # a non-hetero loss name must NOT switch the mode on
-    assert not MeanWeightRegressionTask.from_config({**base, "loss": "focal"}).nll
-    # beta validated only on the hetero path
-    with pytest.raises(ValueError):
-        MeanWeightRegressionTask(n_classes=3, z_per_class=Z, nll=True, beta=1.5)
-    MeanWeightRegressionTask(n_classes=3, z_per_class=Z, nll=False, beta=9.0)  # ignored, no raise
+def test_plain_default_stays_k_wide_and_unrelated_loss_raises() -> None:
+    base = {"classes": ["a", "b", "c"], "z_per_class": [0.1, 0.2, 0.3]}
+
+    default = MeanWeightRegressionTask.from_config(base)
+    assert not default.nll and default.beta == 0.5 and default.output_dim == 3
+
+    # An unrecognized `loss:` must raise -- silently building the plain K-wide
+    # head would change the estimand with the failure surfacing far downstream.
+    with pytest.raises(ValueError, match="`loss` must be"):
+        MeanWeightRegressionTask.from_config({**base, "loss": "focal"})
+
+    with pytest.raises(ValueError, match=r"beta must be in \[0, 1\]"):
+        MeanWeightRegressionTask(n_classes=3, z_per_class=base["z_per_class"], nll=True, beta=1.5)
+
+    # `beta` has no effect on the plain-MSE path.
+    MeanWeightRegressionTask(n_classes=3, z_per_class=base["z_per_class"], nll=False, beta=9.0)
 
 
-def test_beta_nll_loss_finite_and_grad() -> None:
-    K = 3
-    t = MeanWeightRegressionTask(n_classes=K, z_per_class=[1e-3, 1e-2, 0.5], nll=True, beta=0.5)
-    B = 128
-    v = _View(torch.randint(0, K, (B,)), torch.randn(B) * 0.1)
-    logits = torch.randn(B, 2 * K, requires_grad=True)
-    loss = t.loss(logits, v)
+@pytest.mark.parametrize("bad_loss", ["focal", "", {"loss_name": "mse"}, 7])
+def test_unknown_or_non_string_loss_is_rejected(bad_loss: object) -> None:
+    with pytest.raises(ValueError, match="`loss` must be"):
+        MeanWeightRegressionTask.from_config(
+            {
+                "classes": ["a", "b"],
+                "z_per_class": [0.1, 0.2],
+                "loss": bad_loss,
+            }
+        )
+
+
+def test_beta_nll_loss_and_both_output_blocks_have_finite_gradients() -> None:
+    torch.manual_seed(3)
+    k = 3
+    batch_size = 48
+    task = MeanWeightRegressionTask(n_classes=k, standardize_by_z=False, nll=True, beta=0.5)
+    view = _View(torch.arange(batch_size) % k, torch.randn(batch_size) * 2.0 - 0.4)
+    logits = torch.randn(batch_size, 2 * k, requires_grad=True)
+
+    loss = task.loss(logits, view)
     assert torch.isfinite(loss)
     loss.backward()
-    assert logits.grad is not None and torch.isfinite(logits.grad).all()
-    # both the mu block (cols 0..K-1) and the log-var block (cols K..2K-1) receive gradient
-    assert logits.grad[:, :K].abs().sum() > 0 and logits.grad[:, K:].abs().sum() > 0
+
+    assert logits.grad is not None
+    assert torch.isfinite(logits.grad).all()
+    assert logits.grad[:, :k].abs().sum() > 0
+    assert logits.grad[:, k:].abs().sum() > 0
 
 
-# (iii) ---------------------------------------------------------------------------------
 @pytest.mark.parametrize("beta", [0.0, 0.5, 1.0])
-def test_beta_nll_minimizer_is_conditional_mean(beta: float) -> None:
-    """Two skewed lognormal buckets with different mean AND variance: a saturated
-    (mu_b, s_b) model fit by beta-NLL must converge mu_b -> E[t|b] (the MEAN, not the
-    median) and exp(s_b) -> Var(t|b), for every beta in [0, 1]."""
-    torch.manual_seed(0)
-    n = 100_000
-    t0 = torch.distributions.LogNormal(0.0, 0.5).sample((n,)).double()  # mean 1.133, median 1.0
-    t1 = 2.0 + torch.distributions.LogNormal(0.5, 1.0).sample((n,)).double()  # mean 4.718, median 3.649
-    m0, med0, var0 = t0.mean(), t0.median(), t0.var(unbiased=False)
-    m1, med1, var1 = t1.mean(), t1.median(), t1.var(unbiased=False)
-    p = torch.zeros(4, dtype=torch.double, requires_grad=True)  # [mu0, mu1, s0, s1]
-    opt = torch.optim.Adam([p], lr=0.03)
-    for _ in range(2500):
-        opt.zero_grad()
-        loss = p.new_zeros(())
-        for t, mu, s in ((t0, p[0], p[2]), (t1, p[1], p[3])):
-            sc = s.clamp(-15, 15)
-            nll = 0.5 * ((t - mu) ** 2 * torch.exp(-sc) + sc)
-            loss = loss + (torch.exp(beta * sc).detach() * nll).mean()
-        loss.backward()
-        opt.step()
-    mu0, mu1, es0, es1 = p[0], p[1], torch.exp(p[2]), torch.exp(p[3])
-    # mu tracks the MEAN, and is strictly closer to the mean than to the median
-    assert abs(mu0 - m0) < 0.12 * m0 and abs(mu0 - m0) < abs(mu0 - med0)
-    assert abs(mu1 - m1) < 0.12 * m1 and abs(mu1 - m1) < abs(mu1 - med1)
-    # exp(s) recovers the conditional variance (looser tol; beta tilts the s-fit slightly)
-    assert abs(es0 - var0) < 0.3 * var0
-    assert abs(es1 - var1) < 0.3 * var1
-
-
-# (iv) ----------------------------------------------------------------------------------
-def test_closure_tracker_reports_sigma2_for_hetero_head_only() -> None:
-    K = 3
-    Z = [1e-3, 1e-2, 0.5]
-    B = 512
-    v = _View(torch.randint(0, K, (B,)), torch.randn(B) * 0.05)
-    # nll: 2K head with log-var fixed to -1 -> sigma^2 = exp(-1) = 0.3679
-    trk = WeightHeadClosureTrackerTask(
-        n_classes=K, classes=["a", "b", "c"], standardize_by_z=True, z_per_class=Z, n_bins=10
+def test_beta_nll_matches_the_stop_gradient_weighted_objective(beta: float) -> None:
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, beta=beta)
+    view = _View(torch.tensor([0, 1, 0]), torch.tensor([0.0, -1.0, 3.0]))
+    logits = torch.tensor(
+        [
+            [1.0, 8.0, math.log(2.0), -4.0],
+            [7.0, -2.0, 3.0, math.log(0.5)],
+            [2.0, 6.0, math.log(4.0), -5.0],
+        ]
     )
-    g2k = torch.randn(B, 2 * K)
-    g2k[:, K:] = -1.0
-    trk.update(g2k, v)
-    res = trk.compute()
-    sig = [k for k in res if k.startswith("sigma2_")]
-    assert len(sig) == K
-    assert all(abs(float(res[k]) - torch.tensor(-1.0).exp().item()) < 0.05 for k in sig)
-    assert "std_closure_gap_a" in res  # closure scalars unaffected by the extra block
-    # plain-K head: no sigma2 key emitted
-    trk0 = WeightHeadClosureTrackerTask(
-        n_classes=K, classes=["a", "b", "c"], standardize_by_z=True, z_per_class=Z, n_bins=10
-    )
-    trk0.update(torch.randn(B, K), v)
-    res0 = trk0.compute()
-    assert not any(k.startswith("sigma2_") for k in res0)
-    assert "std_closure_gap_a" in res0
+
+    realized_mean = torch.tensor([1.0, -2.0, 2.0])
+    realized_log_variance = torch.tensor([math.log(2.0), math.log(0.5), math.log(4.0)])
+    nll = 0.5 * ((view.w - realized_mean).square() * torch.exp(-realized_log_variance) + realized_log_variance)
+    expected = (torch.exp(beta * realized_log_variance) * nll).mean()
+
+    assert task.loss(logits, view) == pytest.approx(expected.item(), rel=1e-6)
 
 
-# (v) -----------------------------------------------------------------------------------
-class _FakeInner(nn.Module):
-    def __init__(self, cls_logits: torch.Tensor, weight_out: torch.Tensor) -> None:
-        super().__init__()
-        self.cls = cls_logits
-        self.w = weight_out
+@pytest.mark.parametrize(
+    ("beta", "expected_gradient"),
+    [
+        pytest.param(0.0, 0.375, id="beta-0-is-variance-weighted"),
+        pytest.param(0.5, 0.25, id="beta-half-is-variance-weighted"),
+        pytest.param(1.0, 0.0, id="beta-1-closes"),
+    ],
+)
+def test_only_beta_one_has_exact_aggregate_mean_stationarity(beta: float, expected_gradient: float) -> None:
+    """At the empirical mean, varying variances cancel the bias gradient only for beta=1."""
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, beta=beta)
+    view = _View(torch.zeros(2, dtype=torch.long), torch.tensor([0.0, 2.0]))
+    shared_mean = torch.tensor(1.0, requires_grad=True)  # exactly mean(view.w)
+    mean_block = torch.stack((shared_mean.expand(2), torch.zeros(2)), dim=1)
+    log_variance_block = torch.tensor([[0.0, 0.0], [math.log(4.0), 0.0]])
+    logits = torch.cat((mean_block, log_variance_block), dim=1)
 
-    def forward(self, *args, **kwargs) -> dict:
-        return {"classification": self.cls, "weight_reg": self.w}
+    task.loss(logits, view).backward()
+
+    assert shared_mean.grad is not None
+    assert shared_mean.grad.item() == pytest.approx(expected_gradient, abs=1e-7)
 
 
-def test_wrapper_2k_head_equals_mu_block() -> None:
-    torch.manual_seed(0)
-    B, K = 64, 3
-    Z = [1e-3, 1e-2, 0.5]
-    cls = torch.randn(B, K)
-    w2k = torch.randn(B, 2 * K)
-    common: dict[str, Any] = dict(
-        classifier_task="classification",
-        weight_task="weight_reg",
-        z_per_class=Z,
-        eps=1e-4,
+def test_variance_readout_is_in_physical_weight_squared_units() -> None:
+    task = MeanWeightRegressionTask(
+        n_classes=2,
         standardize_by_z=True,
-        mode="full",
-        output_log=False,
+        z_per_class=[2.0, 3.0],
+        z_per_source_class=[[2.0, 3.0], [4.0, 5.0]],
+        z_per_source_class_valid=[[True, True], [True, True]],
+        z_source_names=["source-a", "source-b"],
+        nll=True,
     )
-    wrap_2k = FactorizedPosteriorWrapper(_FakeInner(cls, w2k), **common)
-    wrap_mu = FactorizedPosteriorWrapper(_FakeInner(cls, w2k[:, :K]), **common)
-    dummy = torch.zeros(B, 1)
-    pi_2k = wrap_2k(dummy)
-    pi_mu = wrap_mu(dummy)
-    assert pi_2k.shape == (B, K)
-    assert torch.allclose(pi_2k, pi_mu, atol=1e-6)  # the log-var block never enters pi
+    standardized_variance = torch.tensor([[1.5, 2.0], [3.0, 4.0]])
+    logits = torch.cat((torch.randn(2, 2), standardized_variance.log()), dim=1)
+
+    got = task.predicted_weight_variance_all(logits, torch.tensor([0, 1]))
+    physical_scales = torch.tensor([[2.0, 3.0], [4.0, 5.0]])
+
+    assert got is not None
+    assert torch.allclose(got, standardized_variance * physical_scales.square(), atol=1e-6)
+
+    plain = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
+    assert plain.predicted_weight_variance_all(torch.zeros(2, 2), 0) is None
+
+
+@pytest.mark.parametrize(
+    "bad_logits",
+    [
+        pytest.param(torch.zeros(3, 3), id="k-wide-nll-output"),
+        pytest.param(torch.zeros(3, 9), id="three-k-wide-output"),
+        pytest.param(torch.zeros(6), id="rank-one-output"),
+    ],
+)
+def test_nll_readouts_and_loss_reject_malformed_layouts(bad_logits: torch.Tensor) -> None:
+    task = MeanWeightRegressionTask(n_classes=3, standardize_by_z=False, nll=True)
+    view = _View(torch.tensor([0, 1, 2]), torch.ones(3))
+
+    with pytest.raises(ValueError, match="expected logits with shape"):
+        task.predicted_weight_all(bad_logits, 0)
+    with pytest.raises(ValueError, match="expected logits with shape"):
+        task.predicted_weight_variance_all(bad_logits, 0)
+    with pytest.raises(ValueError, match="expected logits with shape"):
+        task.predicted_weight(bad_logits, view)
+    with pytest.raises(ValueError, match="expected logits with shape"):
+        task.loss(bad_logits, view)
+
+
+def test_plain_head_rejects_a_2k_layout() -> None:
+    task = MeanWeightRegressionTask(n_classes=3, standardize_by_z=False)
+    with pytest.raises(ValueError, match=r"shape \(B, 3\)"):
+        task.predicted_weight_all(torch.zeros(2, 6), 0)

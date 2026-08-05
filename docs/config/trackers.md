@@ -62,9 +62,9 @@ These keys apply to every tracker entry.
 | `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
 | `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
-| `weight_head_closure` | [`WeightHeadClosureTrackerTask`](../api/monitoring/weight_correction_trackers/#seesawml.monitoring.weight_correction_trackers.WeightHeadClosureTrackerTask) | Binned `<bar_w_k>` vs `<W>` per class for the [MC-weight correction](../evaluation/weight_correction.md) — the pass/fail closure metric. Bind to the `mean_weight_regression` task. |
-| `floored_fraction` | [`FlooredFractionTrackerTask`](../api/monitoring/weight_correction_trackers/#seesawml.monitoring.weight_correction_trackers.FlooredFractionTrackerTask) | Per-class fraction of events floored at `eps * Z_k` in the MC-weight composition. Bind to the `mean_weight_regression` task. |
-| `composed_posterior_reliability` | [`ComposedPosteriorReliabilityTrackerTask`](../api/monitoring/weight_correction_trackers/#seesawml.monitoring.weight_correction_trackers.ComposedPosteriorReliabilityTrackerTask) | Weighted empirical class fraction vs the composed posterior — end-to-end calibration. Bind to the classifier task (set `weight_task`). |
+| `predicted_weight` | [`PredictedWeightTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.PredictedWeightTrackerTask) | Distribution and closure monitoring of a weight head's conditional-mean prediction, split per source. Binds to either weight head. |
+| `composed_significance` | [`ComposedSignificanceTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.ComposedSignificanceTrackerTask) | Binned Asimov $Z$ of the **composed** physical posterior $\pi \propto \bar w \cdot q$ — what the `InferenceWrapper` deploys. Use it as the checkpoint monitor for MC-weighted models. |
+| `per_source_composed_significance` | [`PerSourceComposedSignificanceTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.PerSourceComposedSignificanceTrackerTask) | The same composed $Z$, computed and plotted per source name. |
 
 !!! note "Per-source variants"
     The `PerSource*` trackers key their internal accumulators on `view.source_name` (falling back to `source_<id>` when no name is set). They rely on each per-source dataloader yielding batches homogeneous in `source_name`, which is the default behaviour of the data module. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys when they have different names.
@@ -141,7 +141,7 @@ These accept the same `n_classes` / `classes` fields as the all-events variants,
 
 ## Significance
 
-Asimov significance against a configurable set of **signal groups**. For each group, the tracker computes a single signal score over the listed signal classes, bins it over the fixed `(0, 1)` score range, and reports `integrated_<group>` — the quadrature sum $\sqrt{\sum_i Z_i^2}$ of the per-bin Asimov $Z$.
+Asimov significance against a configurable set of **signal groups**. For each group, the tracker computes a single signal score over the listed signal classes, bins it on an equal-population quantile grid, and reports `integrated_<group>` — the quadrature sum $\sqrt{\sum_i Z_i^2}$ of the per-bin Asimov $Z$.
 
 When `plot: true`, each group gets a two-page summary PDF of the per-bin $Z$ with the integrated $Z$ overlaid: one page with a linear $y$-axis and one with a log $y$-axis.
 
@@ -171,7 +171,7 @@ $$
 This gives a single value in $[0, 1]$ representing how signal-like an event is. Only classes listed under `signal` or `background` in the group contribute — events from other classes are excluded when computing that group's significance.
 
 !!! note "Minimum-statistics rebinning"
-    The score is first histogrammed on a fine `n_bins` grid, then adjacent bins are merged until each surviving bin satisfies the requested floors. `neff_threshold` requires a minimum background effective sample size $N_\text{eff} = (\sum w)^2 / \sum w^2$, and `sb_threshold` requires a minimum signal+background yield. Both criteria are evaluated on the **unscaled** weights, so `neff_threshold` counts effective events and `sb_threshold` counts nominal MC events, independent of `weight_scale`. This keeps the signal-rich tail from being dominated by one or two near-empty bins. Set both to `null` to keep the fixed-range binning without merging.
+    The score is first histogrammed on a fine `n_bins` quantile grid, then adjacent bins are merged until each surviving bin satisfies the requested floors. `neff_threshold` requires a minimum background effective sample size $N_\text{eff} = (\sum w)^2 / \sum w^2$, and `sb_threshold` requires a minimum signal+background yield. Both criteria are evaluated on the **unscaled** weights, so `neff_threshold` counts effective events and `sb_threshold` counts nominal MC events, independent of `weight_scale`. This keeps the signal-rich tail from being dominated by one or two near-empty bins. Set both to `null` to keep the quantile grid without further merging.
 
 ### `Significance`
 
@@ -180,7 +180,7 @@ This gives a single value in $[0, 1]$ representing how signal-like an event is. 
 | `signal_groups` | (required) | Map of group name to `{signal: [class_names], background: [class_names]}`. Both lists must be non-empty. |
 | `classes` | `null` | Class labels for resolving `signal` / `background` class names to indices. Ordered list or `{name: idx}` map. Required when class names are used. |
 | `n_classes` | inferred | Number of classes. Inferred from `len(classes)` when omitted. |
-| `n_bins` | `50` | Number of equal-width bins in the fine pre-merge grid over `(0, 1)`. |
+| `n_bins` | `50` | Requested number of equal-population score-quantile bins in the fine pre-merge grid. |
 | `neff_threshold` | `null` | Minimum background $N_\text{eff}$ per bin. Scale-invariant. |
 | `sb_threshold` | `null` | Minimum signal+background yield per bin, in nominal MC events. |
 | `weight_scale` | `1.0` | Factor applied to the per-bin yields entering the Asimov formula. Use to project a fractional val / test split up to full-luminosity yields. See the tip below. |
@@ -251,6 +251,55 @@ Plots per-expert token-fraction histograms for every `MoEFFN` block in the model
 
 !!! note "Includes a per-source / per-modality breakdown"
     The plot shows both global per-expert usage and a per-source / per-modality breakdown. The source / modality axes are labelled with the backbone's `source_names` and the modality-id-to-name map supplied by the data module.
+
+### `composed_significance`
+
+The [`Significance`](#significance) machinery applied to the **composed physical posterior**: per batch it removes the classifier's class-weight tilt, multiplies in the weight head's conditional means with the composition floor, and softmaxes — exactly the `InferenceWrapper` composition. Checkpoint selection on this metric therefore ranks what deploys.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `task` | `classification` | The $q(k\mid x)$ head. |
+| `weight_task` | `weight_reg` | `task_name` of the bound `mean_weight_regression` or `mdn_weight_regression` task. |
+| `composition_eps` | `1.0e-4` | Floor factor, matching the wrapper's `composition_eps`. |
+| (rest) | | As for [`Significance`](#significance): `classes`, `signal_groups`, `n_bins`, `neff_threshold`, `sb_threshold`, `weight_scale`, `plot`. |
+
+Extra scalar: `floored_fraction` -- the fraction of (event, class) cells whose predicted mean hit the composition floor.
+
+### `per_source_composed_significance`
+
+The same composition, sliced by source name. Emits `integrated_<group>_<source>` and one plot per source, plus the shared `floored_fraction`. Takes the same keys as [`composed_significance`](#composed_significance).
+
+### `predicted_weight`
+
+Monitors a weight head's realized-class conditional mean, before the composition floor,
+split per source. When the head exposes $Z_{sk}$, the spread, $R^2$, and histogram
+scalars use the standardized $\bar w/Z_{sk}$; physical-unit means and closure gaps stay
+unscaled.
+
+The plots per source are the binned conditional-mean closure and a closure summary
+comparing $\langle\bar w\rangle_k/\langle w\rangle_k$ with 1. In MDN mode an additional
+PDF shows the PIT histogram and per-class predicted-vs-observed densities in
+$t=\operatorname{asinh}(w/\lambda_{sk})$.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `classes` | `null` | Class labels for the per-class page. Ordered list or `{name: idx}` map. |
+| `n_classes` | inferred | Number of classes. Inferred from `len(classes)` when omitted. |
+| `n_bins` | `60` | Number of fixed standardized prediction/target and calibration bins. |
+| `bin_range` | `[0.0, 2.0]` | Finite increasing range for the standardized fixed histograms. Underflow and overflow are accumulated into the edge bins. |
+| `n_sources` | `1` | Fixed source-row capacity; resolved from the bound source-name map before the first batch. A source index outside the bound axis raises at update time (growing there would desynchronize DDP state shapes). |
+| `n_pit_bins` | `25` | Fixed PIT bin count for MDN diagnostics. |
+| `n_density_bins` | `80` | Fixed transformed-space density grid size for MDN diagnostics. |
+| `density_range` | `[-8.0, 8.0]` | Finite increasing $t$ range for the MDN target histogram and predicted-density grid. |
+
+Per source, the tracker logs the inclusive `pred_mean`, `pred_std`, and `target_mean`;
+per class the predicted/observed means, closure ratio, gaps and pulls, `pred_spread_*`,
+and epoch-level `r2_*`; `r2_global`; and the worst-class summaries (`max_closure_gap`,
+`max_abs_closure_pull`, ...). A head that exposes a conditional variance additionally
+gets `modeled_variance_*`, and the MDN adds `pit_chi2_*` and `max_pit_chi2`.
+
+Near-zero $R^2$ can still be consistent with a correct conditional mean, so aggregate
+closure is the primary check.
 
 ## Putting it together
 

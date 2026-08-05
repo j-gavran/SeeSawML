@@ -1,8 +1,16 @@
 # Inference: `closure` and `onnx-export`
 
-The `inference_config` block configures post-training scoring from a trained checkpoint (set via `backbone_config.checkpoint.load`). It is used by `closure` and `onnx-export`, and is optional - omit it from `defaults` if neither command is needed.
+Post-training scoring starts from a trained checkpoint set through
+`backbone_config.checkpoint.load`. Two config blocks participate:
 
-The two commands read it differently, so they are documented separately: [`closure`](#closure) scores a source and plots discriminants, and [`onnx-export`](#onnx-export) bakes a single-source, single-task ONNX graph.
+- `backbone_config.inference` is the model-facing, deployable wrapper specification.
+  `onnx-export` reads this block directly and does **not** read the top-level
+  `inference_config`.
+- The top-level `inference_config` owns the closure event loop, processors and plotting.
+  For the wrapper itself, `closure` starts from `backbone_config.inference` and overlays
+  the supported keys present in `inference_config`.
+
+The two commands are documented separately: [`closure`](#closure) scores a source and plots discriminants, and [`onnx-export`](#onnx-export) bakes a single-source, single-task ONNX graph.
 
 ## `closure`
 
@@ -241,30 +249,23 @@ See the [discriminants reference](../evaluation/discriminants/) for the complete
 !!! note "Prior-corrected discriminants need MC yields"
     Discriminants whose name contains `prior_corrected` use per-class MC training yields read from the **model** (frozen onto the checkpoint at training time) for each scored source — no external pickle. Closure fails fast before the first event loop if a source carries no yields, or if the trained head is wider than the training `classes` (a `LabelProcessor` `other_label`/offset would otherwise silently pair priors with the wrong class).
 
-### `weight_correction` (closure)
+### Composed posterior
 
-Optional block that turns on the [factorized MC-weight correction](../evaluation/weight_correction.md): closure scores the **composed physical posterior** $\pi(k\mid x) = q(k\mid x)\,\bar w_k(x) / \sum_j q(j\mid x)\,\bar w_j(x)$ instead of the raw classifier posterior. The block's **presence** turns it on — there is no `enabled` flag; omit the block to run the ordinary single-task path. When present, closure builds a multi-task wrapper (raw `dict[task -> logits]`) and wraps it in a `FactorizedPosteriorWrapper` emitting $\log\pi$, so the downstream `MLScoreProcessor` softmax is the exact simplex identity.
+For MC-weighted models the `InferenceWrapper` composes the physical posterior **in-graph**. With `weight_task` set on `backbone_config.inference` it builds
+
+$$
+z_k - \log c_{sk} + \log\max\!\big(\bar w_k(x),\ \varepsilon\,f_{sk}\big)
+$$
+
+so the softmax of the output is $\pi(k\mid x) \propto \bar w_k(x)\, q(k\mid x)$: the classifier's per-(source, class) class-weight tilt $c_{sk}$ is removed (the source is pinned per wrapper instance, so the constants are known exactly), and the weight head's conditional mean $\bar w_k(x)$ is multiplied in, floored from below at $\varepsilon f_{sk}$.
+
+$f_{sk}$ is the head's floor scale: $Z_{sk} = \mathbb{E}[W \mid s, k]$ for [`mean_weight_regression`](tasks.md#mean_weight_regression), $\lambda_{sk} = \operatorname{median}|W|$ for [`mdn_weight_regression`](tasks.md#mdn_weight_regression). A classifier trained without `class_weights: auto` carries no $c_{sk}$, so the $\log c_{sk}$ term simply drops out.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `mode` | `full` | `full` composes $q \cdot \bar w$ (floored at $\varepsilon Z_k$); `const_z` is the $\bar w_k \equiv Z_k$ limit $\operatorname{softmax}(z + \log Z)$. |
-| `classifier_task` | (required) | Task name of the unweighted $q(k\mid x)$ head. |
-| `weight_task` | (required) | Task name of the `mean_weight_regression` head. Needed even for `const_z` to recover the baked $Z_k$. |
-| `eps` | `1.0e-4` | Inference floor: $\bar w_k \leftarrow \max(\bar w_k,\ \varepsilon Z_k)$. Must be `> 0`. |
-| `standardize_by_z` | `true` | Must match how the weight head was trained. |
-| `z_per_class` | `null` | Explicit length-$K$ list. Omit to recover the value baked onto the checkpoint by the training pre-pass. |
-
-!!! warning "Mutually exclusive with focal, and read from `inference_config`"
-    A `weight_correction` block and a non-zero `focal_gamma` are rejected together (both rewrite the posterior). Closure resolves this block from the top-level `inference_config`; placing it only under the ONNX export block (`backbone_config.inference`) is silently ignored.
-
-```yaml
-weight_correction:
-  mode: full
-  classifier_task: cls
-  weight_task: wreg
-  eps: 1.0e-4
-  standardize_by_z: true
-```
+| `weight_task` | `null` | `task_name` of a `mean_weight_regression` or `mdn_weight_regression` task (e.g. `weight_reg`). Presence enables the composition. The head must carry a resolved floor scale: `standardize_by_z: true` or an explicit `z_per_class` for the direct-mean head, `lambda_from_weights: true` for the MDN. |
+| `composition_eps` | `1.0e-4` | Floor factor $\varepsilon$ for the conditional mean. |
+| `constant_wbar` | `false` | Replace the learned $\bar w_k(x)$ with the constant $Z_{sk}$ row (the label-shift-only ablation). Requires `weight_task`. |
 
 ### Putting it together
 
@@ -378,18 +379,8 @@ The sidecar carries the resolved `source_id`, `task_name`, class labels, and the
 !!! tip "Choosing the source to export"
     `source_id` is optional. When omitted it is derived from `source_name` via the backbone's name-to-id map. If you set both, they must agree or the export fails loudly, which catches a mistyped pair early.
 
-### `weight_correction` (export)
-
-`onnx-export` reads the same `weight_correction` block documented for [closure](#weight_correction-closure). When the block is present, the CLI export emits the composed **physical posterior** $\pi(k\mid x)$ (shape $(B, K)$) rather than the raw classifier probabilities — features-only, with the weight head internal to the graph — and the provenance is recorded in the `_metadata.json` sidecar. The `weight_correction` block takes the [same keys as closure](#weight_correction-closure); there is no extra export-only config key.
-
-!!! note "Signal score (programmatic)"
-    A 1-D signal score $\sum_{k\in\text{signal}}\pi(k\mid x)$ (shape $(B, 1)$ — the "sum the signal nodes" discriminant for a cut or limit fit) is **not** a CLI config option; it is produced by constructing the exporter directly:
-    ```python
-    ONNXExporter(..., output_override="signal_score", signal_mask=[False, True, True, ...])
-    ```
-    where `signal_mask` is a length-$K$ boolean selector of the signal classes. A CLI export always yields the full `physical_posterior`.
-
-!!! warning "`ml_mass` cannot be combined with `weight_correction` on export"
-    The parametric-mass override composed with the deploy graph is untested, so `onnx-export` rejects the pair (closure allows it). Export the composed posterior without `ml_mass`, or the parametric model without the correction.
-
-See the [ONNX weight-correction provenance](../evaluation/onnx.md#weight-correction-provenance) for the metadata fields, and the [MC-weight correction guide](../evaluation/weight_correction.md#setup) for the deploy modules.
+!!! note "MC-weighted models export the composed posterior"
+    With `weight_task` set (see [Composed posterior](#composed-posterior)) the exported
+    graph contains the full composition, so the exported `probs` are directly the
+    physical posterior. The metadata marks the output as `physical_posterior` and
+    records the composition settings under `weight_correction`.

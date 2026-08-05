@@ -23,8 +23,7 @@ from seesawml.training.lr_schedulers import select_nn_lr_scheduler
 from seesawml.training.mc_weights import add_mc_weight_normalization
 from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_param_groups
 from seesawml.training.source_weights import add_source_weights
-from seesawml.training.z_per_class import add_z_per_class
-from seesawml.training.weight_regression_staged import freeze_for_weight_regression
+from seesawml.training.z_per_class import add_weight_head_statistics
 from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
 
 
@@ -211,6 +210,25 @@ class UnifiedLightningModule(L.LightningModule):
         self.model, _, self._composer_aux = build_backbone(
             model_conf, self.sources_conf, self._tasks, dataset_conf, composer_aux=composer_aux
         )
+
+        # `detach_features` head's spiky loss (e.g. the MDN's 1/sigma^2 NLL) would
+        # dominate one global norm clip and rescale everything else, stealing the
+        # classifier's step - clip each such head as its own group: param id -> task name
+        heads = getattr(self.model, "heads", {})
+        self._probe_param_ids: dict[int, str] = {}
+        for task in self._tasks:
+            if not getattr(task, "detach_features", False) or task.name not in heads:
+                continue
+
+            for p in heads[task.name].parameters():
+                self._probe_param_ids[id(p)] = task.name
+
+            if task.embedding_residual and not task.detach_embedding_residual:
+                logging.warning(
+                    f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`. "
+                    "Its gradient still reaches the embedders through the residual, so probe-group "
+                    "clipping no longer contains a spike from this head."
+                )
 
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
@@ -567,16 +585,16 @@ class UnifiedLightningModule(L.LightningModule):
 
     def _update_trackers(
         self,
-        logits: torch.Tensor | dict[str, torch.Tensor],
+        logits: dict[str, torch.Tensor],
         view: SourceBatchView,
     ) -> None:
-        if isinstance(logits, torch.Tensor):
-            for tracker in self.trackers:
-                tracker.update(logits, view)
-
-            return None
-
         for tracker in self.trackers:
+            # multi-head trackers (e.g. the composed-posterior significance) consume
+            # every task's logits at once instead of one bound task's tensor
+            if getattr(tracker, "needs_all_logits", False):
+                tracker.update(logits, view)
+                continue
+
             task_name = self._resolve_tracker_task_name(tracker)
             tracker.update(logits[task_name], view)
 
@@ -590,9 +608,13 @@ class UnifiedLightningModule(L.LightningModule):
         for tracker in self.trackers:
             metrics = tracker.compute()
 
+            # a single metric collapses to the bare tracker name; a tracker with extra
+            # diagnostic scalars can declare `primary_metric` so its headline metric
+            # keeps the bare (monitorable) name while the diagnostics get suffixed
             single = len(metrics) == 1
+            primary = getattr(tracker, "primary_metric", None)
             for metric_name, value in metrics.items():
-                if single:
+                if single or metric_name == primary:
                     key = f"{stage}_metrics/{tracker.task_name}"
                 else:
                     key = f"{stage}_metrics/{tracker.task_name}_{metric_name}"
@@ -676,6 +698,10 @@ class UnifiedLightningModule(L.LightningModule):
     def on_train_epoch_start(self) -> None:
         self._epoch_loss_sum.pop("train", None)
         self._epoch_loss_n.pop("train", None)
+        for task in self._tasks:
+            set_epoch = getattr(task, "set_training_epoch", None)
+            if callable(set_epoch):
+                set_epoch(int(self.current_epoch))
 
     def on_validation_start(self) -> None:
         self._epoch_loss_sum.pop("val", None)
@@ -790,16 +816,84 @@ class UnifiedLightningModule(L.LightningModule):
     def on_train_start(self) -> None:
         self._log_model_str_artifact()
 
+    def _split_probe_params(self) -> tuple[list[torch.nn.Parameter], dict[str, list[torch.nn.Parameter]]]:
+        """Partition parameters carrying a gradient into (main, per-probe-head) groups."""
+        main_params: list[torch.nn.Parameter] = []
+        probe_params: dict[str, list[torch.nn.Parameter]] = {}
+        for p in self.parameters():
+            if p.grad is None:
+                continue
+
+            probe_name = self._probe_param_ids.get(id(p))
+            if probe_name is None:
+                main_params.append(p)
+            else:
+                probe_params.setdefault(probe_name, []).append(p)
+        return main_params, probe_params
+
     def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
-        # compare against the clip: values above it mean the clipper is firing and
-        # lr / init / loss-scale likely need attention
-        grads = [p.grad for p in self.parameters() if p.grad is not None]
-        if not grads:
+        main_params, probe_params = self._split_probe_params()
+
+        def _group_norm_sq(params: list[torch.nn.Parameter]) -> torch.Tensor:
+            total = torch.zeros((), device=self.device)
+            for p in params:
+                grad = p.grad
+                if grad is None:  # `_split_probe_params` already dropped these
+                    continue
+                total = total + torch.linalg.vector_norm(grad.detach(), 2) ** 2
+            return total
+
+        self.log("train_metrics/grad_norm", _group_norm_sq(main_params).sqrt(), on_step=True, on_epoch=False)
+        probe_sq = {probe_name: _group_norm_sq(params) for probe_name, params in probe_params.items()}
+
+        # one key per probe head: a shared key would hide which head is spiking
+        for probe_name, sq in probe_sq.items():
+            self.log(f"train_metrics/grad_norm_probe_{probe_name}", sq.sqrt(), on_step=True, on_epoch=False)
+
+    def configure_gradient_clipping(
+        self,
+        optimizer: torch.optim.Optimizer,
+        gradient_clip_val: int | float | None = None,
+        gradient_clip_algorithm: str | None = None,
+    ) -> None:
+        """Clip each stop-gradient probe head as its own group (norm algorithm only).
+
+        Problem: under one global norm clip, a `detach_features` head's spiky gradient
+        dominates the total norm and rescales everything else, stealing the classifier's
+        step. Solution: one clip group per probe head, so a spike is capped inside the
+        head that produced it. Falls back to Lightning's single-group clip without probe
+        params or under value clipping (per-element, no cross-coupling).
+        """
+        # `<= 0` must be an unconditional no-op HERE, not a delegation: standard
+        # Lightning treats it as "clipping off", but Lightning Fabric forwards
+        # max_norm straight to `clip_grad_norm_`, which scales every gradient to
+        # ~0 at 0 and flips signs for negative values.
+        if gradient_clip_val is not None and gradient_clip_val <= 0:
             return None
 
-        total_norm = torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g.detach(), 2) for g in grads]))
+        if (
+            gradient_clip_val is None
+            or not self._probe_param_ids
+            or (gradient_clip_algorithm or "norm").lower() != "norm"
+        ):
+            self.clip_gradients(
+                optimizer,
+                gradient_clip_val=gradient_clip_val,
+                gradient_clip_algorithm=gradient_clip_algorithm,
+            )
+            return None
 
-        self.log("train_metrics/grad_norm", total_norm, on_step=True, on_epoch=False)
+        main_params, probe_params = self._split_probe_params()
+
+        if main_params:
+            torch.nn.utils.clip_grad_norm_(main_params, gradient_clip_val)
+
+        # per head, not one pooled probe group: two probes in one group would rescale
+        # each other exactly the way the split keeps them from rescaling the backbone
+        for params in probe_params.values():
+            torch.nn.utils.clip_grad_norm_(params, gradient_clip_val)
+
+        return None
 
     def on_test_start(self) -> None:
         self._log_model_str_artifact()
@@ -928,17 +1022,13 @@ def build_unified_module(
     is rebuilt from its captured state instead of re-reading per-source
     pickles, allowing any user to load a checkpoint without access
     to the training host's auxiliary files.
-
-    Staged weight-regression. When `model_conf.training.weight_regression_staged`
-    is truthy (default: absent/false -> joint training), the built module is passed
-    through `freeze_for_weight_regression` so only the `mean_weight_regression`
-    head(s) train (the backbone + classifier head are frozen). This is the opt-in
-    decoupled regime; the default joint-training path is unchanged.
     """
     add_class_weights(model_conf, dataset_conf)
     add_source_weights(model_conf, dataset_conf)
     add_mc_weight_normalization(model_conf, dataset_conf)
-    add_z_per_class(model_conf, dataset_conf)
+    # Both weight-head families are resolved together: Z = E[W|s,k] is shared
+    # label-shift provenance, while the MDN additionally consumes lambda=median|W|.
+    add_weight_head_statistics(model_conf, dataset_conf)
 
     builder = TasksBuilder.from_model_conf(model_conf)
     if extra_tasks:
@@ -976,15 +1066,5 @@ def build_unified_module(
         plot_dir=plot_dir,
         composer_aux=composer_aux,
     )
-
-    # Optional, OFF-by-default staged weight-regression: freeze the backbone +
-    # classifier head so only the mean_weight_regression head trains. Joint
-    # training (the default) leaves the module untouched.
-    training_cfg = model_conf.get("training", None) if hasattr(model_conf, "get") else None
-    staged = False
-    if training_cfg is not None and hasattr(training_cfg, "get"):
-        staged = bool(training_cfg.get("weight_regression_staged", False))
-    if staged:
-        freeze_for_weight_regression(module)
 
     return module

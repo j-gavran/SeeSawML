@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import numpy as np
 
@@ -91,6 +91,42 @@ def significance(
     return result
 
 
+def _validate_n_bins(n_bins: Any) -> int:
+    """A strictly integral bin count (bool is not an int here); returns it as int."""
+    if isinstance(n_bins, (bool, np.bool_)) or not isinstance(n_bins, (int, np.integer)) or n_bins < 1:
+        raise ValueError(f"n_bins must be an integer >= 1, got {n_bins!r}.")
+    return int(n_bins)
+
+
+def _validate_limits(pair: tuple[float, float], name: str) -> tuple[float, float]:
+    """A finite, strictly increasing `(lo, hi)` pair."""
+    limits = np.asarray(pair, dtype=np.float64)
+    if limits.shape != (2,) or not np.all(np.isfinite(limits)) or limits[0] >= limits[1]:
+        raise ValueError(f"{name} must contain two finite, strictly increasing values, got {pair!r}.")
+    return float(limits[0]), float(limits[1])
+
+
+def quantile_bin_edges(
+    scores: np.ndarray,
+    n_bins: int,
+    clip_range: tuple[float, float] = (0.0, 1.0),
+) -> np.ndarray:
+    """Equal-population fine-grid bin edges from the score sample's quantiles."""
+    n_bins = _validate_n_bins(n_bins)
+    clip_min, clip_max = _validate_limits(clip_range, "clip_range")
+
+    scores = np.asarray(scores, dtype=np.float64)
+    if not np.all(np.isfinite(scores)):
+        raise ValueError("scores must contain only finite values.")
+    if scores.size == 0:
+        return np.linspace(clip_min, clip_max, n_bins + 1)
+
+    edges = np.quantile(np.clip(scores, clip_min, clip_max), np.linspace(0.0, 1.0, n_bins + 1))
+    # Forcing both clip endpoints in before unique() guarantees >= 2 edges.
+    edges[0], edges[-1] = clip_min, clip_max
+    return np.unique(edges)
+
+
 def binned_significance(
     scores: np.ndarray,
     weights: np.ndarray,
@@ -100,6 +136,7 @@ def binned_significance(
     neff_threshold: float | None = None,
     sb_threshold: float | None = None,
     weight_scale: float = 1.0,
+    bin_edges: np.ndarray | None = None,
 ) -> BinnedSignificanceResult:
     """Compute binned and integrated significance.
 
@@ -137,6 +174,9 @@ def binned_significance(
         Factor applied to the per-bin signal and background yields before
         the significance formula, e.g. to project a validation split up to
         full luminosity. Default 1.0.
+    bin_edges : np.ndarray, optional
+        Explicit fine-grid bin edges. When given, `n_bins` and `score_range`
+        are ignored. Use `quantile_bin_edges` for a scale-invariant grid.
 
     Returns
     -------
@@ -156,10 +196,20 @@ def binned_significance(
     This represents the total discriminating power when using the full
     shape of the classifier distribution, as in a binned likelihood fit.
     """
-    if score_range is None:
-        score_range = (0.0, 1.0)
-
-    bin_edges = np.linspace(score_range[0], score_range[1], n_bins + 1)
+    if bin_edges is None:
+        if score_range is None:
+            score_range = (0.0, 1.0)
+        n_bins = _validate_n_bins(n_bins)
+        lo, hi = _validate_limits(score_range, "score_range")
+        bin_edges = np.linspace(lo, hi, n_bins + 1)
+    else:
+        bin_edges = np.asarray(bin_edges, dtype=np.float64)
+        if bin_edges.ndim != 1 or bin_edges.size < 2:
+            raise ValueError(f"bin_edges must be a 1D array with >= 2 entries, got shape {bin_edges.shape}.")
+        if not np.all(np.isfinite(bin_edges)):
+            raise ValueError("bin_edges must contain only finite values.")
+        if not np.all(np.diff(bin_edges) > 0):
+            raise ValueError("bin_edges must be strictly increasing.")
 
     sig_scores, sig_weights = scores[is_signal], weights[is_signal]
     bkg_scores, bkg_weights = scores[~is_signal], weights[~is_signal]

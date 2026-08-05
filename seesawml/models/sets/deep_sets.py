@@ -9,7 +9,6 @@ from torch import nn
 from seesawml.models.attention.config import AttentionEncoderConfig
 from seesawml.models.attention.pooling import AttentionPooling, MultiQueryCombiner, PoolingConfig
 from seesawml.models.backbone import Backbone
-from seesawml.registry import register_backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.norms import select_norm
@@ -18,8 +17,9 @@ from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
-from seesawml.utils.varlen_ops import pad_stream_to_dense
 from seesawml.models.model_config import ModelConfig
+from seesawml.registry import register_backbone
+from seesawml.utils.varlen_ops import pad_stream_to_dense
 
 if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
@@ -455,6 +455,9 @@ class DeepSets(Backbone):
         if self.stream_fuser is not None:
             dense_stream, _ = self.stream_fuser.pre_backbone(dense_stream)
 
+        # 6a. Save the masked-mean embedding pool for heads
+        self._save_embedding_pool(dense_stream)
+
         # 7. phi encoder
         tokens = dense_stream.tokens
         valid = dense_stream.valid
@@ -481,12 +484,12 @@ class DeepSets(Backbone):
         per_task_pool = self.set_pooling == "attention" and self.pooling_config.mode in ("per_task", "multi_query")
         if per_task_pool:
             for i, (name, head) in enumerate(self.heads.items()):
-                per_task_logits[name] = head(decoded[:, i])
+                per_task_logits[name] = self._apply_head(name, head, decoded[:, i])
 
             return per_task_logits
 
         for name, head in self.heads.items():
-            per_task_logits[name] = head(decoded)
+            per_task_logits[name] = self._apply_head(name, head, decoded)
 
         return per_task_logits
 

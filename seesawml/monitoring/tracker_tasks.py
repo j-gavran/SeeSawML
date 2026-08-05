@@ -15,7 +15,7 @@ from torchmetrics.classification import (
 )
 from torchmetrics.utilities import dim_zero_cat
 
-from seesawml.analysis.significance import binned_significance, compute_signal_score
+from seesawml.analysis.significance import binned_significance, compute_signal_score, quantile_bin_edges
 from seesawml.models.components.moe import MoEFFN
 from seesawml.monitoring.tracker_plotting import (
     REJECTION_WORKING_POINTS,
@@ -56,6 +56,45 @@ def _resolve_class_labels(class_labels: Mapping[str, int] | list[str] | None, n_
         return {str(c): i for i, c in enumerate(class_labels)}
 
     return dict(class_labels)
+
+
+def _resolve_optional_class_labels(
+    classes: Mapping[str, int] | list[str] | None,
+    n_classes: int | None,
+) -> dict[str, int]:
+    """`classes`/`n_classes` into `{name: index}` WITHOUT a bijection requirement.
+
+    The signal-group trackers use the map only for name -> probability-column
+    lookup, so a partial mapping onto a wider softmax is legal here (unlike
+    `_resolve_classes`, whose consumers size fixed state from the count).
+    """
+    resolved_n = int(n_classes) if n_classes is not None else len(classes) if classes is not None else 0
+    return _resolve_class_labels(classes, resolved_n)
+
+
+def _resolve_classes(
+    classes: Mapping[str, int] | list[str] | None,
+    n_classes: int | None,
+    *,
+    minimum: int,
+    owner: str,
+) -> tuple[int, dict[str, int]]:
+    """Resolve the `classes` / `n_classes` pair and validate the label bijection."""
+    if n_classes is not None:
+        resolved_n = int(n_classes)
+    elif classes is not None:
+        resolved_n = len(classes)
+    else:
+        resolved_n = 0
+
+    if resolved_n < minimum:
+        raise ValueError(f"{owner}: provide non-empty `classes` or n_classes >= {minimum}.")
+
+    class_labels = _resolve_class_labels(classes, resolved_n)
+    if sorted(class_labels.values()) != list(range(resolved_n)):
+        raise ValueError(f"{owner}: classes must map one-to-one onto indices [0,{resolved_n}), got {class_labels}.")
+
+    return resolved_n, class_labels
 
 
 def _parse_signal_groups(
@@ -812,15 +851,7 @@ class SignificanceTrackerTask(TrackerTask):
     ) -> None:
         super().__init__(name=name, plot=plot)
 
-        # `n_classes` is optional - if absent we infer it from `classes` / the first batch's logits dimension
-        if n_classes is not None:
-            resolved_n = int(n_classes)
-        elif classes is not None:
-            resolved_n = len(classes)
-        else:
-            resolved_n = 0
-
-        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         self.n_bins = int(n_bins)
@@ -836,14 +867,16 @@ class SignificanceTrackerTask(TrackerTask):
         # group -> binned significance result (cached for plotting)
         self._cached: dict[str, Any] = {}
 
+    def _batch_probs(self, logits: torch.Tensor, view: Any) -> torch.Tensor:
+        """Per-batch class probabilities. The composed subclasses override only this."""
+        return torch.softmax(logits.detach(), dim=-1)
+
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
-        target = view.y.detach().long()
-        weights = view.w.detach().to(torch.float32)
+        probs = self._batch_probs(logits, view)
 
         self._probs_chunks.append(probs)
-        self._target_chunks.append(target)
-        self._weight_chunks.append(weights)
+        self._target_chunks.append(view.y.detach().long())
+        self._weight_chunks.append(view.w.detach().to(torch.float32))
 
     def compute(self) -> dict[str, torch.Tensor]:
         if _state_is_empty(self._probs_chunks):
@@ -858,16 +891,21 @@ class SignificanceTrackerTask(TrackerTask):
 
         for group_name, idx in self.signal_groups.items():
             sig_idx = idx["signal"]
+            bkg_idx = idx["background"]
+            group_mask = np.isin(y_true, sig_idx + bkg_idx)
 
-            scores = compute_signal_score(y_pred, sig_idx, idx["background"])
-            is_signal = np.isin(y_true, sig_idx)
+            scores = compute_signal_score(y_pred[group_mask], sig_idx, bkg_idx)
+            is_signal = np.isin(y_true[group_mask], sig_idx)
+            group_weights = weights[group_mask]
 
+            # Quantile (equal-population) fine grid: scale-invariant, so a physical
+            # posterior squeezed near 0 keeps full shape resolution. A uniform (0, 1)
+            # grid would collapse it into one bin and degrade Z to pure counting.
             binned = binned_significance(
                 scores,
-                weights,
+                group_weights,
                 is_signal,
-                n_bins=self.n_bins,
-                score_range=(0.0, 1.0),
+                bin_edges=quantile_bin_edges(scores, self.n_bins),
                 neff_threshold=self.neff_threshold,
                 sb_threshold=self.sb_threshold,
                 weight_scale=self.weight_scale,
@@ -918,14 +956,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
     ) -> None:
         super().__init__(name=name, plot=plot)
 
-        if n_classes is not None:
-            resolved_n = int(n_classes)
-        elif classes is not None:
-            resolved_n = len(classes)
-        else:
-            resolved_n = 0
-
-        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         self.n_bins = int(n_bins)
@@ -942,16 +973,17 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         # source -> group -> binned significance result
         self._cached: dict[str, dict[str, Any]] = {}
 
+    def _batch_probs(self, logits: torch.Tensor, view: Any) -> torch.Tensor:
+        """Per-batch class probabilities. The composed subclasses override only this."""
+        return torch.softmax(logits.detach(), dim=-1)
+
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
-        target = view.y.detach().long()
-        weights = view.w.detach().to(torch.float32)
-        sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
+        probs = self._batch_probs(logits, view)
 
         self._probs_chunks.append(probs)
-        self._target_chunks.append(target)
-        self._weight_chunks.append(weights)
-        self._source_ids.append(sids)
+        self._target_chunks.append(view.y.detach().long())
+        self._weight_chunks.append(view.w.detach().to(torch.float32))
+        self._source_ids.append(view.source_name_indices.detach().to(device=probs.device, dtype=torch.long))
 
     def compute(self) -> dict[str, torch.Tensor]:
         if _state_is_empty(self._probs_chunks):
@@ -976,16 +1008,19 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
             per_group: dict[str, Any] = {}
             for group_name, idx in self.signal_groups.items():
                 sig_idx = idx["signal"]
+                bkg_idx = idx["background"]
+                group_mask = np.isin(y_true, sig_idx + bkg_idx)
 
-                scores = compute_signal_score(y_pred, sig_idx, idx["background"])
-                is_signal = np.isin(y_true, sig_idx)
+                scores = compute_signal_score(y_pred[group_mask], sig_idx, bkg_idx)
+                is_signal = np.isin(y_true[group_mask], sig_idx)
+                group_weights = w[group_mask]
 
+                # scale-invariant quantile fine grid, see SignificanceTrackerTask
                 binned = binned_significance(
                     scores,
-                    w,
+                    group_weights,
                     is_signal,
-                    n_bins=self.n_bins,
-                    score_range=(0.0, 1.0),
+                    bin_edges=quantile_bin_edges(scores, self.n_bins),
                     neff_threshold=self.neff_threshold,
                     sb_threshold=self.sb_threshold,
                     weight_scale=self.weight_scale,
@@ -1048,14 +1083,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
     ) -> None:
         super().__init__(name=name, plot=plot)
 
-        if n_classes is not None:
-            resolved_n = int(n_classes)
-        elif classes is not None:
-            resolved_n = len(classes)
-        else:
-            resolved_n = 0
-
-        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         # rejection is unweighted, so no weight state is gathered
@@ -1128,14 +1156,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
     ) -> None:
         super().__init__(name=name, plot=plot)
 
-        if n_classes is not None:
-            resolved_n = int(n_classes)
-        elif classes is not None:
-            resolved_n = len(classes)
-        else:
-            resolved_n = 0
-
-        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
 
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
@@ -1244,14 +1265,7 @@ class GroupedMulticlassScoresTrackerTask(TrackerTask):
         if not signal_groups:
             raise ValueError(f"{type(self).__name__}: `signal_groups` is required and non-empty.")
 
-        if n_classes is not None:
-            resolved_n = int(n_classes)
-        elif classes is not None:
-            resolved_n = len(classes)
-        else:
-            resolved_n = 0
-
-        self.class_labels = _resolve_class_labels(classes, resolved_n)
+        self.class_labels = _resolve_optional_class_labels(classes, n_classes)
 
         self.signal_groups: dict[str, list[int]] = {}
         for group_name, members in signal_groups.items():

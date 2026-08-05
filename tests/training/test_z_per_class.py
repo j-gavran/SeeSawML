@@ -1,7 +1,7 @@
 """Tests for the per-class Z_k resolver + training wiring (factorized MC-weight correction).
 
 Covers `seesawml.training.z_per_class.resolve_z_per_class` / `add_z_per_class` /
-`_is_concrete_z_list` and the `freeze_for_weight_regression` staged-freeze helper.
+`_is_concrete_z_list`.
 
 The statistics fact under test: pooling is `sum(sum_w) / sum(counts)` (a single
 pooled conditional mean), NOT the average of per-source means -- the
@@ -14,7 +14,6 @@ import os
 import pytest
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import OmegaConf
-from torch import nn
 
 from seesawml.training.z_per_class import (
     _is_concrete_z_list,
@@ -489,133 +488,52 @@ def test_add_then_task_from_config_consumes_field(results_dir):
     assert task.z_per_class.tolist() == pytest.approx([1.0, 2.0, 3.0])
 
 
-# --------------------------------------------------------------------------------------
-# freeze_for_weight_regression
-# --------------------------------------------------------------------------------------
+def test_add_weight_lambdas_absent_cell_names_no_events(tmp_path, monkeypatch) -> None:
+    """An absent (source, class) cell must fail with "has no events", not with a
+    misleading complaint about the zero default median."""
+    import pickle
+
+    from omegaconf import OmegaConf
+
+    from seesawml.training.z_per_class import add_weight_lambdas
+    from seesawml.utils.helpers import get_hash_key
+
+    dataset_conf = OmegaConf.create({"sources": [{"id": 0, "name": "srcA"}]})
+    hash_key = get_hash_key(dataset_conf, to_hash=True)
+    cw_dir = tmp_path / "mc_class_weights"
+    cw_dir.mkdir()
+    monkeypatch.setenv("ANALYSIS_ML_RESULTS_DIR", str(tmp_path))
+
+    # class 1 has no events (absent from every dict) in srcA
+    with open(cw_dir / f"srcA_{hash_key}.p", "wb") as f:
+        pickle.dump({"median_abs_w": {0: 0.1}, "sum_w": {0: 30.0}, "counts": {0: 100}}, f)
+
+    model_conf = OmegaConf.create(
+        {
+            "tasks": [
+                {
+                    "kind": "mdn_weight_regression",
+                    "task_name": "weight_reg",
+                    "classes": ["sig", "bkg"],
+                    "lambda_from_weights": True,
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(ValueError, match="has no events"):
+        add_weight_lambdas(model_conf, dataset_conf)
 
 
-class _FakeBackbone(nn.Module):
-    """Minimal stand-in for `Backbone`: a body plus a `heads` ModuleDict keyed by task name."""
+def test_add_weight_lambdas_missing_class_count_raises() -> None:
+    from omegaconf import OmegaConf
 
-    def __init__(self, head_names: list[str]) -> None:
-        super().__init__()
-        self.encoder = nn.Linear(4, 4)  # backbone body
-        self.token_conditioning = nn.Linear(4, 4)  # more body
-        self.heads = nn.ModuleDict({n: nn.Linear(4, 2) for n in head_names})
+    from seesawml.training.z_per_class import add_weight_lambdas
 
+    dataset_conf = OmegaConf.create({"sources": [{"id": 0, "name": "srcA"}]})
+    model_conf = OmegaConf.create(
+        {"tasks": [{"kind": "mdn_weight_regression", "task_name": "weight_reg", "lambda_from_weights": True}]}
+    )
 
-class _ClassificationTask:
-    """Stand-in classification task: class `name` is the registry kind, instance `name` is the head key."""
-
-    name = "classification"
-
-    def __init__(self, instance_name: str) -> None:
-        self.name = instance_name
-
-
-class _ResonanceTask:
-    name = "resonance_regression"
-
-    def __init__(self, instance_name: str) -> None:
-        self.name = instance_name
-
-
-class _MeanWeightRegressionTask:
-    name = "mean_weight_regression"
-
-    def __init__(self, instance_name: str) -> None:
-        self.name = instance_name
-
-
-class _FakeModule:
-    def __init__(self, head_names: list[str], tasks) -> None:
-        self.model = _FakeBackbone(head_names)
-        self._tasks = tasks
-
-
-def _all_requires_grad(module: nn.Module) -> dict[str, bool]:
-    return {n: p.requires_grad for n, p in module.named_parameters()}
-
-
-def test_freeze_default_only_weight_head_trains():
-    """freeze_backbone+freeze_classifier (defaults): only the weight head trains."""
-    from seesawml.training.weight_regression_staged import freeze_for_weight_regression
-
-    tasks = [_ClassificationTask("cls"), _MeanWeightRegressionTask("wreg")]
-    mod = _FakeModule(["cls", "wreg"], tasks)
-
-    freeze_for_weight_regression(mod)  # type: ignore[arg-type]
-
-    rg = _all_requires_grad(mod.model)
-    # backbone body frozen
-    assert rg["encoder.weight"] is False
-    assert rg["token_conditioning.weight"] is False
-    # classifier head frozen
-    assert rg["heads.cls.weight"] is False
-    assert rg["heads.cls.bias"] is False
-    # weight head trainable
-    assert rg["heads.wreg.weight"] is True
-    assert rg["heads.wreg.bias"] is True
-
-
-def test_freeze_backbone_only_keeps_all_heads():
-    """freeze_classifier=False keeps the classifier head trainable; backbone frozen."""
-    from seesawml.training.weight_regression_staged import freeze_for_weight_regression
-
-    tasks = [_ClassificationTask("cls"), _MeanWeightRegressionTask("wreg")]
-    mod = _FakeModule(["cls", "wreg"], tasks)
-
-    freeze_for_weight_regression(mod, freeze_backbone=True, freeze_classifier=False)  # type: ignore[arg-type]
-
-    rg = _all_requires_grad(mod.model)
-    assert rg["encoder.weight"] is False
-    assert rg["heads.cls.weight"] is True  # not frozen
-    assert rg["heads.wreg.weight"] is True
-
-
-def test_freeze_classifier_only_keeps_backbone():
-    """freeze_backbone=False keeps the body trainable; classifier head frozen."""
-    from seesawml.training.weight_regression_staged import freeze_for_weight_regression
-
-    tasks = [_ClassificationTask("cls"), _MeanWeightRegressionTask("wreg")]
-    mod = _FakeModule(["cls", "wreg"], tasks)
-
-    freeze_for_weight_regression(mod, freeze_backbone=False, freeze_classifier=True)  # type: ignore[arg-type]
-
-    rg = _all_requires_grad(mod.model)
-    assert rg["encoder.weight"] is True  # body NOT frozen
-    assert rg["heads.cls.weight"] is False
-    assert rg["heads.wreg.weight"] is True
-
-
-def test_freeze_multiple_weight_heads_all_trainable():
-    """Every mean_weight_regression head stays trainable; other heads + body frozen."""
-    from seesawml.training.weight_regression_staged import freeze_for_weight_regression
-
-    tasks = [
-        _ClassificationTask("cls"),
-        _MeanWeightRegressionTask("wreg"),
-        _MeanWeightRegressionTask("wreg2"),
-        _ResonanceTask("res"),
-    ]
-    mod = _FakeModule(["cls", "wreg", "wreg2", "res"], tasks)
-
-    freeze_for_weight_regression(mod)  # type: ignore[arg-type]
-
-    rg = _all_requires_grad(mod.model)
-    assert rg["heads.wreg.weight"] is True
-    assert rg["heads.wreg2.weight"] is True
-    assert rg["heads.cls.weight"] is False
-    assert rg["heads.res.weight"] is False
-    assert rg["encoder.weight"] is False
-
-
-def test_freeze_no_weight_task_raises():
-    """No mean_weight_regression task -> raising (freezing everything is a misconfig)."""
-    from seesawml.training.weight_regression_staged import freeze_for_weight_regression
-
-    tasks = [_ClassificationTask("cls")]
-    mod = _FakeModule(["cls"], tasks)
-
-    with pytest.raises(ValueError, match=r"no `mean_weight_regression` task"):
-        freeze_for_weight_regression(mod)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"requires `classes` or `n_classes`"):
+        add_weight_lambdas(model_conf, dataset_conf)

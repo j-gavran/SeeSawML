@@ -19,6 +19,7 @@ test:
         - tests/attention/test_pooling.py
         - tests/attention/test_residual_mods.py
         - tests/attention/test_varlen_parity.py
+        - tests/attention/test_varlen_sdpa.py
         # rank-3 attention tests
         - tests/attention/rank3_attention/test_candy.py
         - tests/attention/rank3_attention/test_rank3.py
@@ -32,14 +33,12 @@ test:
         # inference tests
         - tests/inference/test_closure_dataset_grouping.py
         - tests/inference/test_closure_settings.py
-        - tests/inference/test_focal_gamma_auto_load.py
-        - tests/inference/test_focal_wrapper_integration.py
+        - tests/inference/test_composed_wrapper.py
         - tests/inference/test_inference_config.py
+        - tests/inference/test_inference_config_guards.py
         - tests/inference/test_ml_score_wrapper_integration.py
         - tests/inference/test_onnx_export.py
         - tests/inference/test_valid_mask_filter.py
-        - tests/inference/test_weight_correction_closure_path.py
-        - tests/inference/test_weight_correction_export.py
         # model tests
         - tests/models/test_backbone.py
         - tests/models/test_categorical.py
@@ -67,18 +66,20 @@ test:
         - tests/tasks/test_aux_task_symmetry.py
         - tests/tasks/test_aux_task_unified_integration.py
         - tests/tasks/test_tasks.py
+        - tests/tasks/test_mdn_weight_regression_task.py
         - tests/tasks/test_nll_weight_head.py
+        - tests/tasks/test_weight_head_protocol.py
         - tests/tasks/test_weight_regression_task.py
         # training tests
-        - tests/training/test_calibrate_cli.py
+        - tests/training/test_composed_tracker.py
         - tests/training/test_ema.py
-        - tests/training/test_focal_calibration.py
+        - tests/training/test_topk_model_average.py
         - tests/training/test_tracker_tasks.py
-        - tests/training/test_weight_composition.py
-        - tests/training/test_weight_correction_trackers.py
+        - tests/training/test_weight_regression_trackers.py
         - tests/training/test_z_per_class.py
         # dataset tests
         - tests/dataset/test_tthcc_signal_converter.py
+        - tests/dataset/test_weights_preprocessing.py
         # pipeline integration tests
         - tests/training/test_tthcc_signal_training.py
         - tests/training/test_e2e_pipeline.py

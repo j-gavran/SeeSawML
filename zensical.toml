@@ -32,7 +32,6 @@ nav = [
   { Evaluation = [
     { Discriminants = "evaluation/discriminants.md" },
     { "Exporting to ONNX" = "evaluation/onnx.md" },
-    { "MC-Weight Correction" = "evaluation/weight_correction.md" },
   ] },
   { "Config Reference" = [
     { Overview = "config/index.md" },
@@ -68,12 +67,6 @@ nav = [
     { Analysis = [
       { Significance = "api/analysis/significance.md" },
     ] },
-    { Calibration = [
-      { Calibrate = "api/calibration/calibrate.md" },
-      { "Focal Calibration" = "api/calibration/focal_calibration.md" },
-      { Gamma = "api/calibration/gamma.md" },
-      { "Weight Composition" = "api/calibration/weight_composition.md" },
-    ] },
     { Configuration = [
       { CLI = "api/configuration/cli.md" },
       { Commands = "api/configuration/commands.md" },
@@ -82,12 +75,10 @@ nav = [
     ] },
     { Inference = [
       { Closure = "api/inference/closure.md" },
-      { "Closure Settings Tests" = "api/inference/test_closure_settings.md" },
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
       { "Top-k Model Average" = "api/inference/topk_model_average.md" },
       { Wrapper = "api/inference/wrapper.md" },
-      { "Weight Correction" = "api/inference/weight_correction.md" },
     ] },
     { Models = [
       { Attention = "api/models/attention.md" },
@@ -103,8 +94,8 @@ nav = [
       { "Tracker Plotting" = "api/monitoring/tracker_plotting.md" },
       { "Tracker Tasks" = "api/monitoring/tracker_tasks.md" },
       { Trackers = "api/monitoring/trackers.md" },
-      { "Weight Correction Plots" = "api/monitoring/weight_correction_plots.md" },
-      { "Weight Correction Trackers" = "api/monitoring/weight_correction_trackers.md" },
+      { "Weight Regression Plotting" = "api/monitoring/weight_regression_plotting.md" },
+      { "Weight Regression Trackers" = "api/monitoring/weight_regression_trackers.md" },
     ] },
     { Preprocessing = [
       { "Dataset Scaling" = "api/preprocessing/dataset_scaling.md" },
@@ -131,7 +122,6 @@ nav = [
       { Train = "api/training/train.md" },
       { "Trainer Utils" = "api/training/trainer_utils.md" },
       { "Unified Module" = "api/training/unified.md" },
-      { "Weight Regression Staged" = "api/training/weight_regression_staged.md" },
       { "Z per Class" = "api/training/z_per_class.md" },
     ] },
     { Utilities = [

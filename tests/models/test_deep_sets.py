@@ -27,8 +27,9 @@ from seesawml.models.embeddings.embedders import (
     SourceConditioningConfig,
 )
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsBlock, DeepSetsConfig
-from seesawml.models.tasks.base import Task
+from seesawml.models.tasks.base import HeadConfig, Task
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 
 PARTICLE_FIELDS = {"jets": "jet", "electrons": "el", "muons": "mu"}
 CAPS = {"jets": 6, "electrons": 3, "muons": 3}
@@ -295,6 +296,45 @@ def test_varlen_forward_shape(set_pooling: str) -> None:
 
     assert logits["classification"].shape == (4, 3)
     assert torch.isfinite(logits["classification"]).all()
+
+
+@pytest.mark.parametrize("use_varlen", [False, True])
+def test_embedding_residual_task_forward(use_varlen: bool) -> None:
+    """A head declaring `embedding_residual` gets the pool DeepSets stashes pre-encoder."""
+    composer = _make_composer(dim=16)
+    tasks: list[Task] = [
+        ClassificationTask(n_classes=3, loss_name="ce"),
+        MDNWeightRegressionTask(
+            n_classes=3,
+            n_components=2,
+            task_name="weight_reg",
+            head_config=HeadConfig(embedding_residual=True),
+        ),
+    ]
+    model = DeepSets(
+        attn_config=_attn_config(dim=16),
+        tasks=tasks,
+        model_config=DeepSetsConfig(embedding_dim=16),
+        composer=composer,
+        stream_fuser=None,
+        use_varlen=use_varlen,
+        source_conditioning_config=SourceConditioningConfig(n_sources=0),
+        moe_config=None,
+        source_film_config=None,
+        pooling_config=PoolingConfig(kind="class", mode="shared"),
+    )
+    model.eval()
+
+    lens = {"jets": [3, 5, 1, 2], "electrons": [1, 0, 2, 1], "muons": [0, 1, 1, 2]}
+    batch = _make_varlen_batch(lens) if use_varlen else _make_dense_batch(4, lens)
+
+    with torch.no_grad():
+        out = model(batch)
+
+    assert model._current_embedding_pool is not None
+    assert model._current_embedding_pool.shape == (4, 16)
+    assert out["weight_reg"].shape[0] == 4
+    assert torch.isfinite(out["weight_reg"]).all()
 
 
 def test_attention_pool_per_task_forward_shape() -> None:

@@ -65,7 +65,7 @@ Cache per-source class counts and/or compute MC sum-of-weights.
 | Flag | Description |
 |---|---|
 | `--class` | Cache per-source class counts. Required when `class_weights: auto` is set on a task. |
-| `--mc` | Compute per-source MC sum-of-weights and per-class normalization statistics. Required when `use_mc_weights: true` and `mc_weight_normalization: true` is set on a task. Required for some discriminant variables. |
+| `--mc` | Compute per-source per-class MC weight statistics: counts, signed and squared sums, clipping normalization, and `median_abs_w`. Required by MC-loss normalization and the weight-regression pre-passes, and supplies the frozen training yields used by prior-corrected discriminants. |
 
 `--class` and `--mc` can be passed together. Writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
 
@@ -106,26 +106,6 @@ Run the test loop only. Requires `backbone_config.checkpoint.load`.
 
 ---
 
-## Calibration
-
-### `seesawml calibrate`
-
-Record the focal-loss posterior correction `gamma` into a `*_calib.ckpt` next to the source checkpoint.
-
-Reads the checkpoint specified by `backbone_config.checkpoint.load` (or `load_checkpoint` override) and writes a calibrated copy with `calibration.gamma` embedded. The calibrated checkpoint is consumed by `onnx-export` to apply the $\Psi^\gamma$ correction during inference. Only `method: focal` is supported.
-
-`gamma` resolution priority:
-
-1. `calibration_config.gamma` (explicit override in config)
-2. `gamma` already embedded in the checkpoint (re-calibration guard)
-3. `training.loss.loss_params.gamma` (only when `focal_calibration: true`)
-4. Built-in default (`DEFAULT_FOCAL_GAMMA`)
-
-!!! warning "Re-calibration guard"
-    Passing an already-calibrated `*_calib.ckpt` as input raises an error. Pass the original `*.ckpt` instead.
-
----
-
 ## Checkpoint Combination
 
 ### `seesawml topk-model-average`
@@ -152,7 +132,7 @@ The positional `checkpoint_dir` is the run directory holding the top-k `*.ckpt` 
 !!! warning "Match `--top-k-mode` to your monitor"
     The default `min` fits loss-like monitors. When training monitors significance (`monitor_mode: max`), pass `--top-k-mode max` together with `--top-k`, otherwise the worst checkpoints are selected.
 
-**Weight averaging** (the default) averages the `state_dict` float tensors of all top-k checkpoints. Everything else (epoch counters, `hyper_parameters`, non-float buffers) is taken from the member with the best monitor value parsed from its filename. Optimizer, scheduler, and callback states are dropped since they do not correspond to the averaged weights. The result is an ordinary checkpoint that `validate`, `closure`, `calibrate`, and `onnx-export` consume directly.
+**Weight averaging** (the default) averages the `state_dict` float tensors of all top-k checkpoints. Everything else (epoch counters, `hyper_parameters`, non-float buffers) is taken from the member with the best monitor value parsed from its filename. Optimizer, scheduler, and callback states are dropped since they do not correspond to the averaged weights. The result is an ordinary checkpoint that `validate`, `closure`, and `onnx-export` consume directly.
 
 **Ensemble mode** (`--ensemble`) keeps all member models and combines their predictions per event instead:
 

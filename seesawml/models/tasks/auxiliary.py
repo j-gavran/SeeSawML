@@ -4,9 +4,8 @@ from typing import Any, Iterable, Mapping
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
-from seesawml.models.tasks.base import HeadConfig, Task, build_head_config, make_head
+from seesawml.models.tasks.base import HeadConfig, Task, build_head_config
 from seesawml.registry import register_task
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, OBJECTS_SHORT_NAMES
 
@@ -272,9 +271,6 @@ class EnergyMomentumTask(Task):
     def output_dim(self) -> int:
         return 2 * self._n_components
 
-    def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
-        return make_head(embedding_dim, self.output_dim, self._resolve_head_config(head_config))
-
     def _build_target(self, view: Any, dtype: torch.dtype) -> torch.Tensor:
         target = _sum_visible_4momentum(view.inputs, self.modalities).to(dtype)
         if not self.phi_invariant:
@@ -424,9 +420,6 @@ class ResonanceRegressionTask(Task):
     @property
     def output_dim(self) -> int:
         return 2
-
-    def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
-        return make_head(embedding_dim, self.output_dim, self._resolve_head_config(head_config))
 
     def _signal_mask(self, y: torch.Tensor) -> torch.Tensor:
         """`True` where `y` matches any configured signal class index."""
@@ -603,9 +596,6 @@ class ConsistencyTask(Task):
     @property
     def output_dim(self) -> int:
         return int(self.projection_dim)
-
-    def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
-        return make_head(embedding_dim, self.output_dim, self._resolve_head_config(head_config))
 
     def augment_inputs(
         self,

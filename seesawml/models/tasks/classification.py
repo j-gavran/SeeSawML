@@ -4,13 +4,11 @@ from typing import Any, Callable, Mapping
 
 import torch
 from omegaconf import OmegaConf
-from torch import nn
 
 from seesawml.models.tasks.base import (
     HeadConfig,
     Task,
     build_head_config,
-    make_head,
 )
 from seesawml.registry import register_task
 from seesawml.training.losses import select_nn_loss
@@ -22,7 +20,7 @@ class ClassificationTask(Task):
 
     Two weighting branches are applied per-event inside `loss`:
 
-    * `per_source_class_weight` (per-name, per-class)
+    * `per_source_class_weight` (per-name, per-class, from `class_weights: auto`)
     * `use_mc_weights` (per-event MC weight)
 
     `source_weights` (per-name gradient balance) is owned by the trainer
@@ -73,6 +71,11 @@ class ClassificationTask(Task):
                 "manual dict, not both."
             )
         self.loss_func: Callable[..., torch.Tensor] = select_nn_loss(loss_name, **loss_params_d)
+
+        # kept on the task so `detect_weighted_classifier` can warn when a weighted
+        # classifier is composed (the composition assumes the raw count posterior)
+        self.loss_name = str(loss_name)
+        self.loss_params: dict[str, Any] = loss_params_d
 
         # the per-event raw weight `w` is mapped to `min(|w|, clip[s, c]) / mean_clipped[s, c]`
         # so that within each (source, class) cell the average normalized weight is ~1.0 and
@@ -179,23 +182,20 @@ class ClassificationTask(Task):
 
         return {"accuracy": (preds == view.y).to(logits.dtype).mean()}
 
-    def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
-        return make_head(embedding_dim, self.output_dim, self._resolve_head_config(head_config))
-
     @classmethod
     def from_config(cls, cfg: Mapping[str, Any], **shared: Any) -> ClassificationTask:
         """Parse a `tasks: [...]` YAML entry into a `ClassificationTask`.
 
         Recognized keys (all optional except `classes` / `n_classes`):
 
-        `classes`           ordered class-name list - sets `n_classes`.
-        `n_classes`         alternative when class names aren't needed.
-        `lambda`            per-task loss weight (default 1.0).
-        `loss`              `{loss_name, loss_params}` block. Falls back
-                            to the global `training.loss` block via the
-                            `shared` kwarg.
-        `use_mc_weights`    bool, default False.
-        `head`              `HeadConfig` block.
+        `classes`             ordered class-name list - sets `n_classes`.
+        `n_classes`           alternative when class names aren't needed.
+        `lambda`              per-task loss weight (default 1.0).
+        `loss`                `{loss_name, loss_params}` block. Falls back
+                              to the global `training.loss` block via the
+                              `shared` kwarg.
+        `use_mc_weights`      bool, default False.
+        `head`                `HeadConfig` block.
         """
         cfg = dict(cfg)
         cfg.pop("kind", None)

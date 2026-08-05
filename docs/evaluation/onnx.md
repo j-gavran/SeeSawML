@@ -62,7 +62,7 @@ Each export bundle is single-source and single-task. The `source_name`, `source_
 | Field | Type | Description |
 |---|---|---|
 | `model_type` | `"jagged"` | Always `"jagged"`. TNAnalysis's `MLManagerFactory` dispatches to `JaggedMLManager` based on this key. SeeSawML exports the flat slice (if any) through the same jagged pipeline as an `events` input. |
-| `output` | `"probabilities"`, `"logits"`, `"physical_posterior"`, or `"signal_score"` | `"probabilities"` means sigmoid/softmax is applied inside the ONNX graph; `"logits"` is raw model output. `"physical_posterior"` and `"signal_score"` are the [MC-weight-corrected](weight_correction.md) outputs (see [Weight-correction provenance](#weight-correction-provenance)). The jagged C++ path requires `"probabilities"`. |
+| `output` | `"probabilities"`, `"logits"`, or `"physical_posterior"` | `"probabilities"` means sigmoid/softmax is applied inside a plain-classifier graph; `"logits"` is raw model output; `"physical_posterior"` means the graph contains the weight-head composition and its `probs` tensor is already the physical posterior. The jagged C++ path accepts `"probabilities"` and `"physical_posterior"`. |
 | `class_labels` | `dict[str, int]` | Mapping from class name to output index. |
 | `feature_names` | `dict[str, list[str]]` | Column names per input, in the exact order the model expects them. Keys are bare modality names (`jets`, `electrons`, `events`, ...) - the C++ side strips the `X_` prefix from each ONNX input tensor name to derive these. For jagged inputs the last entry is the type/valid field (configurable via `valid_type_field`, defaults to `"valid"`). |
 | `max_objects` | `dict[str, int]` | Padding dimension per jagged input, keyed by the same bare modality name as `feature_names`. Omitted for pure-flat exports. |
@@ -80,32 +80,25 @@ These fields pin the single source and task the bundle was exported for, plus en
 | `commit_hash` | `str` | Git commit of the SeeSawML checkout that produced the export. |
 | `framework` | `"SeeSawML"` | Always `"SeeSawML"`. Identifies the producing framework. |
 
-!!! warning "Metadata key naming"
-    The metadata dict keys (`jets`, `events`, ...) are *not* the ONNX input tensor names (`X_jets`, `X_events`, ...). TNAnalysis enumerates the ONNX session's inputs, strips the `X_` prefix from each tensor name, and uses the result as the lookup key into `feature_names` and `max_objects`. SeeSawML's `onnx_export.py` applies the same strip when writing the JSON so the two sides agree.
+### Composed-posterior provenance
 
-## Weight-correction provenance
-
-When the export bakes in the [factorized MC-weight correction](weight_correction.md), the graph output is one of two things rather than raw classifier probabilities:
-
-- `output: physical_posterior` — the full composed posterior $\pi(k\mid x)$, shape $(B, K)$ (one probability per class);
-- `output: signal_score` — the signal classes' probabilities summed into a single signal-vs-background discriminant $\sum_{k\in\text{signal}}\pi(k\mid x)$, shape $(B, 1)$ (the "sum the signal nodes" score used for a cut or a limit fit).
-
-The ONNX input is still **features-only** — no MC weight, no label — because the weight head is internal to the graph.
-
-Since the output tensor name is unchanged, a consumer tells a composed posterior from raw probabilities by reading the `weight_correction` block that `onnx-export` **automatically writes** into the sidecar for corrected exports:
+A composed export additionally carries a `weight_correction` object recording the
+composition settings, so a composed and an uncomposed bundle can be told apart from the
+sidecar alone. The C++ scorer does not need it to execute the graph.
 
 | Field | Type | Description |
 |---|---|---|
-| `method` | `"factorized_mc_weight"` | Identifies the correction. |
-| `mode` | `"full"` or `"const_z"` | The composition mode baked into the graph. |
-| `classifier_task` | `str` | The $q(k\mid x)$ head whose classes are the $K$ output columns. |
-| `weight_task` | `str` or `null` | The `mean_weight_regression` head. `null` in `const_z` (the weight head is not evaluated). |
-| `eps` | `float` | Inference floor factor ($\bar w_k \leftarrow \max(\bar w_k, \varepsilon Z_k)$). |
-| `standardize_by_z` | `bool` | Whether the weight head was trained on the $W / Z_k$ target. |
-| `z_per_class` | `list[float]` | The per-class $Z_k$ baked into the graph. |
+| `weight_correction.method` | `"factorized_mean_weight"` | Identifies $\pi(k\mid x)\propto\bar w_k(x)q(k\mid x)$. |
+| `weight_correction.classifier_task` | `str` | Classifier head whose logits are composed. |
+| `weight_correction.weight_task` | `str` | Bound `mean_weight_regression` or `mdn_weight_regression` task. |
+| `weight_correction.composition_eps` | `float` | Conditional-mean floor factor. |
+| `weight_correction.constant_wbar` | `bool` | Whether the graph uses the constant $Z_{sk}$ label shift instead of the learned mean. |
 
-!!! note "Class labels come from the classifier task"
-    For a composed export the `class_labels` and the file-name suffix are taken from the `classifier_task` — its classes are the $K$ columns of the composed posterior. The `signal_mask` used by `signal_score` is **not** serialized into the metadata.
+!!! warning "Metadata key naming"
+    The metadata dict keys (`jets`, `events`, ...) are *not* the ONNX input tensor names (`X_jets`, `X_events`, ...). TNAnalysis enumerates the ONNX session's inputs, strips the `X_` prefix from each tensor name, and uses the result as the lookup key into `feature_names` and `max_objects`. SeeSawML's `onnx_export.py` applies the same strip when writing the JSON so the two sides agree.
+
+!!! note "MC-weighted models export the physical posterior directly"
+    For MC-weighted models the graph contains the [composed posterior](../config/inference.md#composed-posterior), so the `probs` tensor is directly the physical posterior and metadata `output` is `physical_posterior`.
 
 ## C++ Inference in TNAnalysis
 

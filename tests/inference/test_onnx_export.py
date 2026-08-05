@@ -5,6 +5,7 @@ from typing import Any, Callable
 import numpy as np
 import pytest
 import torch
+from omegaconf import OmegaConf
 from seesawml.inference.onnx_export import (
     ONNXExporter,
     _force_math_sdp_backend,
@@ -26,11 +27,13 @@ from seesawml.models.attention.particle_attention.config import (
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.stream_fuser import StreamFuser
-from seesawml.models.embeddings.composer import Composer
+from seesawml.models.embeddings.composer import Composer, ComposerAux
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder, SourceConditioningConfig
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsConfig
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
+from seesawml.training.train import load_checkpoint
 from torch import nn
 
 _TASK_NAME = "classification"
@@ -38,6 +41,41 @@ _N_CLASSES = 3
 _DIM = 16
 _MAX_OBJECTS = 4
 _FLAT_COLS = ["mbb", "mcc"]
+
+
+def test_inference_checkpoint_load_can_skip_retired_trackers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Old training trackers must not prevent an inference-only checkpoint load."""
+    model_conf = OmegaConf.create(
+        {
+            "backbone": {"compile": False},
+            "trackers": {"legacy": {"kind": "retired_tracker"}},
+        }
+    )
+    checkpoint = tmp_path / "legacy-trackers.ckpt"
+    torch.save(
+        {
+            "hyper_parameters": {
+                "model_conf": model_conf,
+                "sources_conf": {},
+                "dataset_conf": {},
+            },
+            "composer_aux": ComposerAux(),
+            "state_dict": {},
+        },
+        checkpoint,
+    )
+
+    captured: dict[str, Any] = {}
+
+    def _build_stub(**kwargs: Any) -> nn.Module:
+        captured["model_conf"] = kwargs["model_conf"]
+        return nn.Module()
+
+    monkeypatch.setattr("seesawml.training.train.build_unified_module", _build_stub)
+
+    load_checkpoint(str(checkpoint), disable_trackers=True)
+
+    assert OmegaConf.to_container(captured["model_conf"].trackers, resolve=True) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -436,6 +474,133 @@ class DummyBackbone(nn.Module):
 
         x = torch.cat(per_modality, dim=-1)
         return {_TASK_NAME: self.head(torch.relu(self.proj(x)))}
+
+
+_COMPOSED_CLASS_WEIGHTS = [[1.0, 1.0, 1.0], [1.5, 0.7, 2.2]]
+_COMPOSED_Z_ROWS = [[0.25, 0.5, 1.0], [0.4, 1.1, 3.0]]
+_COMPOSITION_EPS = 2.0e-2
+_COMPOSED_SOURCE_NAME = "src1"
+_COMPOSED_SOURCE_ID = 17
+_COMPOSED_SOURCE_NAME_INDEX = 1
+_COMPOSED_CLS_TASK = "cls"
+_COMPOSED_WEIGHT_TASK = "wreg"
+
+
+class ComposedExportBackbone(nn.Module):
+    """Small two-head backbone with real task objects and source-aware constants."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        classifier = ClassificationTask(
+            n_classes=_N_CLASSES,
+            task_name=_COMPOSED_CLS_TASK,
+            per_source_class_weight=_COMPOSED_CLASS_WEIGHTS,
+        )
+        weight = MeanWeightRegressionTask(
+            n_classes=_N_CLASSES,
+            task_name=_COMPOSED_WEIGHT_TASK,
+            standardize_by_z=True,
+            z_per_source_class=_COMPOSED_Z_ROWS,
+            z_per_source_class_valid=[[True] * _N_CLASSES, [True] * _N_CLASSES],
+            z_source_names=["src0", _COMPOSED_SOURCE_NAME],
+        )
+        self.tasks = nn.ModuleList([classifier, weight])
+        self.source_name_to_source_id = {"src0": 3, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_ID}
+        self.source_name_to_index = {"src0": 0, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_NAME_INDEX}
+
+        self.classifier = nn.Linear(2, _N_CLASSES)
+        self.weight = nn.Linear(2, _N_CLASSES)
+        with torch.no_grad():
+            self.classifier.weight.copy_(torch.tensor([[0.4, -0.2], [-0.1, 0.3], [0.2, 0.5]]))
+            self.classifier.bias.copy_(torch.tensor([0.1, -0.2, 0.3]))
+            # Signed outputs deliberately exercise both the learned mean and its
+            # positive composition floor in the exported graph.
+            self.weight.weight.copy_(torch.tensor([[0.3, 0.1], [-0.4, 0.2], [0.1, -0.3]]))
+            self.weight.bias.copy_(torch.tensor([0.2, 0.5, -0.1]))
+
+    def forward(
+        self,
+        batch: dict[str, dict[str, torch.Tensor]],
+        source_ids: torch.Tensor | None = None,
+        source_name: str | None = None,
+    ) -> dict[str, torch.Tensor]:
+        del source_ids, source_name
+        events = batch["events"]
+        features = torch.stack([events["x0"], events["x1"]], dim=-1)
+        return {
+            _COMPOSED_CLS_TASK: self.classifier(features),
+            _COMPOSED_WEIGHT_TASK: self.weight(features),
+        }
+
+
+def _composed_export_cfg(*, constant_wbar: bool = False) -> InferenceConfig:
+    return InferenceConfig(
+        source_id=_COMPOSED_SOURCE_ID,
+        source_name=_COMPOSED_SOURCE_NAME,
+        task=_COMPOSED_CLS_TASK,
+        num_classes=_N_CLASSES,
+        flat=[InferenceFlatModality(modality="events", columns=["x0", "x1"])],
+        weight_task=_COMPOSED_WEIGHT_TASK,
+        composition_eps=_COMPOSITION_EPS,
+        constant_wbar=constant_wbar,
+    )
+
+
+class TestComposedPosteriorExport:
+    @pytest.mark.parametrize("constant_wbar", [False, True], ids=["learned_mean", "constant_label_shift"])
+    def test_torch_ort_parity_and_provenance(self, tmp_path: Path, constant_wbar: bool) -> None:
+        ort = _onnxruntime_or_skip()
+        cfg = _composed_export_cfg(constant_wbar=constant_wbar)
+        exporter = ONNXExporter(
+            backbone=ComposedExportBackbone().eval(),
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+        )
+
+        name = "composed_constant" if constant_wbar else "composed_learned"
+        onnx_path = exporter.export(name)
+        x = np.asarray(
+            [
+                [0.2, -0.4],
+                [1.5, 0.7],
+                [-2.0, 1.0],
+                [0.0, 0.0],
+            ],
+            dtype=np.float32,
+        )
+
+        with torch.inference_mode():
+            torch_out = exporter.wrapper(torch.from_numpy(x)).cpu().numpy()
+
+        session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        assert [value.name for value in session.get_inputs()] == ["X"]
+        assert [value.name for value in session.get_outputs()] == ["probs"]
+        ort_out = session.run(["probs"], {"X": x})[0]
+        np.testing.assert_allclose(torch_out, ort_out, atol=1e-5, rtol=1e-4)
+        np.testing.assert_allclose(ort_out.sum(axis=-1), np.ones(x.shape[0]), atol=1e-6)
+
+        with (onnx_path.parent / f"{name}_metadata.json").open() as stream:
+            metadata = json.load(stream)
+        assert metadata["output"] == "physical_posterior"
+        correction = metadata["weight_correction"]
+        assert correction["classifier_task"] == _COMPOSED_CLS_TASK
+        assert correction["weight_task"] == _COMPOSED_WEIGHT_TASK
+        assert correction["composition_eps"] == pytest.approx(_COMPOSITION_EPS)
+        assert correction["constant_wbar"] is constant_wbar
+
+    def test_composed_export_with_raw_logits_is_rejected(self) -> None:
+        """`num_classes: null` + composition -> a graph the C++ loader refuses. Fail at export."""
+        cfg = _composed_export_cfg()
+        cfg.num_classes = None
+        with pytest.raises(ValueError, match="JaggedMLManager"):
+            ONNXExporter(
+                backbone=ComposedExportBackbone().eval(),
+                inference_cfg=cfg,
+                output_dir="/tmp",
+                composer_max_tokens={},
+            )
 
 
 def _wrapper_shape_cfg(*, flat: bool, jagged: bool) -> InferenceConfig:

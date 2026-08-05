@@ -56,3 +56,34 @@ def test_backbone_is_abstract() -> None:
             composer=None,
             stream_fuser=None,
         )
+
+
+def test_pool_embedding_stream_dense_and_varlen_agree() -> None:
+    from seesawml.models.backbone import Backbone
+    from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
+
+    torch.manual_seed(0)
+    B, N, D = 3, 5, 8
+    tokens = torch.randn(B, N, D)
+    valid = torch.tensor(
+        [[True, True, True, False, False], [True, True, True, True, True], [True, False, False, False, False]]
+    )
+
+    dense = DenseTokenStream(tokens=tokens, valid=valid, modality_ids=torch.zeros(B, N, dtype=torch.long))
+
+    lengths = valid.sum(1)
+    packed = torch.cat([tokens[b, : lengths[b]] for b in range(B)])
+    cu = torch.zeros(B + 1, dtype=torch.int32)
+    cu[1:] = torch.cumsum(lengths, 0)
+    varlen = VarlenTokenStream(
+        tokens=packed,
+        cu_seqlens=cu,
+        max_seqlen=int(lengths.max()),
+        modality_ids=torch.zeros(packed.shape[0], dtype=torch.long),
+    )
+
+    pool_dense = Backbone._pool_embedding_stream(dense)
+    pool_varlen = Backbone._pool_embedding_stream(varlen)
+    assert torch.allclose(pool_dense, pool_varlen, atol=1e-6)
+    # hand check row 2: mean of the single valid token
+    assert torch.allclose(pool_dense[2], tokens[2, 0], atol=1e-6)

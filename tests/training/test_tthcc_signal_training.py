@@ -16,6 +16,7 @@ End-to-end coverage:
 """
 
 import copy
+import logging
 from pathlib import Path
 from typing import Any, cast
 
@@ -678,6 +679,128 @@ def test_build_unified_module_constructs_unified_module(sources_cfg: dict) -> No
     assert isinstance(primary_task, ClassificationTask)
     assert primary_task.n_classes == len(_CLASSES)
     assert classifier.source_id_to_names == {0: ["2L_Run2"], 1: ["2L_Run3"]}
+    # no probe head in the plain single-task config
+    assert classifier._probe_param_ids == {}
+
+
+def _detach_weight_tasks() -> list[dict]:
+    head = {"n_layers": 0, "dropout": 0.0, "norm_type": "RMSNorm", "act_out": None, "init_std": 0.02}
+    return [
+        {
+            "name": "classification",
+            "lambda": 1.0,
+            "classes": list(_CLASSES),
+            "loss": {"loss_name": "ce"},
+            "head": dict(head),
+        },
+        {
+            "kind": "mdn_weight_regression",
+            "task_name": "weight_reg",
+            "classes": list(_CLASSES),
+            "n_components": 3,
+            "sigma_eps": 0.05,
+            "head": {**head, "detach_features": True},
+        },
+    ]
+
+
+def test_detach_weight_head_probe_params_identified(sources_cfg: dict) -> None:
+    module = build_unified_module(
+        OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    )
+    # the probe map is exactly the weight-head params, nothing from the backbone/classifier
+    expected = {id(p): "weight_reg" for p in module.model.heads["weight_reg"].parameters()}
+    assert module._probe_param_ids == expected
+    assert expected  # non-empty
+
+
+def _two_probe_tasks() -> list[dict]:
+    """Two `detach_features` heads, so each must land in its own clip group."""
+    tasks = _detach_weight_tasks()
+    second = dict(tasks[1])
+    second["task_name"] = "weight_reg_b"
+    tasks.append(second)
+    return tasks
+
+
+def _group_grad_norm(params) -> torch.Tensor:
+    """L2 norm of one clip group's gradients (the quantity clip_grad_norm_ caps)."""
+    return torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad, 2) for p in params]))
+
+
+def test_configure_gradient_clipping_separates_each_probe(sources_cfg: dict) -> None:
+    """Two probe heads get one group each: a spike in one must not rescale the other."""
+    module = build_unified_module(
+        OmegaConf.create(_model_config(tasks=_two_probe_tasks())),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    )
+
+    assert set(module._probe_param_ids.values()) == {"weight_reg", "weight_reg_b"}
+
+    clip = 5.0
+    spiking = {id(p) for p in module.model.heads["weight_reg"].parameters()}
+    quiet = [p for p in module.model.heads["weight_reg_b"].parameters()]
+    for p in module.parameters():
+        p.grad = torch.ones_like(p) * (1000.0 if id(p) in spiking else 1e-3)
+
+    quiet_before = _group_grad_norm(quiet)
+    assert quiet_before < clip
+
+    module.configure_gradient_clipping(
+        optimizer=torch.optim.SGD(module.parameters(), lr=0.1),
+        gradient_clip_val=clip,
+        gradient_clip_algorithm="norm",
+    )
+
+    # the quiet probe keeps its gradient, the spiking one is capped in its own group
+    quiet_after = _group_grad_norm(quiet)
+    assert quiet_after.item() == pytest.approx(quiet_before.item(), rel=1e-5)
+
+    spiking_params = [p for p in module.model.heads["weight_reg"].parameters()]
+    spiking_after = _group_grad_norm(spiking_params)
+    assert spiking_after.item() == pytest.approx(clip, rel=1e-4)
+
+
+def test_configure_gradient_clipping_decouples_probe_from_backbone(sources_cfg: dict) -> None:
+    """A giant probe-head grad must NOT rescale the backbone+classifier group."""
+    module = build_unified_module(
+        OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    )
+
+    clip = 5.0
+    # small, below-clip grads on the main group; a huge spike on the probe head
+    for p in module.parameters():
+        g = torch.ones_like(p) * (1000.0 if id(p) in module._probe_param_ids else 1e-3)
+        p.grad = g
+
+    main_params = [p for p in module.parameters() if p.grad is not None and id(p) not in module._probe_param_ids]
+    main_norm_before = _group_grad_norm(main_params)
+    assert main_norm_before < clip  # main group would not be clipped on its own
+
+    module.configure_gradient_clipping(
+        optimizer=torch.optim.SGD(module.parameters(), lr=0.1),
+        gradient_clip_val=clip,
+        gradient_clip_algorithm="norm",
+    )
+
+    # main group is untouched (a single global clip WOULD have shrunk it ~1000x) ...
+    main_norm_after = _group_grad_norm(main_params)
+    assert main_norm_after.item() == pytest.approx(main_norm_before.item(), rel=1e-5)
+
+    # ... while the probe group is capped at the clip value
+    probe_params = [p for p in module.parameters() if p.grad is not None and id(p) in module._probe_param_ids]
+    probe_norm_after = torch.linalg.vector_norm(
+        torch.stack([torch.linalg.vector_norm(p.grad, 2) for p in probe_params])
+    )
+    assert probe_norm_after.item() == pytest.approx(clip, rel=1e-4)
 
 
 def test_forward_pass_and_source_id_changes_logits(sources_cfg: dict) -> None:
@@ -1169,20 +1292,37 @@ def test_cross_pooling_shared_runs(sources_cfg: dict) -> None:
 
 
 def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) -> None:
-    """``pooling_mode=per_task`` allocates ``len(tasks)`` learnable queries."""
+    """Per-task pooling supports both direct-mean layouts alongside the MDN."""
     tasks = [
         {
             "name": "classification",
             "lambda": 1.0,
             "classes": list(_CLASSES),
             "loss": {"loss_name": "ce"},
-            "head": {"n_layers": 0, "dropout": 0.0, "norm_type": "RMSNorm", "act_out": None, "init_std": 0.02},
+            "head": _aux_task_head(),
         },
         {
             "name": "mean_weight_regression",
             "lambda": 0.1,
             "standardize_by_z": False,
-            "head": {"n_layers": 0, "dropout": 0.0, "norm_type": "RMSNorm", "act_out": None, "init_std": 0.02},
+            "head": _aux_task_head(),
+        },
+        {
+            "kind": "mean_weight_regression",
+            "task_name": "mean_weight_regression_nll",
+            "lambda": 0.1,
+            "standardize_by_z": False,
+            # Production checkpoints use this legacy selector. It must keep
+            # rebuilding the 2K beta-NLL layout rather than a K-wide MSE head.
+            "heteroscedastic": True,
+            "beta": 1.0,
+            "head": _aux_task_head(),
+        },
+        {
+            "name": "mdn_weight_regression",
+            "lambda": 0.1,
+            "n_components": 4,  # pinned: the assertion below states this width explicitly
+            "head": _aux_task_head(),
         },
     ]
     cfg = OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=tasks))
@@ -1192,8 +1332,29 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
 
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
-    assert backbone.pool.num_queries == 2
-    assert {t.name for t in classifier._tasks} == {"classification", "mean_weight_regression"}
+    assert backbone.pool.num_queries == len(tasks)
+    assert {t.name for t in classifier._tasks} == {
+        "classification",
+        "mean_weight_regression",
+        "mean_weight_regression_nll",
+        "mdn_weight_regression",
+    }
+
+    task_by_name = {task.name: task for task in classifier._tasks}
+    assert task_by_name["mean_weight_regression"].output_dim == len(_CLASSES)
+    assert task_by_name["mean_weight_regression_nll"].output_dim == 2 * len(_CLASSES)
+    assert task_by_name["mean_weight_regression_nll"].nll is True
+    assert task_by_name["mdn_weight_regression"].output_dim == len(_CLASSES) * 4 * 3
+
+    # Rebuilding from the same legacy beta-NLL config must produce checkpoint-
+    # compatible head widths for all three protocols.
+    rebuilt = build_unified_module(
+        OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=copy.deepcopy(tasks))),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    ).eval()
+    rebuilt.load_state_dict(classifier.state_dict(), strict=True)
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
@@ -1209,10 +1370,12 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
         out = classifier(view.inputs, source_ids=view.source_ids)
 
     assert out["classification"].shape == (view.y.shape[0], len(_CLASSES))
-    # MeanWeightRegressionTask emits one conditional-mean column per class.
+    # The direct MSE and beta-NLL heads emit K and 2K columns respectively.
     assert out["mean_weight_regression"].shape == (view.y.shape[0], len(_CLASSES))
-    assert torch.isfinite(out["classification"]).all()
-    assert torch.isfinite(out["mean_weight_regression"]).all()
+    assert out["mean_weight_regression_nll"].shape == (view.y.shape[0], 2 * len(_CLASSES))
+    # MDNWeightRegressionTask emits K x M x 3 mixture parameters (M=4 here).
+    assert out["mdn_weight_regression"].shape == (view.y.shape[0], len(_CLASSES) * 4 * 3)
+    assert all(torch.isfinite(logits).all() for logits in out.values())
 
 
 def test_partial_participation_pairwise_only_on_listed_modalities(sources_cfg: dict) -> None:
@@ -1319,6 +1482,7 @@ def test_aux_tasks_registered_after_load_registered() -> None:
         "energy_momentum",
         "resonance_regression",
         "mean_weight_regression",
+        "mdn_weight_regression",
         "phi_rotation_consistency",
         "pt_smearing_consistency",
         "particle_dropout_consistency",
@@ -1531,7 +1695,7 @@ def test_particle_dropout_consistency_runs_end_to_end(sources_cfg: dict) -> None
 def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_path: Path) -> None:
     """The full aux-task ensemble + per-task cross-attention pooling.
 
-    Six aux tasks share the encoder with the primary classifier; each
+    Seven aux tasks share the encoder with the primary classifier; each
     has its own cross-attention query slot (``pooling_mode='per_task'``)
     and its own head. We drive a single training step and verify the
     combined loss is finite — proving the integration of every piece
@@ -1563,6 +1727,11 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
             "head": _aux_task_head(),
         },
         {
+            "name": "mdn_weight_regression",
+            "lambda": 0.05,
+            "head": _aux_task_head(),
+        },
+        {
             "name": "phi_rotation_consistency",
             "lambda": 0.02,
             "projection_dim": 16,
@@ -1589,11 +1758,12 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
     classifier = build_unified_module(
         cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
     )
-    # 1 primary + 6 aux = 7 query slots
+    # 1 primary + 7 aux = 8 query slots
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
-    assert backbone.pool.num_queries == 7
-    assert len(classifier._tasks) == 7
+    assert backbone.pool.num_queries == 8
+    assert len(classifier._tasks) == 8
+    assert {"mean_weight_regression", "mdn_weight_regression"} <= {task.name for task in classifier._tasks}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1710,17 +1880,29 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
         _multi_task_cfg(
             [
                 {
-                    "name": "mean_weight_regression",
+                    "kind": "mean_weight_regression",
+                    "task_name": "mean_weight_regression_nll",
                     "lambda": 0.05,
                     "standardize_by_z": False,
+                    "heteroscedastic": True,
+                    "beta": 1.0,
                     "head": _aux_task_head(),
-                }
+                },
+                {
+                    "name": "mdn_weight_regression",
+                    "lambda": 0.05,
+                    "head": _aux_task_head(),
+                },
             ]
         )
     )
     classifier = build_unified_module(
         cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
     )
+    mean_nll = next(task for task in classifier._tasks if task.name == "mean_weight_regression_nll")
+    assert mean_nll.nll is True
+    assert mean_nll.beta == pytest.approx(1.0)
+    assert mean_nll.output_dim == 2 * len(_CLASSES)
 
     captured: dict[str, float] = {}
 
@@ -1736,5 +1918,123 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     classifier.training_step(payload, batch_idx=0)
 
     assert "train_metrics/classification_loss" in captured
-    assert "train_metrics/mean_weight_regression_loss" in captured
+    assert "train_metrics/mean_weight_regression_nll_loss" in captured
+    assert "train_metrics/mdn_weight_regression_loss" in captured
     assert "train_metrics/loss" in captured
+
+
+def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
+    """embedding_residual: the weight head consumes the embedding pool through the real
+    backbone forward, and its LayerNorm params are part of the probe clip group."""
+    tasks = _detach_weight_tasks()
+    tasks[1]["head"]["embedding_residual"] = True
+    module = build_unified_module(
+        OmegaConf.create(_model_config(tasks=tasks)),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    ).eval()
+
+    head = module.model.heads["weight_reg"]
+    assert hasattr(head, "norm")
+    norm_ids = {id(p) for p in head.norm.parameters()}
+    assert norm_ids <= module._probe_param_ids.keys()  # LayerNorm clipped with the probe group
+
+    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
+    payload, *_ = next(iter(dm._build_dataloader("val")))
+    src_name, src_batch = iter_combined_batch(payload)[0]
+    view = unpack_source_batch(
+        src_batch,
+        source_name=src_name,
+        source_id=_NAME_TO_SID[src_name],
+        source_name_index=_NAME_TO_IDX[src_name],
+    )
+
+    with torch.no_grad():
+        out = module(view.inputs, source_ids=view.source_ids, source_name=view.source_name)
+
+    assert out["weight_reg"].shape == (view.y.shape[0], len(_CLASSES) * 3 * 3)
+    assert torch.isfinite(out["weight_reg"]).all()
+    # the stash was produced during forward
+    assert module.model._current_embedding_pool is not None
+    assert module.model._current_embedding_pool.shape[0] == view.y.shape[0]
+
+
+def test_attached_embedding_residual_warns_about_probe_clipping(sources_cfg: dict, caplog) -> None:
+    """`detach_features` + an attached residual leaks into the embedders, which stay in
+    the main clip group -- probe-group clipping can no longer contain a spike."""
+    tasks = _detach_weight_tasks()
+    tasks[1]["head"]["embedding_residual"] = True
+    tasks[1]["head"]["detach_embedding_residual"] = False
+
+    with caplog.at_level(logging.WARNING):
+        module = build_unified_module(
+            OmegaConf.create(_model_config(tasks=tasks)),
+            sources_cfg,
+            dataset_conf=OmegaConf.create({}),
+            shared_task_kwargs={"classes": _CLASSES},
+        )
+
+    assert "detach_embedding_residual" in caplog.text
+    # the head params are still grouped as a probe, the warning is about what escapes it
+    assert module._probe_param_ids
+
+
+def test_detached_embedding_residual_does_not_warn(sources_cfg: dict, caplog) -> None:
+    tasks = _detach_weight_tasks()
+    tasks[1]["head"]["embedding_residual"] = True
+
+    with caplog.at_level(logging.WARNING):
+        build_unified_module(
+            OmegaConf.create(_model_config(tasks=tasks)),
+            sources_cfg,
+            dataset_conf=OmegaConf.create({}),
+            shared_task_kwargs={"classes": _CLASSES},
+        )
+
+    assert "detach_embedding_residual" not in caplog.text
+
+
+def test_configure_gradient_clipping_zero_is_an_unconditional_noop(
+    monkeypatch: pytest.MonkeyPatch, sources_cfg: dict
+) -> None:
+    """`gradient_clip_val <= 0` must be a pure no-op -- no custom clip, no delegation.
+
+    Pre-fix, `0` entered the custom per-probe path and `clip_grad_norm_(params, 0)`
+    scaled every gradient to ~0 (and a negative value flipped signs). Delegating is
+    not safe either: standard Lightning no-ops on `<= 0`, but Lightning Fabric
+    forwards max_norm straight to `clip_grad_norm_`.
+    """
+    module = build_unified_module(
+        OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
+        sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    )
+    assert module._probe_param_ids  # the custom path would otherwise be skipped anyway
+
+    delegated: dict = {}
+    monkeypatch.setattr(module, "clip_gradients", lambda optimizer, **kwargs: delegated.update(kwargs))
+
+    for value in (0.0, -1.0):
+        delegated.clear()
+        for p in module.parameters():
+            p.grad = torch.ones_like(p)
+        module.configure_gradient_clipping(
+            optimizer=torch.optim.SGD(module.parameters(), lr=0.1),
+            gradient_clip_val=value,
+            gradient_clip_algorithm="norm",
+        )
+        assert not delegated  # neither Lightning nor the custom path may run
+        for p in module.parameters():
+            assert torch.equal(p.grad, torch.ones_like(p))
+
+    # `None` still delegates (Lightning's default no-clip handling)
+    for p in module.parameters():
+        p.grad = torch.ones_like(p)
+    module.configure_gradient_clipping(
+        optimizer=torch.optim.SGD(module.parameters(), lr=0.1),
+        gradient_clip_val=None,
+        gradient_clip_algorithm=None,
+    )
+    assert "gradient_clip_val" in delegated and delegated["gradient_clip_val"] is None

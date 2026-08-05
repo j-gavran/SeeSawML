@@ -10,6 +10,7 @@ from seesawml.monitoring.tracker_tasks import (
     MulticlassAUROCTrackerTask,
     MulticlassConfusionMatrixTrackerTask,
     PerSourceBackgroundRejectionTrackerTask,
+    PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
 from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask, build_trackers
@@ -290,6 +291,51 @@ def test_significance_tracker_emits_only_integrated() -> None:
     assert not any("rej_eff" in k for k in metrics)
 
 
+@pytest.mark.parametrize("tracker_cls", [SignificanceTrackerTask, PerSourceSignificanceTrackerTask])
+def test_significance_excludes_classes_outside_configured_group(tracker_cls) -> None:
+    """An undeclared class affects neither the quantile grid nor background yields."""
+    classes = ["sig", "bkg", "other"]
+    groups = {"grp": {"signal": ["sig"], "background": ["bkg"]}}
+    logits = torch.tensor(
+        [
+            [4.0, 0.0, -8.0],
+            [2.0, 0.0, -8.0],
+            [1.0, 0.0, -8.0],
+            [0.0, 4.0, -8.0],
+            [0.0, 2.0, -8.0],
+            [0.0, 1.0, -8.0],
+        ]
+    )
+    labels = torch.tensor([0, 0, 0, 1, 1, 1])
+    weights = torch.ones(6)
+
+    baseline = tracker_cls(signal_groups=groups, classes=classes, n_bins=4)
+    baseline.update(logits, _View(y=labels, w=weights))
+    baseline_metrics = baseline.compute()
+
+    with_other = tracker_cls(signal_groups=groups, classes=classes, n_bins=4)
+    with_other.update(
+        torch.cat([logits, torch.tensor([[10.0, 0.0, -8.0]])]),
+        _View(y=torch.cat([labels, torch.tensor([2])]), w=torch.cat([weights, torch.tensor([1.0e30])])),
+    )
+    with_other_metrics = with_other.compute()
+
+    assert with_other_metrics.keys() == baseline_metrics.keys()
+    for key, value in baseline_metrics.items():
+        assert with_other_metrics[key] == pytest.approx(float(value))
+
+    if tracker_cls is SignificanceTrackerTask:
+        baseline_binned = baseline._cached["grp"]
+        with_other_binned = with_other._cached["grp"]
+    else:
+        baseline_binned = baseline._cached["source_0"]["grp"]
+        with_other_binned = with_other._cached["source_0"]["grp"]
+
+    assert np.array_equal(with_other_binned.bin_edges, baseline_binned.bin_edges)
+    assert np.array_equal(with_other_binned.signal_yields, baseline_binned.signal_yields)
+    assert np.array_equal(with_other_binned.background_yields, baseline_binned.background_yields)
+
+
 def test_background_rejection_tracker_emits_rej_only() -> None:
     torch.manual_seed(0)
     t = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
@@ -355,3 +401,95 @@ def test_significance_summary_plot_all_zero_does_not_crash(tmp_path) -> None:
     assert len(pdfs) == 1
     data = pdfs[0].read_bytes()
     assert data.count(b"/Type /Page") - data.count(b"/Type /Pages") == 2
+
+
+# --- quantile bin edges -----------------------------------------------------
+
+
+def test_quantile_bin_edges_scale_invariant_significance() -> None:
+    """Z with quantile edges is invariant when the score is squeezed into a sliver of (0, 1).
+
+    This is the physical-posterior case: a well-separating score living entirely below
+    0.05 loses all shape on a uniform (0, 1) grid (one populated bin -> counting Z), but
+    quantile edges keep the full binned Z.
+    """
+    from seesawml.analysis.significance import quantile_bin_edges
+
+    rng = np.random.default_rng(7)
+    n = 20000
+    sig = np.zeros(n, dtype=bool)
+    sig[: n // 4] = True
+    scores = np.where(sig, rng.beta(5, 2, n), rng.beta(2, 5, n))
+    w = np.ones(n)
+
+    z_wide = binned_significance(scores, w, sig, bin_edges=quantile_bin_edges(scores, 50)).integrated_significance
+
+    squeezed = scores * 0.005  # entire distribution inside ONE uniform 50-bin cell
+    z_squeezed = binned_significance(
+        squeezed, w, sig, bin_edges=quantile_bin_edges(squeezed, 50)
+    ).integrated_significance
+
+    assert z_squeezed == pytest.approx(z_wide, rel=1e-6)
+
+    # the uniform grid collapses to ~counting significance on the squeezed score
+    z_uniform = binned_significance(squeezed, w, sig, n_bins=50).integrated_significance
+    assert z_uniform < 0.5 * z_wide
+
+
+def test_quantile_bin_edges_shape_and_degenerate() -> None:
+    from seesawml.analysis.significance import quantile_bin_edges
+
+    rng = np.random.default_rng(0)
+    edges = quantile_bin_edges(rng.uniform(0.2, 0.4, 1000), 10)
+    assert edges[0] == 0.0 and edges[-1] == 1.0
+    assert np.all(np.diff(edges) > 0)
+
+    # constant scores collapse to the clip range, never fewer than 2 edges
+    edges_const = quantile_bin_edges(np.full(100, 0.5), 10)
+    assert edges_const.size >= 2
+    # empty input falls back to the uniform grid
+    edges_empty = quantile_bin_edges(np.array([]), 10)
+    assert edges_empty.size == 11
+
+
+@pytest.mark.parametrize("n_bins", [0, -1, True, 1.5])
+def test_quantile_bin_edges_rejects_invalid_n_bins(n_bins) -> None:
+    from seesawml.analysis.significance import quantile_bin_edges
+
+    with pytest.raises(ValueError, match="n_bins"):
+        quantile_bin_edges(np.array([0.2, 0.8]), n_bins)
+
+
+@pytest.mark.parametrize(
+    "clip_range",
+    [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (0.0, np.inf),
+        (np.nan, 1.0),
+    ],
+)
+def test_quantile_bin_edges_rejects_invalid_clip_range(clip_range) -> None:
+    from seesawml.analysis.significance import quantile_bin_edges
+
+    with pytest.raises(ValueError, match="clip_range"):
+        quantile_bin_edges(np.array([0.2, 0.8]), 2, clip_range=clip_range)
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        np.array([0.0, np.nan, 1.0]),
+        np.array([0.0, np.inf]),
+        np.array([0.0, 0.5, 0.5, 1.0]),
+        np.array([0.0, 1.0, 0.5]),
+    ],
+)
+def test_binned_significance_rejects_invalid_explicit_edges(edges) -> None:
+    with pytest.raises(ValueError, match="bin_edges"):
+        binned_significance(
+            np.array([0.2, 0.8]),
+            np.ones(2),
+            np.array([True, False]),
+            bin_edges=edges,
+        )

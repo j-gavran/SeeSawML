@@ -592,6 +592,9 @@ class ParticleTransformer(Backbone):
         # `(B, N)` ids, varlen streams packed `(T,)` ids.
         self._current_modality_ids = stream.modality_ids
 
+        # 5c. Save the masked-mean embedding pool for heads.
+        self._save_embedding_pool(stream)
+
         is_varlen_stream = isinstance(stream, VarlenTokenStream)
 
         # 6. Optional pairwise bias (kinematic + MET + ftag channels). The
@@ -643,9 +646,7 @@ class ParticleTransformer(Backbone):
 
         # 8b. Subclass hook between StreamFuser post_backbone and the pooling tail.
         # At this point CLS lives in `any_stream.side["cls"]` (for class pooling)
-        # and main particles are in `any_stream.tokens`. CANDY uses this to run its
-        # class-attention rank-3 readout (CLS reads particle pairs in O(N²)) before
-        # the final CLS pool.
+        # and main particles are in `any_stream.tokens`.
         stream = self._post_main_encoder_hook(stream, bias=bias)
 
         # 9. Per-task heads: pool once, then route the pooled features
@@ -656,7 +657,7 @@ class ParticleTransformer(Backbone):
             if self.pooling_config.mode == "per_task":  # `(B, n_tasks, D)` each task reads its own query slot
                 per_task_logits: dict[str, torch.Tensor] = {}
                 for i, (name, head) in enumerate(self.heads.items()):
-                    per_task_logits[name] = head(pooled_full[:, i])
+                    per_task_logits[name] = self._apply_head(name, head, pooled_full[:, i])
 
                 return per_task_logits
 
@@ -669,7 +670,7 @@ class ParticleTransformer(Backbone):
                 combined = self.query_combiner.combine_blocks(pooled_full)  # (B, n_tasks, D)
                 per_task_logits = {}
                 for i, (name, head) in enumerate(self.heads.items()):
-                    per_task_logits[name] = head(combined[:, i])
+                    per_task_logits[name] = self._apply_head(name, head, combined[:, i])
 
                 return per_task_logits
 
@@ -681,7 +682,7 @@ class ParticleTransformer(Backbone):
 
         per_task_logits = {}
         for name, head in self.heads.items():
-            per_task_logits[name] = head(pooled)
+            per_task_logits[name] = self._apply_head(name, head, pooled)
 
         return per_task_logits
 

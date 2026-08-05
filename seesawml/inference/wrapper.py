@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -7,8 +8,13 @@ from typing import Any, Mapping
 import torch
 from torch import nn
 
-from seesawml.calibration.focal_calibration import focal_posterior_correction
-from seesawml.calibration.weight_composition import WeightCorrectionConfig
+from seesawml.models.tasks.weight_head import (
+    compose_posterior_logits,
+    detect_weighted_classifier,
+    resolve_floor_for,
+    resolve_label_shift_for,
+    resolve_weight_head,
+)
 
 
 @dataclass
@@ -119,13 +125,53 @@ def infer_modalities_from_embedders(
     return flat, jagged
 
 
-def _parse_focal_gamma(raw_value: Any) -> float | None:
-    """Parse `focal_gamma`, rejecting booleans (YAML `true` would silently become gamma=1.0)."""
-    if raw_value is None:
-        return None
-    if isinstance(raw_value, bool):
-        raise ValueError(f"focal_gamma must be a number or null, got the boolean {raw_value!r}.")
-    return float(raw_value)
+_INFERENCE_KEYS = frozenset(
+    {
+        "source_name",
+        "source_id",
+        "task",
+        "num_classes",
+        "ml_mass",
+        "flat",
+        "jagged",
+        "modality_overrides",
+        "weight_task",
+        "composition_eps",
+        "constant_wbar",
+    }
+)
+_INFERENCE_FROM_DICT_KEYS = _INFERENCE_KEYS - {"modality_overrides"}
+_INFERENCE_FROM_EMBEDDERS_KEYS = _INFERENCE_KEYS - {"flat", "jagged"}
+
+# The scalar wrapper keys a consumer (the closure runner) may override per job --
+# everything except the modality layout, which is derived from the embedders block.
+# Deriving this here keeps the closure's override loop from drifting when a key is
+# added to the schema.
+WRAPPER_OVERRIDE_KEYS = frozenset(_INFERENCE_KEYS - {"flat", "jagged", "modality_overrides"})
+
+# Removed pre-composition schema keys. Silently ignoring a stale `weight_correction:`
+# block would skip the composition, so these must fail loudly on every path.
+_REMOVED_INFERENCE_KEYS = frozenset({"weight_correction", "focal_gamma", "focal_calibration"})
+
+
+def _reject_unknown_inference_keys(
+    raw: Mapping[str, Any],
+    where: str,
+    allowed: frozenset[str] = _INFERENCE_KEYS,
+) -> None:
+    """Raise on unrecognized inference keys."""
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {unknown} (allowed: {sorted(allowed)}).")
+
+
+def reject_removed_inference_keys(raw: Mapping[str, Any], where: str) -> None:
+    """Raise on removed schema keys in a mapping that also carries consumer-specific keys."""
+    removed = sorted(set(raw) & _REMOVED_INFERENCE_KEYS)
+    if removed:
+        raise ValueError(
+            f"{where}: keys {removed} were removed with the composed posterior (see docs/config/inference.md)."
+        )
 
 
 @dataclass
@@ -161,6 +207,23 @@ class InferenceConfig:
         the wrapper signature).
     jagged : list[InferenceJaggedModality]
         Jagged modality layouts. May be empty (then `Xs` is empty).
+    weight_task : str | None
+        Composed-posterior mode: name of a `WeightHead` task (`mean_weight_regression`
+        or `mdn_weight_regression`) whose conditional means w_bar_k(x) multiply the
+        classifier posterior in-graph, `pi(k|x) ~ w_bar_k(x) * q(k|x)`. The wrapper
+        removes the classifier's per-source class-weight tilt (log c_ks, source
+        pinned) and floors w_bar at `composition_eps * f_sk`, where f_sk is the
+        head's own floor scale. `None` gives a plain single-task output.
+    composition_eps : float
+        Floor factor for w_bar in composed-posterior mode, applied as
+        `composition_eps * f_sk` so the log stays defined where the predicted mean
+        is negative.
+    constant_wbar : bool
+        Ablation baseline: replace the learned per-event w_bar(x) with the constant
+        per-class Z_k = E[W | K=k], i.e. the Saerens-Latinne-Decaestecker label-shift
+        limit `softmax(z + log Z_k)`. Requires a head that carries Z (see
+        `WeightHead.label_shift_rows`); it is NOT the composition floor scale, and
+        substituting `median|W|` there would make the ablation meaningless.
     """
 
     source_name: str
@@ -170,34 +233,29 @@ class InferenceConfig:
     ml_mass: float | None = None
     flat: list[InferenceFlatModality] = field(default_factory=list)
     jagged: list[InferenceJaggedModality] = field(default_factory=list)
-    # When set, apply the analytical focal-loss posterior correction
-    # (Charoenphakdee et al. 2020, arXiv:2011.09172) to the post-softmax /
-    # post-sigmoid probabilities. The correction is the identity at `gamma=0`
-    # and recovers true class-posterior probabilities from a focal-loss-trained
-    # model's underconfident outputs at `gamma > 0`. Requires `num_classes` to
-    # be set (raw-logits mode is incompatible with a probability-space correction).
-    focal_gamma: float | None = None
-    # Factorized MC-weight correction (Eq. (star), see
-    # `seesawml.calibration.weight_composition`). When present + enabled, the deploy
-    # graph composes the physical posterior from an unweighted classifier head and a
-    # conditional-mean weight head instead of exposing one task's probabilities. The
-    # MC weight is NEVER an ONNX input. Mutually exclusive with `focal_gamma` (both
-    # rewrite the same posterior; stacking them double-corrects).
-    weight_correction: WeightCorrectionConfig | None = None
+    weight_task: str | None = None
+    composition_eps: float = 1.0e-4
+    constant_wbar: bool = False
 
     def __post_init__(self) -> None:
-        # focal_gamma is the identity at 0/None, so only a positive gamma clashes with the
-        # weight correction (both rewrite the posterior). `focal_gamma: 0` stays allowed.
-        focal_active = self.focal_gamma is not None and self.focal_gamma > 0.0
-        if self.weight_correction is not None and focal_active:
-            raise ValueError(
-                "focal_gamma > 0 and weight_correction are mutually exclusive (both rewrite the posterior); "
-                "pick one, or set focal_gamma: 0 to disable focal alongside the correction."
-            )
+        """Validate the composition scalars on every construction path."""
+        # finite AND positive: `nan <= 0.0` is False, so a sign-only check would
+        # accept nan/inf and produce NaN posteriors downstream
+        if not math.isfinite(self.composition_eps) or self.composition_eps <= 0.0:
+            raise ValueError(f"InferenceConfig: composition_eps must be finite and > 0, got {self.composition_eps}.")
+
+        if self.constant_wbar and self.weight_task is None:
+            raise ValueError("InferenceConfig: `constant_wbar: true` needs `weight_task`.")
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> InferenceConfig:
         """Build from a plain dict (typically `OmegaConf.to_container(...)` output)."""
+        _reject_unknown_inference_keys(
+            raw,
+            "InferenceConfig.from_dict",
+            allowed=_INFERENCE_FROM_DICT_KEYS,
+        )
+
         flat_raw = raw.get("flat") or []
         jagged_raw = raw.get("jagged") or []
 
@@ -232,25 +290,27 @@ class InferenceConfig:
                 )
             )
 
+        return cls(flat=flat, jagged=jagged, **cls._scalar_kwargs(raw))
+
+    @staticmethod
+    def _scalar_kwargs(raw: Mapping[str, Any]) -> dict[str, Any]:
+        """Parse the scalar constructor tail shared by `from_dict` and `from_embedders`."""
         if "source_name" not in raw or "task" not in raw:
             raise ValueError("InferenceConfig requires `source_name` and `task` (`source_id` is optional).")
 
         num_classes = raw.get("num_classes")
         ml_mass = raw.get("ml_mass")
         source_id_raw = raw.get("source_id")
-        focal_gamma_raw = _parse_focal_gamma(raw.get("focal_gamma"))
-        weight_correction = WeightCorrectionConfig.from_raw(raw.get("weight_correction"))
-
-        return cls(
+        weight_task_raw = raw.get("weight_task")
+        return dict(
             source_id=int(source_id_raw) if source_id_raw is not None else None,
             source_name=str(raw["source_name"]),
             task=str(raw["task"]),
             num_classes=int(num_classes) if num_classes is not None else None,
             ml_mass=float(ml_mass) if ml_mass is not None else None,
-            flat=flat,
-            jagged=jagged,
-            focal_gamma=focal_gamma_raw,
-            weight_correction=weight_correction,
+            weight_task=str(weight_task_raw) if weight_task_raw is not None else None,
+            composition_eps=float(raw.get("composition_eps", 1.0e-4)),
+            constant_wbar=bool(raw.get("constant_wbar", False)),
         )
 
     @classmethod
@@ -260,34 +320,18 @@ class InferenceConfig:
         inference_raw: Mapping[str, Any],
     ) -> InferenceConfig:
         """Build by inferring `flat`/`jagged` directly from a `model_conf.embedders` block."""
+        _reject_unknown_inference_keys(
+            inference_raw,
+            "InferenceConfig.from_embedders",
+            allowed=_INFERENCE_FROM_EMBEDDERS_KEYS,
+        )
+
         flat, jagged = infer_modalities_from_embedders(
             embedders_cfg,
             modality_overrides=inference_raw.get("modality_overrides") or {},
         )
 
-        if "source_name" not in inference_raw or "task" not in inference_raw:
-            raise ValueError(
-                "InferenceConfig.from_embedders requires `source_name` and `task` "
-                "in the inference block (`source_id` is optional)."
-            )
-
-        num_classes = inference_raw.get("num_classes")
-        ml_mass = inference_raw.get("ml_mass")
-        source_id_raw = inference_raw.get("source_id")
-        focal_gamma_raw = _parse_focal_gamma(inference_raw.get("focal_gamma"))
-        weight_correction = WeightCorrectionConfig.from_raw(inference_raw.get("weight_correction"))
-
-        return cls(
-            source_id=int(source_id_raw) if source_id_raw is not None else None,
-            source_name=str(inference_raw["source_name"]),
-            task=str(inference_raw["task"]),
-            num_classes=int(num_classes) if num_classes is not None else None,
-            ml_mass=float(ml_mass) if ml_mass is not None else None,
-            flat=flat,
-            jagged=jagged,
-            focal_gamma=focal_gamma_raw,
-            weight_correction=weight_correction,
-        )
+        return cls(flat=flat, jagged=jagged, **cls._scalar_kwargs(inference_raw))
 
 
 class InferenceWrapper(nn.Module):
@@ -313,10 +357,20 @@ class InferenceWrapper(nn.Module):
     2. Pin the source: `source_ids = full((B,), cfg.source_id)`.
     3. Run `backbone(batch, source_ids=source_ids, source_name=cfg.source_name)`.
     4. Pull out `logits = per_task_logits[cfg.task]` and convert to
-       probabilities (softmax / sigmoid + optional focal correction).
+       probabilities (softmax / sigmoid).
+
+    Composed-posterior mode (`cfg.weight_task` set): step 4 instead builds
+    `z - log(c_ks) + log(max(w_bar_k(x), eps * f_sk))` with the classifier's
+    per-source class-weight bias removed, times the weight head's conditional
+    mean (`f_sk` is the head's own floor scale: `Z_sk` for the direct-mean head,
+    `lambda_sk` for the MDN). The `softmax` of the output is the physical
+    posterior `pi(k|x) ~ E[W|x,k] q(k|x)`. Everything stays in-graph.
     """
 
     _source_id_buffer: torch.Tensor
+    _log_c: torch.Tensor | None
+    _floor_row: torch.Tensor | None
+    _const_row: torch.Tensor | None
 
     def __init__(self, backbone: nn.Module, cfg: InferenceConfig) -> None:
         super().__init__()
@@ -355,6 +409,8 @@ class InferenceWrapper(nn.Module):
         # constant per-event source_id; broadcast to (B,) inside forward
         self.register_buffer("_source_id_buffer", torch.tensor(resolved_id, dtype=torch.long))
 
+        self._setup_composition(backbone, cfg)
+
         # per-jagged-modality keep_values tensors (parallel list to cfg.jagged),
         # empty tensor when no type-field mapping is configured (the trailing
         # column will be treated as a pre-computed boolean mask instead)
@@ -375,6 +431,148 @@ class InferenceWrapper(nn.Module):
             offset += len(flat_m.columns)
 
         self._flat_total_cols: int = offset
+
+    def _setup_composition(self, backbone: nn.Module, cfg: InferenceConfig) -> None:
+        """Resolve the composed-posterior constants for the pinned source (`cfg.weight_task` mode).
+
+        Registers, all selected at the pinned source's per-name index:
+        `_log_c`     log of the classifier's per-source class weights c_ks (bias to remove)
+        `_floor_row` the weight head's floor scale f_sk, for the `eps * f` composition floor
+        `_const_row` the label-shift scale Z_k, for `constant_wbar` only (`None` otherwise)
+
+        The floor and label-shift scales are resolved from separate `WeightHead` members
+        because they are the same tensor only for a direct-mean head; see `weight_head`.
+        """
+        self.register_buffer("_log_c", None, persistent=False)
+        self.register_buffer("_floor_row", None, persistent=False)
+        self.register_buffer("_const_row", None, persistent=False)
+        self._weight_task = None
+
+        if cfg.weight_task is None:
+            return None
+
+        if not math.isfinite(cfg.composition_eps) or cfg.composition_eps <= 0.0:
+            raise ValueError(f"InferenceWrapper: composition_eps must be finite and > 0, got {cfg.composition_eps}.")
+
+        # An ensemble combines every task's output with the classifier-logit rule
+        # (softmax-average by default), which destroys the weight head's physical
+        # means / mixture parameters before this wrapper can decode them -- the
+        # composition would silently degenerate to the tilt-removed classifier.
+        from seesawml.inference.topk_model_average import CheckpointEnsemble
+
+        if isinstance(backbone, CheckpointEnsemble):
+            raise ValueError(
+                "InferenceWrapper: composed posterior is not supported for CheckpointEnsemble -- the "
+                "ensemble's per-task combination (e.g. mean_prob) is not meaningful for a weight head's "
+                "raw output. Export/closure a single checkpoint, or combine physical posteriors downstream."
+            )
+
+        name_to_index: dict[str, int] = getattr(backbone, "source_name_to_index", None) or {}
+        if cfg.source_name not in name_to_index:
+            raise ValueError(
+                f"InferenceWrapper: source_name={cfg.source_name!r} not in backbone.source_name_to_index "
+                f"(known: {sorted(name_to_index)})."
+            )
+        src_idx = int(name_to_index[cfg.source_name])
+
+        tasks = {getattr(t, "name", None): t for t in getattr(backbone, "tasks", None) or []}
+        cls_task = tasks.get(cfg.task)
+        weight_task = resolve_weight_head(tasks.get(cfg.weight_task), cfg.weight_task, [k for k in tasks if k])
+
+        floor_row = (
+            resolve_floor_for(weight_task, cfg.weight_task, src_idx).squeeze(0).detach().clone().to(dtype=torch.float32)
+        )
+        if floor_row.ndim != 1 or floor_row.numel() < 2:
+            raise ValueError(
+                "InferenceWrapper: composed posterior needs a K-way weight head with K >= 2; "
+                f"weight_task={cfg.weight_task!r} supplied floor shape {tuple(floor_row.shape)}."
+            )
+        if not bool(torch.isfinite(floor_row).all()) or not bool((floor_row > 0.0).all()):
+            raise ValueError(f"InferenceWrapper: weight_task={cfg.weight_task!r} floor scales must be finite and > 0.")
+        n_composition_classes = int(floor_row.numel())
+
+        if cls_task is None:
+            raise ValueError(
+                f"InferenceWrapper: classifier task={cfg.task!r} is not on this backbone "
+                f"(tasks: {sorted(k for k in tasks if k)})."
+            )
+
+        classifier_n_classes = getattr(cls_task, "n_classes", None)
+        if classifier_n_classes is not None and int(classifier_n_classes) != n_composition_classes:
+            raise ValueError(
+                f"InferenceWrapper: classifier task={cfg.task!r} declares n_classes={classifier_n_classes}, "
+                f"but weight_task={cfg.weight_task!r} has K={n_composition_classes}."
+            )
+
+        classifier_output_dim = getattr(cls_task, "output_dim", None)
+        if classifier_output_dim is not None and int(classifier_output_dim) != n_composition_classes:
+            raise ValueError(
+                f"InferenceWrapper: composed posterior requires K={n_composition_classes} classifier logits, "
+                f"but task={cfg.task!r} emits {classifier_output_dim}. A binary ClassificationTask emits one "
+                "logit and cannot be combined elementwise with a two-class weight head."
+            )
+
+        if cfg.num_classes is not None and cfg.num_classes != n_composition_classes:
+            raise ValueError(
+                f"InferenceWrapper: cfg.num_classes={cfg.num_classes} does not match the composed "
+                f"posterior width K={n_composition_classes}."
+            )
+
+        const_row = None
+        if cfg.constant_wbar:
+            const_row = (
+                resolve_label_shift_for(weight_task, cfg.weight_task, src_idx)
+                .squeeze(0)
+                .detach()
+                .clone()
+                .to(dtype=torch.float32)
+            )
+            if const_row.shape != floor_row.shape:
+                raise ValueError(
+                    f"InferenceWrapper: constant label-shift row has shape {tuple(const_row.shape)}, "
+                    f"expected {(n_composition_classes,)}."
+                )
+            if not bool(torch.isfinite(const_row).all()) or not bool((const_row > 0.0).all()):
+                raise ValueError(
+                    f"InferenceWrapper: weight_task={cfg.weight_task!r} label-shift scales must be finite and > 0."
+                )
+
+        # the classifier was trained without `class_weights`
+        pscw = getattr(cls_task, "per_source_class_weight", None)
+        if pscw is None:
+            log_c = torch.zeros_like(floor_row)
+        else:
+            if pscw.ndim != 2 or src_idx >= pscw.shape[0] or pscw.shape[1] != n_composition_classes:
+                raise ValueError(
+                    "InferenceWrapper: classifier per_source_class_weight must have shape "
+                    f"(S, {n_composition_classes}) with source row {src_idx} available, got {tuple(pscw.shape)}."
+                )
+            class_weight_row = pscw[src_idx].detach().clone().to(dtype=torch.float32)
+            if not bool(torch.isfinite(class_weight_row).all()) or not bool((class_weight_row > 0.0).all()):
+                raise ValueError(
+                    "InferenceWrapper: classifier per_source_class_weight values used by composition "
+                    "must be finite and > 0."
+                )
+            log_c = torch.log(class_weight_row)
+
+        # The composition double-counts W if the classifier saw weights at all. Removing the
+        # `class_weights` tilt above handles only one of the ways that happens, so warn on the
+        # rest rather than compose a silently-wrong posterior.
+        reasons = detect_weighted_classifier(cls_task)
+        if reasons:
+            logging.warning(
+                f"InferenceWrapper: classifier task {cfg.task!r} looks trained WEIGHTED "
+                f"({', '.join(reasons)}). The composed posterior pi ~ q * w_bar assumes q is the raw "
+                "unweighted count posterior, otherwise W is double-counted. Verify "
+                "`use_mc_weights: false` and no class/loss weighting."
+            )
+
+        self.register_buffer("_log_c", log_c, persistent=False)
+        self.register_buffer("_floor_row", floor_row, persistent=False)
+        self.register_buffer("_const_row", const_row, persistent=False)
+        self._weight_task = weight_task
+        self._weight_source_index = src_idx
+        self._composition_n_classes = n_composition_classes
 
     def _slice_flat(self, X: torch.Tensor, batch: dict[str, dict[str, torch.Tensor]]) -> None:
         """Populate `batch` with `(B,)` per-column tensors sliced out of `X`."""
@@ -438,44 +636,21 @@ class InferenceWrapper(nn.Module):
 
     def _activate(self, logits: torch.Tensor) -> torch.Tensor:
         n = self.cfg.num_classes
-        gamma = self.cfg.focal_gamma
-
-        if gamma is not None:
-            if not math.isfinite(gamma) or gamma < 0.0:
-                raise ValueError(
-                    f"InferenceConfig.focal_gamma must be a finite non-negative float; got {gamma!r}.",
-                )
 
         if n is None:
-            if gamma is not None:
-                raise ValueError(
-                    "InferenceConfig.focal_gamma requires num_classes to be set: the "
-                    "analytical posterior correction operates on probabilities, not raw logits.",
-                )
             return logits
 
+        if self._weight_task is not None:
+            # Composition always produces one log-score per class, including
+            # the two-class case. It is therefore a softmax path, never the
+            # single-logit sigmoid convention used by a binary plain head.
+            return torch.softmax(logits, dim=-1)
         if n > 2:
-            probs = torch.softmax(logits, dim=-1)
-        else:
-            probs = torch.sigmoid(logits).squeeze(-1)
-
-        # gamma==0 is the identity map (`focal_posterior_correction` already
-        # detects this and short-circuits); skip the call to avoid an
-        # unnecessary tracing op in ONNX export.
-        if gamma is not None and gamma > 0.0:
-            probs = focal_posterior_correction(probs, gamma=gamma)
-
-        return probs
+            return torch.softmax(logits, dim=-1)
+        return torch.sigmoid(logits).squeeze(-1)
 
     def _run_backbone(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Slice the ONNX inputs, pin the source, run the backbone, return the raw per-task dict.
-
-        This is the shared input-handling path: `forward` (single-task) selects +
-        activates one task from it; `MultiTaskInferenceWrapper.forward` returns it
-        verbatim for the factorized composition. Keeping it here means both wrappers
-        slice features identically and pin the same source_id with the same dynamic
-        batch axis (`ref.shape[:1]`).
-        """
+        """Slice the ONNX inputs, pin the source, run the backbone, return the raw per-task dict."""
         # signature is `forward(X, *Xs)` when flat modalities exist, else `forward(*Xs)`
         has_flat = self._flat_total_cols > 0
         if has_flat:
@@ -515,17 +690,41 @@ class InferenceWrapper(nn.Module):
     def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
         per_task_logits = self._run_backbone(*tensors)
         logits = self._select_logits(per_task_logits)
+
+        if self._weight_task is not None:
+            # composed posterior: pi(k|x) ~ w_bar_k(x) * q(k|x), assembled in logit space so softmax is exact.
+            weight_task_name = self.cfg.weight_task
+            floor_row = self._floor_row
+            log_c = self._log_c
+
+            if weight_task_name is None or floor_row is None or log_c is None:
+                raise RuntimeError("InferenceWrapper: `weight_task`, `_floor_row`, or `_log_c` unset in composed mode.")
+            expected_k = self._composition_n_classes
+            if logits.ndim != 2 or logits.shape[-1] != expected_k:
+                raise ValueError(
+                    f"InferenceWrapper: composed classifier logits must have shape (B, K={expected_k}), "
+                    f"got {tuple(logits.shape)}."
+                )
+
+            if self.cfg.constant_wbar:
+                # Label-shift (Saerens-Latinne-Decaestecker) limit: softmax(z + log Z_k)
+                # with Z_k = E[W | K=k]. `_const_row` is that Z row, resolved separately
+                # from the floor scale (the MDN floors on lambda = median|W|, not Z).
+                if self._const_row is None:
+                    raise RuntimeError("InferenceWrapper: `_const_row` unset in constant_wbar mode.")
+                logits = logits - log_c + torch.log(self._const_row)
+                return self._activate(logits)
+
+            w_bar = self._weight_task.predicted_weight_all(
+                per_task_logits[weight_task_name],
+                self._weight_source_index,
+            )
+            if w_bar.ndim != 2 or w_bar.shape[-1] != expected_k:
+                raise ValueError(
+                    f"InferenceWrapper: weight_task={weight_task_name!r} must predict shape "
+                    f"(B, K={expected_k}), got {tuple(w_bar.shape)}."
+                )
+            floor = self.cfg.composition_eps * floor_row
+            logits = compose_posterior_logits(logits, log_c, w_bar, floor)
+
         return self._activate(logits)
-
-
-class MultiTaskInferenceWrapper(InferenceWrapper):
-    """Like `InferenceWrapper`, but `forward` returns the FULL per-task dict (raw, no activation).
-
-    The `FactorizedPosteriorWrapper` composition needs both the classifier and weight heads from
-    one forward pass, so unlike the parent this does not select/activate a single task. Everything
-    else (input slicing, pinned `source_id`, source-name resolution) is inherited; only the output
-    differs. `cfg.task` is unused but still required by `InferenceConfig`.
-    """
-
-    def forward(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:  # type: ignore[override]
-        return self._run_backbone(*tensors)

@@ -59,7 +59,7 @@ class CheckpointEnsemble(nn.Module):
 
         models = []
         for path in checkpoint_paths:
-            lmodule = load_checkpoint(str(path), disable_compile=True)
+            lmodule = load_checkpoint(str(path), disable_compile=True, disable_trackers=True)
             models.append(lmodule.model)
 
         return cls(models, mode=mode)

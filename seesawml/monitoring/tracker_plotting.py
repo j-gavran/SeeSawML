@@ -900,14 +900,28 @@ def plot_significance_summary(
     save_path: str,
     save_postfix: str,
 ) -> None:
-    """Plot the per-bin and integrated binned Asimov significance."""
+    """Plot the per-bin and integrated binned Asimov significance.
+
+    Per-bin Z is drawn against the BIN INDEX, one equal-width slot per bin, with the
+    score edges as tick labels. The bins come from an equal-population quantile grid
+    (plus minimum-statistics merging), so on a linear score axis nearly all of them
+    would collapse into an invisible sliver wherever the score distribution
+    concentrates -- e.g. near zero for a physical posterior.
+    """
     mu_upper_int = 1.645 / integrated_significance if integrated_significance > 0 else float("inf")
     has_positive = bool(np.any(bin_significances > 0.0)) or integrated_significance > 0.0
+
+    n_bins = len(bin_significances)
+    index_edges = np.arange(n_bins + 1, dtype=float)
+    # label a handful of slot boundaries with their score values
+    n_ticks = min(9, n_bins + 1)
+    tick_pos = np.unique(np.linspace(0, n_bins, n_ticks).round().astype(int))
+    tick_labels = [f"{bin_edges[i]:.3g}" for i in tick_pos]
 
     def _draw(ax: plt.Axes, log_y: bool) -> None:
         ax.stairs(
             bin_significances,
-            bin_edges,
+            index_edges,
             color="C0",
             lw=2.0,
             baseline=None if (log_y and has_positive) else 0.0,
@@ -926,7 +940,10 @@ def plot_significance_summary(
             va="bottom",
             bbox=dict(boxstyle="round,pad=0.3", fc="wheat", alpha=0.8),
         )
-        ax.set_xlabel("Signal Score", fontsize=14)
+        ax.set_xlim(0, n_bins)
+        ax.set_xticks(tick_pos)
+        ax.set_xticklabels(tick_labels, rotation=45, ha="right", fontsize=10)
+        ax.set_xlabel("Signal Score (equal-population bins)", fontsize=14)
         ax.set_ylabel("Significance (Asimov)", fontsize=14)
 
         if log_y and has_positive:

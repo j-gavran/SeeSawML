@@ -67,6 +67,27 @@ class Backbone(ABC, nn.Module):
         Controls how `source_id` is injected into the token stream
         (`"additive"` table or `"film"` scale/shift). `None` disables
         source conditioning.
+
+    Notes
+    -----
+    Three source-name lookups are built once from `sources_conf`:
+
+    `source_names` holds the unique source names in yaml declaration order. It
+    defines the slot index for every name-keyed axis in the model: MoEFFN's
+    `[n_source_names, n_modalities, n_experts]` diagnostic counter, per-name
+    tracker labels (AUROC/CM/significance bars), and per-name composer components
+    (`nn_scalers`, `PerSourceCategoricalEmbedding`, PLE bins).
+
+    `source_name_to_index` is the inverse of `source_names`, mapping a name to its
+    slot index. Forward time uses it to convert the per-batch `source_name` string
+    into the per-event `source_name_indices` tensor that the MoE adapter passes to
+    MoEFFN for diagnostic binning.
+
+    `source_name_to_source_id` maps each name to its id-keyed `source_id`, the index
+    used by FiLM, additive `source_table`, SourceFiLM, and the per-source loss-weight
+    buffer. Multiple names may map to the same id, so those sources share id-keyed
+    parameters. `InferenceWrapper` reads this so users can specify just `source_name`
+    in the export YAML and have the (shared) id resolved automatically.
     """
 
     composer_projection: nn.Module
@@ -137,33 +158,24 @@ class Backbone(ABC, nn.Module):
             mode=self.source_conditioning_config.mode,
         )
 
-        # Source-name lookups built once from `sources_conf`:
-        #
-        # `source_names` - unique source names in yaml declaration order. Defines
-        #   the slot index for every name-keyed axis in the model: MoEFFN's
-        #   `[n_source_names, n_modalities, n_experts]` diagnostic counter,
-        #   per-name tracker labels (AUROC/CM/significance bars), per-name composer
-        #   components (`nn_scalers`, `PerSourceCategoricalEmbedding`, PLE bins).
-        #
-        # `source_name_to_index` - inverse of `source_names`, maps a name to its slot
-        #   index. Used at forward time to convert the per-batch `source_name` string
-        #   into the per-event `source_name_indices` tensor that the MoE adapter
-        #   passes to MoEFFN for diagnostic binning.
-        #
-        # `source_name_to_source_id` - maps each name to its id-keyed `source_id`,
-        #   the index used by FiLM, additive `source_table`, SourceFiLM, and the
-        #   per-source loss-weight buffer. Multiple names may map to the same id
-        #   (so those sources share id-keyed parameters), `InferenceWrapper` reads
-        #   this so users can specify just `source_name` in the export YAML and
-        #   have the (shared) id resolved automatically.
+        # source-name lookups
         self.source_names: tuple[str, ...] = tuple(self.source_conditioning_config.source_names)
         self.source_name_to_index: dict[str, int] = {n: i for i, n in enumerate(self.source_names)}
-        self.source_name_to_source_id: dict[str, int] = {
-            n: int(sid) for n, sid in zip(self.source_names, self.source_conditioning_config.source_ids)
-        }
+        self.source_name_to_source_id: dict[str, int] = {}
+        for n, sid in zip(self.source_names, self.source_conditioning_config.source_ids):
+            self.source_name_to_source_id[n] = int(sid)
 
         # per-task heads
         self.heads = nn.ModuleDict({t.name: t.build_head(embedding_dim) for t in task_list})
+
+        # tasks whose head additionally reads a normed masked-mean residual of the
+        # post-composer embedding tokens (see the class Notes)
+        self._embedding_residual_tasks: set[str] = set()
+        for t in task_list:
+            if getattr(t, "embedding_residual", False):
+                self._embedding_residual_tasks.add(t.name)
+
+        self._current_embedding_pool: torch.Tensor | None = None
 
         # pooling
         self.pooling_config: PoolingConfig = pooling_config if pooling_config is not None else PoolingConfig()
@@ -248,3 +260,36 @@ class Backbone(ABC, nn.Module):
     ) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
         pass
+
+    @staticmethod
+    def _pool_embedding_stream(stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
+        """Masked-mean pool of the embedding tokens: shape `(B, D)`."""
+        tokens = stream.tokens
+
+        if isinstance(stream, VarlenTokenStream):
+            lengths = (stream.cu_seqlens[1:] - stream.cu_seqlens[:-1]).long()
+            B = lengths.shape[0]
+            seg = torch.repeat_interleave(torch.arange(B, device=tokens.device), lengths)
+            pool = tokens.new_zeros(B, tokens.shape[-1]).index_add_(0, seg, tokens)
+            return pool / lengths.to(tokens.dtype).clamp_min(1).unsqueeze(-1)
+
+        valid = stream.valid.to(tokens.dtype).unsqueeze(-1)
+        return (tokens * valid).sum(1) / valid.sum(1).clamp_min(1.0)
+
+    def _save_embedding_pool(self, stream: DenseTokenStream | VarlenTokenStream) -> None:
+        """Save the embedding pool for `embedding_residual` heads, a no-op when none declare it."""
+        if not self._embedding_residual_tasks:
+            return None
+
+        self._current_embedding_pool = self._pool_embedding_stream(stream)
+        return None
+
+    def _apply_head(self, name: str, head: nn.Module, pooled: torch.Tensor) -> torch.Tensor:
+        """Run one task's head, dispatching the embedding-pool residual when declared."""
+        if name in self._embedding_residual_tasks:
+            if self._current_embedding_pool is None:
+                raise RuntimeError("This backbone has no embedding pool.")
+
+            return head(pooled, self._current_embedding_pool)
+
+        return head(pooled)

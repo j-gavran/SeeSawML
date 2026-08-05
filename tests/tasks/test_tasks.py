@@ -9,6 +9,7 @@ import torch
 from seesawml.models.tasks.base import (
     Head,
     Task,
+    TasksBuilder,
     WeightedLossBuffer,
     build_task,
     build_tasks,
@@ -68,6 +69,42 @@ def test_build_tasks_supports_list_and_single() -> None:
 def test_unknown_task_raises() -> None:
     with pytest.raises(ValueError, match="Unknown task"):
         build_task({"name": "no_such_task"})
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {
+            "kind": "mean_weight_regression",
+            "n_classes": 2,
+            "standardize_by_z": False,
+            "compile": True,
+            "compile_kwargs": {"dynamic": True},
+        },
+        {
+            "kind": "mdn_weight_regression",
+            "n_classes": 2,
+            "compile": True,
+            "compile_kwargs": {"dynamic": True},
+        },
+    ],
+    ids=["mean", "mdn"],
+)
+def test_tasks_builder_consumes_compile_keys_before_strict_task_parsing(
+    config: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[dict] = []
+
+    def fake_compile(fn, **kwargs):
+        seen.append(kwargs)
+        return fn
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+    task = TasksBuilder([config]).build()[0]
+
+    assert task.n_classes == 2
+    assert seen == [{"dynamic": True}]
 
 
 def test_classification_loss_finite_and_decreases() -> None:

@@ -17,7 +17,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from seesawml.configuration import Configuration
-from seesawml.inference.closure import ClosureJob, ClosureSettings
+from seesawml.inference.closure import ClosureJob, ClosureModel, ClosureSettings
 
 
 def _config(run_name: str = "testrun") -> Configuration:
@@ -115,6 +115,29 @@ def test_from_cfg_parses_single_source() -> None:
 
     # both plotting entries round-trip; `entropy` is a discriminant kind, `plain_var` is not
     assert set(settings.parsed_plot_configs) == {"entropy", "plain_var"}
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("weight_correction", {"enabled": True, "weight_task": "weight_reg"}),
+        ("focal_gamma", 2.0),
+        ("focal_calibration", True),
+    ],
+)
+def test_model_wrapper_overrides_reject_removed_composition_schema(key, value) -> None:
+    """Closure-only keys may coexist, but stale wrapper keys must never be filtered away."""
+    cfg = _make_cfg()
+    cfg.inference_config[key] = value
+    model = ClosureModel(
+        backbone=cast(object, None),
+        labels_dict=None,
+        embedders_cfg={"evt": {"kind": "event", "fields": [{"name": "a"}]}},
+        composer_max_tokens={},
+    )
+
+    with pytest.raises(ValueError, match=key):
+        model.resolve_inference_cfg(cfg, "2L_Run2")
 
 
 def test_from_cfg_single_string_source_becomes_list() -> None:

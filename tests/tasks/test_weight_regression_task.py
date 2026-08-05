@@ -12,7 +12,7 @@ the contract: ``output_dim=K``, raw-output head, K>=2, positive length-K ``Z``,
 
 import pytest
 import torch
-from seesawml.models.tasks.base import TASK_REGISTRY, build_task
+from seesawml.models.tasks.base import TASK_REGISTRY, HeadConfig, build_task
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 
 
@@ -60,6 +60,45 @@ def test_build_head_outputs_are_raw_real() -> None:
     # Empirically: a head fed large-magnitude features can produce negative outputs.
     out = head(torch.randn(64, 16) * 50.0)
     assert (out < 0).any()
+
+
+def test_build_head_applies_detach_features() -> None:
+    task = MeanWeightRegressionTask(
+        n_classes=2,
+        standardize_by_z=False,
+        head_config=HeadConfig(detach_features=True),
+    )
+    head = task.build_head(embedding_dim=8)
+    x = torch.randn(4, 8, requires_grad=True)
+    head(x).sum().backward()
+    assert x.grad is None
+    assert head.fc_out.weight.grad is not None
+
+
+def test_build_head_applies_embedding_residual() -> None:
+    task = MeanWeightRegressionTask(
+        n_classes=2,
+        standardize_by_z=False,
+        head_config=HeadConfig(embedding_residual=True, detach_embedding_residual=False),
+    )
+    head = task.build_head(embedding_dim=8)
+    x = torch.randn(4, 8, requires_grad=True)
+    embedding_pool = torch.randn(4, 8, requires_grad=True)
+    out = head(x, embedding_pool)
+    assert out.shape == (4, 2)
+    out.sum().backward()
+    assert x.grad is not None
+    assert embedding_pool.grad is not None
+
+
+def test_build_head_rejects_output_activation() -> None:
+    task = MeanWeightRegressionTask(
+        n_classes=2,
+        standardize_by_z=False,
+        head_config=HeadConfig(act_out="relu"),
+    )
+    with pytest.raises(ValueError, match="act_out"):
+        task.build_head(embedding_dim=8)
 
 
 # --------------------------------------------------------------------------------------
@@ -237,26 +276,19 @@ def test_n_classes_below_two_raises() -> None:
         MeanWeightRegressionTask(n_classes=1, standardize_by_z=False)
 
 
-def test_standardize_true_without_z_raises() -> None:
-    with pytest.raises(ValueError, match="standardize_by_z=True requires `z_per_class`"):
-        MeanWeightRegressionTask(n_classes=3, standardize_by_z=True, z_per_class=None)
-
-
-def test_z_per_class_wrong_length_raises() -> None:
-    with pytest.raises(ValueError, match="length n_classes=3"):
-        MeanWeightRegressionTask(n_classes=3, standardize_by_z=True, z_per_class=[1.0, 2.0])
-
-
-def test_z_per_class_nonpositive_raises_when_standardizing() -> None:
-    with pytest.raises(ValueError, match="strictly positive"):
-        MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[1.0, 0.0])
-    with pytest.raises(ValueError, match="strictly positive"):
-        MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[1.0, -3.0])
-
-
-def test_z_per_class_nonfinite_raises_when_standardizing() -> None:
-    with pytest.raises(ValueError, match="finite"):
-        MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[1.0, float("inf")])
+@pytest.mark.parametrize(
+    ("n_classes", "z_per_class", "match"),
+    [
+        pytest.param(3, None, "standardize_by_z=True requires `z_per_class`", id="missing-z"),
+        pytest.param(3, [1.0, 2.0], "length n_classes=3", id="wrong-length"),
+        pytest.param(2, [1.0, 0.0], "strictly positive", id="zero"),
+        pytest.param(2, [1.0, -3.0], "strictly positive", id="negative"),
+        pytest.param(2, [1.0, float("inf")], "finite", id="nonfinite"),
+    ],
+)
+def test_standardizing_z_validation_raises(n_classes: int, z_per_class, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        MeanWeightRegressionTask(n_classes=n_classes, standardize_by_z=True, z_per_class=z_per_class)
 
 
 def test_z_per_class_tensor_accepted() -> None:
@@ -490,3 +522,27 @@ def test_loss_float64_inputs() -> None:
     assert loss.dtype == torch.float32
     # preds [1,4] vs targets [2/2, 8/4]=[1,2] -> MSE = mean(0, 4) = 2
     assert loss.item() == pytest.approx(2.0, rel=1e-6)
+
+
+def test_from_config_validates_loss_values() -> None:
+    """An unrecognized `loss:` value must raise, never silently train plain MSE."""
+    base = {"n_classes": 3, "standardize_by_z": False}
+
+    with pytest.raises(ValueError, match="unknown `loss` value"):
+        MeanWeightRegressionTask.from_config({**base, "loss": "gaussian_nll"})
+    with pytest.raises(ValueError, match="unknown `loss` value"):
+        MeanWeightRegressionTask.from_config({**base, "loss": {"loss_name": "nll"}})
+    with pytest.raises(ValueError, match="contradicts"):
+        MeanWeightRegressionTask.from_config({**base, "loss": "mse", "nll": True})
+
+    assert MeanWeightRegressionTask.from_config({**base, "loss": " NLL "}).nll is True
+    assert MeanWeightRegressionTask.from_config({**base, "loss": "beta_nll"}).nll is True
+    assert MeanWeightRegressionTask.from_config({**base, "loss": "mse"}).nll is False
+
+
+def test_from_config_names_mdn_keys_in_the_unknown_key_hint() -> None:
+    """A pre-split MDN config (old kind + MDN keys) gets pointed at the right kind."""
+    with pytest.raises(ValueError, match="mdn_weight_regression"):
+        MeanWeightRegressionTask.from_config(
+            {"n_classes": 3, "standardize_by_z": False, "n_components": 8, "sigma_eps": 0.05}
+        )

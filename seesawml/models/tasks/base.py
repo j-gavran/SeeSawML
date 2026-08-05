@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 import torch
 from omegaconf import DictConfig
@@ -11,7 +11,6 @@ from torch import nn
 from seesawml.models.components.activations import get_activation
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
-
 from seesawml.registry import TASK_REGISTRY, ensure_tasks_registered
 
 
@@ -27,6 +26,9 @@ class HeadConfig:
     output_dropout: bool = True  # dropout after the final block's projection
     act_out: str | None = None  # None (raw logits) for CE / BCE-with-logits
     init_std: float = 0.02
+    detach_features: bool = False  # feed the head `pooled.detach()` -> pure probe
+    embedding_residual: bool = False  # add a normed embedding-token pool to the head input
+    detach_embedding_residual: bool = True  # cut that residual out of the graph
 
 
 def build_head_config(head_cfg: DictConfig | Mapping[str, Any] | None) -> HeadConfig:
@@ -45,6 +47,9 @@ def build_head_config(head_cfg: DictConfig | Mapping[str, Any] | None) -> HeadCo
         "output_dropout",
         "act_out",
         "init_std",
+        "detach_features",
+        "embedding_residual",
+        "detach_embedding_residual",
     }
     unknown = set(head_cfg.keys()) - allowed
     if unknown:
@@ -61,6 +66,9 @@ def build_head_config(head_cfg: DictConfig | Mapping[str, Any] | None) -> HeadCo
         output_dropout=bool(head_cfg.get("output_dropout", True)),
         act_out=head_cfg.get("act_out", None),
         init_std=float(head_cfg.get("init_std", 0.02)),
+        detach_features=bool(head_cfg.get("detach_features", False)),
+        embedding_residual=bool(head_cfg.get("embedding_residual", False)),
+        detach_embedding_residual=bool(head_cfg.get("detach_embedding_residual", True)),
     )
 
 
@@ -153,6 +161,53 @@ class Head(nn.Module):
         return self.act_out(x)
 
 
+class DetachFeaturesHead(nn.Module):
+    """Stop-gradient wrapper: the head trains on detached pooled features."""
+
+    def __init__(self, head: nn.Module) -> None:
+        super().__init__()
+        self.head = head
+
+    @property
+    def fc_out(self) -> nn.Module:
+        return cast(nn.Module, self.head.fc_out)
+
+    @property
+    def act_out(self) -> nn.Module:
+        return cast(nn.Module, self.head.act_out)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(x.detach())
+
+
+class EmbeddingResidualHead(nn.Module):
+    """Head with an additive residual from the post-composer embeddings."""
+
+    def __init__(self, head: nn.Module, dim: int, detach_input: bool, detach_residual: bool) -> None:
+        super().__init__()
+        self.head = head
+        self.norm = nn.LayerNorm(dim)
+        self.detach_input = bool(detach_input)
+        self.detach_residual = bool(detach_residual)
+
+    @property
+    def fc_out(self) -> nn.Module:
+        return cast(nn.Module, self.head.fc_out)
+
+    @property
+    def act_out(self) -> nn.Module:
+        return cast(nn.Module, self.head.act_out)
+
+    def forward(self, x: torch.Tensor, embedding_pool: torch.Tensor) -> torch.Tensor:
+        if self.detach_input:
+            x = x.detach()
+
+        if self.detach_residual:
+            embedding_pool = embedding_pool.detach()
+
+        return self.head(x + self.norm(embedding_pool))
+
+
 class WeightedLossBuffer(nn.Module):
     """Per-name weights buffer.
 
@@ -183,10 +238,12 @@ class Task(ABC, nn.Module):
     and the training loop. Every task **must** provide:
 
     * its **output_dim** - how many logits the head emits;
-    * its **head** - [`build_head`][] *must* be implemented; it returns
-      an `nn.Module` mapping `(B, embedding_dim) → (B, output_dim)`.
-      The backbone calls this once at construction time and hosts the
-      returned module under `backbone.to_logits`;
+    * its **head** - [`build_head`][] has a concrete default (a plain
+      `make_head` projection `(B, embedding_dim) → (B, output_dim)` wrapped
+      with the `HeadConfig` input options); override it only for extra
+      validation or initialization. The backbone calls it once at
+      construction time and hosts the returned module under
+      `backbone.to_logits`;
     * its **loss** and optional **metrics**.
 
     Concrete subclasses register themselves in `TASK_REGISTRY`
@@ -229,14 +286,46 @@ class Task(ABC, nn.Module):
     def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
         pass
 
-    @abstractmethod
     def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
-        """Return the task's main projection head."""
-        pass
+        """Return the task's main projection head (embedding_dim -> output_dim)."""
+        cfg = self._resolve_head_config(head_config)
+        return self._wrap_head(make_head(embedding_dim, self.output_dim, cfg), embedding_dim, cfg)
 
     def _resolve_head_config(self, head_config: HeadConfig | None) -> HeadConfig | None:
         """Pick the head config to use: explicit kwarg wins; falls back to `self.head_config`."""
         return head_config if head_config is not None else self.head_config
+
+    @property
+    def detach_features(self) -> bool:
+        """Whether this task's head trains on detached pooled features."""
+        return self.head_config is not None and self.head_config.detach_features
+
+    @property
+    def embedding_residual(self) -> bool:
+        """Whether this task's head reads the backbone's embedding-token pool."""
+        return self.head_config is not None and self.head_config.embedding_residual
+
+    @property
+    def detach_embedding_residual(self) -> bool:
+        """Whether this task's head cuts that pool out of the graph."""
+        return self.head_config is None or self.head_config.detach_embedding_residual
+
+    def _wrap_head(self, head: nn.Module, embedding_dim: int, head_config: HeadConfig | None) -> nn.Module:
+        """Apply the `HeadConfig` input options around a built head."""
+        cfg = head_config if head_config is not None else HeadConfig()
+
+        if cfg.embedding_residual:
+            return EmbeddingResidualHead(
+                head,
+                embedding_dim,
+                detach_input=cfg.detach_features,
+                detach_residual=cfg.detach_embedding_residual,
+            )
+
+        if cfg.detach_features:
+            return DetachFeaturesHead(head)
+
+        return head
 
     def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
         return {}
@@ -339,7 +428,10 @@ class TasksBuilder:
             if kind not in self._registry:
                 raise ValueError(f"Unknown task kind {kind!r}! registered: {sorted(self._registry)}.")
 
-            task = self._registry[kind].from_config(raw, **shared)
+            # `compile` / `compile_kwargs` are builder-owned: strip them before
+            # dispatch so strict `from_config` unknown-key checks never see them.
+            raw_for_task = {k: v for k, v in raw.items() if k not in ("compile", "compile_kwargs")}
+            task = self._registry[kind].from_config(raw_for_task, **shared)
 
             if bool(raw.get("compile", False)):
                 compile_kwargs: dict[str, Any] = dict(raw.get("compile_kwargs") or {})
