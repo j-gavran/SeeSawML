@@ -197,7 +197,7 @@ def test_primary_metric_keeps_monitorable_key() -> None:
     UnifiedLightningModule._flush_trackers(_Shim(), "val")  # type: ignore[arg-type]
 
     assert f"val_metrics/{tracker.task_name}" in logged
-    assert f"val_metrics/{tracker.task_name}_floored_fraction" in logged
+    assert "val_metrics/floored_fraction" in logged
 
 
 # --------------------------------------------------------------------------------------

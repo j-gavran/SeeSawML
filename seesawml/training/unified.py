@@ -15,7 +15,6 @@ from seesawml.models.components.moe import MoEFFN
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.embeddings.embedders import FieldEmbedder
 from seesawml.models.model_builder import build_backbone
-from seesawml.models.tasks.auxiliary import ConsistencyTask
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
 from seesawml.monitoring.trackers import TrackerTask, build_trackers
 from seesawml.training.class_weights import add_class_weights
@@ -286,45 +285,19 @@ class UnifiedLightningModule(L.LightningModule):
         per_task_logits: dict[str, torch.Tensor],
         view: SourceBatchView,
         stage: str,
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        """Sum per-task losses weighted by each task's `loss_lambda`.
-
-        Tasks marked with `requires_aux_pass = True` (see
-        `ConsistencyTask`) trigger a second model forward over augmented inputs.
-        Their loss compares the original and augmented head outputs via
-        `consistency_loss`.
-        """
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Sum per-task losses weighted by each task's `loss_lambda`."""
         terms: list[torch.Tensor] = []
-        aug_cache: dict[str, dict[str, torch.Tensor]] = {}
-        aug_logits_per_task: dict[str, torch.Tensor] = {}
         raw_loss_per_task: dict[str, torch.Tensor] = {}
 
         for task in self._tasks:
             logits = per_task_logits[task.name]
-
-            if isinstance(task, ConsistencyTask):
-                aug_inputs = task.augment_inputs(view.inputs)
-                aug_logits_dict = aug_cache.get(task.name, None)
-
-                if aug_logits_dict is None:
-                    aug_logits_dict = self.forward(
-                        aug_inputs,
-                        source_ids=view.source_ids,
-                        source_name=view.source_name,
-                    )
-                    aug_cache[task.name] = aug_logits_dict
-
-                aug_logits = aug_logits_dict[task.name]
-                aug_logits_per_task[task.name] = aug_logits.detach().clone()
-
-                term = task.consistency_loss(logits, aug_logits, view, stage=stage)
-            else:
-                term = task.loss(logits, view, stage=stage)
+            term = task.loss(logits, view, stage=stage)
 
             raw_loss_per_task[task.name] = term.detach()
             terms.append(self._weight_task_term(task, term, stage, batch_size=view.y.shape[0]))
 
-        return torch.stack(terms).sum(), aug_logits_per_task, raw_loss_per_task
+        return torch.stack(terms).sum(), raw_loss_per_task
 
     def _weight_task_term(
         self,
@@ -378,7 +351,6 @@ class UnifiedLightningModule(L.LightningModule):
         loss_norms: list[torch.Tensor] = []
 
         all_logits: list[dict[str, torch.Tensor]] = []
-        all_aug_logits: list[dict[str, torch.Tensor]] = []
         all_views: list[SourceBatchView] = []
         all_raw_losses: list[dict[str, torch.Tensor]] = []
 
@@ -399,21 +371,9 @@ class UnifiedLightningModule(L.LightningModule):
                 source_name=view.source_name,
             )
 
-            moe_aux_main = getattr(self.model, "last_moe_aux_loss", None)
-            buf_main = getattr(self.model, "_moe_aux_buffer", None)
+            moe_aux = getattr(self.model, "last_moe_aux_loss", None)
 
-            total, aug_logits_per_task, raw_loss_per_task = self._multitask_loss(logits_dict, view, stage)
-
-            buf_after = getattr(self.model, "_moe_aux_buffer", None)
-            moe_aux_aug = getattr(self.model, "last_moe_aux_loss", None) if buf_after is not buf_main else None
-
-            moe_aux: torch.Tensor | None = None
-            if moe_aux_main is not None and moe_aux_aug is not None:
-                moe_aux = moe_aux_main + moe_aux_aug
-            elif moe_aux_main is not None:
-                moe_aux = moe_aux_main
-            elif moe_aux_aug is not None:
-                moe_aux = moe_aux_aug
+            total, raw_loss_per_task = self._multitask_loss(logits_dict, view, stage)
 
             if moe_aux is not None:
                 if stage == "train":
@@ -442,11 +402,10 @@ class UnifiedLightningModule(L.LightningModule):
 
             all_raw_losses.append(raw_loss_per_task)
 
-            # logits/views/aug-logits are only used by the val/test metric and
-            # tracker passes below, so skip cloning them on the training path
+            # logits/views are only used by the val/test metric and tracker
+            # passes below, so skip cloning them on the training path
             if stage != "train":
                 all_logits.append({k: v.detach().clone() for k, v in logits_dict.items()})
-                all_aug_logits.append(aug_logits_per_task)
                 all_views.append(view)
 
         total_bs = sum(weights)
@@ -483,16 +442,16 @@ class UnifiedLightningModule(L.LightningModule):
             )
             self._log_per_task_losses(stage, all_raw_losses, weights)
 
-            for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
-                self._log_task_metrics("val", logits_dict, aug_logits_per_task, view)
+            for view, logits_dict in zip(all_views, all_logits):
+                self._log_task_metrics("val", logits_dict, view)
                 self._update_trackers(logits_dict, view)
 
         elif stage == "test":
             self.log("test_metrics/loss", loss, batch_size=total_bs, sync_dist=True)
             self._log_per_task_losses(stage, all_raw_losses, weights)
 
-            for view, logits_dict, aug_logits_per_task in zip(all_views, all_logits, all_aug_logits):
-                self._log_task_metrics("test", logits_dict, aug_logits_per_task, view)
+            for view, logits_dict in zip(all_views, all_logits):
+                self._log_task_metrics("test", logits_dict, view)
                 self._update_trackers(logits_dict, view)
 
         return loss
@@ -501,10 +460,9 @@ class UnifiedLightningModule(L.LightningModule):
         self,
         stage: str,
         logits_dict: dict[str, torch.Tensor],
-        aug_logits_per_task: dict[str, torch.Tensor],
         view: SourceBatchView,
     ) -> None:
-        """Dispatch each task to its appropriate metrics method."""
+        """Log each task's metrics."""
         bs = view.y.shape[0]
 
         on_step = False if stage == "val" else True
@@ -512,19 +470,12 @@ class UnifiedLightningModule(L.LightningModule):
 
         for task in self._tasks:
             logits = logits_dict[task.name]
-
-            if isinstance(task, ConsistencyTask):
-                aug_logits = aug_logits_per_task.get(task.name, None)
-                if aug_logits is None:
-                    continue
-                values = task.consistency_metrics(logits, aug_logits, view)
-            else:
-                values = task.metrics(logits, view)
+            values = task.metrics(logits, view)
 
             for k, v in values.items():
                 if stage == "val":
                     self.log(
-                        f"val_metrics/{task.name}_{k}",
+                        f"val_metrics/{k}",
                         v,
                         batch_size=bs,
                         on_step=on_step,
@@ -532,7 +483,7 @@ class UnifiedLightningModule(L.LightningModule):
                         sync_dist=True,
                     )
                 else:
-                    self.log(f"test_metrics/{task.name}_{k}", v, batch_size=bs, sync_dist=True)
+                    self.log(f"test_metrics/{k}", v, batch_size=bs, sync_dist=True)
 
     def _log_per_task_losses(
         self,
@@ -561,7 +512,7 @@ class UnifiedLightningModule(L.LightningModule):
             avg = torch.stack(per_source).sum() / max(total_bs, 1)
 
             self.log(
-                f"{stage}_metrics/{task.name}_loss",
+                f"{stage}_metrics/total_{task.name}_loss",
                 avg,
                 batch_size=total_bs,
                 on_step=False,
@@ -608,16 +559,12 @@ class UnifiedLightningModule(L.LightningModule):
         for tracker in self.trackers:
             metrics = tracker.compute()
 
-            # a single metric collapses to the bare tracker name; a tracker with extra
-            # diagnostic scalars can declare `primary_metric` so its headline metric
-            # keeps the bare (monitorable) name while the diagnostics get suffixed
-            single = len(metrics) == 1
             primary = getattr(tracker, "primary_metric", None)
             for metric_name, value in metrics.items():
-                if single or metric_name == primary:
+                if metric_name == primary:
                     key = f"{stage}_metrics/{tracker.task_name}"
                 else:
-                    key = f"{stage}_metrics/{tracker.task_name}_{metric_name}"
+                    key = f"{stage}_metrics/{metric_name}"
 
                 self.log(key, value, on_epoch=True, sync_dist=True)
 

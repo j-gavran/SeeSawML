@@ -32,7 +32,6 @@ from omegaconf import OmegaConf, open_dict
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.embedders import TokenConditioning
-from seesawml.models.tasks.auxiliary import ConsistencyTask
 from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
@@ -1483,9 +1482,6 @@ def test_aux_tasks_registered_after_load_registered() -> None:
         "resonance_regression",
         "mean_weight_regression",
         "mdn_weight_regression",
-        "phi_rotation_consistency",
-        "pt_smearing_consistency",
-        "particle_dropout_consistency",
     }
     missing = expected - set(TASK_REGISTRY)
     assert not missing, f"aux tasks missing from registry: {missing}"
@@ -1598,108 +1594,14 @@ def test_resonance_regression_task_runs_end_to_end(sources_cfg: dict) -> None:
     assert torch.isfinite(loss)
 
 
-def test_phi_rotation_consistency_runs_end_to_end(sources_cfg: dict) -> None:
-    """Tier-4 phi rotation consistency: requires a second forward pass."""
-    cfg = OmegaConf.create(
-        _multi_task_cfg(
-            [
-                {
-                    "name": "phi_rotation_consistency",
-                    "lambda": 0.05,
-                    "projection_dim": 16,
-                    "temperature": 0.1,
-                    "phi_fields": {
-                        "jets": "jet_phi",
-                        "electrons": "el_phi",
-                        "muons": "mu_phi",
-                    },
-                    "head": _aux_task_head(),
-                }
-            ]
-        )
-    )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-    phi_task = cast(ConsistencyTask, next(t for t in classifier._tasks if t.name == "phi_rotation_consistency"))
-    assert phi_task.requires_aux_pass is True
-
-    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
-    payload, *_ = next(iter(dm._build_dataloader("train")))
-
-    classifier.train()
-    loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
-
-
-def test_pt_smearing_consistency_runs_end_to_end(sources_cfg: dict) -> None:
-    cfg = OmegaConf.create(
-        _multi_task_cfg(
-            [
-                {
-                    "name": "pt_smearing_consistency",
-                    "lambda": 0.05,
-                    "projection_dim": 16,
-                    "temperature": 0.1,
-                    "sigma_pt": 0.05,
-                    "pt_fields": {
-                        "jets": "jet_pt",
-                        "electrons": "el_pt",
-                        "muons": "mu_pt",
-                    },
-                    "head": _aux_task_head(),
-                }
-            ]
-        )
-    )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-
-    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
-    payload, *_ = next(iter(dm._build_dataloader("train")))
-
-    classifier.train()
-    loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
-
-
-def test_particle_dropout_consistency_runs_end_to_end(sources_cfg: dict) -> None:
-    cfg = OmegaConf.create(
-        _multi_task_cfg(
-            [
-                {
-                    "name": "particle_dropout_consistency",
-                    "lambda": 0.05,
-                    "projection_dim": 16,
-                    "temperature": 0.1,
-                    "dropout_p": 0.1,
-                    "modalities": ["jets", "electrons", "muons"],
-                    "head": _aux_task_head(),
-                }
-            ]
-        )
-    )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-
-    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
-    payload, *_ = next(iter(dm._build_dataloader("train")))
-
-    classifier.train()
-    loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
-
-
 def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_path: Path) -> None:
     """The full aux-task ensemble + per-task cross-attention pooling.
 
-    Seven aux tasks share the encoder with the primary classifier; each
+    Four aux tasks share the encoder with the primary classifier; each
     has its own cross-attention query slot (``pooling_mode='per_task'``)
     and its own head. We drive a single training step and verify the
     combined loss is finite — proving the integration of every piece
-    (per-task pooling, consistency-task aux-passes, per-task tracking).
+    (per-task pooling, per-task tracking).
     """
     extra = [
         {
@@ -1731,38 +1633,17 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
             "lambda": 0.05,
             "head": _aux_task_head(),
         },
-        {
-            "name": "phi_rotation_consistency",
-            "lambda": 0.02,
-            "projection_dim": 16,
-            "phi_fields": {"jets": "jet_phi", "electrons": "el_phi", "muons": "mu_phi"},
-            "head": _aux_task_head(),
-        },
-        {
-            "name": "pt_smearing_consistency",
-            "lambda": 0.02,
-            "projection_dim": 16,
-            "pt_fields": {"jets": "jet_pt", "electrons": "el_pt", "muons": "mu_pt"},
-            "head": _aux_task_head(),
-        },
-        {
-            "name": "particle_dropout_consistency",
-            "lambda": 0.02,
-            "projection_dim": 16,
-            "modalities": ["jets", "electrons", "muons"],
-            "head": _aux_task_head(),
-        },
     ]
     cfg = OmegaConf.create(_multi_task_cfg(extra, pooling="cross", pooling_mode="per_task"))
 
     classifier = build_unified_module(
         cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
     )
-    # 1 primary + 7 aux = 8 query slots
+    # 1 primary + 4 aux = 5 query slots
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
-    assert backbone.pool.num_queries == 8
-    assert len(classifier._tasks) == 8
+    assert backbone.pool.num_queries == 5
+    assert len(classifier._tasks) == 5
     assert {"mean_weight_regression", "mdn_weight_regression"} <= {task.name for task in classifier._tasks}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
@@ -1875,7 +1756,7 @@ def test_per_task_tracker_unknown_bound_task_raises() -> None:
 
 
 def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
-    """``_log_per_task_losses`` emits ``<stage>_<task_name>_loss`` per task."""
+    """``_log_per_task_losses`` emits ``<stage>_metrics/total_<task_name>_loss`` per task."""
     cfg = OmegaConf.create(
         _multi_task_cfg(
             [
@@ -1917,9 +1798,9 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     classifier.train()
     classifier.training_step(payload, batch_idx=0)
 
-    assert "train_metrics/classification_loss" in captured
-    assert "train_metrics/mean_weight_regression_nll_loss" in captured
-    assert "train_metrics/mdn_weight_regression_loss" in captured
+    assert "train_metrics/total_classification_loss" in captured
+    assert "train_metrics/total_mean_weight_regression_nll_loss" in captured
+    assert "train_metrics/total_mdn_weight_regression_loss" in captured
     assert "train_metrics/loss" in captured
 
 

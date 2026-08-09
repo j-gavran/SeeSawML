@@ -23,7 +23,7 @@ Each tracker's lifecycle every epoch:
         plot: true
     ```
 
-Each key under `trackers` is a tracker **instance name**. The name is used to label logged metrics (`val_metrics/<name>` or `val_metrics/<name>_<metric>`) and to namespace the plot output directory.
+Each key under `trackers` is a tracker **instance name**. It labels the tracker's headline metric (`val_metrics/<name>`) and namespaces the plot output directory. A tracker reporting several metrics logs the others under their own names (`val_metrics/<metric>`), so a metric that already carries the tracker's name in it is not prefixed with it twice.
 
 ## Common fields
 

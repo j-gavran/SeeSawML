@@ -31,12 +31,6 @@ Set `name` (or its alias `kind`) on each entry to select which task to build. Th
 | `resonance_regression` | [`ResonanceRegressionTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ResonanceRegressionTask) | Regress an invariant-mass resonance on signal events. |
 | `mean_weight_regression` | [`MeanWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression.MeanWeightRegressionTask) | Direct regression of the class-conditional mean signed MC weight, by MSE or opt-in beta-NLL. Composes the [physical posterior at inference](inference.md#composed-posterior). |
 | `mdn_weight_regression` | [`MDNWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression_mdn.MDNWeightRegressionTask) | Mixture density of the signed MC weight in per-(source, class) asinh units; its closed-form mean composes the same posterior. |
-| `phi_rotation_consistency` | [`PhiRotationConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PhiRotationConsistencyTask) | InfoNCE invariance under a per-event $\phi$ rotation. |
-| `pt_smearing_consistency` | [`PtSmearingConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.PtSmearingConsistencyTask) | InfoNCE invariance under multiplicative $p_T$ noise. |
-| `particle_dropout_consistency` | [`ParticleDropoutConsistencyTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ParticleDropoutConsistencyTask) | InfoNCE invariance under random per-particle dropout. |
-
-!!! danger "Experimental features"
-    The three consistency tasks are experimental and may change or be removed in future releases. Use with caution and report any issues.
 
 ## Common task fields
 
@@ -47,7 +41,7 @@ These keys are accepted on every task entry.
 | `name` | (required) | Task kind. Looks up the `Task` subclass in the registry. `kind` is accepted as a synonym. |
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
-| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification` and the three consistency tasks. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`, `mdn_weight_regression`) currently reject this. |
+| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification`. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`, `mdn_weight_regression`) currently reject this. |
 | `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
@@ -148,7 +142,7 @@ Predict the per-event sum of visible 4-momentum `(E, px, py, pz)` (or `(E, |pT|,
 | Key | Default | Description |
 |-----|---------|-------------|
 | `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, `phi`, optional `energy`, optional `rest_mass`, optional `valid`. See [Modality kinematic spec](#modality-kinematic-spec). |
-| `phi_invariant` | `false` | Collapse `(px, py)` into $\lvert p_T \rvert$, giving a 3-component target invariant under a global $\phi$ rotation. Pair with `phi_rotation_consistency` if you want a fully azimuthally symmetric setup. |
+| `phi_invariant` | `false` | Collapse `(px, py)` into $\lvert p_T \rvert$, giving a 3-component target invariant under a global $\phi$ rotation. |
 | `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)` so $\sigma$ stays strictly positive. |
 
 The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-conditioned for both the strictly-positive $E$ and the signed momentum components.
@@ -356,57 +350,6 @@ Monitoring exports the variance as `modeled_variance_<class>`.
     `class_weights: auto` is fine because the wrapper removes its stored tilt exactly.
     `use_mc_weights`, manual loss weights, label smoothing, and focal training losses
     are not removable this way and trigger a warning when a weight head is composed.
-
-## Consistency tasks
-
-The three consistency tasks measure backbone invariance to a controlled augmentation by running a **second forward pass** with augmented inputs and applying a SimCLR-style InfoNCE loss on the projection-head outputs. The trainer detects this protocol via the `requires_aux_pass` class attribute and routes the task through its `consistency_loss` path. They share a common shape:
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `projection_dim` | `64` | Output dimension of the projection head. Equivalent to `output_dim`. |
-| `temperature` | `0.1` | InfoNCE temperature. Lower = sharper softmax, harder negatives. Must be `> 0`. |
-
-The InfoNCE loss is the symmetric average of the two cross-entropies on the per-batch $(B \times B)$ cosine-similarity matrix between original and augmented projections, divided by `temperature`. Validation and test stages additionally report two diagnostics: `align_cos_sim` (mean cosine similarity, approaches `1.0` under exact invariance) and `top1_align_acc` (positive-vs-negative top-1 separability).
-
-!!! warning "Augmentation cost"
-    Each consistency task adds one extra backbone forward pass per step on top of the original pass. Stacking three consistency tasks roughly quadruples the per-step backbone FLOPs. Start with one task at a time.
-
-!!! tip "Picking `temperature`"
-    `0.1` is a reasonable default. Push it down (e.g. `0.05`) only if the model is collapsing to a constant representation (`top1_align_acc` near `1/B`). Push it up (`0.2`-`0.5`) if the loss is too sharp and the head outputs saturate.
-
-### `phi_rotation_consistency`
-
-Rotate every $\phi$ field (jets, leptons, MET) by the **same** per-event random angle. The backbone representation should be exactly invariant because $pp$ collisions are azimuthally symmetric.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `phi_fields` | `{jet: jet_phi, el: el_phi, mu: mu_phi}` | Per-modality name of the $\phi$ branch to rotate. Modalities not present in `view.inputs` are silently skipped. |
-| `rotate_met` | `true` | Also rotate `metphi` under the `events` modality. Keep `true` when MET is part of the event representation. |
-
-### `pt_smearing_consistency`
-
-Apply multiplicative Gaussian noise $\mathcal{N}(1, \sigma_{p_T}^2)$ to every visible particle's $p_T$, and scale energies by the same factor where the dataset carries them. Trains resolution-aware robustness.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `sigma_pt` | `0.05` | Std of the multiplicative noise. Must be `>= 0`. |
-| `pt_fields` | `{jet: jet_pt, el: el_pt, mu: mu_pt}` | Per-modality name of the $p_T$ branch. |
-| `e_fields` | `{jet: jet_e}` | Per-modality name of the energy branch to scale by the same factor. Omit modalities whose energy is computed on the fly from $p_T$ and $\eta$. |
-
-!!! note "Why scale energies"
-    Without scaling energies by the same factor, the relation $E \approx p_T \cosh \eta$ would no longer hold for jets. The model can detect this $(E, p_T)$ inconsistency and the augmentation stops being a physical perturbation. Configure `e_fields` for every modality that carries an explicit energy column.
-
-### `particle_dropout_consistency`
-
-Independently drop each particle with probability `dropout_p` (sets its `valid` mask entry to `False`). Trains robustness to occasional reconstruction failures on soft particles.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `dropout_p` | `0.1` | Per-particle drop probability. Must be in $[0, 1)$. |
-| `modalities` | `[jet, el, mu]` | Modalities to drop from. Only modalities with a `valid` mask are affected, otherwise silently skipped. |
-
-!!! note "Never drops every particle in an event"
-    Events that would lose every particle in a modality are rescued by restoring the original `valid` mask for that event. The model would otherwise see an entirely empty modality with no signal at all, which is degenerate rather than a small perturbation.
 
 ## Putting it together
 

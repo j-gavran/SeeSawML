@@ -60,11 +60,8 @@ test:
         - tests/models/test_varlen_ops.py
         - tests/models/test_field_attention_pool.py
         # task tests
-        - tests/tasks/test_aux_task_augmentation.py
         - tests/tasks/test_aux_task_energy_momentum.py
         - tests/tasks/test_aux_task_resonance.py
-        - tests/tasks/test_aux_task_symmetry.py
-        - tests/tasks/test_aux_task_unified_integration.py
         - tests/tasks/test_tasks.py
         - tests/tasks/test_mdn_weight_regression_task.py
         - tests/tasks/test_nll_weight_head.py
