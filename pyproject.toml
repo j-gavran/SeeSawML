@@ -116,7 +116,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "f303bc19601dcbdbe3d6e9a8bc6569f63384cfc5" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "ecbc0d539128657815254a90f39f325767ed5dca" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

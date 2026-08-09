@@ -58,35 +58,54 @@ class StackedLinear(nn.Module):
 
 
 class StackedLayerNorm(nn.Module):
-    def __init__(self, normalized_shape: int, channels: int, eps: float = 1e-5) -> None:
+    """LayerNorm with per-channel (per-head) learnable affine parameters.
+
+    Input shape: (channels, batch, features)
+
+    parameters
+    ----------
+    normalized_shape : int
+        The number of features in the input tensor (last dimension).
+    channels : int
+        The number of channels (ensemble members) to stack.
+    eps : float, optional
+        A value added to the denominator for numerical stability, by default 1e-5.
+    affine : bool, optional
+        Learn a per-channel gain and bias on the normalized output, by default True.
+    """
+
+    def __init__(self, normalized_shape: int, channels: int, eps: float = 1e-5, affine: bool = True) -> None:
         super().__init__()
-        """LayerNorm with per-channel (per-head) learnable affine parameters.
-
-        Input shape: (channels, batch, features)
-
-        parameters
-        ----------
-        normalized_shape : int
-            The number of features in the input tensor (last dimension).
-        channels : int
-            The number of channels (ensemble members) to stack.
-        eps : float, optional
-            A value added to the denominator for numerical stability, by default 1e-5.
-
-        """
         self.normalized_shape = normalized_shape
         self.channels = channels
         self.eps = eps
-        self.weight = nn.Parameter(torch.ones(channels, 1, normalized_shape))
-        self.bias = nn.Parameter(torch.zeros(channels, 1, normalized_shape))
+        self.affine = affine
+
+        if affine:
+            self.weight = nn.Parameter(torch.ones(channels, 1, normalized_shape))
+            self.bias = nn.Parameter(torch.zeros(channels, 1, normalized_shape))
+        else:
+            self.register_parameter("weight", None)
+            self.register_parameter("bias", None)
 
     def extra_repr(self) -> str:
-        return f"normalized_shape={self.normalized_shape}, channels={self.channels}, eps={self.eps}"
+        return ", ".join(
+            [
+                f"normalized_shape={self.normalized_shape}",
+                f"channels={self.channels}",
+                f"eps={self.eps}",
+                f"affine={self.affine}",
+            ]
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         mean = x.mean(dim=-1, keepdim=True)
         var = x.var(dim=-1, keepdim=True, unbiased=False)
         x = (x - mean) / torch.sqrt(var + self.eps)
+
+        if self.weight is None:
+            return x
+
         return x * self.weight + self.bias
 
 
