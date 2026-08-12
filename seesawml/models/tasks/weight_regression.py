@@ -42,7 +42,9 @@ class MeanWeightRegressionTask(Task):
     """Regress the class-conditional mean of the signed MC weight by plain MSE.
 
     The head emits `K` raw outputs (conditional means, which can be negative -- no output
-    activation); the loss touches only the realized-class column `g[i, y_i]`. With
+    activation), or, with `exp_mean`, their logarithms, which pins the mean positive at the
+    price of not being able to represent a negative one. The loss touches only the
+    realized-class column `g[i, y_i]`. With
     `standardize_by_z` the target is `W / Z_k` (the head learns ~1 and the composition
     de-standardizes downstream); otherwise it is the raw signed `W`. `Z_k = E[W | K=k]` is a
     per-class constant from the pre-pass `add_z_per_class` (exact arithmetic), stored as a
@@ -70,6 +72,9 @@ class MeanWeightRegressionTask(Task):
         the composition still uses only the means. Default `False` (plain MSE).
     beta : float, optional
         Beta-NLL exponent in `[0, 1]` (default `0.5`); used only when `nll=True`.
+    exp_mean : bool, optional
+        If `True` the head output is `log` of the mean and every readout exponentiates it, so
+        the predicted mean is strictly positive. Default `False` (the output *is* the mean).
     """
 
     # Non-persistent buffer: the per-class normalization Z_k. Declared for typing.
@@ -93,6 +98,7 @@ class MeanWeightRegressionTask(Task):
         task_name: str | None = None,
         nll: bool = False,
         beta: float = 0.5,
+        exp_mean: bool = False,
     ) -> None:
         if learnable_weight:
             raise ValueError("MeanWeightRegressionTask: `learnable_weight=True` is not supported.")
@@ -119,6 +125,10 @@ class MeanWeightRegressionTask(Task):
         self.beta = float(beta)
         if self.nll and not 0.0 <= self.beta <= 1.0:
             raise ValueError(f"MeanWeightRegressionTask: beta must be in [0, 1], got {self.beta}.")
+
+        # exp_mean reparameterizes the mean function as `exp(head output)`. The target is
+        # untouched, so MSE still elicits E[W | x, k] -- wherever that mean is positive.
+        self.exp_mean = bool(exp_mean)
 
         # Resolve/validate the shared Z payload. Strict positivity is enforced only
         # when Z actually forms the target: a plain divide by Z_k in `loss` is safe
@@ -173,6 +183,18 @@ class MeanWeightRegressionTask(Task):
                 f"(B, {self.output_dim}) ({layout}), got {tuple(logits.shape)}."
             )
 
+    def _mean_block(self, logits: torch.Tensor) -> torch.Tensor:
+        """The `(B, K)` conditional means in target units, float32, exponentiated when `exp_mean`.
+
+        Every consumer (loss, metrics, both `predicted_weight*`) reads the means through here,
+        so the parameterization cannot drift between training and the composed posterior.
+        """
+        means = logits[:, : self.n_classes].float()
+        if self.exp_mean:
+            return means.exp()
+
+        return means
+
     def _gather_realized(self, logits: torch.Tensor, view: Any) -> torch.Tensor:
         """Select the realized-class column `g[i, y_i]`; shape `(B,)`.
 
@@ -181,7 +203,9 @@ class MeanWeightRegressionTask(Task):
         """
         self._validate_logits(logits)
         y = view.y.long().view(-1, 1)
-        return logits.gather(1, y).squeeze(1)
+        # Gather on the mean block, not on the 2K-wide nll layout: `y == K` must raise
+        # instead of silently reading the first log-variance column.
+        return self._mean_block(logits).gather(1, y).squeeze(1)
 
     def predicted_weight_all(self, logits: torch.Tensor, source_name_indices: torch.Tensor | int) -> torch.Tensor:
         r"""`WeightHead` protocol: `(B, K)` conditional means in physical units.
@@ -190,10 +214,11 @@ class MeanWeightRegressionTask(Task):
         :math:`W/Z_k` (`standardize_by_z=True`); in the latter case the stored
         :math:`Z` is multiplied back so the return is always physical. In `nll` mode
         only the mean block (the first `K` columns) is read -- the log-variance block
-        must never leak into the composition.
+        must never leak into the composition. With `exp_mean` the mean block is
+        exponentiated, so the return is strictly positive.
         """
         self._validate_logits(logits)
-        means = logits[:, : self.n_classes].float()
+        means = self._mean_block(logits)
         if not self.standardize_by_z:
             return means
 
@@ -246,11 +271,7 @@ class MeanWeightRegressionTask(Task):
         source may legitimately omit other classes. All-class inference goes through
         `predicted_weight_all` and rejects any such incomplete row.
         """
-        # Slice the mean block BEFORE gathering: on the 2K-wide nll layout a
-        # full-logits gather would silently map y == K onto the first variance
-        # column instead of raising an out-of-bounds error.
-        self._validate_logits(logits)
-        pred = logits[:, : self.n_classes].float().gather(1, view.y.long().view(-1, 1)).squeeze(1)
+        pred = self._gather_realized(logits, view)
         if self.standardize_by_z:
             pred = pred * self._z_event(view, dtype=pred.dtype, device=pred.device)
         return pred
@@ -335,11 +356,12 @@ class MeanWeightRegressionTask(Task):
         objective is bounded below even for negative `W` and its minimizer is the conditional
         mean `E[W | x, K=k]`. No robust surrogate, transform, or target clamping (any of those
         would move the estimand off the mean); tail control is global gradient clipping. The
-        optional `nll` mode replaces MSE with a per-event beta-NLL objective.
+        optional `nll` mode replaces MSE with a per-event beta-NLL objective. `exp_mean` only
+        reparameterizes the prediction, so the minimizer is still that conditional mean.
         """
         # Compute in float32 (not logits.dtype): under bf16 autocast the squared heavy-tailed
         # targets/residuals lose the small learnable signal sitting on the large Var(W|x,k) floor.
-        pred = self._gather_realized(logits, view)  # mu_y (a col in [0,K) hits the mean block)
+        pred = self._gather_realized(logits, view)  # mu_y, already exponentiated when exp_mean
         target = self._target(view, torch.float32)
         with torch.autocast(device_type=pred.device.type, enabled=False):
             pred = pred.float()
@@ -415,6 +437,7 @@ class MeanWeightRegressionTask(Task):
         `standardize_by_z`  target = `W / Z_k` when True (default); else `W`.
         `z_per_class`     `list[float]` of per-class signed-weight means,
                             length `K` -- written by the pre-pass `add_z_per_class`.
+        `exp_mean`        head output is `log` of the mean (default False).
         `lambda`          per-task loss weight (default 1.0).
         `head`            `HeadConfig` block.
         `task_name`       key/name override.
@@ -424,6 +447,7 @@ class MeanWeightRegressionTask(Task):
         )
 
         standardize_by_z = bool(cfg.pop("standardize_by_z", True))
+        exp_mean = bool(cfg.pop("exp_mean", False))
 
         # Optional beta-NLL head, selected by any of `nll: true`, `loss: nll|beta_nll`,
         # or the legacy `heteroscedastic: true`. The legacy spelling is load-bearing:
@@ -490,4 +514,5 @@ class MeanWeightRegressionTask(Task):
             task_name=task_name,
             nll=nll,
             beta=beta,
+            exp_mean=exp_mean,
         )

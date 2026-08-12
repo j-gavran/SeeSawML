@@ -27,6 +27,7 @@ _MEAN_HEAD_ONLY_KEYS = (
     "nll",
     "heteroscedastic",
     "beta",
+    "exp_mean",
 )
 
 _LOG_SQRT_2PI = 0.5 * math.log(2.0 * math.pi)
@@ -548,7 +549,7 @@ class MDNWeightRegressionTask(Task):
         `task_name`          key/name override.
 
         Keys belonging only to the direct-mean objective (`standardize_by_z`, `nll`,
-        `heteroscedastic`, `beta`) are accepted and IGNORED with a warning. They can
+        `heteroscedastic`, `beta`, `exp_mean`) are accepted and IGNORED with a warning. They can
         only appear on a config migrated to `kind: mdn_weight_regression` by hand that
         kept stale direct-mean keys -- genuine pre-split checkpoints stored the old
         kind and rebuild through the direct-mean head instead. Any other key raises.

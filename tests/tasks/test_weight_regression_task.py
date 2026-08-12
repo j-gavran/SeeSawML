@@ -10,6 +10,8 @@ the contract: ``output_dim=K``, raw-output head, K>=2, positive length-K ``Z``,
 ``from_config`` round-trip, and the R^2~0 success signature.
 """
 
+import math
+
 import pytest
 import torch
 from seesawml.models.tasks.base import TASK_REGISTRY, HeadConfig, build_task
@@ -538,6 +540,142 @@ def test_from_config_validates_loss_values() -> None:
     assert MeanWeightRegressionTask.from_config({**base, "loss": " NLL "}).nll is True
     assert MeanWeightRegressionTask.from_config({**base, "loss": "beta_nll"}).nll is True
     assert MeanWeightRegressionTask.from_config({**base, "loss": "mse"}).nll is False
+
+
+# --------------------------------------------------------------------------------------
+# exp_mean: the head output is the log of the mean
+# --------------------------------------------------------------------------------------
+
+# K=2, B=3, Z=[2, 5]. Column 1 carries 9.0 wherever it is *not* realized, so a readout that
+# gathers the wrong column lands on exp(9) ~ 8103 and the assertion fails loudly.
+_EXP_LOGITS = torch.tensor(
+    [
+        [0.0, 9.0],
+        [9.0, math.log(2.0)],
+        [math.log(0.5), 9.0],
+    ]
+)
+_EXP_Y = torch.tensor([0, 1, 0])
+_EXP_W = torch.tensor([4.0, 10.0, 6.0])
+_EXP_Z = [2.0, 5.0]
+
+
+def _exp_task(**kwargs: object) -> MeanWeightRegressionTask:
+    return MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=_EXP_Z, **kwargs)  # type: ignore[arg-type]
+
+
+def test_exp_mean_loss_is_mse_against_the_exponentiated_column() -> None:
+    """Hand computation: exp(g[y]) = [1, 2, 0.5], target = W/Z_y = [2, 2, 3].
+
+    MSE = mean((1-2)^2, (2-2)^2, (0.5-3)^2) = (1 + 0 + 6.25)/3.
+    """
+    task = _exp_task(exp_mean=True)
+    view = _View(y=_EXP_Y, w=_EXP_W)
+
+    loss = task.loss(_EXP_LOGITS, view)
+    assert loss.item() == pytest.approx((1.0 + 0.0 + 6.25) / 3.0, rel=1e-6)
+
+
+def test_exp_mean_every_readout_uses_the_same_parameterization() -> None:
+    """loss, metrics, `predicted_weight` and `predicted_weight_all` must not drift apart.
+
+    A parameterization applied in the loss only would train a log-mean and then compose it
+    as a linear mean, which is silent at every stage except the physics.
+    """
+    task = _exp_task(exp_mean=True)
+    view = _View(y=_EXP_Y, w=_EXP_W)
+    z_event = torch.tensor([_EXP_Z[k] for k in _EXP_Y.tolist()])
+
+    pred = task.predicted_weight(_EXP_LOGITS, view)
+    assert torch.allclose(pred, z_event * torch.tensor([1.0, 2.0, 0.5]))
+
+    pred_all = task.predicted_weight_all(_EXP_LOGITS, 0)
+    assert torch.allclose(pred_all.gather(1, _EXP_Y.view(-1, 1)).squeeze(1), pred)
+
+    metrics = task.metrics(_EXP_LOGITS, view)
+    assert metrics["pred_mean"].item() == pytest.approx(pred.mean().item(), rel=1e-6)
+
+    # the loss is that same prediction, back in standardized units
+    expected = (((pred - _EXP_W) / z_event) ** 2).mean()
+    assert task.loss(_EXP_LOGITS, view).item() == pytest.approx(expected.item(), rel=1e-6)
+
+
+def test_exp_mean_defaults_off_and_leaves_the_mean_linear() -> None:
+    """Pre-existing checkpoints emit the mean itself, so the flag must default to off."""
+    task = _exp_task()
+    assert task.exp_mean is False
+
+    pred_all = task.predicted_weight_all(_EXP_LOGITS, 0)
+    z_row = torch.tensor(_EXP_Z).view(1, -1)
+    assert torch.allclose(pred_all, _EXP_LOGITS * z_row)
+
+
+def test_exp_mean_keeps_the_predicted_weight_positive() -> None:
+    """`w_bar > 0` for absurdly negative logits, so `log(w_bar)` in the composition is finite.
+
+    This is the point of the reparameterization, but only down to the float32 underflow of `exp`:
+    past that the composed posterior's `log(max(w_bar, eps * Z))` floor is still what keeps the
+    logarithm finite, so the floor stays load-bearing.
+    """
+    task = _exp_task(exp_mean=True)
+    logits = torch.full((4, 2), -30.0)
+
+    pred_all = task.predicted_weight_all(logits, 0)
+    assert bool((pred_all > 0.0).all())
+    assert bool(torch.isfinite(torch.log(pred_all)).all())
+
+    # exp(-120) underflows to exactly 0 in float32 -> log would be -inf without the floor
+    underflowed = task.predicted_weight_all(torch.full((2, 2), -120.0), 0)
+    assert bool((underflowed == 0.0).all())
+
+
+def test_exp_mean_gradient_matches_the_chain_rule() -> None:
+    """dL/df = 2 (e^f - t) e^f on the realized column, zero elsewhere.
+
+    f = ln 3, t = 1 -> 2 (3 - 1) 3 = 12.
+    """
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, exp_mean=True)
+    logits = torch.tensor([[math.log(3.0), 0.0]], requires_grad=True)
+    view = _View(y=torch.tensor([0]), w=torch.tensor([1.0]))
+
+    task.loss(logits, view).backward()
+    assert logits.grad is not None
+    assert logits.grad[0, 0].item() == pytest.approx(12.0, rel=1e-5)
+    assert logits.grad[0, 1].item() == 0.0
+
+
+def test_exp_mean_leaves_the_nll_variance_block_alone() -> None:
+    """In `nll` mode only the K means are exponentiated; `log Var` is already a logarithm."""
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, exp_mean=True)
+    logits = torch.tensor([[math.log(2.0), math.log(3.0), 0.0, math.log(4.0)]])
+    view = _View(y=torch.tensor([0]), w=torch.tensor([1.5]))
+
+    assert torch.allclose(task.predicted_weight_all(logits, 0), torch.tensor([[2.0, 3.0]]))
+    assert torch.isfinite(task.loss(logits, view))
+
+    variance = task.predicted_weight_variance_all(logits, 0)
+    assert variance is not None
+    assert torch.allclose(variance, torch.tensor([[1.0, 4.0]]))
+
+
+def test_realized_gather_rejects_an_out_of_range_class() -> None:
+    """`y == K` must raise on the 2K nll layout, not silently read a log-variance column.
+
+    Independent of `exp_mean`: it is the narrowing to the mean block that makes this raise.
+    """
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True)
+    logits = torch.zeros(1, 4)
+    view = _View(y=torch.tensor([2]), w=torch.tensor([1.0]))
+
+    with pytest.raises(RuntimeError):
+        task.loss(logits, view)
+
+
+def test_from_config_parses_exp_mean() -> None:
+    base = {"n_classes": 3, "standardize_by_z": False}
+
+    assert MeanWeightRegressionTask.from_config(dict(base)).exp_mean is False
+    assert MeanWeightRegressionTask.from_config({**base, "exp_mean": True}).exp_mean is True
 
 
 def test_from_config_names_mdn_keys_in_the_unknown_key_hint() -> None:

@@ -253,6 +253,23 @@ $$
 \bar w_k(x) = Z_{sk}\, g_k(x).
 $$
 
+With `exp_mean: true` the head output is read as the *logarithm* of that mean instead, and
+every readout exponentiates it:
+
+$$
+\bar w_k(x) = Z_{sk}\,\exp g_k(x).
+$$
+
+That reparameterizes the mean function, not the target, so least squares still elicits the
+conditional mean. It buys $\bar w > 0$, so the $\log \bar w$ of the
+[composed posterior](inference.md#composed-posterior) stops reaching its floor, and it starts the
+fit in the right place, $g \approx 0$ giving $\bar w \approx Z_{sk}$. It costs the ability to
+represent a *negative* conditional mean: where negative-weight events win, $\exp g$ saturates
+towards zero and that class silently contributes the floor instead. Leave it off if you expect
+such a region, and never pair it with a negative $Z_k$. Keep the composition floor either way,
+since nothing clamps the exponent. Off by default because a checkpoint trained without it emits
+the mean itself, and reading that as a logarithm corrupts the composition with no error anywhere.
+
 With `nll: true` the head emits $2K$ values (means and log-variances) and trains with
 beta-NLL ([Seitzer et al.](https://arxiv.org/abs/2203.09168)) instead of MSE; the
 composition still reads only the $K$ means.
@@ -263,6 +280,7 @@ composition still reads only the $K$ means.
 | `n_classes` | -- | Alternative to `classes` when the names are not needed. Must be $\ge 2$. |
 | `lambda` | `1.0` | Per-task loss weight. |
 | `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$; composition then requires an explicit finite, positive $Z$ table. |
+| `exp_mean` | `false` | Read the head output as $\log \bar w$ and exponentiate it, pinning $\bar w > 0$. Off by default: a checkpoint trained without it emits the mean itself. |
 | `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` and the legacy `heteroscedastic: true` select the same mode. |
 | `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
 | `task_name` | `mean_weight_regression` | Name override. Set it to `weight_reg` to match the `weight_task` key used by the wrapper and the trackers. |
