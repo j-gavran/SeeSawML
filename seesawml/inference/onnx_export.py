@@ -224,6 +224,16 @@ def _force_math_sdp_backend(model: nn.Module) -> int:
     return swapped
 
 
+def _register_expm1_symbolic(opset: int) -> None:
+    """Teach the TorchScript exporter to lower `aten::expm1`, which it has no symbolic for."""
+
+    def expm1(g: Any, x: torch._C.Value) -> torch._C.Value:
+        one = g.op("Constant", value_t=torch.tensor(1.0))
+        return g.op("Sub", g.op("Exp", x), one)
+
+    torch.onnx.register_custom_op_symbolic("aten::expm1", expm1, opset)
+
+
 def _is_varlen_backbone(backbone: nn.Module) -> bool:
     """True if the backbone's encoder runs through the packed varlen kernel (`VarlenAttend`)."""
     if getattr(backbone, "use_varlen", False):
@@ -455,6 +465,7 @@ class ONNXExporter:
 
         swap_varlen_to_dense_sdp(self.wrapper)
         _force_math_sdp_backend(self.wrapper)
+        _register_expm1_symbolic(self.opset)
 
         traced_module: nn.Module = self.wrapper
         if self._ml_mass_idx is not None:

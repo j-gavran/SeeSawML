@@ -2,6 +2,7 @@
 
 A model trained using SeeSawML can be exported to the ONNX format for interoperability with other frameworks and tools.
 
+
 ## Metadata
 
 Alongside the `.onnx` file, a `_metadata.json` is saved automatically. This JSON is the contract between the Python training pipeline and C++ inference (made for TNAnalysis) - it contains everything needed to set up input buffers and interpret outputs without inspecting the ONNX graph.
