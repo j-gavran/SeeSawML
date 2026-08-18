@@ -9,7 +9,7 @@
 | `model` | (required) | `ParticleTransformer` |
 | `depth` | (required) | Number of particle self-attention layers. |
 | `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each residual branch. Recommended: `null` for depth ≤ 4, `1e-4` for depth 5-18, `1e-5` for depth 24+. |
-| `source_conditioning_mode` | `additive` | `additive`, `film`, or `null`. |
+| `source_conditioning_mode` | `additive` | `additive` or `null`. |
 | `compile` | `true` | `torch.compile` the backbone. |
 | `compile_kwargs.fullgraph` | `true` | No Python control flow through the model. Forced to `false` on the varlen layout (the attention kernel runs outside the compiled graph). |
 | `compile_kwargs.dynamic` | `true` | Allow variable sequence lengths. Forced to `true` on the varlen layout. |

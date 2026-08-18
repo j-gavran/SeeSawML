@@ -6,7 +6,6 @@ from torch import nn
 from seesawml.models.attention.config import AttentionEncoderConfig
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
-from seesawml.models.components.source_film import SourceFiLMConfig
 from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
@@ -65,8 +64,7 @@ class Backbone(ABC, nn.Module):
         Whether the backbone runs the varlen kernel path.
     source_conditioning_config : SourceConditioningConfig or None
         Controls how `source_id` is injected into the token stream
-        (`"additive"` table or `"film"` scale/shift). `None` disables
-        source conditioning.
+        (`"additive"` table). `None` disables source conditioning.
 
     Notes
     -----
@@ -84,8 +82,8 @@ class Backbone(ABC, nn.Module):
     MoEFFN for diagnostic binning.
 
     `source_name_to_source_id` maps each name to its id-keyed `source_id`, the index
-    used by FiLM, additive `source_table`, SourceFiLM, and the per-source loss-weight
-    buffer. Multiple names may map to the same id, so those sources share id-keyed
+    used by the additive `source_table` and the per-source loss-weight buffer.
+    Multiple names may map to the same id, so those sources share id-keyed
     parameters. `InferenceWrapper` reads this so users can specify just `source_name`
     in the export YAML and have the (shared) id resolved automatically.
     """
@@ -108,7 +106,6 @@ class Backbone(ABC, nn.Module):
         use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
-        source_film_config: SourceFiLMConfig | None = None,
         pooling_config: PoolingConfig | None = None,
     ) -> None:
         super().__init__()
@@ -126,7 +123,6 @@ class Backbone(ABC, nn.Module):
         self.source_conditioning_config = source_conditioning_config or SourceConditioningConfig()
         self.model_config = model_config
         self.moe_config = moe_config
-        self.source_film_config = source_film_config
 
         task_list: list[Task] = [tasks] if isinstance(tasks, Task) else list(tasks)
         if not task_list:

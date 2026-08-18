@@ -184,7 +184,7 @@ class InferenceConfig:
         The source name to set for all inference events. Drives composer
         per-name dispatch (scalers, categorical embeddings, PLE bins).
     source_id : int | None
-        The (id-keyed) source id for FiLM / additive `source_table`. If
+        The (id-keyed) source id for the additive `source_table`. If
         omitted, the `InferenceWrapper` looks it up via
         `backbone.source_name_to_source_id[source_name]` so users only
         need to specify the name. Provide explicitly to override.
@@ -386,7 +386,7 @@ class InferenceWrapper(nn.Module):
                 f"Fix `inference.source_name` in the export YAML to match the trained source key exactly."
             )
 
-        # Resolve the id-keyed `source_id` (drives FiLM / additive `source_table`).
+        # Resolve the id-keyed `source_id` (drives the additive `source_table`).
         # If the user didn't provide one explicitly, derive it from the backbone's
         # name -> id map (populated from `sources_conf` at backbone construction).
         # If both are given, verify they agree so a mistyped pair fails loudly.

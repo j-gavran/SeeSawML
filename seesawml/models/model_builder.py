@@ -11,7 +11,6 @@ from torch import nn
 from seesawml.models.attention.config import build_attention_config
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
-from seesawml.models.components.source_film import SourceFiLMConfig
 from seesawml.models.components.stream_fuser import StreamFuser, build_model_stream_fuser
 from seesawml.models.embeddings.composer import Composer, ComposerAux, build_model_composer
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
@@ -92,16 +91,6 @@ def build_backbone(
         moe_cfg_raw = OmegaConf.to_container(moe_cfg_raw, resolve=True)
     moe_cfg = MoEConfig.from_yaml(moe_cfg_raw)
 
-    source_film_raw = backbone_cfg.get("source_film", None)
-    if source_film_raw is not None and OmegaConf.is_config(source_film_raw):
-        source_film_raw = OmegaConf.to_container(source_film_raw, resolve=True)
-
-    if source_film_raw is not None:
-        source_film_raw = dict(source_film_raw)
-        source_film_raw.setdefault("n_sources", source_conditioning_config.n_sources)
-
-    source_film_config = SourceFiLMConfig.from_yaml(source_film_raw)
-
     # per-backbone extras
     if backbone_cls.model_config_cls is None:
         raise ValueError(
@@ -119,7 +108,6 @@ def build_backbone(
         use_varlen=_uses_varlen(sources_conf),
         source_conditioning_config=source_conditioning_config,
         moe_config=moe_cfg,
-        source_film_config=source_film_config,
         pooling_config=PoolingConfig.from_yaml(backbone_cfg.get("pooling", None)),
     )
 

@@ -12,7 +12,6 @@ from seesawml.models.backbone import Backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.norms import select_norm
-from seesawml.models.components.source_film import SourceFiLMConfig
 from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
@@ -308,7 +307,6 @@ class DeepSets(Backbone):
         use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
-        source_film_config: SourceFiLMConfig | None = None,
         pooling_config: PoolingConfig | None = None,
     ) -> None:
         if not isinstance(model_config, DeepSetsConfig):
@@ -333,7 +331,6 @@ class DeepSets(Backbone):
             use_varlen=use_varlen,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
-            source_film_config=source_film_config,
             pooling_config=pooling_config,
         )
 

@@ -32,6 +32,13 @@ OPTIONAL = {
     "ANALYSIS_COLUMNAR_DEV",
 }
 
+CREATED = {
+    "ANALYSIS_ML_DATA_DIR",
+    "ANALYSIS_ML_RESULTS_DIR",
+    "ANALYSIS_ML_MODELS_DIR",
+    "ANALYSIS_ML_LOGS_DIR",
+}
+
 
 def print_motd() -> None:
     current_file_path = Path(__file__).resolve()
@@ -76,13 +83,7 @@ def check_exported_paths() -> None:
 
 
 def create_exported_dirs() -> None:
-    for variable in EXPORTED.keys():
-        if variable == "ANALYSIS_ML_OUTPUT_DIR":
-            continue
-
-        if "DIR" not in variable:
-            continue
-
+    for variable in CREATED:
         path = os.environ.get(variable)
         if path:
             Path(path).mkdir(parents=True, exist_ok=True)

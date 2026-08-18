@@ -639,7 +639,7 @@ class SourceConditioningConfig:
     """
 
     n_sources: int = 0
-    mode: str | None = "additive"  # "additive" | "film" | None (disabled)
+    mode: str | None = "additive"  # "additive" | None (disabled)
     source_names: tuple[str, ...] = ()
     source_ids: tuple[int, ...] = ()
 
@@ -667,11 +667,6 @@ class TokenConditioning(nn.Module):
 
     - `"additive"` (default) - adds a learned source vector to every
       token alongside the modality vector. Simple, ViT-style.
-    - `"film"` - feature-wise linear modulation: per-source learned
-      `gamma`/`beta` rescale and shift the token features
-      (`gamma * x + beta`), then the modality vector is added on top.
-      `gamma` initializes near 1 and `beta` near 0, so the module
-      starts as ~no-op and learns to modulate gradually.
     - `None` - modality-only; source ids are ignored even when
       `n_sources > 0`. Useful for ablations without touching `n_sources`.
 
@@ -688,8 +683,8 @@ class TokenConditioning(nn.Module):
         mode: str | None = "additive",
     ) -> None:
         super().__init__()
-        if mode not in ("additive", "film", None):
-            raise ValueError(f"TokenConditioning mode must be 'additive', 'film', or None, got {mode!r}.")
+        if mode not in ("additive", None):
+            raise ValueError(f"TokenConditioning mode must be 'additive' or None, got {mode!r}.")
         if n_sources > 0 and n_modalities <= 0:
             raise ValueError("TokenConditioning requires n_modalities >= 1 when source conditioning is enabled.")
 
@@ -697,40 +692,18 @@ class TokenConditioning(nn.Module):
         nn.init.normal_(self.modality_table.weight, std=0.02)
 
         self.n_sources = int(n_sources)
-        self.mode = mode
 
         if self.n_sources > 0 and mode == "additive":
             self.source_table: nn.Embedding | None = nn.Embedding(self.n_sources, dim)
             nn.init.normal_(self.source_table.weight, std=0.1)
-            self.film_gamma: nn.Embedding | None = None
-            self.film_beta: nn.Embedding | None = None
-        elif self.n_sources > 0 and mode == "film":
-            self.source_table = None
-            self.film_gamma = nn.Embedding(self.n_sources, dim)
-            self.film_beta = nn.Embedding(self.n_sources, dim)
-            nn.init.constant_(self.film_gamma.weight, 1.0)
-            nn.init.zeros_(self.film_beta.weight)
         else:
             self.source_table = None
-            self.film_gamma = None
-            self.film_beta = None
 
     def _apply_dense(
         self, tokens: torch.Tensor, modality_ids: torch.Tensor, source_ids: torch.Tensor | None
     ) -> torch.Tensor:
         # tokens: (B, N, D), modality_ids: (B, N), source_ids: (B,)
-        out = tokens
-        if (
-            source_ids is not None
-            and self.mode == "film"
-            and self.film_gamma is not None
-            and self.film_beta is not None
-        ):
-            gamma = self.film_gamma(source_ids).unsqueeze(1)  # (B, 1, D)
-            beta = self.film_beta(source_ids).unsqueeze(1)
-            out = gamma * out + beta
-
-        out = out + self.modality_table(modality_ids)
+        out = tokens + self.modality_table(modality_ids)
 
         if source_ids is not None and self.source_table is not None:
             out = out + self.source_table(source_ids).unsqueeze(1)
@@ -745,19 +718,10 @@ class TokenConditioning(nn.Module):
         source_ids: torch.Tensor | None,
     ) -> torch.Tensor:
         # tokens: (T, D), modality_ids: (T,), source_ids: (B,)
-        out = tokens
-
-        if source_ids is not None:
-            sid_per_token = source_ids[_varlen_sample_id(cu_seqlens, tokens.shape[0])]  # (T,)
-            if self.mode == "film" and self.film_gamma is not None and self.film_beta is not None:
-                gamma = self.film_gamma(sid_per_token)  # (T, D)
-                beta = self.film_beta(sid_per_token)
-                out = gamma * out + beta
-
-        out = out + self.modality_table(modality_ids)
+        out = tokens + self.modality_table(modality_ids)
 
         if source_ids is not None and self.source_table is not None:
-            sid_per_token = source_ids[_varlen_sample_id(cu_seqlens, tokens.shape[0])]
+            sid_per_token = source_ids[_varlen_sample_id(cu_seqlens, tokens.shape[0])]  # (T,)
             out = out + self.source_table(sid_per_token)
 
         return out

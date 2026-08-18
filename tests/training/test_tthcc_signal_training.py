@@ -4,7 +4,7 @@ End-to-end coverage:
 
 * :func:`unpack_source_batch` extracts ``y``/``w``/``source_id`` from
   per-source CombinedLoader payloads.
-* :class:`TokenConditioning` applies modality + (additive | FiLM) source
+* :class:`TokenConditioning` applies modality + additive source
   embeddings — verified by varying ``source_ids`` and confirming logits
   change.
 * :class:`WeightedLossBuffer` indexes per-source weights correctly.
@@ -497,48 +497,6 @@ def test_token_conditioning_additive_changes_with_source() -> None:
     assert not torch.allclose(out0, out1)
 
 
-def test_token_conditioning_film_modulates_features() -> None:
-    """FiLM mode applies gamma*x + beta per source on top of modality embedding."""
-    torch.manual_seed(0)
-    from seesawml.models.embeddings.config import DenseTokenStream
-
-    dim = 8
-    cond = TokenConditioning(dim=dim, n_modalities=4, n_sources=3, mode="film")
-
-    # FiLM init: gamma=1, beta=0 ⇒ source contribution is identity (no-op);
-    # only the modality embedding adds to tokens. Train a step to break symmetry.
-    optimizer = torch.optim.SGD(cond.parameters(), lr=1.0)
-    B, N = 4, 5
-    base_tokens = torch.randn(B, N, dim)
-    modality_ids = torch.zeros(B, N, dtype=torch.long)
-
-    s = DenseTokenStream(
-        tokens=base_tokens.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=modality_ids,
-        source_ids=torch.full((B,), 1, dtype=torch.long),
-    )
-    out = cond(s).tokens
-    out.sum().backward()
-    optimizer.step()
-
-    s0 = DenseTokenStream(
-        tokens=base_tokens.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=modality_ids,
-        source_ids=torch.zeros(B, dtype=torch.long),
-    )
-    s1 = DenseTokenStream(
-        tokens=base_tokens.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=modality_ids,
-        source_ids=torch.full((B,), 1, dtype=torch.long),
-    )
-    out0 = cond(s0).tokens
-    out1 = cond(s1).tokens
-    assert not torch.allclose(out0, out1)
-
-
 # ---------------------------------------------------------------------------
 # Weighted loss unit tests
 # ---------------------------------------------------------------------------
@@ -624,7 +582,7 @@ def test_unpack_source_batch_extracts_metadata(sources_cfg: dict) -> None:
 
 def test_duplicate_source_id_is_accepted_and_routed_per_name(sources_cfg: dict) -> None:
     """Two source names sharing a `source_id` share id-keyed params (max(id)+1 == 1
-    -> single FiLM/loss-buffer row) but stay distinct in batch routing and name-keyed
+    -> single source-table/loss-buffer row) but stay distinct in batch routing and name-keyed
     logging (`source_name_to_index` has 2 entries, MoE diag is sized [2, ...])."""
     dup_cfg = copy.deepcopy(sources_cfg)
     for src in dup_cfg["sources"]:
@@ -955,31 +913,6 @@ def test_loss_decreases_over_a_few_steps(sources_cfg: dict, tmp_path: Path) -> N
     # mean halves; the contract is "at least one optimizer step actually
     # reduced the loss below the worst seen value."
     assert losses[-1] < max(losses) + 1e-3, f"loss didn't drop below max anywhere in the run: {losses}"
-
-
-def test_film_source_conditioning_runs(sources_cfg: dict) -> None:
-    """``source_conditioning_mode='film'`` builds and runs end to end."""
-    cfg = OmegaConf.create(_model_config(source_conditioning_mode="film"))
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    ).eval()
-
-    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
-    payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
-
-    with torch.no_grad():
-        logits = classifier(view.inputs, source_ids=view.source_ids)
-
-    out = logits[classifier._tasks[0].name]
-    assert out.shape == (view.y.shape[0], len(_CLASSES))
-    assert torch.isfinite(out).all()
 
 
 def test_moe_swaps_ffn_inside_attention_layers(sources_cfg: dict) -> None:

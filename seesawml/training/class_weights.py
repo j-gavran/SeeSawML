@@ -70,9 +70,10 @@ def _resolve_per_source_weights(
     """Per-NAME inverse-frequency class weights -> `[n_source_names, n_classes]`.
 
     Each source name gets its own inverse-frequency vector calibrated on its
-    own counts. Sources that share a `source_id` (id-keyed model params like
-    FiLM and the source-loss buffer) still get **independent** class-balance
-    weights because their internal class compositions can diverge meaningfully.
+    own counts. Sources that share a `source_id` (id-keyed model params like the
+    additive `source_table` and the source-loss buffer) still get **independent**
+    class-balance weights because their internal class compositions can diverge
+    meaningfully.
 
     The runtime indexes this by per-event source-name-index (see
     `Backbone.source_name_to_index`), not by `source_id`.

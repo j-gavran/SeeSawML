@@ -154,7 +154,6 @@ def _make_real_deep_sets() -> DeepSets:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
@@ -198,7 +197,6 @@ def _make_real_particle_transformer() -> ParticleTransformer:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
@@ -261,7 +259,6 @@ def _make_real_flat_only_deep_sets() -> DeepSets:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
@@ -1045,7 +1042,6 @@ def _make_flash_sdp_particle_transformer() -> ParticleTransformer:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
@@ -1135,7 +1131,6 @@ def _make_varlen_particle_transformer() -> ParticleTransformer:
         use_varlen=True,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()

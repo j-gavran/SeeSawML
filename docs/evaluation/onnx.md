@@ -75,7 +75,7 @@ These fields pin the single source and task the bundle was exported for, plus en
 | Field | Type | Description |
 |---|---|---|
 | `source_name` | `str` | The source the bundle was exported for, taken from `inference.source_name`. Every bundle is single-source. |
-| `source_id` | `int` | The id-keyed source index resolved for `source_name`. This is the value the model was conditioned on at inference (drives source FiLM and the additive source table). |
+| `source_id` | `int` | The id-keyed source index resolved for `source_name`. This is the value the model was conditioned on at inference (drives the additive source table). |
 | `task_name` | `str` | The task the bundle was exported for, taken from `inference.task`. Every bundle is single-task. |
 | `training_yields` | `dict[str, float]` | Per-class MC training yields (sum of weights) for `source_name` only, keyed by class name. Frozen into the checkpoint at training time. Present only for classification tasks that carry yields. |
 | `commit_hash` | `str` | Git commit of the SeeSawML checkout that produced the export. |

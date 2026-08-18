@@ -13,7 +13,7 @@
 | `use_residual` | `true` | Residual connection around each phi FFN block. `false` for strict classical Deep Sets. |
 | `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each phi block. `null` disables. |
 | `set_pooling` | `mean` | How to collapse per-token features to one per-event vector. One of `mean`, `sum`, `max`, `attention`. |
-| `source_conditioning_mode` | `additive` | `additive`, `film`, or `null`. |
+| `source_conditioning_mode` | `additive` | `additive` or `null`. |
 | `compile` | `true` | `torch.compile` the backbone. |
 | `compile_kwargs.dynamic` | `false` | Set `true` if sequence length varies at runtime. |
 

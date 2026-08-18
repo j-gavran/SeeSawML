@@ -124,7 +124,6 @@ def _make_model(
         use_varlen=use_varlen,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        source_film_config=None,
         pooling_config=pooling_config,
     )
     model.eval()
@@ -320,7 +319,6 @@ def test_embedding_residual_task_forward(use_varlen: bool) -> None:
         use_varlen=use_varlen,
         source_conditioning_config=SourceConditioningConfig(n_sources=0),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
@@ -354,7 +352,6 @@ def test_attention_pool_per_task_forward_shape() -> None:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="cross", mode="per_task"),
     )
     model.eval()
@@ -388,7 +385,6 @@ def test_attention_pool_multi_query_forward_shape(combine: str) -> None:
         use_varlen=False,
         source_conditioning_config=SourceConditioningConfig(n_sources=0),
         moe_config=None,
-        source_film_config=None,
         pooling_config=PoolingConfig(kind="cross", mode="multi_query", n_queries=4, combine=combine),
     )
     model.eval()

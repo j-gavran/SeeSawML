@@ -42,7 +42,6 @@ from seesawml.models.components.moe import (
     MoEConfig,
     MoEFFN,
 )
-from seesawml.models.components.source_film import SourceFiLMBlockAdapter, SourceFiLMConfig
 from seesawml.models.components.stream_fuser import FusionContext, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
@@ -85,7 +84,6 @@ class ParticleTransformer(Backbone):
         use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
-        source_film_config: SourceFiLMConfig | None = None,
         pooling_config: PoolingConfig | None = None,
     ) -> None:
         block_config = attn_config.block
@@ -105,7 +103,6 @@ class ParticleTransformer(Backbone):
             use_varlen=use_varlen,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
-            source_film_config=source_film_config,
             pooling_config=pooling_config,
         )
 
@@ -151,14 +148,10 @@ class ParticleTransformer(Backbone):
         self._moe_aux_buffer: torch.Tensor | None = None
 
         self._current_source_name_indices: torch.Tensor | None = None
+        self._current_source_ids: torch.Tensor | None = None
 
         if moe_config is not None:
             self._setup_moe(moe_config, embedding_dim)
-
-        # per block source FiLM adapters
-        self._current_source_ids: torch.Tensor | None = None
-        if source_film_config is not None:
-            self._install_source_film(source_film_config, embedding_dim)
 
     def _compute_fuser_prepend_count(self) -> int:
         """Number of tokens the StreamFuser prepends into main before the backbone."""
@@ -464,31 +457,6 @@ class ParticleTransformer(Backbone):
         if self._moe_aux_buffer is None:
             return None
         return self._moe_aux_coef * self._moe_aux_buffer
-
-    def _install_source_film(self, cfg: SourceFiLMConfig, embedding_dim: int) -> None:
-        """Wrap selected `main_encoder.layers` blocks in `SourceFiLMBlockAdapter`."""
-        encoder_layers: nn.ModuleList = cast(nn.ModuleList, self.main_encoder.layers)
-        depth = len(encoder_layers)
-
-        if cfg.layers is None:
-            layer_indices: list[int] = list(range(depth))
-        else:
-            layer_indices = sorted({int(i) for i in cfg.layers})
-            for i in layer_indices:
-                if i < 0 or i >= depth:
-                    raise ValueError(f"backbone.source_film layer index {i} out of range [0, {depth}).")
-
-        for idx in layer_indices:
-            block: nn.Module = encoder_layers[idx]
-            if getattr(block, "is_class_attention", False):
-                continue
-
-            encoder_layers[idx] = SourceFiLMBlockAdapter(
-                block=block,
-                dim=embedding_dim,
-                n_sources=cfg.n_sources,
-                backbone=self,
-            )
 
     def _setup_pooling(self, block_config) -> None:
         """Build the pre-logits pooling module."""

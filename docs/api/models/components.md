@@ -16,10 +16,6 @@
     options:
         show_root_heading: true
 
-::: seesawml.models.components.source_film
-    options:
-        show_root_heading: true
-
 ::: seesawml.models.components.stream_fuser
     options:
         show_root_heading: true

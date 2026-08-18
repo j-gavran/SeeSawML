@@ -258,7 +258,6 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
         "use_varlen": False,
         "source_conditioning_config": getattr(backbone, "source_conditioning_config", None),
         "moe_config": getattr(backbone, "moe_config", None),
-        "source_film_config": getattr(backbone, "source_film_config", None),
         "pooling_config": getattr(backbone, "pooling_config", None),
     }
 

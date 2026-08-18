@@ -35,7 +35,7 @@ class SourceBatchView:
 
     Per-source identity uses three parallel keys:
     - `source_id` (int) / `source_ids` ([B] tensor): id-keyed model params
-      (FiLM, additive `source_table`, `source_loss`/source_weights buffer).
+      (additive `source_table`, `source_loss`/source_weights buffer).
     - `source_name` (str): per-name composer dispatch (scalers, per-source PLE
       bins, per-source categorical embeddings) and name-keyed logging.
     - `source_name_indices` ([B] tensor): per-NAME index into the

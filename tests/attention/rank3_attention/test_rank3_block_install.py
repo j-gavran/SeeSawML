@@ -507,7 +507,7 @@ def test_rank3_yaml_routing_disabled_returns_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# B5 — MoE / FiLM × Rank-3 layer overlap must be refused at install time.
+# B5 — MoE × Rank-3 layer overlap must be refused at install time.
 # ---------------------------------------------------------------------------
 
 

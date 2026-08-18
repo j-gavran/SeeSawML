@@ -16,7 +16,7 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `model` | (required) | Backbone class. One of `ParticleTransformer`, `CANDY`, `DeepSets`. |
-| `source_conditioning_mode` | `additive` | How the source ID is mixed into token features. `additive` adds a learned per-source vector. `film` applies learned (gamma, beta) FiLM modulation. `null` disables. |
+| `source_conditioning_mode` | `additive` | How the source ID is mixed into token features. `additive` adds a learned per-source vector. `null` disables. |
 | `compile` | `true` | Wrap the backbone with `torch.compile`. |
 | `compile_kwargs` | - | Arguments passed to `torch.compile`. See below. |
 

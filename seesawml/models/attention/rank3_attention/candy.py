@@ -53,7 +53,6 @@ from seesawml.models.attention.rank3_attention.triplet_features import (
 )
 from seesawml.registry import register_backbone
 from seesawml.models.components.moe import LearnedMoEFFNAdapter, ModalityMoEFFNAdapter
-from seesawml.models.components.source_film import SourceFiLMBlockAdapter
 from seesawml.models.embeddings.config import DenseTokenStream
 
 
@@ -184,16 +183,9 @@ class CANDY(ParticleTransformer):
                 raise ValueError(f"rank3.layers index {idx} out of range [0, {depth}).")
             existing = encoder_layers[idx]
             is_class_at[idx] = bool(getattr(existing, "is_class_attention", False))
-            # Detect collisions with MoE / FiLM block adapters installed earlier in __init__.
+            # Detect collisions with MoE block adapters installed earlier in __init__.
             # Rank-3 replaces the WHOLE block, so a silent overwrite would discard those
             # adapters. Refuse loudly and tell the user which configs collide.
-            if isinstance(existing, SourceFiLMBlockAdapter):
-                raise ValueError(
-                    f"rank3.layers index {idx} targets a block already wrapped by "
-                    "SourceFiLMBlockAdapter (configured via source_film). "
-                    "Rank-3 cannot coexist with per-block source-FiLM adaptation - "
-                    "remove the index from `rank3.layers` or from the FiLM target set.",
-                )
             existing_ff = getattr(existing, "ff", None)
             if isinstance(existing_ff, (LearnedMoEFFNAdapter, ModalityMoEFFNAdapter)):
                 raise ValueError(
