@@ -1,4 +1,4 @@
-# slurm_handler
+# Slurm Handler
 
 ::: seesawml.utils.submit.slurm_handler
     options:

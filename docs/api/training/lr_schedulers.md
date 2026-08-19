@@ -1,4 +1,4 @@
-# lr_schedulers
+# LR Schedulers
 
 ::: seesawml.training.lr_schedulers
     options:

@@ -1,4 +1,4 @@
-# z_per_class
+# Z per Class
 
 ::: seesawml.training.z_per_class
     options:

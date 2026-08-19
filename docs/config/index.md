@@ -1,15 +1,37 @@
-# Config Reference
+# Framework
 
-Each config group lives in a subdirectory of `ANALYSIS_ML_CONFIG_DIR`. The entry-point YAML selects one file per group via its `defaults` list:
+Everything the framework does is driven by YAML. Each config group lives in a subdirectory of `ANALYSIS_ML_CONFIG_DIR`, and the entry-point YAML selects one file per group via its `defaults` list:
 
 | Group | Content | Optional |
 |-------|-------------|---------|
 | [`experiment_config`](../start/config_yaml.md#experiment_config-reference) | Trainer settings, logging, checkpointing. Defined inline in the entry-point YAML. | no |
-| [`backbone_config`](backbone.md) | Model architecture, attention settings, checkpoint paths. | no |
+| [`backbone_config`](backbone.md) | Model architecture, attention settings, checkpoint paths, and the inference config. | no |
 | [`dataset_config`](dataset.md) | Data sources, file paths, collate settings, preprocessing processors, feature scalers. | no |
 | [`features_config`](features.md) | Per-modality embedders, feature transforms, composer, stream fuser. | no |
 | [`tasks_config`](tasks.md) | Task heads, loss functions, class list, class weights. | no |
 | [`training_config`](training.md) | Optimizer, LR scheduler, EMA, gradient clipping, early stopping. | no |
 | [`trackers_config`](trackers.md) | Per-epoch metric trackers and plots. | no |
 | [`hdf5_config`](hdf5.md) | HDF5 conversion settings (branches, pile layout). | yes - `convert` only |
-| [`inference_config`](inference.md) | Single-source inference, discriminant plots, closure/ONNX settings. | yes - `closure` and `onnx-export` only |
+| [`inference_config`](analysis.md) | Closure event loop, processors, discriminant plots. | yes - `closure` only |
+
+## Architectures
+
+Each backbone pairs its architecture notes with the config keys that expose it:
+
+| Backbone | How it works | Config keys |
+|----------|--------------|-------------|
+| Deep Sets | [Architecture](../models/deep_sets.md) | [Configuration](deep_sets.md) |
+| Particle Transformer | [Architecture](../models/particle_transformer.md) | [Configuration](particle_transformer.md) |
+| Rank-3 Attention (CANDY) | [Architecture](../models/rank3_attention.md) | [Configuration](candy.md) |
+
+## Evaluation and Deployment
+
+Two block configs drive the two commands that run after the training:
+
+| Page | Block | Command |
+|------|-------|---------|
+| [Analysis](analysis.md) | `inference_config` | [`closure`](../start/run.md#seesawml-closure) scores a source files and plots the discriminants. |
+| [Inference](inference.md) | `backbone_config.inference` | [`onnx-export`](../start/run.md#seesawml-onnx-export) converts the model wrapper into an ONNX graph. |
+
+`closure` starts from `backbone_config.inference` and writes the keys of `inference_config`
+over it, so the two commands use the same wrapper.

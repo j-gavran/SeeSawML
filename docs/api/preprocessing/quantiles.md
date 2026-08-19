@@ -1,4 +1,4 @@
-# quantiles
+# Quantiles
 
 ::: seesawml.preprocessing.quantiles
     options:

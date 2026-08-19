@@ -1,4 +1,4 @@
-# trackers
+# Trackers
 
 ::: seesawml.monitoring.trackers
     options:

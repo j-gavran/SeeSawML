@@ -24,22 +24,22 @@ nav = [
     { "Command Reference" = "start/run.md" },
     { "Documentation Guide" = "start/docs.md" },
   ] },
-  { Models = [
-    { "Deep Sets" = "models/deep_sets.md" },
-    { "Particle Transformer" = "models/particle_transformer.md" },
-    { "Rank-3 Attention (CANDY)" = "models/rank3_attention.md" },
-  ] },
-  { Evaluation = [
-    { Discriminants = "evaluation/discriminants.md" },
-    { "Exporting to ONNX" = "evaluation/onnx.md" },
-  ] },
-  { "Config Reference" = [
+  { Framework = [
     { Overview = "config/index.md" },
     { "Backbone Config" = [
       { Overview = "config/backbone.md" },
-      { "Deep Sets" = "config/deep_sets.md" },
-      { "Particle Transformer" = "config/particle_transformer.md" },
-      { CANDY = "config/candy.md" },
+      { "Deep Sets" = [
+        { Architecture = "models/deep_sets.md" },
+        { Configuration = "config/deep_sets.md" },
+      ] },
+      { "Particle Transformer" = [
+        { Architecture = "models/particle_transformer.md" },
+        { Configuration = "config/particle_transformer.md" },
+      ] },
+      { "Rank-3 Attention" = [
+        { Architecture = "models/rank3_attention.md" },
+        { Configuration = "config/candy.md" },
+      ] },
     ] },
     { "Dataset Config" = [
       { Overview = "config/dataset.md" },
@@ -56,15 +56,22 @@ nav = [
     { "Trackers Config" = [
       { Overview = "config/trackers.md" },
     ] },
+    { "Analysis Config" = [
+      { Overview = "config/analysis.md" },
+      { Discriminants = "config/discriminants.md" },
+    ] },
     { "Inference Config" = [
       { Overview = "config/inference.md" },
+      { "Exporting to ONNX" = "config/onnx.md" },
     ] },
     { "HDF5 Config" = [
       { Overview = "config/hdf5.md" },
     ] },
   ] },
-  { "API Reference" = [
+  { API = [
     { Analysis = [
+      { Closure = "api/analysis/closure.md" },
+      { "Closure Plotting" = "api/analysis/closure_plotting.md" },
       { Significance = "api/analysis/significance.md" },
     ] },
     { Configuration = [
@@ -74,7 +81,6 @@ nav = [
       { Registry = "api/configuration/registry.md" },
     ] },
     { Inference = [
-      { Closure = "api/inference/closure.md" },
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
       { "Top-k Model Average" = "api/inference/topk_model_average.md" },

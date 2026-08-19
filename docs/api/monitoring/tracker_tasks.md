@@ -1,4 +1,4 @@
-# tracker_tasks
+# Tracker Tasks
 
 ::: seesawml.monitoring.tracker_tasks
     options:

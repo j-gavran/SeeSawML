@@ -1,4 +1,4 @@
-# topk_model_average
+# Top-k Model Average
 
 ::: seesawml.inference.topk_model_average
     options:

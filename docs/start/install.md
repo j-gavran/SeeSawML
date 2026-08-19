@@ -16,7 +16,7 @@ git submodule update --init --recursive
 
 After this is done, you can start using the package in your project by writing YAML configuration files or importing the package in your Python code directly.
 
-## Setting up the Environment
+## Setting Up the Environment
 
 Before installing, configure the [environment variables](environment.md). All paths SeeSawML needs are read from those variables, and the setup script below won't run correctly without them.
 
@@ -109,7 +109,7 @@ Running `seesawml_singularity` in the terminal will open an interactive shell se
 - `--writable-tmpfs`: allows write access to the container's filesystem via a temporary in-memory overlay. Singularity images are read-only by default, so this flag is needed for any operation that writes to paths inside the container.
 - `--bind`: mounts host directories (`/eos`, `/afs`, `/cvmfs`) into the container, granting access to shared filesystems on lxplus.
 
-### Pulling the image
+### Pulling the Image
 
 The image is built automatically by GitLab CI and pushed to the CERN container registry. Pull and run it directly with Singularity/Apptainer:
 

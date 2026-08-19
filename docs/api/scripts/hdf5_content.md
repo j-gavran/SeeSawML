@@ -1,4 +1,4 @@
-# hdf5_content
+# HDF5 Content
 
 ::: seesawml.scripts.hdf5_content
     options:

@@ -1,4 +1,4 @@
-# source_groups
+# Source Groups
 
 ::: seesawml.preprocessing.source_groups
     options:

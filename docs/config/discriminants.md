@@ -64,7 +64,7 @@ plotting_config:
 
 ---
 
-## Binary discriminants
+## Binary Discriminants
 
 For binary classifiers with sigmoid output $p = \sigma(z)$.
 
@@ -123,7 +123,7 @@ $$H = -\,p\log p \;-\; (1-p)\log(1-p)$$
 
 ---
 
-## Multiclass discriminants - single class
+## Multiclass Discriminants - Single Class
 
 For multiclass classifiers with softmax output $p_k$.
 
@@ -145,7 +145,7 @@ $$D = \log\!\left(\frac{p_i}{1 - p_i}\right)$$
 
 ---
 
-## Multiclass discriminants - class groups
+## Multiclass Discriminants - Class Groups
 
 **`group_vs_rest_ratio`**
 
@@ -214,7 +214,7 @@ $$D = \frac{p_S}{p_S + p_B}$$
 
 ---
 
-## Multiclass discriminants - summary statistics
+## Multiclass Discriminants - Summary Statistics
 
 **`top1_probability`**
 

@@ -1,8 +1,13 @@
 # Deep Sets Config
 
-`model: DeepSets` in `backbone_config`. See [backbone_config](backbone.md) for `checkpoint` and `inference` fields shared by all models.
+Set by `model: DeepSets` in `backbone_config`.
+
+!!! note "DeepSets runs on the dense layout"
+    DeepSets makes a dense batch before the phi encoder. A source with `collate.layout: varlen` also runs, but the model adds the padding again. The varlen layout gives no increase in speed for this model, and `varlen_backend` in `backbone.attention` has no effect.
 
 ## `backbone`
+
+These keys are read only by DeepSets.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -13,9 +18,6 @@
 | `use_residual` | `true` | Residual connection around each phi FFN block. `false` for strict classical Deep Sets. |
 | `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each phi block. `null` disables. |
 | `set_pooling` | `mean` | How to collapse per-token features to one per-event vector. One of `mean`, `sum`, `max`, `attention`. |
-| `source_conditioning_mode` | `additive` | `additive` or `null`. |
-| `compile` | `true` | `torch.compile` the backbone. |
-| `compile_kwargs.dynamic` | `false` | Set `true` if sequence length varies at runtime. |
 
 ## `backbone.encoder`
 
@@ -41,18 +43,12 @@ Rho decoder - post-pool MLP applied to the pooled event vector.
 
 ## `backbone.pooling`
 
-Only consulted when `set_pooling: attention`.
+The model reads this block only with `set_pooling: attention`. The keys are the same as the shared [`backbone.pooling`](backbone.md#backbonepooling) keys. Three conditions are different for DeepSets:
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `mode` | `shared` | `shared` produces one pooled vector for all heads. `per_task` produces one per task head. `multi_query` gives each head its own block of `n_queries` queries, combined into one vector. `per_task` and `multi_query` require `kind: cross`. |
-| `kind` | - | Must be set to `cross` when `mode` is `per_task` or `multi_query`. |
-| `n_queries` | `4` | Number of pooling queries per task. Only read when `mode: multi_query`. |
-| `combine` | `concat` | How a task's `n_queries` views are merged. `concat` projects them with a learned linear layer. `mean` averages them. Only read when `mode: multi_query`. |
-| `query_dropout` | `0.0` | Probability of zeroing each query view before the combiner during training. Off at eval. Only read when `mode: multi_query`. |
-
-The per-task vectors pass through the rho decoder before the heads, the same as `per_task`.
+- `set_pooling` selects the readout, not `kind`. DeepSets reads `kind` only for the check below.
+- `mode: per_task` and `mode: multi_query` need `kind: cross`. Set that key together with the mode, or the run stops with an error.
+- The rho decoder runs on the per-task vectors before the task heads.
 
 ## `backbone.attention`
 
-Only used when `set_pooling: attention`. Same fields as [Particle Transformer attention](particle_transformer.md#backboneattention).
+Only used when `set_pooling: attention`. Consult [`backbone.attention`](backbone.md#backboneattention) for valid keys.

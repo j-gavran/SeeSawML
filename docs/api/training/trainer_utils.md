@@ -1,4 +1,4 @@
-# trainer_utils
+# Trainer Utils
 
 ::: seesawml.training.trainer_utils
     options:

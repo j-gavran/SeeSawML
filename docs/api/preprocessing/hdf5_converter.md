@@ -1,4 +1,4 @@
-# hdf5_converter
+# HDF5 Converter
 
 ::: seesawml.preprocessing.hdf5_converter
     options:

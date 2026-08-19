@@ -1,4 +1,4 @@
-# constants
+# Constants
 
 ::: seesawml.utils.constants
     options:

@@ -1,4 +1,4 @@
-# condor_submit
+# Condor Submit
 
 ::: seesawml.utils.submit.condor_submit
     options:

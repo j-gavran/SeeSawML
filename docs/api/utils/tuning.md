@@ -1,4 +1,4 @@
-# tuning
+# Tuning
 
 ::: seesawml.utils.tuning
     options:

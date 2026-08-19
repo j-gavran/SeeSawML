@@ -1,4 +1,4 @@
-# registry
+# Registry
 
 ::: seesawml.registry
     options:

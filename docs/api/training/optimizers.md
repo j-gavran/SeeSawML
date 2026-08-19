@@ -1,4 +1,4 @@
-# optimizers
+# Optimizers
 
 ::: seesawml.training.optimizers
     options:

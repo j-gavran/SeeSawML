@@ -1,4 +1,4 @@
-# train
+# Train
 
 ::: seesawml.training.train
     options:

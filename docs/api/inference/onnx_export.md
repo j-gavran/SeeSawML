@@ -1,4 +1,4 @@
-# onnx_export
+# ONNX Export
 
 ::: seesawml.inference.onnx_export
     options:

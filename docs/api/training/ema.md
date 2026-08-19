@@ -1,4 +1,4 @@
-# ema
+# EMA
 
 ::: seesawml.training.ema
     options:

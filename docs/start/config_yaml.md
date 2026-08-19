@@ -1,8 +1,8 @@
-# YAML configuration
+# YAML Configuration
 
 SeeSawML uses [Hydra](https://hydra.cc/docs/intro/) to compose its configuration from multiple YAML files. All config files live under `ANALYSIS_ML_CONFIG_DIR`.
 
-## Entry-point file
+## Entry-Point File
 
 Each analysis has one top-level entry-point YAML (e.g. `config.yaml`). It declares a Hydra `defaults` list that selects one file from each config group subdirectory, and sets `experiment_config` inline:
 
@@ -34,7 +34,7 @@ experiment_config:
 
 Pass `--config-name <stem>` to `seesawml` to select a different entry-point file from `ANALYSIS_ML_CONFIG_DIR`.
 
-## Config groups
+## Config Groups
 
 Each entry in `defaults` maps to a subdirectory of `ANALYSIS_ML_CONFIG_DIR`. The value is the file stem to load from that subdirectory:
 
@@ -52,7 +52,7 @@ Each entry in `defaults` maps to a subdirectory of `ANALYSIS_ML_CONFIG_DIR`. The
 
 `hdf5_config` and `inference_config` are optional. Omit them from `defaults` if the command does not need them.
 
-## Switching config groups
+## Switching Config Groups
 
 Override a whole group from the command line without editing the entry-point file:
 
@@ -67,7 +67,7 @@ seesawml train model_config.training.max_epochs=100
 seesawml train +experiment_config.run_name=my_run
 ```
 
-## `experiment_config` reference
+## `experiment_config` Reference
 
 `experiment_config` is the only group defined in the entry-point. Key fields:
 
@@ -81,23 +81,22 @@ seesawml train +experiment_config.run_name=my_run
 | `devices` | `auto` | Number of devices. Bump to `2` or more to enable multi-GPU training. |
 | `precision` | `32-true` | Training precision. Common values: `32-true`, `16-mixed`, `bf16-mixed`. |
 | `float32_matmul_precision` | `high` | PyTorch float32 matmul precision (`highest`, `high`, `medium`). |
-| `strategy` | `auto` | Lightning training strategy. `auto` picks DDP automatically when `devices > 1`. Set to `ddp` to force it. See [Multi-GPU Training](ddp.md). |
+| `strategy` | `auto` | Lightning training strategy. `auto` picks DDP automatically when `devices > 1`. Set to `ddp` to force it. |
 | `num_nodes` | `1` | Number of machines in the training job. Increase for multi-node DDP. |
+| `find_unused_parameters` | `false` | Read only with DDP. `true` lets a step leave some parameters without a gradient. |
 | `sync_batchnorm` | `false` | Replace `BatchNorm` layers with `SyncBatchNorm` under DDP so running statistics are averaged across ranks each step. |
 | `seed` | `0` | Global random seed. |
 | `check_eval_n_epoch` | `1` | Run validation every N epochs. |
 | `val_check_interval` | `null` | Step-based validation interval. When set, overrides `check_eval_n_epoch`. |
 | `num_sanity_val_steps` | `0` | Number of sanity validation steps before training starts. |
+| `refresh_rate` | `100` | Number of steps between two updates of the progress bar. |
 | `log_every_n_steps` | `null` | Log metrics to MLflow / Comet every N steps. When `null`, Lightning's default applies. |
-| `check_metrics_n_epoch` | `1` | Compute tracker metrics every N epochs. |
-| `plot_metrics_n_epoch` | `1` | Plot tracker metrics every N epochs. |
 | `limit_train_batches` | `null` | Cap training batches per epoch - useful for quick iteration. |
 | `limit_val_batches` | `null` | Cap validation batches per epoch. |
 | `profiler` | `null` | Lightning profiler: `simple`, `advanced`, `pytorch`, or `null`. |
 | `async_checkpointing` | `true` | When `true`, checkpoint writes run on a background thread via Lightning's `AsyncCheckpointIO` so the end-of-epoch save does not block the next training step. Set to `false` to fall back to synchronous saves. |
 | `comet_api_key` | `null` | Set to enable Comet logging (MLflow is the default and is unavailable on lxplus). |
 | `comet_project_name` | `null` | Comet project name. Only used when `comet_api_key` is set. |
-| `mlflow_tracking_uri` | SQLite under `save_dir` | Override the MLflow tracking URI. |
 
 !!! note "Checkpoint paths"
     `backbone_config.checkpoint.save_path` defaults to `ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>` when not set. `backbone_config.checkpoint.load` is the filename relative to `save_path` (or an absolute path) of the checkpoint to load.
@@ -121,7 +120,7 @@ experiment_config:
   sync_batchnorm: false
 ```
 
-### Testing without multiple GPUs
+### Testing Without Multiple GPUs
 
 DDP does not actually require GPUs. PyTorch's `gloo` backend runs DDP across CPU
 processes, and Lightning treats this identically to GPU DDP.

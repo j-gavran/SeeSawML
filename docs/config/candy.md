@@ -1,6 +1,9 @@
 # CANDY Config
 
-`model: CANDY` in `backbone_config`. CANDY inherits all [Particle Transformer](particle_transformer.md) config fields and adds `backbone.particle_attention.rank3` for the rank-3 attention blocks.
+Set `model: CANDY` in `backbone_config`.
+
+!!! Note "Rank-3 Attention"
+    CANDY inherits all [Particle Transformer](particle_transformer.md) config fields and adds `backbone.particle_attention.rank3` for the rank-3 attention blocks.
 
 ## `backbone.particle_attention.rank3`
 
@@ -18,7 +21,7 @@
 | `lazy_init_scale` | `0.0` | Std for near-zero output projection init. `0.01` damps rank-3 output at the start. |
 | `gradient_checkpointing` | `false` | Recompute rank-3 intermediates on backward (~30% overhead, ~60% memory saving). |
 
-## Triplet physics bias
+## Triplet Physics Bias
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -27,7 +30,7 @@
 | `triplet_bias_quantities` | `[ln_m_ijk, dalitz_1, dalitz_2]` | Which kinematic features to compute. Available: `ln_m_ijk`, `dalitz_1`, `dalitz_2`, `stp`, `helicity_angle`. |
 | `use_linear_embedder` | `false` | Use a `nn.Linear`-based embedder (~20% faster than the default Conv1d). |
 
-## $p_{\mathrm{T}}$-hard routing
+## $p_{\mathrm{T}}$-Hard Routing
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -35,7 +38,7 @@
 | `routing.rank3_k` | `8` | Number of highest-$p_{\mathrm{T}}$ particles to select for rank-3. |
 | `routing.gate_init_bias` | `-3.0` | Scatter-back gate initial bias ($\sigma \approx 0.05$ - nearly off at init). |
 
-## Rank-3 class attention
+## Rank-3 Class Attention
 
 | Key | Default | Description |
 |-----|---------|-------------|

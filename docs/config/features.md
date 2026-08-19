@@ -1,14 +1,14 @@
 # `features_config`
 
-Used by: `train`, `validate`, `test`, `onnx-export`.
-
 The features config defines how raw branches become tokens that the backbone ingests. It has three top-level sections, each handled by a different module:
 
-| Section | Built by | Purpose |
-|---|---|---|
-| [`embedders`](#embedders) | [`build_embedder`](../api/models/embeddings/#seesawml.models.embeddings.embedders.build_embedder) | One entry per modality. Says which fields are continuous / categorical and how to transform them into per-token embeddings. |
-| [`composer`](#composer) | [`Composer`](../api/models/embeddings/#seesawml.models.embeddings.composer.Composer) | Joins per-modality outputs into a single token stream. Owns the shared token dim, CLS / register tokens, and the optional field-attention pool. |
-| [`stream_fuser`](#stream_fuser) | [`StreamFuser`](../api/models/components/#seesawml.models.components.stream_fuser.StreamFuser) | Routes side-token groups around the backbone (prepend into main, class-attention tail, or pass-through). |
+| Section | Purpose |
+|---|---|
+| [`embedders`](#embedders) | One entry per modality. Says which fields are continuous / categorical and how to transform them into per-token embeddings. |
+| [`composer`](#composer) | Joins per-modality outputs into a single token stream. It holds the shared token width, the CLS token, the register tokens, and the optional field-attention pool. |
+| [`stream_fuser`](#stream_fuser) | Routes side-token groups around the backbone (prepend into main, class-attention tail, or pass-through). |
+
+## From Fields to Tokens
 
 The vocabulary used below:
 
@@ -18,11 +18,23 @@ The vocabulary used below:
 
 Modalities are user-defined, not physics-defined. Every modality you list under `embedders` must also be a key in `dataset_config.collate.modalities` for at least one source.
 
+<figure markdown="span">
+  ![From raw fields to the tokens of the backbone](../images/embedding_full.svg){ width="900" }
+  <figcaption>The path of one batch, from the raw fields to the tokens that the backbone reads.</figcaption>
+</figure>
+
+Read the figure from the bottom to the top:
+
+1. **One field embedder for each field.** Each field goes through its [transform](#transforms) and then through its own encoder. The scalers of the fitted transforms sit here. Every field comes out at the shared width `E`.
+2. **The field fuse.** The per-field results become one token for each object. `sum` adds them, `cat` concatenates them and projects the result back to `E`. The [`fuse_norm_type`](#per-embedder-fields) norm and the optional [`field_fuser`](#the-field-fuser-net) net follow.
+3. **One modality embedder for each modality.** A [`particle`](#embedder-kinds) embedder gives `B x P x E` tokens, one for each object of the modality. An [`event`](#embedder-kinds) embedder gives `B x E`, and `n_tokens` expands it to `B x K x E`.
+4. **The composer.** It projects every modality to the shared `dim`, stamps the modality tag on each token, and concatenates all the modalities into the `B x T x E` stream of the backbone.
+
 ## `embedders`
 
 Each key under `embedders` is a modality name. Each entry declares one of two embedder kinds and the list of fields it consumes.
 
-### Per-embedder fields
+### Per-Embedder Fields
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -30,16 +42,16 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
 | `fields` | (required) | Ordered list of [field definitions](#fields). At least one entry. |
 | `n_tokens` | `1` | **Event only.** Number of side tokens to emit per event. `1` is `(B, 1, dim)`. Higher values use a learned linear expansion `(B, dim) -> (B, n_tokens * dim)` reshaped to `(B, n_tokens, dim)`. |
 | `zero_pad_tokens` | `true` | **Particle only.** Multiply per-token outputs by the `valid` mask so padded slots emit exact zeros instead of garbage. Keep `true` for any padded layout. |
-| `per_field_norm` | `true` (particle), `false` (event) | RMSNorm each field's embedding before summing. Gives every field a unit-magnitude voice so a single high-variance field cannot dominate. |
+| `per_field_norm` | `false` | RMSNorm each field's embedding before summing. Gives every field a unit-magnitude voice so a single high-variance field cannot dominate. |
 | `per_field_weight` | `false` | Multiply each field's embedding by a learnable scalar (initialized to `1.0`) before summing. Lets the model learn explicit per-field importance weights. |
-| `fuse_norm_type` | `RMSNorm` | Norm applied to the summed embedding. `RMSNorm`, `LayerNorm`, or `null` to disable. |
-| `field_fuser` | `null` | Optional per-modality feed-forward net applied after the fields are combined, plus a `sum`/`cat` combine mode. See [The field_fuser net](#the-field_fuser-net). |
+| `fuse_norm_type` | `null` | Norm applied to the summed embedding. `RMSNorm`, `LayerNorm`, or `null`. `null` applies no norm after the sum. |
+| `field_fuser` | `null` | Optional per-modality feed-forward net applied after the fields are combined, plus a `sum`/`cat` combine mode. See [The field fuser net](#the-field-fuser-net). |
 | `skip_embedder` | `false` | Drop the per-field encoders: concatenate the transformed values at their own widths and project once to `dim`. Required by the `onehot` transform. See [Skipping the per-field embedder](#skipping-the-per-field-embedder). |
 
 !!! note "Why two embedder kinds"
     `particle` produces `(B, N, dim)` (dense padded) or `(T, dim)` (varlen) tokens that join the main self-attention sequence. `event` always produces `(B, n_tokens, dim)` side tokens that bypass the varlen pack and feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
 
-#### The field_fuser net
+#### The Field Fuser Net
 
 By default a modality's fields are summed into one token and normed (`fuse_norm_type`). The optional `field_fuser:` block adds a small per-modality feed-forward net (default SwiGLU, built with [`select_ff_block`](../api/models/components/#seesawml.models.components.ff_blocks.select_ff_block)) right after the fields are combined. This restores a per-token non-linearity before the backbone sees the token.
 
@@ -54,9 +66,11 @@ By default a modality's fields are summed into one token and normed (`fuse_norm_
 | `norm_type` | `null` | Pre-norm inside the net. Left `null` by default to avoid stacking with `fuse_norm_type`. |
 | `output_dropout` | `true` | Dropout after the final block's projection. |
 
-!!! warning "Two constraints"
+!!! warning "Four constraints"
     - `fuse: cat` needs every configured field present in every batch. A modality whose field set varies by source cannot use `cat`. Use `sum`, which tolerates missing fields.
     - A modality cannot use a `field_fuser:` and the [field attention pool](#field-attention-pool) at the same time. The pool replaces the field combine, so the build raises if both are set.
+    - Set `fuse_norm_type` or `field_fuser.norm_type`, not both. Two norms on the same token stop the run with an error.
+    - The block takes only the keys of the table above, and `fuse` takes only `sum` or `cat`. Another key or another value stops the run with an error.
 
 !!! note
     This embedder-level `field_fuser:` is unrelated to the top-level [`stream_fuser`](#stream_fuser), which routes side tokens around the backbone.
@@ -77,7 +91,7 @@ By default a modality's fields are summed into one token and normed (`fuse_norm_
         - {name: jet_phi, kind: continuous, transform: periodic}
     ```
 
-#### Skipping the per-field embedder
+#### Skipping the Per-Field Embedder
 
 By default every field is encoded into `dim` on its own and the results are summed, so the first layer is forced to treat the fields additively. `skip_embedder: true` removes that layer: each field contributes its transformed value at its natural width, the widths are concatenated, and a single `nn.Linear` projects the result to `dim`. One shared projection replaces the per-field ones, and it sees the fields side by side rather than pre-summed.
 
@@ -87,12 +101,19 @@ By default every field is encoded into `dim` on its own and the results are summ
 | `continuous`, any other fixed transform | 1 - the transformed scalar |
 | `categorical`, `transform: onehot` | one column per category, plus the invalid slot |
 
-### Embedder kinds
+!!! warning "Three kinds of field cannot be skipped"
+    A skipped field must have a fixed width, so these three stop the run with an error:
 
-| `kind` | Class | Output shape | Token role |
-|---|---|---|---|
-| `particle` | [`ParticleEmbedder`](../api/models/embeddings/#seesawml.models.embeddings.embedders.ParticleEmbedder) | `(B, N, dim)` dense or `(T, dim)` varlen | Main stream - concatenated and attended over jointly. |
-| `event` | [`EventEmbedder`](../api/models/embeddings/#seesawml.models.embeddings.embedders.EventEmbedder) | `(B, n_tokens, dim)` dense | Side stream - routed by the stream fuser. |
+    - A `continuous` field with `transform: quantile_piecewise`, `learnable_piecewise`, or `learnable_periodic`. Those three transforms are learned encoders of width `dim`.
+    - A `categorical` field with `transform: none` or `table`. The table embedding is also an encoder of width `dim`. Use `transform: onehot` to skip it.
+    - A `vector` field.
+
+### Embedder Kinds
+
+| `kind` | Output shape | Token role |
+|---|---|---|
+| `particle` | `(B, N, dim)` dense or `(T, dim)` varlen | Main stream - concatenated and attended over jointly. |
+| `event` | `(B, n_tokens, dim)` dense | Side stream - routed by the stream fuser. |
 
 ### Fields
 
@@ -104,13 +125,14 @@ Each entry in `fields` defines one input feature.
 | `kind` | (required) | `continuous`, `categorical`, or `vector`. See [Field kinds](#field-kinds). |
 | `dim` | (required for `vector`) | Inner dimension of a `vector` field. Forwarded to the embedding `nn.Linear(dim, embed_dim)`. |
 | `transform` | `none` | Per-field preprocessing. See [Transforms](#transforms). |
-| `piecewise` | `{}` | Options for `quantile_piecewise` / `learnable_piecewise` transforms. See [Piecewise spec](#piecewise-spec). |
-| `periodic` | `{}` | Options for `learnable_periodic` transform. See [Periodic spec](#periodic-spec). |
+| `piecewise` | `{}` | Options for `quantile_piecewise` / `learnable_piecewise` transforms. See [Piecewise spec](#piecewise-options). |
+| `periodic` | `{}` | Options for `learnable_periodic` transform. See [Periodic spec](#periodic-options). |
 
-#### Field kinds
+#### Field Kinds
 
-- **`continuous`** - scalar floating-point features. Goes through `transform` and then a per-field encoder (a 2-layer MLP for `none`/`log`/`log1p`/`tanh`/`standard`/`minmax`/`periodic`, or one of the learned encoders for the piecewise / learnable-periodic transforms).
-- **`categorical`** - integer category IDs, encoded one of two ways. With `transform: none` (or `table`) it goes through a per-source [`PerSourceCategoricalEmbedding`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalEmbedding), a learned table that has to see a category before it says anything about it. With [`transform: onehot`](#transforms) it goes through [`PerSourceCategoricalOneHot`](../api/models/embeddings/#seesawml.models.embeddings.categorical.PerSourceCategoricalOneHot) instead, which learns nothing and gives every category a column of its own, leaving the response to the network downstream. Suits a field with few categories and no order worth encoding, such as a track count.
+- `continuous` - one float for each token. The field goes through its [transform](#transforms), then through one encoder. The plain transforms (`none`, `log`, `log1p`, `tanh`, `standard`, `minmax`, `logit`, `standard_logit`, and `periodic`) use one linear layer. The piecewise and the learnable-periodic transforms bring their own learned encoder.
+- `vector` - a row of floats of a fixed length for each token, for example a 4-momentum. Set `dim` to the length of the row. One linear layer embeds the row. A transform does not apply to this kind.
+- `categorical` - one integer category ID for each token. With `transform: none` the field goes through a learned table, and each source gets its own table. With [`transform: onehot`](#transforms) the field gets one column for each category, plus one column for the invalid slot.
 
 ### Transforms
 
@@ -123,13 +145,13 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
 | `log1p` | no | $\ln(1 + \max(x, 0))$. The clamp guards against tiny negative values from upstream floating-point noise. |
 | `tanh` | no | $\tanh(x)$. Bounded squashing to $(-1, 1)$. Use for signed heavy-tailed features (e.g. transverse / longitudinal impact parameters in mm). |
 | `periodic` | no | Stack $[\sin(x), \cos(x)]$ - closed-form, no learnable parameters. Use for $\phi$ and other true angular features. |
-| `standard` | `seesawml scale` | Z-score normalization $(x - \mu) / \sigma$ from the fitted [`PerFieldFeatureScaler`](../api/models/embeddings/#seesawml.models.embeddings.scaler.PerFieldFeatureScaler). |
+| `standard` | `seesawml scale` | Z-score normalization $(x - \mu) / \sigma$. |
 | `minmax` | `seesawml scale` | Min-max normalization to $[0, 1]$ from the same fitted scaler. |
 | `logit`, `standard_logit` | `seesawml scale` | Logit transform (with optional standardization), useful for features in $(0, 1)$. |
-| `quantile_piecewise` | `seesawml quantiles` | Quantile-binning + piecewise-linear ramps from pre-fitted boundaries. See [Piecewise spec](#piecewise-spec). |
-| `learnable_piecewise` | no | Learnable bin boundaries instead of pre-fitted ones. Init from a uniform grid. |
-| `learnable_periodic` | no | Learnable-frequency Fourier features $[\sin(2\pi c_i x), \cos(2\pi c_i x)]$ with $c_i$ random-init from $\mathcal{N}(0, \sigma_{\text{init}}^2)$. |
-| `onehot` | `seesawml scale` | **`categorical` only.** One column per category plus one for the invalid slot, and nothing learned. Needs [`skip_embedder: true`](#skipping-the-per-field-embedder), since the width is the category count rather than `dim`. |
+| `quantile_piecewise` | `seesawml quantiles` | Quantile-binning + piecewise-linear ramps from pre-fitted edges. Adapted from [arxiv:2203.05556](https://arxiv.org/abs/2203.05556). |
+| `learnable_piecewise` | no | Learnable bin edges instead of pre-fitted ones. Init from a uniform grid. |
+| `learnable_periodic` | no | Learnable-frequency Fourier features $[\sin(2\pi c_i x), \cos(2\pi c_i x)]$ with $c_i$ random-init from $\mathcal{N}(0, \sigma_{\text{init}}^2)$. Adapted from [arxiv:2203.05556](https://arxiv.org/abs/2203.05556). |
+| `onehot` | `seesawml scale` | `categorical` only. One column per category plus one for the invalid slot, and nothing learned. Needs [`skip_embedder: true`](#skipping-the-per-field-embedder), since the width is the category count rather than `dim`. |
 
 !!! tip "Choosing a transform"
     Plain `log` is a robust default for strictly-positive heavy-tailed features (`pt`, `e`, `met`). Use `periodic` for $\phi$ and any other genuinely angular feature. Reach for `quantile_piecewise` when a feature's distribution has multiple modes or sharp tails - the encoder gets one ramp per quantile bin and can learn an arbitrary monotone-or-not mapping. `learnable_periodic` is useful when a feature carries multiscale structure (e.g. $\eta$).
@@ -137,24 +159,24 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
 !!! warning "Fitted transforms need scaler pickles"
     `standard`, `minmax`, `logit`, `standard_logit`, and `quantile_piecewise` all read pre-fitted state from disk at composer build time. The composer raises at startup with a clear error if the corresponding `seesawml scale` / `seesawml quantiles` run is missing for any source.
 
-#### Piecewise options
+#### Piecewise Options
 
 Options inside the field's `piecewise:` block. Used by `quantile_piecewise` and `learnable_piecewise`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `n_bins` | `null` | Number of bins for `learnable_piecewise`. Ignored by `quantile_piecewise` (bin count comes from the fitted boundaries). |
-| `learn_bins` | `true` | Whether bin boundaries are learnable. Defaults to learnable for `learnable_piecewise`, fixed for `quantile_piecewise`. |
+| `n_bins` | `null` | Number of bins for `learnable_piecewise`. `null` gives 16 bins. Ignored by `quantile_piecewise`, where the bin count comes from the fitted edges. |
+| `learn_bins` | `true` | Whether bin edges are learnable. Read only by `learnable_piecewise`. The edges of `quantile_piecewise` are always the fitted ones. |
 | `act` | `null` | Optional activation applied after the final projection. `null`, `gelu`, `relu`, etc. |
 | `bins_per_source` | (auto) | Filled in by the composer from `seesawml quantiles` pickles. Do not set manually. |
 
-#### Periodic options
+#### Periodic Options
 
 Options inside the field's `periodic:` block. Used by `learnable_periodic`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `n_frequencies` | `24` | Number of $(\sin, \cos)$ frequency pairs. Output dim is $2 \cdot \texttt{n\_frequencies} + 1$ (the $+1$ is the per-token invalid flag) before projection to `embed_dim`. |
+| `n_frequencies` | `24` | Number of $(\sin, \cos)$ frequency pairs. The minimum value is `1`. The width before the projection to `embed_dim` is `2 * n_frequencies + 1`. The one extra column is the per-token invalid flag. |
 | `sigma_init` | `0.1` | Std of the Gaussian used to initialize the learnable frequencies. Smaller = smoother features at init. |
 | `learn_frequencies` | `true` | When `false`, frequencies stay at their init and only the projection is learned. |
 | `act` | `null` | Optional activation after the projection. |
@@ -173,24 +195,26 @@ The composer owns the shared token dim, joins per-modality streams, and handles 
 | `field_attention_pool` | `null` | Optional cross-attention block replacing the per-modality sum-over-fields. See [Field attention pool](#field-attention-pool). |
 
 !!! note "CLS, registers, and pooling"
-    Token IDs `255` and `254` are reserved for `CLS` and registers respectively, so a single composer can fit up to 250 user modalities. The CLS token only matters when the backbone is configured with `pooling.kind: class` - the composer happily emits it either way.
+    Token IDs `255` and `254` are reserved for `CLS` and registers respectively, so a single composer can fit up to 250 user modalities. The backbone reads the CLS token only with `pooling.kind: class`. With `pooling.kind: cross` the run stops with an error if `add_cls` is `true`, because cross-attention pooling replaces the CLS token.
 
-### Field attention pool
+### Field Attention Pool
 
 By default each modality's per-field embeddings are summed. The optional `field_attention_pool` block replaces the sum with a per-modality cross-attention read - the model learns "for this kind of object, how should the fields blend together" rather than treating every field with equal weight at every event row.
+
+The last five keys work as the keys of the same name in [`backbone.attention`](backbone.md#backboneattention). Their defaults here are not the defaults there, so read the table.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `heads` | (required) | Number of attention heads. |
 | `dim_head` | (required) | Per-head dimension. |
-| `depth` | `1` | Stacked Perceiver-style cross-attention layers. Layer 0's query is the row query, layer $i+1$'s query is the residual output of layer $i$. KV is the same field stack at every layer. |
-| `dropout` | `0.1` | Attention dropout (and FFN dropout when `ff_block` is set). |
-| `ff_block` | `null` | Optional post-attention FFN. `SwiGLU`, `GeGLU`, `GELU`, `ReLU`, or `null` to disable. |
-| `ff_mult` | `4.0` | Hidden-dim multiplier for `ff_block`. Ignored when `ff_block: null`. |
-| `norm_type` | `RMSNorm` | Pre-norm and final-norm type. `RMSNorm` or `LayerNorm`. |
-| `qk_norm_type` | `null` | Optional Q/K normalization inside the attention. `null`, `RMSNorm`, or `LayerNorm`. |
-| `talking_heads` | `false` | Talking-heads attention (Shazeer et al., arXiv:2003.02436). |
-| `sdp_backend` | `null` | Per-flag overrides for PyTorch's scaled-dot-product backend selection (`enable_flash`, `enable_mem_efficient`, `enable_math`, `enable_cudnn`). Use to pin a single backend on hardware where the default selection is suboptimal. |
+| `depth` | `1` | Stacked Perceiver-style cross-attention layers. Layer 0's query is the row query, layer $i+1$'s query is the residual output of layer $i$. KV is the same field stack at every layer. This key is not the `depth` of the backbone, which counts encoder layers. |
+| `dropout` | `0.1` | Attention dropout, and FFN dropout when `ff_block` is set. One key covers both, unlike `attn_dropout` and `ff_dropout` in the backbone. |
+| `ff_block` | `null` | Optional post-attention FFN. `SwiGLU`, `GeGLU`, `GELU`, `ReLU`, or `null` to disable. The backbone spells this key `ff_block_variant`. |
+| `ff_mult` | `4.0` | Hidden-dim multiplier for `ff_block`. Ignored when `ff_block: null`. The backbone spells this key `ff_hidden_mult`. |
+| `norm_type` | `RMSNorm` | Pre-norm and final-norm type. |
+| `qk_norm_type` | `null` | Q/K normalization inside the attention. |
+| `talking_heads` | `false` | Talking-heads attention. |
+| `sdp_backend` | `null` | SDPA backend selection for the dense layout. |
 
 !!! tip "Per-modality query, shared QKV"
     The pool keeps one learnable query vector per modality (so jets and electrons can learn independent "what matters" patterns) but shares the QKV / output / FFN projections across modalities. This keeps the parameter count modest while letting each modality pick its own pooling voice.
@@ -205,9 +229,9 @@ By default each modality's per-field embeddings are summed. The optional `field_
 
 Routes side-token groups around the backbone encoder. Each named group (event-level tokens, CLS, registers, additional event embeddings) can take one of three paths:
 
-- **Prepend** - concatenated onto the front of the main token stream before the backbone runs and split back into `side` afterwards. Use for groups that should see and be seen by every object token at every self-attention layer (typical for event-level features).
-- **Class-attention tail** - kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier.
-- **Pass-through** - stays in `side`, untouched. Use for register tokens.
+- Prepend: Concatenated onto the front of the main token stream before the backbone runs and split back into `side` afterwards. Use for groups that should see and be seen by every object token at every self-attention layer (typical for event-level features).
+- Class-attention tail: Kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier.
+- Pass-through: Stays in `side`, untouched. Use for register tokens.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -221,26 +245,28 @@ Routes side-token groups around the backbone encoder. Each named group (event-le
 !!! warning "A group can take only one path"
     A name in both `pre_backbone_groups` and `class_attn_groups` raises at startup. Pick one path per group.
 
-### Class attention block
+### Class Attention Block
 
-Shared configuration of the per-group CaiT tail (Touvron et al., "Going deeper with Image Transformers"). Applied to every group in `class_attn_groups`.
+These keys configure the CLS tail. Every group in `class_attn_groups` gets one tail, and all the tails share these keys. Adapted from [arxiv:2103.17239](https://arxiv.org/abs/2103.17239).
 
-| Key | Default | Description |
-|-----|---------|-------------|
-| `heads` | `8` | Number of attention heads. |
-| `dim_head` | `64` | Per-head dimension. |
-| `ff_hidden_mult` | `4` | FFN hidden-dim multiplier (`mlp_dim = dim * ff_hidden_mult`). |
-| `attn_dropout` | `0.1` | Attention dropout. |
-| `ff_dropout` | `0.1` | FFN dropout. |
-| `ff_block_variant` | `SwiGLU` | FFN variant. `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
-| `norm_type` | `RMSNorm` | Pre-norm type. `RMSNorm` or `LayerNorm`. |
-| `qk_norm_type` | `null` | Optional Q/K normalization. `null`, `RMSNorm`, or `LayerNorm`. |
-| `talking_heads` | `false` | Talking-heads attention. |
-| `drop_path_rate` | `0.0` | Stochastic-depth rate applied to the residual branch. |
-| `layer_scale_init` | `null` | Optional LayerScale init value (e.g. `1.0e-4`). `null` disables. |
-| `sdp_backend` | `null` | Per-flag overrides for PyTorch's scaled-dot-product backend selection (`enable_flash`, `enable_mem_efficient`, `enable_math`, `enable_cudnn`). Use to pin a single backend on hardware where the default selection is suboptimal. |
+Every key works as the key of the same name in [`backbone.attention`](backbone.md#backboneattention). Read that table for what each one does. The defaults here are not the defaults there.
 
-## Putting it together
+| Key | Default |
+|-----|---------|
+| `heads` | `8` |
+| `dim_head` | `64` |
+| `ff_hidden_mult` | `4` |
+| `attn_dropout` | `0.1` |
+| `ff_dropout` | `0.1` |
+| `ff_block_variant` | `SwiGLU` |
+| `norm_type` | `RMSNorm` |
+| `qk_norm_type` | `null` |
+| `talking_heads` | `false` |
+| `drop_path_rate` | `0.0` |
+| `layer_scale_init` | `null` |
+| `sdp_backend` | `null` |
+
+## Putting It Together
 
 !!! example "1L training with field-attention pooling and a CLS tail"
     ```yaml

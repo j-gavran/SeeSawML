@@ -530,13 +530,15 @@ def _build_composer(
     <name>:
       kind: "event" | "particle"
       n_tokens: int            # event only (default 1)
-      emit_kinematics: bool    # particle only (default False)
       zero_pad_tokens: bool    # particle only (default True)
       fields:
         - name: str
           kind: "continuous" | "categorical" | "vector"
           dim: int              # required for kind=vector
-          transform: "none" | "log1p" | "standard" | "minmax" | "periodic"
+          transform: "none" | "log" | "log1p" | "tanh" | "standard" | "minmax"
+                     | "logit" | "standard_logit" | "periodic"
+                     | "quantile_piecewise" | "learnable_piecewise"
+                     | "learnable_periodic" | "onehot"
         ...
     ```
     """

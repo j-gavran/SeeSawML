@@ -1,4 +1,4 @@
-# helpers
+# Helpers
 
 ::: seesawml.utils.helpers
     options:

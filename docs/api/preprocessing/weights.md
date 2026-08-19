@@ -1,4 +1,4 @@
-# weights
+# Weights
 
 ::: seesawml.preprocessing.weights
     options:

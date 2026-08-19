@@ -17,7 +17,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from seesawml.configuration import Configuration
-from seesawml.inference.closure import ClosureJob, ClosureModel, ClosureSettings
+from seesawml.analysis.closure import ClosureJob, ClosureModel, ClosureSettings
 
 
 def _config(run_name: str = "testrun") -> Configuration:

@@ -1,4 +1,4 @@
-# weight_regression_plotting
+# Weight Regression Plotting
 
 ::: seesawml.monitoring.weight_regression_plotting
     options:

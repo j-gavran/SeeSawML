@@ -19,21 +19,33 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | `source_conditioning_mode` | `additive` | How the source ID is mixed into token features. `additive` adds a learned per-source vector. `null` disables. |
 | `compile` | `true` | Wrap the backbone with `torch.compile`. |
 | `compile_kwargs` | - | Arguments passed to `torch.compile`. See below. |
+| `recompile_limit` | `8` | Maximum number of times recompilation is allowed. |
 
 !!! tip "Full graph and dynamic settings"
     For a dense `ParticleTransformer`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=true`. For `DeepSets`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=false` to get the best performance.
 
     On the varlen layout the attention kernel runs outside the compiled graph, so the builder forces `fullgraph=false` and `dynamic=true` (with a warning) whatever the config says.
 
+    For more information on `torch.compile`, see [PyTorch compile](https://docs.pytorch.org/docs/stable/generated/torch.compile.html).
+
 ### `backbone.pooling`
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `kind` | `class` | `class` uses a CLS token with class-attention tail. `cross` uses learnable cross-attention queries. |
+| `kind` | `class` | `class` uses a CLS token with class-attention tail (from [arxiv:2103.17239](https://arxiv.org/abs/2103.17239)). `cross` uses learnable cross-attention queries. |
 | `mode` | `shared` | How the cross-attention queries feed the task heads. `shared` produces one pooled vector for all heads. `per_task` gives each head its own single query. `multi_query` gives each head its own block of `n_queries` queries, combined into one richer vector. `per_task` and `multi_query` require `kind: cross`. |
-| `n_queries` | `4` | Number of pooling queries per task. Only read when `mode: multi_query`. |
-| `combine` | `concat` | How a task's `n_queries` views are merged into one vector. Only read when `mode: multi_query`. `concat` flattens the views and projects back with a learned linear layer. `mean` averages them with no extra parameters. |
-| `query_dropout` | `0.0` | Probability of zeroing each query view before the combiner during training. Stops one query from doing all the work while the rest feed the combiner noise. Off at eval. Only read when `mode: multi_query`. |
+| `n_queries` | `4` | The number of pooling queries for each task. The minimum value is `1`. Use this key only with `mode: multi_query`. |
+| `combine` | `concat` | How the model merges the `n_queries` views of a task into one vector. `concat` puts the views in one row, then projects them with a learned linear layer. `mean` calculates the average of the views and adds no parameters. Use this key only with `mode: multi_query`. |
+| `query_dropout` | `0.0` | The probability to set each query view to zero before the combiner. This keeps all the queries in use. Use this key only with `mode: multi_query`. |
+
+!!! warning "Do not keep the multi-query keys with a different mode"
+    The keys `n_queries`, `combine`, and `query_dropout` are permitted only with `mode: multi_query`. If you set one of these keys with a different mode, the run stops with an error. Remove these keys when you change the mode.
+
+!!! note "Short form of the pooling block"
+    Write `pooling: cross` in place of `pooling: {kind: cross}`. The other keys keep their default values.
+
+!!! warning "Cross pooling replaces the CLS token"
+    `kind: cross` and a CLS token are not compatible. Set `add_cls: false` in the [composer](features.md#composer) when you use `kind: cross`. If the composer makes a CLS token, the run stops with an error.
 
 !!! warning "Class pooling is dense-only"
     The class-attention tail is not supported on the varlen layout - a varlen source with `kind: class` and configured class-attention groups raises at the first forward. Use `kind: cross` for varlen models.
@@ -47,37 +59,40 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `embedding_dim` | (required) | Width of each attention layer. |
-| `heads` | - | Number of attention heads. |
-| `dim_head` | - | Dimension per head. |
-| `attn_dropout` | `0.0` | Dropout on attention weights. |
+| `embedding_dim` | `64` | Width of each attention layer. |
+| `heads` | `8` | Number of attention heads. |
+| `dim_head` | `8` | Dimension per head. |
+| `attn_dropout` | `0.0` | Dropout on attention weights. The value must be in `[0.0, 1.0)`. |
 | `ff_hidden_mult` | `4` | FFN hidden width as a multiple of `embedding_dim`. |
-| `ff_dropout` | `0.0` | Dropout inside FFN blocks. |
+| `ff_dropout` | `0.1` | Dropout inside FFN blocks. |
 | `ff_block_variant` | `SwiGLU` | FFN activation. One of `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
-| `norm_type` | `RMSNorm` | Pre-norm type. One of `RMSNorm`, `LayerNorm`. |
-| `qk_norm_type` | `RMSNorm` | Per-head QK normalization. One of `RMSNorm`, `LayerNorm`, `null`. |
-| `gated` | `false` | Elementwise sigmoid gate on the attention output. Each head's SDPA output is multiplied by `sigmoid(x W_g)` computed from the pre-normed query-side input, so a token can scale down (or shut off) what attention writes into its residual stream. Adds one `dim x inner_dim` linear per layer. |
-| `drop_path_rate` | `0.0` | Stochastic depth drop probability, linearly scaled across layers. |
+| `norm_type` | `RMSNorm` | Pre-norm type. One of `RMSNorm`, `LayerNorm`, `null`. `null` removes the pre-norm. |
+| `qk_norm_type` | `RMSNorm` | Per-head QK normalization. One of `RMSNorm`, `LayerNorm`, `null`. Adapted from [arxiv:2302.05442](https://arxiv.org/abs/2302.05442). |
+| `gated` | `false` | Elementwise sigmoid gate on the attention output. Each head's SDPA output is multiplied by `sigmoid(x W_g)` computed from the pre-normed query-side input, so a token can scale down (or shut off) what attention writes into its residual stream. Adds one `dim x inner_dim` linear per layer. Adapted from [arxiv:2505.06708](https://arxiv.org/abs/2505.06708). |
+| `talking_heads` | `false` | Mix the attention scores across the heads before and after the softmax. Two learned `heads x heads` layers do the mix. Use this key only on the dense layout, and only with `sdp_backend: null`. Adapted from [arxiv:2003.02436](https://arxiv.org/abs/2003.02436). |
+| `drop_path_rate` | `0.0` | Stochastic depth drop probability, linearly scaled across layers. Adapted from [arxiv:2012.12877](https://arxiv.org/abs/2012.12877) (DeiT) and [arxiv:2103.17239](https://arxiv.org/abs/2103.17239) (CaiT). |
+| `drop_path_rates` | `null` | One drop probability for each layer, as a list. This list replaces the linear schedule of `drop_path_rate`. The number of values must be equal to `depth`. |
 | `first_attn_no_residual` | `false` | Remove residual on the first attention block. Can help with convergence at high depth. |
-| `gradient_checkpointing` | `false` | Recompute activations on backward pass (~30% overhead, ~60% memory saving). |
+| `first_attn_no_layernorm` | `false` | Remove the pre-norm on the first attention block. The first block then reads the embedded tokens without a normalization step. |
+| `gradient_checkpointing` | `false` | Recompute activations on backward pass (~30% overhead, ~60% memory saving). See [PyTorch checkpointing](https://docs.pytorch.org/docs/stable/checkpoint.html). |
 | `varlen_backend` | `triton` | Attention kernel for the varlen layout. See [varlen_backend](#backboneattentionvarlen_backend). |
 | `sdp_backend` | `null` | SDPA kernel selection for the dense layout. See [sdp_backend](#backboneattentionsdp_backend). `null` uses the manual einsum attention, which is faster at small sequence lengths. |
 
 ### `backbone.attention.varlen_backend`
 
-Only read when the source uses `collate.layout: varlen`. Exactly one kernel runs - there is no fallback and no auto-switching. An input the pinned kernel cannot handle raises instead of silently switching kernels.
+Only read when the source uses `collate.layout: varlen`. Exactly one kernel runs - there is no fallback and no auto-switching.
 
 | Value | Kernel | Notes |
 |-------|--------|-------|
-| `triton` | In-house flash-bias Triton kernel | The default. The only backend with pairwise-bias support. Bit-deterministic backward, any dtype, accepts zero-length samples. |
-| `kernels` | Tri Dao's FlashAttention-2, prebuilt from the Hugging Face Hub via the `kernels` package | fp16/bf16 only. No nested-tensor wrapping on the hot path. |
-| `flash` | Stock SDPA FlashAttention on nested jagged tensors | fp16/bf16 only, rejects zero-length samples. |
-| `mem_efficient` | Stock SDPA memory-efficient kernel | Also takes fp32, rejects zero-length samples. |
-| `cudnn` | Stock SDPA cuDNN kernel | See the warning below. |
-| `math` | Stock SDPA composite reference | Any dtype and lengths, slow. |
+| `triton` | In-house flash-bias Triton kernel | The default. **The only backend with pairwise-bias support**. Bit-deterministic backward, any dtype, accepts zero-length samples. Fast for small sequence lengths (up to 128). |
+| `kernels` | Tri Dao's FlashAttention-2, prebuilt from the Hugging Face Hub via the `kernels` package | fp16/bf16 only. No nested-tensor wrapping. |
+| `flash` | SDPA FlashAttention on nested jagged tensors | fp16/bf16 only, rejects zero-length samples. |
+| `mem_efficient` | SDPA memory-efficient kernel | Also takes fp32, rejects zero-length samples. |
+| `cudnn` | SDPA cuDNN kernel | See the warning below. |
+| `math` | SDPA composite reference | Any dtype and lengths, slow. |
 
 !!! warning "cuDNN hangs on nested tensors"
-    `cudnn` hangs (it does not error) on nested jagged tensors on torch 2.12 with an RTX 4090. Verify it works on your torch and GPU combination before pinning it - a hung kernel freezes the training job silently.
+    `cudnn` hangs (it does not error) on nested jagged tensors with an RTX 4090. Verify it works on your torch and GPU combination before pinning it - a hung kernel freezes the training job silently.
 
 !!! note "The pairwise bias needs triton"
     Every backend except `triton` is bias-free. A `ParticleTransformer` with `particle_attention` configured raises on the varlen layout unless `varlen_backend: triton`.
@@ -100,6 +115,24 @@ Used by `seesawml closure` and `seesawml onnx-export`.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `source_name` | (required) | Must match a `name` in `dataset_config.sources`. |
+| `source_id` | `null` | The source ID that the wrapper sets on all inference events. `null` reads the ID of `source_name` from the model. If you set this key and the model has an ID for the same name, the two values must agree. If they do not agree, the run stops with an error. |
 | `task` | (required) | Must match a `name` in `tasks_config.tasks`. |
-| `num_classes` | (required) | Number of output classes. Set `null` for raw logits (closure); set `N` to bake softmax into the ONNX graph. |
+| `num_classes` | `null` | Number of output classes. Set `null` for raw logits (closure), set `N` to bake softmax into the ONNX graph. |
 | `ml_mass` | `null` | Parametric mass hypothesis in GeV. `null` disables mass parametrization. |
+| `modality_overrides` | `{}` | Changes to the ONNX inputs of the particle modalities. See [modality overrides](#inferencemodality_overrides). |
+| `weight_task` | `null` | The name of a weight regression task. The graph then multiplies the classifier output by the conditional mean weight of the task. See [composed posterior](inference.md#composed-posterior). |
+| `composition_eps` | `1.0e-4` | The floor factor for the conditional mean weight. The value must be more than `0.0`. The model reads this key only with `weight_task`. See [composed posterior](inference.md#composed-posterior). |
+| `constant_wbar` | `false` | Use one constant weight for each class in place of the learned conditional mean weight. Set `weight_task` also. If you do not set `weight_task`, the run stops with an error. See [composed posterior](inference.md#composed-posterior). |
+
+### `inference.modality_overrides`
+
+Each key is the name of a particle embedder in `features_config.embedders`. An entry for an event embedder, or for a name that is not an embedder, stops the run with an error.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `onnx_input` | `null` | The name of the ONNX input tensor for this modality. `null` gives the name `X_<modality>`. Set this key when the C++ side expects a different name, for example `X_jets` for the modality `jet`. |
+| `valid_type_field` | `null` | The name of the column that holds the object type, for example `jet_type`. The graph makes the valid mask from this column. Set `valid_type_values` also. |
+| `valid_type_values` | `null` | The list of type values that the graph keeps as valid objects. Set `valid_type_field` also. |
+
+!!! warning "Set the two type keys together"
+    Set `valid_type_field` and `valid_type_values` together, or omit both keys. One key without the other stops the run with an error. If you omit both keys, the last column of the input tensor is a boolean mask of the valid objects.

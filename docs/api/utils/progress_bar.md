@@ -1,4 +1,4 @@
-# progress_bar
+# Progress Bar
 
 ::: seesawml.utils.progress_bar
     options:

@@ -15,7 +15,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-from seesawml.inference.closure import ClosureJob, keep_dataset_names
+from seesawml.analysis.closure import ClosureJob, keep_dataset_names
 
 
 class _DS(SimpleNamespace):

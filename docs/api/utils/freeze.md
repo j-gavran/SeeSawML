@@ -1,4 +1,4 @@
-# freeze
+# Freeze
 
 ::: seesawml.utils.submit.freeze
     options:

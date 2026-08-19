@@ -1,4 +1,4 @@
-# losses
+# Losses
 
 ::: seesawml.training.losses
     options:

@@ -1,4 +1,4 @@
-# unified
+# Unified Module
 
 ::: seesawml.training.unified
     options:

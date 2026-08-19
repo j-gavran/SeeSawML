@@ -1,20 +1,71 @@
 # `dataset_config`
 
-Used by: `scale`, `quantiles`, `weights`, `train`, `validate`, `test`.
+This block says where the events come from and how they reach the model. [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) does that work. It is the columnar analysis backend of SeeSawML. It reads the ROOT and the HDF5 files, runs the processor graph on the raw events, collates the events into tensors, and mixes the sources into one batch stream. SeeSawML gives F9Columnar this block and gets a dataloader back.
 
-## Top-level
+F9Columnar reads almost every key on this page. `weights_calc`, `preprocessing_overrides`, and `merge_source_ids` are the three blocks that SeeSawML reads itself.
+
+<figure markdown="span">
+  [![The place of F9Columnar in the analysis flow](../images/f9columnar_flow.svg){ width="900" }](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar)
+  <figcaption>The steps marked <code>f9c</code> run on F9Columnar. It reads the ROOT and the HDF5 inputs of an analysis, and it gives the DataLoader to the ML framework.</figcaption>
+</figure>
+
+
+## Top-Level
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `name` | (required) | Dataset name, used in log output. |
+| `name` | (required) | Dataset name, used in log output and for hashing. |
 | `sources` | (required) | List of source entries (see [Sources](#sources)). |
 | `mixing` | (required) | How batches are assembled across sources (see [Mixing](#mixing)). |
-| `weights_calc` | `null` | Settings for `seesawml weights` (see [Weights calculation](#weights-calculation)). |
+| `weights_calc` | `null` | Settings for `seesawml weights` (see [Weights calculation](#weights)). |
 | `preprocessing_overrides` | `null` | Optional dataloader overrides used only by `scale`, `quantiles`, and `weights` (see [Preprocessing overrides](#preprocessing-overrides)). |
 | `merge_source_ids` | `false` | Pool sources that share an `id` during preprocessing (`scale`, `quantiles`, `weights`, `prepare`). Same effect as passing `--merge-source-ids` on the command line. Ignored by training. |
 
 !!! note "How `merge_source_ids` pools sources"
     With the merge enabled, sources sharing an `id` form one group. The preprocessing result (scalers, quantile bins, weight statistics) is fitted once on the union of the group's events and then saved under each member's source name. The first member in YAML order acts as the primary and provides the group's `collate` and `feature_scaling` settings. Use this when multiple source names represent the same physics, for example different run periods.
+
+!!! Example "How the config looks like"
+    The final config is a single YAML file that contains all the sources, mixing, and weights settings. For example:
+
+    ```yaml
+    name: <dataset_name>
+
+    sources:
+      - name: <first_source_name>
+        id: 0 # used for source conditioning
+        data:
+          reader: root            # `root` or `hdf5`, required
+          key: NOSYS/physics      # required for `root`
+          paths: [...]
+        collate:
+          modalities: {...}
+          layout: varlen
+        partitioned:
+          partitions: {...}       # ROOT only
+        processors:
+          start_graph:
+            chain: [...]
+        feature_scaling: {...}
+        sampling:
+          batch_size: 1024
+
+      # more sources with the same shape
+      - name: <second_source_name>
+        id: 1 # change to 0 if you want to merge this source with the first one
+        ...
+
+    mixing:
+      # max_size | max_size_cycle | min_size
+      combined_mode: max_size
+      # proportional_to_size | proportional_to_weight | uniform | user_specified
+      weight_strategy: proportional_to_size
+      total_batch_size: 2048  # ignored with `user_specified`
+
+    weights_calc:
+      class: true
+      mc: true
+      labels: [...]
+    ```
 
 ## Sources
 
@@ -25,93 +76,119 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `name` | (required) | Source name. Referenced by `backbone_config.inference.source_name` and tracker configs. |
 | `id` | (required) | Integer source ID. Sources sharing the same `id` are treated as the same physics process for source conditioning. |
 | `data.paths` | (required) | List of glob patterns pointing to ROOT files (or HDF5 piles). |
-| `data.key` | - | TTree key inside the ROOT file, e.g. `NOSYS/physics`. |
-| `data.reader` | `root` | `root` for direct ROOT loading or `hdf5` for pre-converted HDF5 piles. |
-| `data.num_workers` | `0` | DataLoader worker processes. |
+| `data.key` | (required for `root`) | TTree key inside the ROOT file, e.g. `NOSYS/physics`. A ROOT source without this key stops the run with an error. |
+| `data.reader` | (required) | `root` for direct ROOT loading or `hdf5` for pre-converted HDF5 piles. |
+| `data.num_workers` | `0` | DataLoader worker processes. `-1` uses all the cores of the machine. |
 | `data.prefetch_factor` | `null` | Batches to prefetch per worker. Forwarded to the DataLoader only when `num_workers > 0`. |
 | `data.step_size` | `null` | Events per read step from disk (HDF5 / uproot iterate chunk size). |
 | `data.shuffle` | `false` | Shuffle events within each step. |
 | `data.drop_last` | `false` | Drop the final partial batch from each source. |
-| `data.<dataloader_kwarg>` | - | Any other key under `data:` is forwarded straight to the PyTorch [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) constructor. Common ones: `pin_memory`, `persistent_workers`, `timeout`, `multiprocessing_context`. |
-| `collate` | (required) | Collation settings (see [Collate](#collate)). |
-| `partitioned` | (required) | Partition settings (see [Partitioned loader](#partitioned-loader)). |
-| `processors` | (required) | Source processor graph (see [Processors](#processors)). |
-| `feature_scaling` | (required) | Scaler settings (see [Feature scaling](#feature-scaling)). |
+| `data.<dataloader_kwargs>` | - | Any other key under `data:` is forwarded straight to the PyTorch [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) constructor. Common ones: `pin_memory`, `persistent_workers`, `timeout`, `multiprocessing_context`. |
+| <code style="color:#f44336">collate</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Collation settings (see [Collate](#collate){ style="color:#f44336" }).</span> |
+| <code style="color:#f44336">partitioned</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Partition settings (see [Partitioned loader](#partitioned-loader){ style="color:#f44336" }).</span> |
+| <code style="color:#f44336">processors</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Source processor graph (see [Processors](#processors){ style="color:#f44336" }).</span> |
+| <code style="color:#f44336">feature_scaling</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Scaler settings (see [Feature scaling](#feature-scaling){ style="color:#f44336" }).</span> |
+| `imbalanced_sampler` | `null` | Class resampling of each batch, for HDF5 sources only (see [Imbalanced sampler](#imbalanced-sampler)). |
 | `sampling.weight` | `1.0` | Relative sampling weight when `mixing.weight_strategy: user_specified`. |
 | `sampling.batch_size` | (required) | Per-source batch size. |
 
-## Collate
+!!! warning "Rules that stop the run or drop a block"
+    Two source names must not be the same. A `root` source must set `data.key`. A `partitioned` block on an `hdf5` source is ignored, and a `imbalanced_sampler` block on a `root` source is ignored. The two cases that are ignored write a warning to the log.
+
+### Collate
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `modalities` | (required) | Dict mapping modality name to list of branch names to load. |
 | `modalities_metadata` | `null` | Dict mapping modality name to list of metadata branches (type flags, event-level fields). |
 | `sort_by_variable` | `null` | Per-modality branch name to sort particles by descending, e.g. `jet_pt`. |
-| `layout` | `padding` | Token layout. `padding` pads all sequences to `max_lengths`, `varlen` keeps variable-length packing. |
+| `layout` | `varlen` | Token layout. `padding` pads all sequences to `max_lengths`, `varlen` keeps variable-length packing. |
 | `max_lengths` | (required for padding) | Per-modality maximum number of particles to keep. |
 | `pad_values` | `0.0` | Value used for padding. |
 | `combine_varlen_objects` | `true` | Merge all varlen modalities into a single concatenated sequence before passing to the model. |
+| `augmentations` | `null` | Per-modality input augmentations applied in the collate step. The keys are modality names. Each entry names the augmentations of that modality, for example `constituent_dropout`, `phi_rotation`, `flip_sign`, `beam_flip`, `pt_smearing`, `scale_smearing`, `angular_smearing`, `vector_smearing`, and `bin_migration`. |
+| `augmentation_strength` | `1.0` | One scale applied to every augmentation. |
 
-## Partitioned loader
+### Partitioned Loader
 
 The partitioned loader splits each source's files into class partitions (matched by filename regex) and assembles batches by drawing one chunk from each partition. See [Partitioning and mixing](#partitioning-and-mixing) for how `partition_mode` interacts with cross-source mixing.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `partitions` | (required) | Dict mapping class name to list of filename regex patterns. |
-| `partition_mode` | `max_size` | `max_size`, `max_size_cycle`, or `min_size`. Controls how partitions of unequal size are iterated within a source. See [Partitioning and mixing](#partitioning-and-mixing). |
+| `partitions` | `null` | Dict mapping class name to list of filename regex patterns. An integer `N` makes `N` partitions of about the same size. `null` makes one partition of each file. |
+| `partition_mode` | `max_size_cycle` | `max_size`, `max_size_cycle`, or `min_size`. Controls how partitions of unequal size are iterated within a source. See [Partitioning and mixing](#partitioning-and-mixing). |
 | `shuffle_partitions` | `true` | Shuffle class order each epoch. |
-| `shuffle_batch_partitions` | `true` | Shuffle events within a class partition. |
-| `partition_drop_last_batch` | `true` | Drop the incomplete last batch from each partition. |
-| `equalize_partition_chunks` | `true` | Split partitions into equal-size chunks so all classes yield the same step count. |
+| `partition_batch_size` | `null` | Cut the batch of all the partitions into batches of this size. `null` yields the whole batch at once. |
+| `shuffle_batch_partitions` | `false` | Shuffle the events of all the partitions inside each batch. The loader reads this key only with `partition_batch_size`. |
+| `shuffle_batch_partitions_in_eval` | `false` | Apply `shuffle_batch_partitions` in the validation and test stages too. Without it each evaluation batch holds one partition at a time. |
+| `partition_drop_last_batch` | `false` | Drop the incomplete last batch from each partition. |
+| `equalize_partition_chunks` | `false` | Split partitions into equal-size chunks so all classes yield the same step count. Set `partition_mode: max_size` with this key. The other two modes stop the run with an error. |
 
-## Processors
+Only a `root` source uses this loader. An `hdf5` source ignores the block, because the piles are already partitioned on disk.
+
+<figure markdown="span">
+  ![One batch of the partitioned loader](../images/dl_shuffle.png){ width="900" }
+  <figcaption>The path of one batch, from the partitioned ROOT files to the loop.</figcaption>
+</figure>
+
+### Processors
 
 A processor graph transforms each source's raw events before they reach the model. Processors run in the order declared in `start_graph.chain`. Each processor is also a key at the same level as `chain`, containing its configuration.
 
-### `CheckpointProcessor`
+#### `CheckpointProcessor`
 
-Entry point of the graph. Attaches the source name to every event batch so downstream processors and the model can identify which source the events came from.
+Entry point of the graph. The node passes the events through without a change, and the other processors attach to it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `name` | (required) | Label attached to the batch (usually `input`). |
+| `name` | (required) | Name of the node in the graph (usually `input`). |
+| `save_arrays` | `false` | Keep the arrays of this node in memory for later reading. |
 
-### `StageSplitProcessor`
+!!! note "The source id comes from a processor you do not declare"
+    `SourceIdProcessor` writes the `source_id` of the source onto every batch. SeeSawML adds it to the end of every chain by itself. Do not put it in `chain`. A declared `SourceIdProcessor` stops the run with an error.
+
+#### `StageSplitProcessor`
 
 Splits events into `train`, `val`, and `test` stages deterministically using `eventNumber % divisor`. The active stage is set at runtime by the data module. The same config is reused for all three stages.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `branch` | (required) | Branch name used for splitting (typically `eventNumber`). |
-| `divisor` | (required) | Modulus used for splitting. |
-| `splits.train` | (required) | List of remainder values assigned to training. |
-| `splits.val` | (required) | List of remainder values assigned to validation. |
-| `splits.test` | (required) | List of remainder values assigned to testing. |
+| `branch` | `eventNumber` | Branch name used for splitting. |
+| `divisor` | `10` | Modulus used for splitting. |
+| `splits.train` | `[2, 3, 4, 5, 6, 7, 8, 9]` | List of remainder values assigned to training. |
+| `splits.val` | `[0]` | List of remainder values assigned to validation. |
+| `splits.test` | `[1]` | List of remainder values assigned to testing. |
 
 !!! tip "Choosing a divisor"
     A `divisor` of 10 gives a 80/10/10 split when `train: [2..9]`, `val: [0]`, `test: [1]`.
     Increase the divisor only if you need a finer-grained split ratio.
 
-### `LabelProcessor`
+#### `LabelProcessor`
 
-Assigns an integer class label to each event based on the partition it came from (matched by filename regex in `partitioned.partitions`).
+Assigns an integer class label to each event. The processor reads the dataset name out of the path of the file and compares it with each entry of `labels`. It does not read `partitioned.partitions`.
+
+An entry of `labels` matches when it is the same string as the dataset name. An entry that holds a regular-expression character matches when the whole dataset name matches the pattern.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `labels` | (required) | Ordered list of class names. The index in this list becomes the integer label. Must match `tasks_config.classes`. |
-| `other_label` | `false` | If `true`, events that do not match any partition get label `-1` instead of being dropped. |
+| `labels` | (required) | Ordered list of class names. The position in this list becomes the integer label. Must match `tasks_config.classes`. |
+| `other_label` | `false` | `true` gives the label `0` to the files that match no entry, and moves every entry of `labels` up by one. `false` keeps the first entry at label `0`. |
+| `skip_unmatched` | `false` | `true` gives no events from a file that matches no entry. Read only with `other_label: false`. |
+| `strip_suffixes` | rucio suffixes | File-name endings removed, in order, when the rucio-style parser cannot find the dataset name. The name is then the rest of the file name. |
 
-### `WeightsProcessor`
+!!! warning "A file that matches no entry stops the run"
+    With `other_label: false` and `skip_unmatched: false`, a file that matches no entry of `labels` stops the run with an error. Set `other_label: true` to collect those files in one more class, or set `skip_unmatched: true` to drop their events.
+
+#### `WeightsProcessor`
 
 Reads the per-event weight branch and makes it available as `w` in the batch. Optionally removes the raw branch from the feature tensors after extraction.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `weights_field` | (required) | Branch name holding the event weight (e.g. `eventWeight`). |
+| `weights_field` | `eventWeight` | Branch name holding the event weight. |
 | `drop_source` | `true` | Remove the raw weight branch from the feature dict after reading. |
 
-### `RemoveInvalidParticlesProcessor`
+#### `RemoveInvalidParticlesProcessor`
 
 Filters jagged particle arrays in-place, keeping only particles whose type flag matches an allowed value. Operates on all modalities listed in `modality_fields`.
 
@@ -121,7 +198,7 @@ Filters jagged particle arrays in-place, keeping only particles whose type flag 
 | `modality_fields` | (required) | Dict mapping modality name to list of feature branch names (same structure as `collate.modalities` for jagged objects). |
 | `modalities_metadata` | (required) | Dict mapping modality name to list of metadata branch names (same structure as `collate.modalities_metadata`). |
 
-### `ScaleBranchProcessor`
+#### `ScaleBranchProcessor`
 
 Multiplies selected branches by a scalar before feature scaling. Use this to convert units (e.g. MeV to GeV) so that the scaler sees sensibly-ranged values.
 
@@ -129,15 +206,16 @@ Multiplies selected branches by a scalar before feature scaling. Use this to con
 |-----|---------|-------------|
 | `scale_dct` | (required) | Dict mapping branch name to multiplicative scale factor. |
 
-### `SafeCastProcessor`
+#### `SafeCastProcessor`
 
 Casts branches to explicit dtypes. Useful for integer count branches that arrive as float from ROOT but must be `int64` for embedding layers.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `dtype_dct` | (required) | Dict mapping branch name to target dtype string (e.g. `int64`, `float32`). |
+| `sanitize` | `true` | Replace the not-a-number and the infinite values before the cast. |
 
-### Reader-gated processors
+#### Reader-Gated Processors
 
 By default every entry in `chain` runs for both ROOT and HDF5 readers. Two optional sibling keys next to `chain` filter that list by reader.
 
@@ -165,7 +243,7 @@ The lists must reference processor names already present in `chain`. An entry th
     ```
     For a `data.reader: root` source the chain is the full list. For a `data.reader: hdf5` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
 
-### Example
+#### Example Graph
 
 !!! example "Full processor graph for a ROOT-based source"
     ```yaml
@@ -236,48 +314,49 @@ The lists must reference processor names already present in `chain`. An entry th
             nlightjets: int64
     ```
 
-## Feature scaling
+### Feature Scaling
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `numer_scaler_type` | `standard` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null` (no scaling). |
-| `categ_scaler_type` | `categorical` | Scaler for categorical features. |
-| `quantile_bins` | `128` | Number of quantile bins for `piecewise` and `quantile_piecewise` transforms. |
-| `quantile_clip` | `[0.0, 0.999]` | Clip range for quantile computation. |
+| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null`. `null` scales no continuous feature. |
+| `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
+| `quantile_bins` | `null` | Number of quantile bins for `piecewise` and `quantile_piecewise` transforms. `seesawml quantiles` stops with an error when this key is not set. |
+| `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
 | `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
 | `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
+| `scaler_params` | `{}` | Extra keyword arguments given to the scaler. |
 
-## Preprocessing overrides
+!!! warning "No scaler is the default"
+    `numer_scaler_type` and `categ_scaler_type` are not set by default, and the features then reach the model raw. Set both keys in every source that needs scaling.
 
-`preprocessing_overrides` is a single optional top-level block that patches per-source dataloader fields only during offline preprocessing. Training, validation, and test runs ignore it. The three commands that honor it are `scale`, `quantiles`, and `weights`.
+### Imbalanced Sampler
 
-The block exists so that training stays pinned to its tuned `data:` defaults while preprocessing can use, say, fewer workers and a smaller batch size on a busy machine without forking the dataset YAML.
+The optional per-source `imbalanced_sampler` block resamples each batch by class label, so the batch follows the class distribution you ask for. Only HDF5 sources read the block. A `root` source ignores it and writes a warning. Use the `partition_mode` of the [partitioned loader](#partitioned-loader) for class balancing on ROOT.
 
-| Key | Patches |
-|-----|---------|
-| `num_workers` | `data.num_workers` on every source. |
-| `prefetch_factor` | `data.prefetch_factor` on every source. |
-| `step_size` | `data.step_size` on every source. |
-| `multiprocessing_context` | `data.multiprocessing_context` on every source. |
-| `pin_memory` | `data.pin_memory` on every source. |
-| `persistent_workers` | `data.persistent_workers` on every source. |
-| `batch_size` | `sampling.batch_size` on every source. |
+The sampler reads the label out of the batch. Declare the label field under `modalities` or `modalities_metadata` in the `collate` block of the source, or the sampler cannot find it.
 
-Unknown keys are rejected. Omitted keys leave the source's value untouched.
+| Key | Default | Description |
+|-----|---------|-------------|
+| `sampler_name` | (required) | One of `RandomOverSampler`, `RandomUnderSampler`, and `RandomResampleToTarget`. Another name stops the run with an error. |
+| `sampler_kwargs` | `{}` | Keyword arguments given to the sampler, for example `sampling_strategy`. |
+| `random_state` | `null` | Seed of the sampler. `null` takes the seed of the dataloader worker. |
+| `class_labels` | `null` | Map of class name to integer label. `RandomResampleToTarget` needs it to read the class names of `sampling_strategy`. |
+| `label_field` | `y` | Name of the field that holds the integer class label. |
 
-!!! example "Lighter dataloader settings for preprocessing"
+The three samplers do this:
+
+- `RandomOverSampler` and `RandomUnderSampler` come from `imbalanced-learn`. Their `sampling_strategy` must be a string, for example `not majority`.
+- `RandomResampleToTarget` brings each class to an exact number of events. It removes events from a class above the target, and it repeats events of a class below the target. Its `sampling_strategy` is a map of class to target count, and the key is required.
+
+!!! example "Bring three classes to a fixed count in each batch"
     ```yaml
-    preprocessing_overrides:
-      num_workers: 4
-      prefetch_factor: 2
-      pin_memory: false
-      persistent_workers: false
-      batch_size: 8192
+    imbalanced_sampler:
+      sampler_name: RandomResampleToTarget
+      label_field: y
+      class_labels: {ttH_cc: 0, ttH_bb: 1, ttbar: 2}
+      sampler_kwargs:
+        sampling_strategy: {ttH_cc: 512, ttH_bb: 256, ttbar: 256}
     ```
-    With this block, `seesawml scale`, `seesawml quantiles`, and `seesawml weights` build dataloaders with these values. `seesawml train` keeps using the per-source `data:` defaults.
-
-!!! note "HDF5 converter has its own override block"
-    The `convert` command reads `hdf5_config`, not `dataset_config`, so it picks up its own `preprocessing_overrides` block. See [HDF5 config — Preprocessing overrides](hdf5.md#preprocessing-overrides).
 
 ## Mixing
 
@@ -285,29 +364,29 @@ Unknown keys are rejected. Omitted keys leave the source's value untouched.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `combined_mode` | `max_size` | `max_size`, `max_size_cycle`, or `min_size`. Controls cross-source iteration. See [Partitioning and mixing](#partitioning-and-mixing). |
+| `combined_mode` | `min_size` | `max_size`, `max_size_cycle`, or `min_size`. Controls cross-source iteration. See [Partitioning and mixing](#partitioning-and-mixing). |
 | `total_batch_size` | (required) | Total batch size assembled from all source batches per step. Ignored when `weight_strategy: user_specified`. |
-| `weight_strategy` | `proportional_to_size` | One of `proportional_to_size`, `proportional_to_weight`, `uniform`, `user_specified`. Sets how `total_batch_size` is split across sources. |
+| `weight_strategy` | `user_specified` | One of `proportional_to_size`, `proportional_to_weight`, `uniform`, `user_specified`. Sets how `total_batch_size` is split across sources. |
 
-### Cross-source batch allocation
+### Cross-Source Batch Allocation
 
 The four `weight_strategy` values resolve to different per-source batch sizes:
 
 | Strategy | Per-source batch size | Notes |
 |----------|----------------------|-------|
-| `proportional_to_size` | $b_i = B \cdot N_i / \sum_j N_j$ | $N_i$ is the event count of source $i$. Requires a pre-pass to measure sizes. Forces `combined_mode: max_size`. |
+| `proportional_to_size` | $b_i = B \cdot N_i / \sum_j N_j$ | $N_i$ is the event count of source $i$. Requires a pre-pass to measure sizes. Set `combined_mode: max_size` with this strategy. Every other mode stops the run with an error. |
 | `proportional_to_weight` | $b_i = B \cdot w_i / \sum_j w_j$ | $w_i$ is each source's `sampling.weight`. Manual bias control. |
 | `uniform` | $b_i = B / n$ | Equal split across $n$ sources. |
 | `user_specified` | $b_i$ = each source's `sampling.batch_size` | `total_batch_size` is ignored. Full manual control. |
 
 Here $B$ is `mixing.total_batch_size` and $b_i$ is the batch size used by source $i$. Floor-rounding remainders are distributed to sources with the largest fractional parts so $\sum_i b_i = B$ exactly.
 
-## Partitioning and mixing
+### Partitioning and Mixing
 
 SeeSawML has two layers of iteration that work independently:
 
-- **Per-source partitioning** (`partition_mode`) decides how class partitions within one source are iterated (ROOT data loading only, HDF5 files should be pre-partitioned into piles).
-- **Cross-source mixing** (`combined_mode`) decides how the per-source loaders are combined into the final batch stream.
+- Per-source partitioning (`partition_mode`): decides how class partitions within one source are iterated (ROOT data loading only, HDF5 files should be pre-partitioned into piles).
+- Cross-source mixing (`combined_mode`): decides how the per-source loaders are combined into the final batch stream.
 
 Each layer accepts the same three values with the same meaning. They can be set independently per source (for `partition_mode`) and once globally (for `combined_mode`).
 
@@ -327,33 +406,41 @@ Each layer accepts the same three values with the same meaning. They can be set 
 
 Two independent weight mechanisms can be combined:
 
-1. **Class and source weights** correct for class or source imbalance. Both can be set to `auto` in `tasks_config`, in which case they are computed as inverse-frequency weights from the pickles produced by `seesawml weights`.
-2. **MC event weights** apply the per-event Monte Carlo weight from the input ROOT files. Enabled per-task via `use_mc_weights: true`. The raw weights are normalized per-class using statistics also cached by `seesawml weights`.
+1. Class and source weights: Correct for class or source imbalance. Set `class_weights: auto` on a task in `tasks_config`, and `source_weights: auto` in `training_config`. Both are then computed as inverse-frequency weights from the pickles produced by `seesawml weights`.
+2. MC event weights: Apply the per-event Monte Carlo weight from the input ROOT files. Enabled per-task via `use_mc_weights: true`. The raw weights are normalized per-class using statistics also cached by `seesawml weights`.
 
-### Computing the cached weight statistics
+!!! tip "A weight-regression head is the other way to use the MC weights"
+    `use_mc_weights: true` puts the MC weight into the loss, so the weight changes how the classifier trains. A [weight-regression head](tasks.md#weight-regression-heads) leaves the training of the classifier alone. The head learns the mean MC weight of each class for each event, and the [`InferenceWrapper`](inference.md#composed-posterior) multiplies that mean into the classifier output in the graph. The result is the physical posterior.
+
+    Use the head when the MC weights are large, very different between the events of one class, or negative. In those conditions a weighted loss makes the gradient noisy, but the head keeps the classifier on the unweighted problem. Both ways need the MC cache of `seesawml weights --mc`.
+
+### Computing the Cached Weight Statistics
 
 `seesawml weights` runs one pass over each source (using the `train` stage split) and writes two pickles per source under `$ANALYSIS_ML_RESULTS_DIR`:
 
 | Pickle | Triggered by | Used by |
 |--------|--------------|---------|
-| `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` and `source_weights: auto` in `tasks_config`. |
+| `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` in `tasks_config`, and `source_weights: auto` in `training_config`. |
 | `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | MC-loss normalization, frozen training yields, and both weight-regression pre-passes. Stores per-class counts, signed and squared sums, normalization values, and `median_abs_w`. |
 
 Both pickles use the same content hash so they stay consistent. Re-run `seesawml weights` whenever the dataset config or the input files change.
 
-The MC cache carries both scales the [weight heads](tasks.md#weight-regression-heads)
-use: the signed mean $Z_{sk}$ (from `sum_w` and `counts`) and the robust
-$\lambda_{sk}=\operatorname{median}|W|$ (from `median_abs_w`). The training pre-pass
-resolves them before task construction and freezes them into the saved config, so
-loading a checkpoint does not need the preprocessing pickles.
+The MC cache holds the two scales that the [weight heads](tasks.md#weight-regression-heads) use.
+The first scale is the signed mean $Z_{sk}$. It comes from `sum_w` and `counts`.
+The second scale is the robust $\lambda_{sk} = \operatorname{median}|W|$. It comes from `median_abs_w`.
+A pre-pass of the training resolves the two scales before it makes the tasks, and writes them into the saved config.
+A checkpoint therefore loads without the pickles of the preprocessing.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `class` | `false` | Compute per-source per-class event counts. Required when any task sets `class_weights: auto` or `source_weights: auto`. |
-| `mc` | `false` | Compute per-source per-class MC weight statistics. Required when any task sets `use_mc_weights: true`, when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
+| `class` | `true` | Compute per-source per-class event counts. Required when a task sets `class_weights: auto`, and when `training_config` sets `source_weights: auto`. |
+| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when any task sets `use_mc_weights: true`, when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
 
-### How `class_weights: auto` is applied
+!!! note "The command line wins over these two keys"
+    `seesawml weights --class-weights` and `seesawml weights --mc-weights` replace `class` and `mc`. With one of the two flags, the command calculates only what the flags name.
+
+### How `class_weights: auto` is Applied
 
 For each source $s$ and class $c$, the resolved weight is
 
@@ -361,9 +448,9 @@ $$
 w_{s,c} = \left( \frac{N_{s,c}}{\sum_{c'} N_{s,c'}} \right)^{-p}
 $$
 
-normalized so the per-event average is 1.0. The exponent $p$ is the `class_weights_power` task setting (default 1.0). The result is a `[n_sources, n_classes]` matrix indexed by source name (not source ID, so sources sharing an ID still get independent rows). The loss is multiplied element-wise per event by `class_weights[src_name_idx, target_class]`.
+normalized so the per-event average is 1.0. The exponent $p$ is the `class_weight_power` task setting (default 1.0). The result is a `[n_sources, n_classes]` matrix indexed by source name (not source ID, so sources sharing an ID still get independent rows). The loss is multiplied element-wise per event by `class_weights[src_name_idx, target_class]`.
 
-### How `source_weights: auto` is applied
+### How `source_weights: auto` is Applied
 
 Same inverse-frequency recipe applied to total event counts per source:
 
@@ -371,9 +458,9 @@ $$
 w_s = \left( N_s / \sum_{s'} N_{s'} \right)^{-p}
 $$
 
-normalized to per-event mean 1.0. Applied at the cross-source gradient aggregation stage, not as a per-event multiplier.
+normalized to per-event mean 1.0, with the exponent $p$ from `training_config.source_weight_power` (default 1.0). Applied at the cross-source gradient aggregation stage, not as a per-event multiplier.
 
-### How `use_mc_weights: true` is applied
+### How `use_mc_weights: true` is Applied
 
 For each event, the raw MC weight $w$ is clipped and normalized per source and class:
 
@@ -400,8 +487,46 @@ The clip and mean tables are a `[n_source_names, n_classes]` matrix indexed by s
     ```yaml
     classification:
       class_weights: auto
-      source_weights: auto
       use_mc_weights: true
     ```
 
+    In `training_config`, which owns the cross-source rebalancing:
+
+    ```yaml
+    source_weights: auto
+    ```
+
     Then run `seesawml weights` once before training to populate the caches.
+
+## Preprocessing Overrides
+
+`preprocessing_overrides` is a single optional top-level block that patches per-source dataloader fields only during offline preprocessing. Training, validation, and test runs ignore it. The three commands that honor it are `scale`, `quantiles`, and `weights`.
+
+The block exists so that training stays pinned to its tuned `data:` defaults while preprocessing can use, say, fewer workers and a smaller batch size on a busy machine without forking the dataset YAML.
+
+| Key | Patches |
+|-----|---------|
+| `num_workers` | `data.num_workers` on every source. |
+| `prefetch_factor` | `data.prefetch_factor` on every source. |
+| `step_size` | `data.step_size` on every source. |
+| `multiprocessing_context` | `data.multiprocessing_context` on every source. |
+| `pin_memory` | `data.pin_memory` on every source. |
+| `persistent_workers` | `data.persistent_workers` on every source. |
+| `batch_size` | `sampling.batch_size` on every source. |
+
+Unknown keys are rejected. Omitted keys leave the source's value untouched.
+
+!!! example "Fast dataloader settings for preprocessing"
+    ```yaml
+    preprocessing_overrides:
+      num_workers: -1
+      prefetch_factor: 2
+      pin_memory: false
+      persistent_workers: false
+      batch_size: 32768
+      step_size: 32768
+    ```
+    With this block, `seesawml scale`, `seesawml quantiles`, and `seesawml weights` build dataloaders with these values. `seesawml train` keeps using the per-source `data:` defaults.
+
+!!! note "HDF5 converter has its own override block"
+    The `convert` command reads `hdf5_config`, not `dataset_config`, so it picks up its own `preprocessing_overrides` block. See [HDF5 config - Preprocessing overrides](hdf5.md#preprocessing-overrides).

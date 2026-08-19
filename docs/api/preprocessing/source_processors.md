@@ -1,4 +1,4 @@
-# source_processors
+# Source Processors
 
 ::: seesawml.preprocessing.source_processors
     options:

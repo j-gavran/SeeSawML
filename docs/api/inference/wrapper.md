@@ -1,4 +1,4 @@
-# wrapper
+# Wrapper
 
 ::: seesawml.inference.wrapper
     options:

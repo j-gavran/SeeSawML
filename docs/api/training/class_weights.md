@@ -1,4 +1,4 @@
-# class_weights
+# Class Weights
 
 ::: seesawml.training.class_weights
     options:

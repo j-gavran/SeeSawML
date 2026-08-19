@@ -1,4 +1,4 @@
-# run_setup
+# Run Setup
 
 ::: seesawml.utils.setup.run_setup
     options:

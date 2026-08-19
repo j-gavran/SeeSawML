@@ -1,5 +1,8 @@
 # CANDY: Rank-3 (Triplet) Attention
 
+!!! Danger "Experimental"
+    This is an **experimental** model. It is not recommended for analysis use. Contact [lenart.jerala@cern.ch](mailto:lenart.jerala@cern.ch) for more information.
+
 **CANDY** (Cross-order Attention for N-body DYnamics) extends the [Particle Transformer](particle_transformer.md) with **rank-3 attention** - a mechanism that scores all distinct ordered triplets of particles $(i, j, k)$ in addition to the standard pairwise (rank-2) attention.
 
 ## Motivation
@@ -57,7 +60,7 @@ $$A_{ijk} = \sqrt{d}\;\bigl(Q_i\, W_{\text{had}}\bigr) \odot \bar{K}_j \odot \ba
 
 where $W_{\text{had}} \in \mathbb{R}^{H \times d \times d}$ is Xavier-initialised with gain $1/\sqrt{d}$.
 
-### ESP - Element-Sum Product (`"esp"`, default)
+### ESP - Element-Sum Product (`"esp"`, Default)
 
 Combines an additive (sum) term with the Hadamard (product) term:
 
@@ -87,7 +90,7 @@ Wedge products are rescaled by $\sqrt{d}$ (normalised vectors have $O(1/\sqrt{d}
 
 The `value_mode` config option selects the aggregation strategy:
 
-### Minimal (`"minimal"`, default)
+### Minimal (`"minimal"`, Default)
 
 Avoids materialising the full $(B, H, N, N, N, d)$ output tensor by marginalising the rank-3 weights over $(j, k)$:
 
@@ -109,7 +112,7 @@ The MLP is `Linear(3d→d) → GELU → Linear(d→d)`, shared across heads.
 
 The `mixing` config option controls how rank-2 and rank-3 outputs are combined:
 
-### Gated Residual (`"gated_residual"`, default)
+### Gated Residual (`"gated_residual"`, Default)
 
 $$\text{out} = \text{out}_{\text{r2}} + \gamma \odot \text{out}_{\text{r3}}$$
 
@@ -239,7 +242,7 @@ ONNX vs PyTorch numerical agreement uses wider tolerances than rank-2 (atol 1e-4
 !!! note "Computational Considerations"
     Rank-3 attention scales as $O(N^3)$ in the number of particles. With $p_{\mathrm{T}}$-hard routing this reduces to $O(k^3)$ where $k$ is the number of selected particles. For typical HEP events with $N \sim 20\text{-}30$ particles and `rank3_k: 16`, this is tractable on modern GPUs. Enable `gradient_checkpointing` for training with larger $N$ or more rank-3 blocks.
 
-??? info "Initialisation Constants"
+!!! info "Initialisation Constants"
 
     | Constant | Value | Rationale |
     |----------|-------|-----------|

@@ -1,25 +1,29 @@
 # `training_config`
 
-Used by: `train`.
-
 ## `training`
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `max_epochs` | (required) | Maximum number of training epochs. |
-| `early_stop_patience` | (required) | Stop training if `monitor` metric does not improve for this many epochs. |
+| `early_stop_patience` | (required) | Stop training if `monitor` metric does not improve for this many epochs. `null` gives the patience the value of `max_epochs`, which stops the early stopping. The key itself must be present. |
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
-| `save_top_k` | `1` | Number of best checkpoints to keep. |
+| `save_top_k` | `3` | Number of best checkpoints to keep. |
+| `save_weights_only` | `false` | Write only the weights into a checkpoint. See the warning below. |
 | `save_last` | `false` | Write a resumable `last.ckpt`. Off by default (only needed to resume/continue a run, useless for a normal local run). Set automatically by [`seesawml slurm --n-resubmit`](../start/slurm.md#self-resubmitting-chains). |
-| `periodic_checkpointing` | `null` | Step or wall-clock cadence for refreshing `last.ckpt`. See [Periodic checkpointing](#periodic-checkpointing). |
+| `periodic_checkpointing` | `null` | Step or wall-clock for refreshing `last.ckpt`. See [Periodic checkpointing](#periodic-checkpointing). |
 | `gradient_clip_val` | `null` | Gradient norm clip value. `null` disables. |
+| `accumulate_grad_batches` | `1` | Number of batches to accumulate before one optimizer step. Use it to train with a large effective batch on a small GPU. |
+| `loss` | `null` | Default loss block for the tasks. A task without its own `loss` block uses this one. Same shape as the task-level [`loss`](tasks.md#loss). |
 | `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. |
 | `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency, `0.0` = uniform. |
 
-### Periodic checkpointing
+!!! warning "`save_weights_only` removes the EMA state"
+    A checkpoint written with `save_weights_only: true` holds no shadow weights and no step counter of the [EMA](#trainingema). A run that resumes from such a checkpoint starts the EMA again from the weights of the model. The trainer writes a warning when it sees the two settings together.
 
-With [`save_last`](#training) on, `last.ckpt` is written by the monitored checkpoint at the end of each validation epoch. With large batches or models an epoch can take longer than a whole job, so the job may end (walltime or preemption) before any epoch boundary and leave no resumable `last.ckpt`. Set one of the keys under `periodic_checkpointing` to instead refresh `last.ckpt` on a step or wall-clock cadence - this owns `last.ckpt` whenever it is active, so it also covers the resume case on its own.
+### Periodic Checkpointing
+
+With [`save_last`](#training) on, `last.ckpt` is written by the monitored checkpoint at the end of each validation epoch. With large batches or models an epoch can take longer than a whole job, so the job may end (walltime or preemption) before any epoch boundary and leave no resumable `last.ckpt`. Set one of the keys under `periodic_checkpointing` to instead refresh `last.ckpt` on a step or wall-clock.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -29,7 +33,7 @@ With [`save_last`](#training) on, `last.ckpt` is written by the monitored checkp
 ```yaml
 training:
   periodic_checkpointing:
-    every_n_train_steps: null         # set ONE of these
+    every_n_train_steps: null         # set one of these
     train_time_interval_minutes: 20
 ```
 
@@ -41,9 +45,9 @@ This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmittin
 |-----|---------|-------------|
 | `optimizer_name` | (required) | Optimizer class. PyTorch optimizer or any optimizer from [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/). |
 | `optimizer_params.lr` | (required) | Peak learning rate. Must equal `scheduler_params.max_lr` if provided. |
-| `optimizer_params.no_decay_1d` | `false` | When `true`, 1D parameters (biases, norm scales, embeddings) are placed in a separate param group with `weight_decay=0`. |
+| `optimizer_params.no_decay_1d` | `false` | When `true`, 1D parameters (biases, norm scales, embeddings) are placed in a separate param group with `weight_decay=0`. The key also works one level up, directly under `optimizer`. |
 
-All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `momentum`, etc.) are forwarded straight to the optimizer's constructor. Defaults and accepted keys depend on which optimizer you picked - check [torch.optim](https://docs.pytorch.org/docs/2.12/optim.html#algorithms) or the [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) reference for the specific class.
+All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `momentum`, etc.) are forwarded straight to the optimizer's constructor. Defaults and accepted keys depend on which optimizer you picked - check [torch.optim](https://docs.pytorch.org/docs/stable/optim.html#algorithms) or the [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) reference for the specific class.
 
 !!! example "AdamW vs Lion"
     ```yaml
@@ -66,14 +70,16 @@ All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `moment
 
 ## `training.scheduler`
 
+The whole block is optional. Remove `scheduler` from the config to train at the constant learning rate of `optimizer_params.lr`. Do not write `scheduler_name: null` for this, because the run then stops with a `TypeError`.
+
 | Key | Default | Description |
 |-----|---------|-------------|
-| `scheduler_name` | `null` | Scheduler class. See [Choosing a scheduler](#choosing-a-scheduler) below. `null` disables scheduling (constant LR at `optimizer_params.lr`). |
+| `scheduler_name` | (required) | Scheduler class. See [Choosing a scheduler](#choosing-a-scheduler) below. |
 | `scheduler_params` | `{}` | Scheduler-specific parameters passed straight to the constructor. |
-| `interval` | `step` | When the scheduler advances. Must match the scheduler's declared `STEP_UNIT`, see the warning below. |
+| `interval` | `step` | When the scheduler advances. `step` or `epoch`. |
 | `monitor` | `val_metrics/loss` | Metric watched by plateau-style schedulers. Ignored otherwise. |
 
-### Choosing a scheduler
+### Choosing a Scheduler
 
 Most fixed-budget runs use `OneCycleLR` or `OneCycleLRWithTail`. Use `WSD` if you want a long flat-at-peak phase and a sharp cooldown, typically for continual-training setups. The `WarmupFlat*Decay` family is the per-epoch counterpart of WSD.
 
@@ -89,7 +95,7 @@ Most fixed-budget runs use `OneCycleLR` or `OneCycleLRWithTail`. Use `WSD` if yo
 | `FlatDecay` | constant -> decay | Warmup is handled elsewhere or unnecessary. |
 | `AttentionWarmup`, `SqrtExpWarmup` | Transformer-style $1/\sqrt{t}$ shape | Reproducing the original "Attention Is All You Need" schedule. |
 
-Any scheduler in [PyTorch's `torch.optim.lr_scheduler`](https://docs.pytorch.org/docs/2.12/optim.html#how-to-adjust-learning-rate) or [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) is also resolvable by class name (for example `cosine_annealing_with_warmup`).
+Any scheduler in [PyTorch's `torch.optim.lr_scheduler`](https://docs.pytorch.org/docs/stable/optim.html#how-to-adjust-learning-rate) or [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) is also resolvable by class name (for example `cosine_annealing_with_warmup`).
 
 !!! tip "Training past the planned budget"
     Stock `OneCycleLR` raises `ValueError` once stepped past `total_steps`. To extend training at the floor LR without rewriting the schedule, switch to `OneCycleLRWithTail`. It is a drop-in subclass with identical parameters that pins LR at `final_lr` after `total_steps`. The cosine shape inside the budget is unchanged.
@@ -114,14 +120,16 @@ Any scheduler in [PyTorch's `torch.optim.lr_scheduler`](https://docs.pytorch.org
 
 ## `training.ema`
 
-Exponential moving average of model weights via `EMACallback`.
+Exponential moving average of model weights via `EMACallback`. For the callback of Lightning instead, see [`training.lit_ema`](#traininglit_ema). Set one of the two blocks. Both blocks together stop the run with an error.
 
-**Shadow weights** are a second copy of the model parameters maintained alongside the
+Shadow weights are a second copy of the model parameters maintained alongside the
 training weights. They are never used during the forward or backward pass - training
 always runs on the original (fast) weights. At validation and test time the shadow
 weights are swapped into the model so that metrics reflect the averaged parameters, then
 swapped back out before the next training step. Checkpoints also save the shadow weights,
-so inference uses the averaged model.
+so inference uses the averaged model. The update rule is the one of
+[arxiv:1703.01780](https://arxiv.org/abs/1703.01780), which keeps the
+same kind of averaged copy of the weights.
 
 Configure the decay warmup the same way as the `OneCycleLR` scheduler block: describe the
 run by steps per epoch and epochs, and the warmup length as a fraction of the run. The
@@ -175,7 +183,7 @@ the clamp holds it there.
     replaces. `warmup_gamma` is no longer a config key - it is derived from `pct_start`,
     so remove it from any old config (a leftover value is ignored, not read).
 
-### Warmup formula
+### Warmup Formula
 
 The config above resolves to a decay $\alpha$ and a scale $\gamma$. The effective decay
 the callback applies at step $t$ is
@@ -202,7 +210,7 @@ where $\theta$ is the current model parameters. During warmup $\alpha_t$ is smal
 the shadow tracks the model closely. After the ramp it stabilizes at the target decay
 and the shadow averages over a window of $\approx 1/(1-\alpha)$ steps.
 
-The target decay sets the **EMA averaging window** - the characteristic number of steps
+The target decay sets the EMA averaging window - the characteristic number of steps
 over which the shadow weights are averaged, $\text{window} = 1/(1 - \alpha)$:
 
 | `decay` | window | character |
@@ -213,7 +221,7 @@ over which the shadow weights are averaged, $\text{window} = 1/(1 - \alpha)$:
 
 ### Setting `reset_at_step` and `decay_after_reset`
 
-These are only relevant for **WSD-style schedules** (Warmup-Stable-Decay). Leave both
+These are only relevant for WSD-style schedules (Warmup-Stable-Decay). Leave both
 `null` when using `OneCycleLR` or cosine annealing.
 
 The problem `reset_at_step` solves: during the stable phase the shadow accumulates a
@@ -241,9 +249,9 @@ window should be smaller to avoid the shadow still lagging at the end of trainin
 window of 5-10% of the decay-phase length is a reasonable starting point:
 
 ```python
-decay_steps      = num_decay_steps           # e.g. 162797
-window_after     = decay_steps * 0.05        # 8140 steps
-decay_after_reset = 1 - 1 / window_after     # ≈ 0.9999
+decay_steps = num_decay_steps  # e.g. 162797
+window_after = decay_steps * 0.05  # 8140 steps
+decay_after_reset = 1 - 1 / window_after  # ≈ 0.9999
 ```
 
 If `decay_after_reset` is `null`, it inherits `decay` - the same window as before the
@@ -254,7 +262,7 @@ reset. That is usually too large for a short cooldown phase.
     designed for the sharp stable-to-decay boundary in WSD and has no meaningful
     analogue in smooth schedules.
 
-### Other parameters
+### Other Parameters
 
 **`warmup_power`** shapes the curvature of the ramp. The default $\tfrac{2}{3}$ matches
 the EMA warmup exponent used in Adam. Set to `0` to disable the ramp entirely and use
@@ -265,3 +273,26 @@ decay start at 0, making the shadow a pure copy of the model at step 1 and rampi
 from there. A non-zero value (e.g. `0.5`) forces the shadow to carry at least some
 memory from the very first step, which can reduce early-epoch val metric noise if the
 model changes rapidly at the start of training.
+
+## `training.lit_ema`
+
+The other way to average the weights. This block builds the `EMAWeightAveraging` callback of Lightning in place of the `EMACallback` of SeeSawML. It holds the decay constant, so it has no warmup ramp and no reset. Use [`training.ema`](#trainingema) when you want those two.
+
+Set `ema` or `lit_ema`, not both. Two blocks together stop the run with an error.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `decay` | `0.999` | EMA decay. The averaging window is `1 / (1 - decay)` steps. |
+| `update_every_n_steps` | `1` | Number of steps between two updates of the average. |
+| `update_starting_at_step` | `null` | First step of the averaging. `null` starts at the first step. |
+| `update_starting_at_epoch` | `null` | First epoch of the averaging. `null` starts at the first epoch. |
+| `device` | `null` | Device that holds the averaged weights. `null` keeps them on the device of the model. Use `cpu` to save GPU memory. |
+| `use_buffers` | `true` | Average the buffers of the model as well as the parameters. |
+
+!!! example "Lightning EMA config"
+    ```yaml
+    lit_ema:
+      decay: 0.999
+      update_every_n_steps: 1
+      device: cpu
+    ```

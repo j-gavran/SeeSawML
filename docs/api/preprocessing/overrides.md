@@ -1,4 +1,4 @@
-# overrides
+# Overrides
 
 ::: seesawml.preprocessing.overrides
     options:

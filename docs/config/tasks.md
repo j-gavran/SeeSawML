@@ -1,38 +1,33 @@
 # `tasks_config`
 
-Used by: `train`, `validate`, `test`, `onnx-export`.
-
 A task is a self-contained learning objective: it owns its own output head, its own loss, and its own metrics. The trainer combines tasks into a single objective
 
 $$
-\mathcal{L}_{\text{total}} \;=\; \sum_t \lambda_t \cdot \mathcal{L}_t
+\mathcal{L}_{\text{total}} \,=\, \sum_t \lambda_t \cdot \mathcal{L}_t
 $$
 
 where each $\mathcal{L}_t$ is computed by one entry under `tasks` below.
 
-## Top-level
+## Top-Level
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `classes` | (required if any task references `*classes`) | Ordered list of class names. Shared by classification and any signal-anchored regression task. |
-| `tasks` | (required) | List of task definitions. Each entry instantiates one [`Task`](../api/models/tasks/#seesawml.models.tasks.base.Task) subclass via the `name` (or `kind`) field. |
+| `tasks` | (required) | List of task definitions. Each entry instantiates one `Task` subclass via the `name` (or `kind`) field. |
 
-!!! tip "YAML anchors for `classes`"
-    Define `classes` once at top level under an anchor (`classes: &classes [...]`) and reference it from each task with `*classes`. This keeps the classification class list and any `signal_class_names` in `resonance_regression` consistent.
-
-## Registered task kinds
+## Registered Task Kinds
 
 Set `name` (or its alias `kind`) on each entry to select which task to build. The full registry:
 
-| `name` | Class | Purpose |
-|---|---|---|
-| `classification` | [`ClassificationTask`](../api/models/tasks/#seesawml.models.tasks.classification.ClassificationTask) | Main supervised objective. Multiclass softmax or binary logit. |
-| `energy_momentum` | [`EnergyMomentumTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.EnergyMomentumTask) | Regress per-event total visible 4-momentum. |
-| `resonance_regression` | [`ResonanceRegressionTask`](../api/models/tasks/#seesawml.models.tasks.auxiliary.ResonanceRegressionTask) | Regress an invariant-mass resonance on signal events. |
-| `mean_weight_regression` | [`MeanWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression.MeanWeightRegressionTask) | Direct regression of the class-conditional mean signed MC weight, by MSE or opt-in beta-NLL. Composes the [physical posterior at inference](inference.md#composed-posterior). |
-| `mdn_weight_regression` | [`MDNWeightRegressionTask`](../api/models/tasks/#seesawml.models.tasks.weight_regression_mdn.MDNWeightRegressionTask) | Mixture density of the signed MC weight in per-(source, class) asinh units; its closed-form mean composes the same posterior. |
+| `name` | Purpose |
+|---|---|
+| `classification` | Main supervised objective. Multiclass softmax or binary logit. |
+| `energy_momentum` | Regress per-event total visible 4-momentum. |
+| `resonance_regression` | Regress an invariant-mass resonance on signal events. |
+| `mean_weight_regression` | Regress the mean signed MC weight of each class directly. The loss is MSE, or beta-NLL when you set `nll: true`. The head then composes the [physical posterior at inference](inference.md#composed-posterior). |
+| `mdn_weight_regression` | Fit a mixture density of the signed MC weight. The fit works in asinh units, with one scale for each pair of source and class. The mean of the mixture has a closed form, and it composes the same posterior as `mean_weight_regression`. |
 
-## Common task fields
+## Common Task Fields
 
 These keys are accepted on every task entry.
 
@@ -41,7 +36,7 @@ These keys are accepted on every task entry.
 | `name` | (required) | Task kind. Looks up the `Task` subclass in the registry. `kind` is accepted as a synonym. |
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
-| `learnable_weight` | `false` | Learn per-task uncertainty weighting (Kendall et al. style). Overrides `lambda` when enabled. Supported by `classification`. The regression auxiliaries (`energy_momentum`, `resonance_regression`, `mean_weight_regression`, `mdn_weight_regression`) currently reject this. |
+| `learnable_weight` | `false` | Learn per-task uncertainty weighting. Overrides `lambda` when enabled. Supported by `classification`. Adapted from [arxiv:1705.07115](https://arxiv.org/abs/1705.07115). |
 | `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
@@ -66,14 +61,8 @@ The projection head sits between the backbone's pooled per-event features `(B, e
 | `act_out` | `null` | Output activation. `null` returns raw logits (correct for `ce` and BCE-with-logits losses). |
 | `init_std` | `0.02` | Std for truncated-normal initialization of the final projection. Bias is zero-initialized. |
 | `detach_features` | `false` | Feed the head `pooled.detach()`, so the head's gradient never reaches the shared backbone. The trainer clips such a head's parameters as a separate group. |
-| `embedding_residual` | `false` | Add a LayerNorm'd masked mean of the post-composer embedding tokens to the head's input, giving the head a view of the inputs upstream of the encoder. |
+| `embedding_residual` | `false` | Add a LayerNorm masked mean of the post-composer embedding tokens to the head's input, giving the head a view of the inputs upstream of the encoder. |
 | `detach_embedding_residual` | `true` | Detach that residual. With `detach_features` this makes the head a pure probe. Set to `false` to let the head's loss train the embedders through the residual. |
-
-!!! note "Head input options apply to every task"
-    `detach_features`, `embedding_residual` and `detach_embedding_residual` are wrappers around the built head, so any task can use them. `embedding_residual` needs a backbone that supplies the pool -- `ParticleTransformer` and `DeepSets` both do.
-
-!!! note "Residual connections"
-    A residual is added only around blocks whose input and output widths are equal. When `hidden_dim` differs from the backbone embedding dim, the last block changes width and runs without a residual, while the earlier blocks keep theirs.
 
 !!! example "Deeper SwiGLU head with residual connections"
     With `hidden_dim` left at the embedding dim, every block keeps the same width, so all three carry a residual.
@@ -97,24 +86,18 @@ The main supervised task. Multiclass when `len(classes) > 2`, binary otherwise.
 | `classes` | (required) | Class list for this task. Length sets `n_classes`. Falls back to the top-level `classes`. |
 | `n_classes` | (required if `classes` absent) | Plain integer alternative when class names aren't needed. |
 | `loss` | (falls back to global `training.loss`) | Loss block, see [`loss`](#loss). |
-| `class_weights` | `null` | Per-class loss reweighting. `auto` computes power-scaled inverse-frequency weights per source from the count pickles produced by `seesawml weights --class`. When a weight head is composed at inference, the wrapper removes this known tilt, so `auto` is also the right choice for MC-weighted models. A `{class_name: weight}` dict applies an explicit shared-across-sources weight vector through `loss_params.weight`. |
+| `class_weights` | `null` | Per-class loss reweighting. `auto` computes power-scaled inverse-frequency weights per source from the count pickles produced by `seesawml weights --class`. A `{class_name: weight}` dict applies an explicit shared-across-sources weight vector through `loss_params.weight`. |
 | `class_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency (equal gradient mass per class), `0.5` = sqrt scaling, `0.0` = uniform. |
 | `use_mc_weights` | `false` | Multiply the per-event loss by the MC weight `view.w`. Pair with the per-source per-class normalization pickles from `seesawml weights --mc` to keep the average normalized weight $\sim 1$ inside each cell. |
-
-!!! warning "Don't double up class weights"
-    Setting `class_weights` together with `loss.loss_params.weight` raises at construction time. Both branches add a class weight inside `loss`, so combining them applies the weights twice.
-
-!!! note "Global `source_weights` lives elsewhere"
-    Cross-source gradient rebalancing is configured under `training.source_weights` in the training config because it applies to every task, not just classification.
 
 ### `loss`
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `loss_name` | `ce` | Loss function. `ce` = cross-entropy, `sigmoid_focal` = binary focal loss, `multiclass_focal` = multiclass focal loss, or any supported class name exposed by the [losses module](../api/training/losses/#seesawml.training.losses). |
-| `loss_params` | `{}` | Kwargs forwarded to the loss, e.g. `label_smoothing` for `ce` or `gamma` for the focal losses. `weight` (an explicit per-class weight vector) is mutually exclusive with task-level `class_weights`. |
+| `loss_params` | `{}` | Kwargs forwarded to the loss, e.g. `label_smoothing` for `ce` or `gamma` for the focal losses. |
 
-## Auxiliary regression tasks
+## Auxiliary Regression Tasks
 
 The auxiliary regression heads below share a common shape: a small Gaussian likelihood
 in a transformed target space. Each head emits two scalars per output component, a mean
@@ -141,13 +124,11 @@ Predict the per-event sum of visible 4-momentum `(E, px, py, pz)` (or `(E, |pT|,
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, `phi`, optional `energy`, optional `rest_mass`, optional `valid`. See [Modality kinematic spec](#modality-kinematic-spec). |
+| `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, and `phi`, plus the optional `energy`, `rest_mass`, and `valid`. `rest_mass` takes a number in GeV or the string `default`, which reads the PDG mass of the modality. The example below shows the shape. |
 | `phi_invariant` | `false` | Collapse `(px, py)` into $\lvert p_T \rvert$, giving a 3-component target invariant under a global $\phi$ rotation. |
 | `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)` so $\sigma$ stays strictly positive. |
 
 The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-conditioned for both the strictly-positive $E$ and the signed momentum components.
-
-#### Modality kinematic spec
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -173,12 +154,12 @@ The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-cond
 
 ### `resonance_regression`
 
-Regress a known invariant-mass resonance on signal events. The head emits one `(mu, sigma)` per event and the loss has two branches: an **anchor** term pulling `mu` toward $\log(1 + m_{\text{target}})$ on signal events, and an optional **consistency** term pulling `mu` toward the precomputed event-level invariant mass on the same signal events.
+Regress a known invariant-mass resonance on signal events. The head emits one `(mu, sigma)` per event and the loss has two branches: an anchor term pulling `mu` toward $\log(1 + m_{\text{target}})$ on signal events, and an optional consistency term pulling `mu` toward the precomputed event-level invariant mass on the same signal events.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `target_mass_gev` | (required) | Resonance mass in GeV (e.g. `125.0` for $H$). |
-| `signal_class_names` | `null` | Class names that count as signal. Resolved against the shared `classes` list. Use this **or** `signal_class_indices`, not both. |
+| `signal_class_names` | `null` | Class names that count as signal. Resolved against the shared `classes` list. Use this or `signal_class_indices`, not both. |
 | `signal_class_indices` | `null` | Integer indices of the signal classes. Direct alternative to `signal_class_names` when the class list isn't shared. |
 | `signal_weight` | `1.0` | Coefficient on the mass-anchor term. Set to `0.0` for consistency-only mode. |
 | `consistency_field` | `null` | Branch name of the precomputed event-level invariant mass (e.g. `mcc`, `mbb`, `mll`). Set to `null` to disable the consistency branch entirely. |
@@ -209,39 +190,35 @@ Both branches operate in `log1p`-mass space and are restricted to signal events,
       consistency_modality: bb_pair
     ```
 
-## Weight-regression heads
+## Weight-Regression Heads
 
 Learn the class-conditional mean MC weight $\bar w_k(x) = \mathbb{E}[W \mid x, K{=}k]$.
-At inference the [`InferenceWrapper` composition](inference.md#composed-posterior)
-multiplies it into the classifier posterior, giving the physical posterior
+At inference it is multiplied into the classifier posterior, giving the physical posterior
 $\pi(k\mid x) \propto \bar w_k(x)\, q(k\mid x)$.
 
 A classifier trained on cross-entropy counts every event once, but MC weights vary by
 orders of magnitude between and within classes (k-factor slices, campaigns,
 negative-weight NLO events), so the classifier posterior is not the physical mixture.
-Predicting the mean weight per event and folding it in at inference recovers the
+Predicting the mean weight per event and putting it in at inference recovers the
 physical answer without changing how the classifier trains.
 
 Two task kinds provide the mean: [`mean_weight_regression`](#mean_weight_regression)
 regresses it directly, [`mdn_weight_regression`](#mdn_weight_regression) fits the full
-conditional density in asinh space and reads the mean off in closed form. The wrapper,
-the trackers, and the ONNX export consume either one the same way, and the training
-pre-pass resolves the statistics the selected head needs from the
-[`seesawml weights --mc`](../start/run.md#seesawml-weights) caches.
+conditional density in asinh space and reads the mean off in closed form.
 
 <figure markdown="span">
   ![Weight regression wiring](../images/weight_regression.png){ width="800" }
-  <figcaption>How the weight head hangs off the shared model. Solid arrows carry
+  <figcaption>How the weight head uses the shared model. Solid arrows carry
   gradient, dotted arrows are detached, dashed arrows run only at inference.</figcaption>
 </figure>
 
-With the probe settings used in the examples below (`detach_features: true`,
+With the settings used in the examples above (`detach_features: true`,
 `embedding_residual: true` in the [`head`](#head) block), only the classifier trains the
 backbone: the weight head reads the pooled features through detached connections.
 
 ### `mean_weight_regression`
 
-The head emits one raw number per class, the conditional mean of the **signed** weight,
+The head uses one raw number per class, the conditional mean of the signed weight,
 and only the realized class's column enters the loss. With the default
 `standardize_by_z: true` the target is $W / Z_{sk}$, where
 $Z_{sk} = \mathbb{E}[W\mid s,k]$ is frozen from the MC-weight pickles by the training
@@ -253,33 +230,23 @@ $$
 \bar w_k(x) = Z_{sk}\, g_k(x).
 $$
 
-With `exp_mean: true` the head output is read as the *logarithm* of that mean instead, and
+With `exp_mean: true` the head output is read as the logarithm of that mean instead, and
 every readout exponentiates it:
 
 $$
 \bar w_k(x) = Z_{sk}\,\exp g_k(x).
 $$
 
-That reparameterizes the mean function, not the target, so least squares still elicits the
-conditional mean. It buys $\bar w > 0$, so the $\log \bar w$ of the
-[composed posterior](inference.md#composed-posterior) stops reaching its floor, and it starts the
-fit in the right place, $g \approx 0$ giving $\bar w \approx Z_{sk}$. It costs the ability to
-represent a *negative* conditional mean: where negative-weight events win, $\exp g$ saturates
-towards zero and that class silently contributes the floor instead. Leave it off if you expect
-such a region, and never pair it with a negative $Z_k$. Keep the composition floor either way,
-since nothing clamps the exponent. Off by default because a checkpoint trained without it emits
-the mean itself, and reading that as a logarithm corrupts the composition with no error anywhere.
-
-With `nll: true` the head emits $2K$ values (means and log-variances) and trains with
-beta-NLL ([Seitzer et al.](https://arxiv.org/abs/2203.09168)) instead of MSE; the
+With `nll: true` the head returns $2K$ values (means and log-variances) and trains with
+beta-NLL (see [this](https://arxiv.org/abs/2203.09168)) instead of MSE, the
 composition still reads only the $K$ means.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `classes` | (falls back to top-level `classes`) | Class list. Its length $K$ **must** equal the classification task's. |
-| `n_classes` | -- | Alternative to `classes` when the names are not needed. Must be $\ge 2$. |
+| `n_classes` | - | Alternative to `classes` when the names are not needed. Must be $\ge 2$. |
 | `lambda` | `1.0` | Per-task loss weight. |
-| `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$; composition then requires an explicit finite, positive $Z$ table. |
+| `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$, composition then requires an explicit finite, positive $Z$ table. |
 | `exp_mean` | `false` | Read the head output as $\log \bar w$ and exponentiate it, pinning $\bar w > 0$. Off by default: a checkpoint trained without it emits the mean itself. |
 | `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` and the legacy `heteroscedastic: true` select the same mode. |
 | `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
@@ -330,18 +297,16 @@ $$
 =\lambda_{sk}^2\operatorname{Var}(\sinh t\mid x,k).
 $$
 
-Monitoring exports the variance as `modeled_variance_<class>`.
-
 | Key | Default | Description |
 |-----|---------|-------------|
-| `classes` | (falls back to top-level `classes`) | Class list; its length is the classifier width $K$. |
-| `n_classes` | -- | Alternative to `classes`; must be $\ge 2$. |
+| `classes` | (falls back to top-level `classes`) | Class list, its length is the classifier width $K$. |
+| `n_classes` | - | Alternative to `classes`, must be $\ge 2$. |
 | `lambda` | `1.0` | Per-task loss weight. |
 | `n_components` | `8` | Gaussian components per class. |
 | `sigma_eps` | `0.05` | Positive component-scale floor in asinh units. |
-| `sigma_max` | `6.0` | Component-scale ceiling for the moment readout; bounds the $e^{\sigma^2/2}$ amplification. The NLL sees the uncapped scale, so watch the `sigma_at_cap_frac` metric (fraction of component scales above the cap). |
+| `sigma_max` | `6.0` | Component-scale ceiling for the moment readout, bounds the $e^{\sigma^2/2}$ amplification. The NLL sees the uncapped scale, so watch the `sigma_at_cap_frac` metric (fraction of component scales above the cap). |
 | `entropy_floor` | disabled | Optional `{tau, anneal_epochs}` training-only entropy bonus. Its coefficient anneals linearly from `tau` to zero. |
-| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$, the mean initialization, and the label-shift $Z$ from the MC-weight caches; the resolved tables are frozen into the saved config. Raises when a `(source, class)` cell has no events. |
+| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$, the mean initialization, and the label-shift $Z$ from the MC-weight caches, the resolved tables are frozen into the saved config. Raises when a `(source, class)` cell has no events. |
 | `task_name` | `mdn_weight_regression` | Name override used by wrapper/tracker `weight_task`. |
 | `head` | `null` | Projection head block. Output width is $3KM$ (mixture logits, means, raw scales), and `act_out` must remain `null`. |
 
@@ -365,13 +330,14 @@ Monitoring exports the variance as `modeled_variance_<class>`.
     ```
 
 !!! warning "Composition needs an unweighted count posterior"
-    `class_weights: auto` is fine because the wrapper removes its stored tilt exactly.
-    `use_mc_weights`, manual loss weights, label smoothing, and focal training losses
-    are not removable this way and trigger a warning when a weight head is composed.
+    `class_weights: auto` is fine because the wrapper removes its stored bias exactly at inference.
 
-## Putting it together
+## Putting It Together
 
-!!! example "Multi-task config with classification + one auxiliary"
+!!! example "Every task kind in one config"
+    The two weight heads are alternatives, so `mdn_weight_regression` stays commented out.
+    Pick one of them, or neither.
+
     ```yaml
     classes: &classes
       - ttH_cc
@@ -385,6 +351,7 @@ Monitoring exports the variance as `modeled_variance_<class>`.
       - ttbar_enhanced_HFlight
 
     tasks:
+      # 1. the main classifier
       - name: classification
         lambda: 1.0
         classes: *classes
@@ -399,14 +366,62 @@ Monitoring exports the variance as `modeled_variance_<class>`.
           hidden_dim: 256
           dropout: 0.1
 
+      # 2. auxiliary: the total visible 4-momentum of the event
+      - name: energy_momentum
+        lambda: 0.05
+        phi_invariant: true
+        sigma_min: 1.0e-3
+        modalities:
+          - {modality: jet, pt: jet_pt, eta: jet_eta, phi: jet_phi, energy: jet_e}
+          - {modality: el,  pt: el_pt,  eta: el_eta,  phi: el_phi,  rest_mass: default}
+          - {modality: mu,  pt: mu_pt,  eta: mu_eta,  phi: mu_phi,  rest_mass: default}
+        head:
+          n_layers: 2
+          hidden_dim: 128
+
+      # 3. auxiliary: the mass of a resonance, on the signal events only
       - name: resonance_regression
         task_name: resonance_mcc
         lambda: 0.01
         signal_class_names: [ttH_cc]
         target_mass_gev: 125.0
+        signal_weight: 1.0
         consistency_field: mcc
         consistency_modality: cc_pair
+        consistency_weight: 0.5
         head:
           n_layers: 1
           hidden_dim: 128
+
+      # 4. the weight head, for the composed posterior at inference
+      - name: mean_weight_regression
+        task_name: weight_reg
+        lambda: 1.0
+        classes: *classes
+        standardize_by_z: true
+        exp_mean: false
+        nll: false
+        head:
+          n_layers: 2
+          act_out: null
+          detach_features: true
+          embedding_residual: true
+
+      # 4b. the other weight head. Use this one or the one above, not both.
+      # - name: mdn_weight_regression
+      #   task_name: weight_reg
+      #   lambda: 1.0
+      #   classes: *classes
+      #   n_components: 8
+      #   sigma_eps: 0.05
+      #   sigma_max: 6.0
+      #   lambda_from_weights: true
+      #   entropy_floor:
+      #     tau: 0.01
+      #     anneal_epochs: 10
+      #   head:
+      #     n_layers: 2
+      #     act_out: null
+      #     detach_features: true
+      #     embedding_residual: true
     ```

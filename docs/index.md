@@ -1,10 +1,10 @@
-# Welcome to SeeSawML documentation
+# Welcome to SeeSawML Documentation
 
 A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal, multi-task training that runs end-to-end from raw ROOT or converted HDF5 inputs to an exported ONNX model, with every step driven by YAML.
 
 ---
 
-## Start here
+## Start Here
 
 <div class="grid cards" markdown>
 
@@ -30,7 +30,7 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
     Every command is driven by a YAML config. The reference covers each block, its defaults, and worked examples.
 
-    [Config reference](config/index.md) · [YAML](start/config_yaml.md)
+    [Framework](config/index.md) · [YAML](start/config_yaml.md)
 
 -   :computer: **Command reference**
 
@@ -65,7 +65,7 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
 -   :wrench: **Backbones**
 
-    [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface.
+    [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface. Easy to add your own backbone.
 
 -   :package: **Data loading**
 
@@ -79,7 +79,7 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
 ---
 
-## Documentation map
+## Documentation Map
 
 <div class="grid cards" markdown>
 
@@ -89,25 +89,13 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
     [Open](start/install.md)
 
--   :microscope: **Models**
+-   :notebook_with_decorative_cover: **Framework**
 
-    Per-backbone architecture notes (Deep Sets, Particle Transformer, and more).
+    Per-group YAML options with defaults and worked examples, the architecture notes for each backbone, and the evaluation references.
 
-    [Open](models/deep_sets.md)
+    [Config groups](config/index.md) · [Architectures](models/deep_sets.md) · [Evaluation](config/discriminants.md)
 
--   :bar_chart: **Evaluation**
-
-    Discriminants, significance, ONNX export pipeline.
-
-    [Open](evaluation/discriminants.md)
-
--   :notebook_with_decorative_cover: **Config Reference**
-
-    Per-section YAML options, defaults, and worked examples.
-
-    [Open](config/index.md)
-
--   :books: **API Reference**
+-   :books: **API**
 
     Auto-generated module documentation from the source.
 

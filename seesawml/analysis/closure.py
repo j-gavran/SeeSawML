@@ -32,7 +32,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.inference.closure_plotting import (
+from seesawml.analysis.closure_plotting import (
     combine_merged_hists,
     keep_dataset_names,
     merge_hists,

@@ -7,7 +7,7 @@ A model trained using SeeSawML can be exported to the ONNX format for interopera
 
 Alongside the `.onnx` file, a `_metadata.json` is saved automatically. This JSON is the contract between the Python training pipeline and C++ inference (made for TNAnalysis) - it contains everything needed to set up input buffers and interpret outputs without inspecting the ONNX graph.
 
-Each export bundle is single-source and single-task. The `source_name`, `source_id`, `task_name`, and per-class `training_yields` are made from the choice you make in the inference config (see [the inference config reference](../config/inference.md)).
+Each export bundle is single-source and single-task. The `source_name`, `source_id`, `task_name`, and per-class `training_yields` are made from the choice you make in the inference config (see [the inference config reference](inference.md)).
 
 !!! Example "Example metadata for a multiclass classification model"
 
@@ -58,7 +58,7 @@ Each export bundle is single-source and single-task. The `source_name`, `source_
     }
     ```
 
-### Required fields
+### Required Fields
 
 | Field | Type | Description |
 |---|---|---|
@@ -68,7 +68,7 @@ Each export bundle is single-source and single-task. The `source_name`, `source_
 | `feature_names` | `dict[str, list[str]]` | Column names per input, in the exact order the model expects them. Keys are bare modality names (`jets`, `electrons`, `events`, ...) - the C++ side strips the `X_` prefix from each ONNX input tensor name to derive these. For jagged inputs the last entry is the type/valid field (configurable via `valid_type_field`, defaults to `"valid"`). |
 | `max_objects` | `dict[str, int]` | Padding dimension per jagged input, keyed by the same bare modality name as `feature_names`. Omitted for pure-flat exports. |
 
-### Source, task, and framework fields
+### Source, Task, and Framework Fields
 
 These fields pin the single source and task the bundle was exported for, plus enough provenance to trace it back to a training run. They are written when available and omitted otherwise.
 
@@ -81,11 +81,11 @@ These fields pin the single source and task the bundle was exported for, plus en
 | `commit_hash` | `str` | Git commit of the SeeSawML checkout that produced the export. |
 | `framework` | `"SeeSawML"` | Always `"SeeSawML"`. Identifies the producing framework. |
 
-### Composed-posterior provenance
+### Composed-Posterior Provenance
 
 A composed export additionally carries a `weight_correction` object recording the
 composition settings, so a composed and an uncomposed bundle can be told apart from the
-sidecar alone. The C++ scorer does not need it to execute the graph.
+metadata file alone. The C++ scorer does not need it to execute the graph.
 
 | Field | Type | Description |
 |---|---|---|
@@ -99,7 +99,7 @@ sidecar alone. The C++ scorer does not need it to execute the graph.
     The metadata dict keys (`jets`, `events`, ...) are *not* the ONNX input tensor names (`X_jets`, `X_events`, ...). TNAnalysis enumerates the ONNX session's inputs, strips the `X_` prefix from each tensor name, and uses the result as the lookup key into `feature_names` and `max_objects`. SeeSawML's `onnx_export.py` applies the same strip when writing the JSON so the two sides agree.
 
 !!! note "MC-weighted models export the physical posterior directly"
-    For MC-weighted models the graph contains the [composed posterior](../config/inference.md#composed-posterior), so the `probs` tensor is directly the physical posterior and metadata `output` is `physical_posterior`.
+    For MC-weighted models the graph contains the [composed posterior](inference.md#composed-posterior), so the `probs` tensor is directly the physical posterior and metadata `output` is `physical_posterior`.
 
 ## C++ Inference in TNAnalysis
 

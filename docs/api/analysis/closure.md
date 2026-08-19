@@ -1,5 +1,5 @@
-# closure
+# Closure
 
-::: seesawml.inference.closure
+::: seesawml.analysis.closure
     options:
         show_root_heading: true

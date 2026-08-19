@@ -1,4 +1,4 @@
-# tracker_plotting
+# Tracker Plotting
 
 ::: seesawml.monitoring.tracker_plotting
     options:

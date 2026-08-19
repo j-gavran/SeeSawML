@@ -1,4 +1,4 @@
-# dataset_scaling
+# Dataset Scaling
 
 ::: seesawml.preprocessing.dataset_scaling
     options:

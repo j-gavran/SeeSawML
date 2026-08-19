@@ -1,4 +1,4 @@
-# significance
+# Significance
 
 ::: seesawml.analysis.significance
     options:

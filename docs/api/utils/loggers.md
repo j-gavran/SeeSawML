@@ -1,4 +1,4 @@
-# loggers
+# Loggers
 
 ::: seesawml.utils.loggers
     options:

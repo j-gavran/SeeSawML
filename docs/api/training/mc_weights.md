@@ -1,4 +1,4 @@
-# mc_weights
+# MC Weights
 
 ::: seesawml.training.mc_weights
     options:

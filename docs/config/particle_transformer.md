@@ -1,22 +1,22 @@
 # Particle Transformer Config
 
-`model: ParticleTransformer` in `backbone_config`. See [backbone_config](backbone.md) for `checkpoint`, `inference`, `backbone.pooling`, `backbone.attention`, and `backbone.attention.sdp_backend` fields shared by all models.
+Set `model: ParticleTransformer` in `backbone_config`.
 
 ## `backbone`
+
+These keys are read only by ParticleTransformer. All models also share `source_conditioning_mode`, `compile`, `compile_kwargs`, and `recompile_limit`. See [`backbone`](backbone.md#backbone) for those keys.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `model` | (required) | `ParticleTransformer` |
-| `depth` | (required) | Number of particle self-attention layers. |
-| `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each residual branch. Recommended: `null` for depth ≤ 4, `1e-4` for depth 5-18, `1e-5` for depth 24+. |
-| `source_conditioning_mode` | `additive` | `additive` or `null`. |
-| `compile` | `true` | `torch.compile` the backbone. |
-| `compile_kwargs.fullgraph` | `true` | No Python control flow through the model. Forced to `false` on the varlen layout (the attention kernel runs outside the compiled graph). |
-| `compile_kwargs.dynamic` | `true` | Allow variable sequence lengths. Forced to `true` on the varlen layout. |
+| `depth` | `3` | Number of particle self-attention layers. |
+| `layer_scale_init` | `null` | Initial value on each residual branch. Recommended: `null` for depth ≤ 4, `1e-4` for depth 5-18, `1e-5` for depth 24+. The builder also accepts this key under `backbone.attention`, but the value here wins. Adapted from [arxiv:2103.17239](https://arxiv.org/abs/2103.17239). |
 
 ## `backbone.particle_attention`
 
 All pairwise channels (kinematic, MET, and flavor-tag) are computed without gradients and feed one shared embedding network configured under `pairwise_embedder`. Each modality entry declares its kinematic columns and quantities, plus optional `met` and `ftag` blocks that opt the modality into the static MET and flavor-tag channels.
+
+The block is optional. Omit `particle_attention`, or omit its `modalities` list, and the model runs plain attention with no pairwise bias.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -36,9 +36,9 @@ Per-modality entry keys:
 | `met` | `null` | MET pairwise channels for this modality. See [MET pairwise channels](#met-pairwise-channels). |
 | `ftag` | `null` | Flavor-tag pairwise channels for this modality. See [flavor-tag channels](#flavor-tag-ftag-channels). |
 
-Channel gating is per pair and OR-style: a channel is active for the pair $(i, j)$ when at least one of the two tokens' modalities lists it. Inactive channels are zeroed before the shared embedder.
+Channel gating is per pair and OR-style: a channel is active for the pair $(i, j)$ when at least one of the two token modalities lists it. Inactive channels are zeroed before the shared embedder.
 
-### Pairwise embedder
+### Pairwise Embedder
 
 The shared trunk is an optional learnable per-channel affine on the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head.
 
@@ -57,9 +57,9 @@ The shared trunk is an optional learnable per-channel affine on the raw channels
 !!! note "When to use `input_affine`"
     The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the embedder a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.
 
-### MET pairwise channels
+### MET Pairwise Channels
 
-Adding a `met` block to a modality entry contributes static MET pair channels to the shared embedder for that modality's tokens. For each MET quantity the pair gets two symmetric channels, the sum and the absolute difference of the two per-particle values. MET is event-level, so every modality that declares the block must declare it identically. The only per-modality knob is whether the block is present. A YAML anchor keeps the repetition out of the config (see the example below).
+Adding a `met` block to a modality entry contributes static MET pair channels to the shared embedder for that modality's tokens. For each MET quantity the pair gets two symmetric channels, the sum and the absolute difference of the two per-particle values. MET is event-level, so every modality that declares the block must declare it identically.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -68,7 +68,7 @@ Adding a `met` block to a modality entry contributes static MET pair channels to
 | `met.phi` | `metphi` | Column name for the MET azimuthal angle. |
 | `met.quantities` | all three | MET-particle features to compute. Available: `cos_dphi`, `sin_dphi`, `ln_m_t`. Each contributes two pairwise channels. |
 
-### Flavor-tag (ftag) channels
+### Flavor-Tag (ftag) Channels
 
 Adding an `ftag` block to a modality entry contributes static per-pair flavor channels to the shared embedder. All channels are built from one fixed per-bin charm weight `w[bin]` applied to the per-jet PCFT quantile. There are no learnable parameters in the channels themselves, the shared embedder learns how to read them. Modalities that declare the block must declare it identically, except `flavor` which is naturally per-modality.
 
@@ -77,10 +77,10 @@ Adding an `ftag` block to a modality entry contributes static per-pair flavor ch
 | `ftag.flavor` | (required) | Per-jet quantile column feeding the channels, e.g. `jet_ftag_quantile`. |
 | `ftag.quantities` | all three | Per-pair channels to include: `ftag_min` is `min(w_i, w_j)`, `ftag_prod` is `w_i * w_j`, and `ftag_mass_window` is `w_i * w_j` times a Gaussian on the pair mass. |
 | `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, fixed. Used by `ftag_mass_window`. |
-| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, fixed. |
-| `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. |
-| `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map setting individual bins, e.g. a charm prior. Bins left out use the neutral `0.5`. |
-| `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0`, excluding their jets from the channels (e.g. `[-1, 0]`). |
+| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, fixed. The value must be more than `0.0`. |
+| `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. A quantile must therefore be `-1` or more, and `ftag_num_bins - 2` or less. |
+| `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map setting individual bins, e.g. a charm prior. Bins left out use the neutral `0.5`. Each weight must be `0.0` or more, and `1.0` or less. A bin outside the quantile range stops the run with an error. |
+| `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0`, excluding their jets from the channels (e.g. `[-1, 0]`). A bin outside the quantile range stops the run with an error. |
 
 !!! note "Why a per-bin weight"
     The PCFT quantile is an ordered working-point index, not a charm probability, and it is not monotone in charm content. A per-bin weight table encodes the right weight for each bin instead of assuming a linear scale.
@@ -88,7 +88,7 @@ Adding an `ftag` block to a modality entry contributes static per-pair flavor ch
 !!! tip "Setting the per-bin weights"
     Each bin's weight is fixed at construction. Bins left out of `prior_weights` use the neutral `0.5`, so pass a charm-shaped map to weight the central charm working points high and the light and b working points low. To drop specific bins entirely, list them in `zero_bins`: those bins get exactly `0`, so any pair involving one of their jets contributes nothing to the flavor channels. The shared embedder still learns how the channels translate into attention biases, only the per-jet weights are static.
 
-### MET injection
+### MET Injection
 
 The `met_injection` block enables the separate token-injection path: per-particle MET features are embedded by a small MLP and combined with the particle tokens before the attention blocks. It is independent of the per-modality `met` pairwise channels, either can be used without the other.
 
@@ -174,16 +174,24 @@ The `met_injection` block enables the separate token-injection path: per-particl
 
 Replace the FFN inside selected encoder layers with a mixture-of-experts FFN. Only `ParticleTransformer` reads this block. Add `moe` to enable it, omit it to keep the standard shared FFN on every layer.
 
+<figure markdown="span">
+  [![One FFN compared with a mixture of experts](../images/moe.png){ width="800" }](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-mixture-of-experts)
+  <figcaption>A dense layer keeps one FFN. A mixture-of-experts layer keeps several expert FFNs in its place, and each token goes to a subset of them. The figure shows a decoder, but SeeSawML makes the same replacement in an encoder layer.</figcaption>
+</figure>
+
 Each entry under `blocks` picks a `kind` and the encoder `layers` it replaces:
 
 - `modality` gives each modality its own FFN and routes every token to its modality's expert by exact modality-id match. No learned router and no auxiliary loss.
-- `learned` is a top-k mixture with a learned router and a load-balancing auxiliary loss.
+- `learned` is a top-k mixture with a learned router and a load-balancing auxiliary loss. It follows the sparsely-gated mixture of [arxiv:1701.06538](https://arxiv.org/abs/1701.06538) and the Switch Transformer of [arxiv:2101.03961](https://arxiv.org/abs/2101.03961). The auxiliary loss, the capacity limit, and the router jitter all come from the Switch Transformer.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `aux_coef` | `1.0` | Outer scale on the learned-MoE auxiliary loss added to the training loss. |
 | `dropout` | `0.0` | Default expert dropout for every block. A block may override it with its own `dropout`. See the note below. |
-| `blocks` | `[]` | List of per-block configs (see below). |
+| `blocks` | one learned block | List of per-block configs (see below). Without this list the parser makes one `learned` block out of the other keys of `moe`. See the note below. |
+
+!!! note "The short form of the moe block"
+    Write the keys of a single `learned` block directly under `moe` and leave out the `blocks` list. `moe: {n_experts: 8, layers: [0, 1]}` and a `blocks` list with the one block give the same model. Use the `blocks` list for two or more blocks.
 
 ### `backbone.moe.blocks`
 
@@ -192,7 +200,7 @@ Keys read by every block:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `kind` | `learned` | `modality` (one FFN per modality, no router) or `learned` (top-k router with aux loss). |
-| `layers` | (required) | Encoder layer indices this block replaces, e.g. `[0, 1, 2, 3]`. |
+| `layers` | (required) | Encoder layer indices this block replaces, e.g. `[0, 1, 2, 3]`. Each index must be `0` or more, and less than `backbone.depth`. An index outside that range stops the run with an error. |
 | `expert_hidden_dim` | `4 x embedding_dim` | Hidden width of each expert FFN. |
 | `dropout` | `moe.dropout` | Per-block expert dropout. Falls back to the top-level `moe.dropout` when unset. |
 | `disable_drop_path` | `true` | Zero the DropPath (stochastic depth) on the replaced layers. |
@@ -204,11 +212,11 @@ Learned-only keys (ignored when `kind: modality`):
 |-----|---------|-------------|
 | `n_experts` | (required) | Number of parallel expert FFNs. |
 | `top_k` | `2` | Experts each token is routed to. |
-| `routing_mode` | `token_choice` | `token_choice` (each token picks its top experts) or `expert_choice` (each expert picks its top tokens, perfect balance, no aux loss). |
+| `routing_mode` | `token_choice` | `token_choice` (each token picks its top experts) or `expert_choice` (each expert picks its top tokens, perfect balance, no aux loss). With `expert_choice` no expert reads some of the tokens. The residual connection carries those tokens through the layer. Expert choice is from [arxiv:2202.09368](https://arxiv.org/abs/2202.09368). |
 | `capacity_factor` | `1.25` | Token-choice only. Per-expert token-budget slack. Tokens beyond capacity are dropped and carried by the residual. |
-| `aux_loss_coef` | `0.01` | Weight on the load-balancing aux loss inside the block. |
+| `aux_loss_coef` | `0.01` | Weight on the load-balancing aux loss inside the block. The loss is the one of [arxiv:2101.03961](https://arxiv.org/abs/2101.03961). |
 | `router_jitter_eps` | `0.01` | Multiplicative router-input jitter during training. |
-| `z_loss_coef` | `0.001` | Router z-loss, penalizes large router logits for stability. |
+| `z_loss_coef` | `0.001` | Router z-loss, penalizes large router logits for stability. Adapted from [arxiv:2202.08906](https://arxiv.org/abs/2202.08906) (ST-MoE). |
 
 Modality-only keys (ignored when `kind: learned`):
 

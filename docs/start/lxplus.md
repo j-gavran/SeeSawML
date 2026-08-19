@@ -11,7 +11,7 @@ GPU support on lxplus is available through `ssh <user>@lxplus-gpu.cern.ch`.
 
 Jobs can be submitted with `seesawml condor <subcommand> [condor flags] [-- hydra overrides]`. Use `--` to separate condor flags from Hydra config overrides forwarded to the remote job. To get help for all available arguments, use `seesawml condor --help`.
 
-### Condor flags
+### Condor Flags
 
 | Flag | Default | Description |
 |---|---|---|
@@ -66,7 +66,7 @@ condor_q -analyze 2>&1 | tail -20
 
     The arguments are examples and should be adjusted based on model complexity and available resources.
 
-### Setting up Comet logger
+### Setting Up Comet Logger
 
 MLFlow is not supported when running on lxplus. An alternative is to use Comet ML for experiment tracking and logging.
 To make an account go to [https://www.comet.com/site/](https://www.comet.com/site/). After registering you will get an API key that you can add to `training_config.yaml`:

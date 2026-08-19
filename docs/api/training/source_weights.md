@@ -1,4 +1,4 @@
-# source_weights
+# Source Weights
 
 ::: seesawml.training.source_weights
     options:

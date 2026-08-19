@@ -1,4 +1,4 @@
-# configuration
+# Configuration
 
 ::: seesawml.configuration
     options:

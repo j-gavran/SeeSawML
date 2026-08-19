@@ -10,11 +10,11 @@ The model is permutation-invariant: the same result regardless of how particles 
 
 ### SetNorm
 
-`norm_type: "SetNorm"` is a set-equivariant normalisation that subtracts the masked set mean before normalising. Unlike `LayerNorm` (which normalises per token) or `RMSNorm` (which normalises per token without centering), `SetNorm` centres tokens relative to their set context while remaining equivariant.
+`norm_type: SetNorm` is a set-equivariant normalisation that subtracts the masked set mean before normalising. Unlike `LayerNorm` (which normalises per token) or `RMSNorm` (which normalises per token without centering), `SetNorm` centres tokens relative to their set context while remaining equivariant.
 
 ### Attention Pooling
 
-When `set_pooling: "attention"`, an `AttentionPooling` module replaces scalar pooling with a cross-attention readout. A set of learned query vectors attends over the phi-encoded tokens, producing a per-event summary that can focus on different parts of the set. Three modes are available via `pooling_config.mode`:
+When `set_pooling: attention`, an `AttentionPooling` module replaces scalar pooling with a cross-attention readout. A set of learned query vectors attends over the phi-encoded tokens, producing a per-event summary that can focus on different parts of the set. Three modes are available via `pooling_config.mode`:
 
 - `"shared"` - one query vector shared across all tasks. Output shape: `(B, D)`.
 - `"per_task"` - one query per task. Output shape: `(B, num_tasks, D)`. Each task head receives its own slice.
@@ -22,5 +22,5 @@ When `set_pooling: "attention"`, an `AttentionPooling` module replaces scalar po
 
 ## References
 
-- Zaheer et al., ["Deep Sets"](https://arxiv.org/abs/1703.06114)
-- Zhang et al., ["Set Norm and Equivariant Skip Connections: Bridging the Gap Between DeepSets and Transformers"](https://arxiv.org/abs/2206.11925)
+- [arxiv:1703.06114](https://arxiv.org/abs/1703.06114)
+- [arxiv:2206.11925](https://arxiv.org/abs/2206.11925)

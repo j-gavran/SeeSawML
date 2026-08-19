@@ -1,4 +1,4 @@
-# hdf5_statistics
+# HDF5 Statistics
 
 ::: seesawml.scripts.hdf5_statistics
     options:

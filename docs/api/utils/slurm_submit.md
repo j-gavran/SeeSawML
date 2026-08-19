@@ -1,4 +1,4 @@
-# slurm_submit
+# Slurm Submit
 
 ::: seesawml.utils.submit.slurm_submit
     options:

@@ -1,4 +1,4 @@
-# download_open_data
+# Download Open Data
 
 ::: seesawml.scripts.download_open_data
     options:

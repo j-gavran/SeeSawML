@@ -1,4 +1,4 @@
-# condor_handler
+# Condor Handler
 
 ::: seesawml.utils.submit.condor_handler
     options:

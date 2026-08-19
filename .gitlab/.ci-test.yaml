@@ -30,9 +30,10 @@ test:
         - tests/attention/rank3_attention/test_rank3_onnx.py
         - tests/attention/rank3_attention/test_routing.py
         - tests/attention/rank3_attention/test_triplet_features.py
+        # analysis tests
+        - tests/analysis/test_closure_dataset_grouping.py
+        - tests/analysis/test_closure_settings.py
         # inference tests
-        - tests/inference/test_closure_dataset_grouping.py
-        - tests/inference/test_closure_settings.py
         - tests/inference/test_composed_wrapper.py
         - tests/inference/test_inference_config.py
         - tests/inference/test_inference_config_guards.py

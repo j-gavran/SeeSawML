@@ -1,4 +1,4 @@
-# Command reference
+# Command Reference
 
 All commands are accessed through the `seesawml` CLI:
 
@@ -6,7 +6,7 @@ All commands are accessed through the `seesawml` CLI:
 seesawml [global flags] <command> [command flags] [overrides ...]
 ```
 
-## Global flags
+## Global Flags
 
 | Flag | Default | Description |
 |---|---|---|
@@ -14,7 +14,7 @@ seesawml [global flags] <command> [command flags] [overrides ...]
 | `--config-name NAME` | `config` | Stem of the entry-point YAML to load. |
 | `--log-level LEVEL` | `info` | One of `debug`, `info`, `warning`, `error`. |
 
-## Hydra overrides
+## Hydra Overrides
 
 Positional `key=value` arguments after the command override any config field without editing the YAML:
 
@@ -171,7 +171,7 @@ Runs inference over a ROOT ntuple (single source, single task), fills discrimina
 
 | Flag | Default | Description |
 |---|---|---|
-| `--run-name RUN_NAME` | Auto-generated `<experiment>_<model>_<timestamp>` | Overrides `experiment_config.run_name`. Closure outputs land at `<ANALYSIS_ML_RESULTS_DIR>/signal_closure/<RUN_NAME>/<source>/`. Use this on the first run to give the directory a stable name. |
+| `--run-name RUN_NAME` | Auto-generated `<experiment>_<model>_<timestamp>` | Overrides `experiment_config.run_name`. Closure outputs land at `<ANALYSIS_ML_RESULTS_DIR>/closure/<RUN_NAME>/<source>/`. Use this on the first run to give the directory a stable name. |
 | `--plot-only` | off | Skip the inference event loop and re-render the closure PDF from the merged hist pickle of a previous run. Requires `--run-name` to point at the existing directory. |
 
 !!! tip "Re-plotting an existing run"
@@ -185,7 +185,7 @@ Runs inference over a ROOT ntuple (single source, single task), fills discrimina
     seesawml closure --plot-only --run-name my_closure_v1
     ```
 
-    `--plot-only` reads `<save_path>/merged/signal_closure_merged_hists.p` directly and errors out if it is missing. Run the full closure first.
+    `--plot-only` reads `<save_path>/merged/closure_merged_hists.p` directly and errors out if it is missing. Run the full closure first.
 
 ---
 
@@ -218,3 +218,7 @@ Save the fully-resolved Hydra config to a YAML file.
 ### `seesawml condor`
 
 Submit any `seesawml` subcommand as an HTCondor job. See the [lxplus guide](lxplus.md) for full flag reference and examples.
+
+### `seesawml slurm`
+
+Submit any `seesawml` subcommand as a Slurm job. See the [Slurm guide](slurm.md) for full flag reference and examples.

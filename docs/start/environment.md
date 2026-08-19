@@ -1,4 +1,4 @@
-# Environment variables
+# Environment Variables
 
 SeeSawML reads paths and options from shell environment variables. Set them by sourcing a script at the start of every session before running any `seesawml` command:
 
@@ -8,9 +8,9 @@ source my_config.sh
 
 The repository ships `config.sh` as a ready-to-copy starting point.
 
-## Required variables
+## Required Variables
 
-These five variables must be set. The setup script will print an error and abort if any of them is missing.
+These five variables must be set. The setup script does not stop when one of them is missing. It marks the variable red in the table that it prints, and the commands then fail later. Read the table after every `source`.
 
 | Variable | Description |
 |---|---|
@@ -20,7 +20,7 @@ These five variables must be set. The setup script will print an error and abort
 | `ANALYSIS_ML_MODELS_DIR` | Directory where model checkpoints are saved. Typically `${ANALYSIS_ML_RESULTS_DIR}/models`. |
 | `ANALYSIS_ML_LOGS_DIR` | Directory where Hydra, MLflow, and stdout log files are written. Typically `${ANALYSIS_ML_RESULTS_DIR}/logs`. |
 
-## Optional variables
+## Optional Variables
 
 | Variable | Default | Description |
 |---|---|---|
@@ -28,7 +28,7 @@ These five variables must be set. The setup script will print an error and abort
 | `ANALYSIS_ML_DATA_DIR` |  | Directory holding the preprocessed HDF5 files. Used as the output dir for `seesawml convert`, as the base for relative source paths (e.g. during training), and - when set - bind-mounted into the container and forwarded to the worker by `seesawml slurm` so the data is reachable on the node. Not needed for local runs where every source uses absolute paths. |
 | `ANALYSIS_ML_NTUPLES_DIR` |  | Base directory used by `seesawml convert` to resolve relative paths in `hdf5_config.sources[*].data.paths`. Not needed if every source uses absolute paths. |
 | `ANALYSIS_ML_USE_TMP` | unset | Set to `"1"` to stage ROOT and HDF5 files to `/tmp` before processing. Useful when data lives on a slow remote filesystem such as EOS. |
-| `ANALYSIS_ML_PYTHON` | `3.12` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
+| `ANALYSIS_ML_PYTHON` | `3.14` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
 | `ANALYSIS_ML_TORCH` | `cu130` | PyTorch variant, e.g. `cpu`, `cu126`, or `cu130`. |
 | `ANALYSIS_COLUMNAR_DEV` |  | Path to a local [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) clone. Only needed for developing the columnar library. If unset, the version pinned in `pyproject.toml` is used. |
 | `UV_CACHE_DIR` | uv default (`~/.cache/uv`) | Override the uv package cache location. Useful on shared clusters where the home directory has a small quota. |
@@ -36,10 +36,13 @@ These five variables must be set. The setup script will print an error and abort
 !!! tip "File staging on EOS"
     On lxplus or any system where data lives on EOS, set `ANALYSIS_ML_USE_TMP="1"`. The `TmpStager` will copy files to local `/tmp` before each job, which avoids repeated network round-trips and can cut I/O time significantly.
 
+!!! note "The setup script makes four directories"
+    The script makes `ANALYSIS_ML_DATA_DIR`, `ANALYSIS_ML_RESULTS_DIR`, `ANALYSIS_ML_MODELS_DIR`, and `ANALYSIS_ML_LOGS_DIR` when they do not exist. The other variables must point at something that exists.
+
 !!! note "Virtual environment location"
     It is strongly recommended to set `ANALYSIS_ML_VENV_PATH` to a directory with sufficient disk space. If it is not set, `uv` creates `.venv` inside the SeeSawML submodule directory, which may be inconvenient when the submodule is shared across projects.
 
-## Example setup script
+## Example Setup Script
 
 `ExampleMLConfig.sh` (in the analysis repository root) shows a minimal working configuration:
 

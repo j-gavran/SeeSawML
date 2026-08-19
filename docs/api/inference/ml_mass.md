@@ -1,4 +1,4 @@
-# ml_mass
+# ML Mass
 
 ::: seesawml.inference.ml_mass
     options:
