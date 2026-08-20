@@ -436,18 +436,26 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         y_pred, y_true = self._plot_cache
 
         parent = os.path.dirname(save_dir) or "."
-        score_dir = os.path.join(parent, "multiclass_score")
         ovr_dir = os.path.join(parent, "one_vs_rest")
-        os.makedirs(score_dir, exist_ok=True)
         os.makedirs(ovr_dir, exist_ok=True)
 
         plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, postfix)
-        plot_multiclass_model_score(y_pred, self.class_labels, score_dir, postfix, is_softmax=True)
         plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, postfix)
+
+        # with two classes the model score plot repeats the one-vs-rest plot, `p_1 = 1 - p_0`
+        if self.n_classes > 2:
+            score_dir = os.path.join(parent, "multiclass_score")
+            os.makedirs(score_dir, exist_ok=True)
+            plot_multiclass_model_score(y_pred, self.class_labels, score_dir, postfix, is_softmax=True)
 
     def extra_save_dirs(self, save_dir: str) -> list[str]:
         parent = os.path.dirname(save_dir) or "."
-        return [os.path.join(parent, "multiclass_score"), os.path.join(parent, "one_vs_rest")]
+        save_dirs = [os.path.join(parent, "one_vs_rest")]
+
+        if self.n_classes > 2:
+            save_dirs.append(os.path.join(parent, "multiclass_score"))
+
+        return save_dirs
 
 
 @register_tracker
@@ -633,24 +641,31 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
             return None
 
         parent = os.path.dirname(save_dir) or "."
-        score_dir = os.path.join(parent, "per_source_multiclass_score")
         ovr_dir = os.path.join(parent, "per_source_one_vs_rest")
-        os.makedirs(score_dir, exist_ok=True)
         os.makedirs(ovr_dir, exist_ok=True)
+
+        # with two classes the model score plot repeats the one-vs-rest plot, `p_1 = 1 - p_0`
+        score_dir = os.path.join(parent, "per_source_multiclass_score")
+        if self.n_classes > 2:
+            os.makedirs(score_dir, exist_ok=True)
 
         for label, (y_pred, y_true) in self._plot_cache.items():
             source_postfix = f"{label}_{postfix}" if postfix else label
 
             plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, source_postfix)
-            plot_multiclass_model_score(y_pred, self.class_labels, score_dir, source_postfix, is_softmax=True)
             plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, source_postfix)
+
+            if self.n_classes > 2:
+                plot_multiclass_model_score(y_pred, self.class_labels, score_dir, source_postfix, is_softmax=True)
 
     def extra_save_dirs(self, save_dir: str) -> list[str]:
         parent = os.path.dirname(save_dir) or "."
-        return [
-            os.path.join(parent, "per_source_multiclass_score"),
-            os.path.join(parent, "per_source_one_vs_rest"),
-        ]
+        save_dirs = [os.path.join(parent, "per_source_one_vs_rest")]
+
+        if self.n_classes > 2:
+            save_dirs.append(os.path.join(parent, "per_source_multiclass_score"))
+
+        return save_dirs
 
 
 @register_tracker

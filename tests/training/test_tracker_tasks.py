@@ -10,6 +10,7 @@ from seesawml.monitoring.tracker_tasks import (
     MulticlassAUROCTrackerTask,
     MulticlassConfusionMatrixTrackerTask,
     PerSourceBackgroundRejectionTrackerTask,
+    PerSourceMulticlassAUROCTrackerTask,
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
@@ -493,3 +494,54 @@ def test_binned_significance_rejects_invalid_explicit_edges(edges) -> None:
             np.array([True, False]),
             bin_edges=edges,
         )
+
+
+def _run_auroc_plot(tracker: TrackerTask, n_classes: int, save_dir) -> None:
+    """Update, compute and plot one epoch of random logits into `save_dir`."""
+    torch.manual_seed(0)
+    logits = torch.randn(64, n_classes)
+    view = _View(y=torch.randint(0, n_classes, (64,), dtype=torch.long))
+
+    tracker.reset()
+    tracker.update(logits, view)
+    tracker.compute()  # populates the synced plot cache
+    save_dir.mkdir(parents=True, exist_ok=True)
+    tracker.plot(str(save_dir), postfix="test")
+
+
+@pytest.mark.parametrize(
+    ("tracker_cls", "score_dir_name", "ovr_dir_name"),
+    [
+        (MulticlassAUROCTrackerTask, "multiclass_score", "one_vs_rest"),
+        (PerSourceMulticlassAUROCTrackerTask, "per_source_multiclass_score", "per_source_one_vs_rest"),
+    ],
+)
+def test_auroc_plot_skips_model_score_for_two_classes(tracker_cls, score_dir_name, ovr_dir_name, tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+
+    tracker = tracker_cls(n_classes=2, plot=True)
+    save_dir = tmp_path / "auroc"
+    _run_auroc_plot(tracker, 2, save_dir)
+
+    # with two classes the model score plot repeats the one-vs-rest plot
+    assert not (tmp_path / score_dir_name).exists()
+    assert any((tmp_path / ovr_dir_name).iterdir())
+    assert str(tmp_path / score_dir_name) not in tracker.extra_save_dirs(str(save_dir))
+
+
+@pytest.mark.parametrize(
+    ("tracker_cls", "score_dir_name"),
+    [
+        (MulticlassAUROCTrackerTask, "multiclass_score"),
+        (PerSourceMulticlassAUROCTrackerTask, "per_source_multiclass_score"),
+    ],
+)
+def test_auroc_plot_keeps_model_score_for_more_classes(tracker_cls, score_dir_name, tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+
+    tracker = tracker_cls(n_classes=3, plot=True)
+    save_dir = tmp_path / "auroc"
+    _run_auroc_plot(tracker, 3, save_dir)
+
+    assert any((tmp_path / score_dir_name).iterdir())
+    assert str(tmp_path / score_dir_name) in tracker.extra_save_dirs(str(save_dir))

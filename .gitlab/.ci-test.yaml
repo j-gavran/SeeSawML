@@ -76,6 +76,7 @@ test:
         - tests/training/test_weight_regression_trackers.py
         - tests/training/test_z_per_class.py
         # dataset tests
+        - tests/dataset/test_label_processor.py
         - tests/dataset/test_tthcc_signal_converter.py
         - tests/dataset/test_weights_preprocessing.py
         # pipeline integration tests

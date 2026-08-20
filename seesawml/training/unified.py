@@ -547,7 +547,25 @@ class UnifiedLightningModule(L.LightningModule):
                 continue
 
             task_name = self._resolve_tracker_task_name(tracker)
-            tracker.update(logits[task_name], view)
+            tracker.update(self._convert_binary_logits(tracker, task_name, logits[task_name]), view)
+
+    def _convert_binary_logits(self, tracker: Any, task_name: str, task_logits: torch.Tensor) -> torch.Tensor:
+        # keep logits that do not have the one column shape
+        if task_logits.dim() != 2 or task_logits.shape[-1] != 1:
+            return task_logits
+
+        # keep the one logit for the `Binary*` trackers
+        if str(getattr(tracker, "kind", "")).startswith("Binary"):
+            return task_logits
+
+        # convert the logits only for a classification task that has two classes
+        for task in self._tasks:
+            if task.name == task_name and getattr(task, "n_classes", None) == 2:
+                # the form `[0, x]` is equal to the binary multiclass form:
+                # `softmax([0, x]) == [1 - sigmoid(x), sigmoid(x)]`
+                return torch.cat([torch.zeros_like(task_logits), task_logits], dim=-1)
+
+        return task_logits
 
     def _flush_trackers(self, stage: str) -> None:
         if not self.trackers:

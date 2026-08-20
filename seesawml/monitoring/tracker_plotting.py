@@ -23,6 +23,11 @@ def save_plot(fig: plt.Figure, save_path: str, use_format: str = "pdf", dpi: flo
     plt.close(fig)
 
 
+def sequence_colors(n_colors: int) -> list[str] | list[tuple[float, float, float]]:
+    # plothist sequence palettes need at least two colors (binary asks for one), slice back to `n_colors`
+    return get_color_palette("coolwarm", max(n_colors, 2))[:n_colors]
+
+
 def atlas_label(
     ax: plt.Axes, loc: int = 0, llabel: str = "Internal", rlabel: str = "", fontsize: int = 12, **kwargs: Any
 ) -> None:
@@ -371,7 +376,7 @@ def plot_multiclass_model_score(
 
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
-    colors = get_color_palette("coolwarm", len(labels_lst) - 1)
+    colors = sequence_colors(len(labels_lst) - 1)
 
     for i, label in enumerate(labels_lst):
         label = get_label(label).latex_name
@@ -428,7 +433,7 @@ def plot_multiclass_one_vs_rest_roc(
 
     inverse_class_labels = {v: k for k, v in class_labels.items()}
 
-    colors = get_color_palette("coolwarm", num_classes - 1)
+    colors = sequence_colors(num_classes - 1)
 
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
@@ -438,6 +443,7 @@ def plot_multiclass_one_vs_rest_roc(
 
         label = get_label(inverse_class_labels[i]).latex_name
 
+        c: str | tuple[float, float, float]
         if i == 0:
             c, ls = "r", "--"
         else:
@@ -463,13 +469,14 @@ def plot_multiclass_discriminant(
     ds = multiclass_discriminant(y_pred)
 
     labels = list(class_labels.keys())
-    colors = get_color_palette("coolwarm", len(labels) - 1)
+    colors = sequence_colors(len(labels) - 1)
 
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
     for i, label in enumerate(labels):
         label = get_label(label).latex_name
 
+        c: str | tuple[float, float, float]
         if i == 0:
             c = "r"
         else:

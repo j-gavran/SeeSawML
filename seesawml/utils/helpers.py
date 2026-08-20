@@ -24,11 +24,11 @@ _UNSTAGED_PATHS: dict[str, str] = {}
 # custom OmegaConf resolvers available in every config
 if not OmegaConf.has_resolver("len"):
     # `${len:<list>}` -> list length
-    OmegaConf.register_new_resolver("len", lambda items: len(items))
+    OmegaConf.register_resolver("len", lambda items: len(items))
 
 if not OmegaConf.has_resolver("exclude"):
     # `${exclude:<list>,<drop>}` -> list without the dropped items (e.g. background = classes minus the signal)
-    OmegaConf.register_new_resolver("exclude", lambda items, drop: [x for x in items if x not in drop])
+    OmegaConf.register_resolver("exclude", lambda items, drop: [x for x in items if x not in drop])
 
 
 def unstaged_path(path: str) -> str:

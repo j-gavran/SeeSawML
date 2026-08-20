@@ -1632,6 +1632,7 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
     classifier.trackers = [primary_tr, secondary_tr]
 
     classifier._resolve_tracker_task_name = UnifiedLightningModule._resolve_tracker_task_name.__get__(classifier)
+    classifier._convert_binary_logits = UnifiedLightningModule._convert_binary_logits.__get__(classifier)
     classifier._update_trackers = UnifiedLightningModule._update_trackers.__get__(classifier)
 
     B = 4

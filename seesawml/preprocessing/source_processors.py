@@ -10,7 +10,6 @@ from f9columnar.utils.regex_helpers import extract_dataset_from_job
 
 from seesawml.registry import register_processor
 
-
 _DEFAULT_STRIP_SUFFIXES: tuple[str, ...] = (
     ".Nominal.root",
     ".tree.root",
@@ -46,6 +45,12 @@ class LabelProcessor(Processor):
         Ordered list of class names. The label index assigned to events from a
         file matching `labels[i]` is `i + offset` where `offset` is 1
         when `other_label` is true, else 0.
+    label_patterns : dict[str, list[str]] or None
+        Optional per-class match patterns, keyed by an entry of `labels`.
+        A class with an entry here matches a file when any of its patterns
+        matches the dataset name (same exact-or-regex rule as a label
+        entry). A class without an entry matches on the label itself. This
+        keeps `labels` readable (e.g. `signal`) when the files need a regex.
     other_label : bool
         If true, files that don't match any entry in `labels` are tagged
         with `label_type = 0` and label indexing for `labels` is offset
@@ -72,6 +77,7 @@ class LabelProcessor(Processor):
         other_label: bool = False,
         skip_unmatched: bool = False,
         strip_suffixes: tuple[str, ...] = _DEFAULT_STRIP_SUFFIXES,
+        label_patterns: dict[str, list[str]] | None = None,
         name: str = "labelProcessor",
     ) -> None:
         super().__init__(name=name)
@@ -83,6 +89,13 @@ class LabelProcessor(Processor):
         self.other_label = other_label
         self.skip_unmatched = skip_unmatched
         self.strip_suffixes = tuple(strip_suffixes)
+
+        self.label_patterns: dict[str, list[str]] = {}
+        for label, patterns in (label_patterns or {}).items():
+            if label not in self.labels:
+                raise ValueError(f"LabelProcessor: label_patterns key {label!r} is not an entry of {self.labels}.")
+
+            self.label_patterns[str(label)] = [str(pattern) for pattern in patterns]
 
         self.offset = 1 if other_label else 0
 
@@ -113,8 +126,10 @@ class LabelProcessor(Processor):
         dataset = _dataset_name_from_path(file_path, self.strip_suffixes)
 
         for i, label in enumerate(self.labels):
-            if self._matches(label, dataset):
-                return i + self.offset
+            # a class without patterns matches on the label itself
+            for pattern in self.label_patterns.get(label, [label]):
+                if self._matches(pattern, dataset):
+                    return i + self.offset
 
         if self.other_label:
             return 0

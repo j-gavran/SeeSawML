@@ -172,6 +172,7 @@ An entry of `labels` matches when it is the same string as the dataset name. An 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `labels` | (required) | Ordered list of class names. The position in this list becomes the integer label. Must match `tasks_config.classes`. |
+| `label_patterns` | `null` | Optional per-class match patterns, keyed by an entry of `labels`. Use this to keep the class names readable (e.g. `signal`) when one class collects many files (e.g. every `signal_<mass>` sample). The class names go into the metric plots and the ONNX metadata, so short names keep those readable too. |
 | `other_label` | `false` | `true` gives the label `0` to the files that match no entry, and moves every entry of `labels` up by one. `false` keeps the first entry at label `0`. |
 | `skip_unmatched` | `false` | `true` gives no events from a file that matches no entry. Read only with `other_label: false`. |
 | `strip_suffixes` | rucio suffixes | File-name endings removed, in order, when the rucio-style parser cannot find the dataset name. The name is then the rest of the file name. |
