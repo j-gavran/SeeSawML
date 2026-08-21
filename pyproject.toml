@@ -33,6 +33,7 @@ dependencies = [
     "einops>=0.8.0,<1",
     "psutil>=6.1.0,<7",
     "atlasopenmagic>=1.3.0,<2",
+    "huggingface-hub>=0.34,<2",
     "pytorch-optimizer>=3.7.0,<4",
     "pytdigest>=0.1.4,<1",
     "hydra-core==1.4.0.dev6",
@@ -194,7 +195,8 @@ weights = "seesawml.preprocessing.weights:weights"
 prepare = "seesawml.preprocessing.prepare:prepare"
 hdf5-statistics = "seesawml.scripts.hdf5_statistics:hdf5_statistics"
 hdf5-content = "seesawml.scripts.hdf5_content:hdf5_content"
-download-open-data = "seesawml.scripts.download_open_data:download_open_data_cmd"
+download-atlas-open-data = "seesawml.datasets.atlas_downloader:download_atlas_open_data_cmd"
+download-dataset = "seesawml.datasets.downloader:download_dataset"
 condor = "seesawml.utils.submit.condor_submit:condor"
 slurm = "seesawml.utils.submit.slurm_submit:slurm"
 onnx-export = "seesawml.inference.onnx_export:onnx_export"

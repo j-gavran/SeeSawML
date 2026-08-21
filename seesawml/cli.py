@@ -7,7 +7,7 @@ from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 
 from hydra.errors import MissingConfigException
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -19,8 +19,8 @@ from seesawml.registry import (
     PROCESSORS_REGISTRY,
     TASK_REGISTRY,
     TRACKER_REGISTRY,
-    load_registered,
     load_plugins,
+    load_registered,
     loaded_plugin_names,
 )
 from seesawml.utils.helpers import load_config, write_resolved_config
@@ -279,6 +279,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Hydra-style key=value overrides applied after composition.",
     )
     cmd_args = cmd_parser.parse_args(cmd_argv)
+
+    # a command that does not need the config can run immediately
+    if not cmd.needs_config:
+        cmd.run(OmegaConf.create({}), cmd_args)
+        return 0
 
     config_dir = pre_args.config_dir or os.environ.get("ANALYSIS_ML_CONFIG_DIR", None)
     if not config_dir:

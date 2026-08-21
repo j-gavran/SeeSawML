@@ -10,7 +10,7 @@ from omegaconf import DictConfig
 from seesawml.commands import Command
 
 
-def download_open_data(download_dir: Path, release: str, skim: str) -> None:
+def download_atlas_open_data(download_dir: Path, release: str, skim: str) -> None:
     atom.set_release(release)
 
     for dataset in atom.available_datasets():
@@ -26,7 +26,7 @@ def download_open_data(download_dir: Path, release: str, skim: str) -> None:
             subprocess.run(["xrdcp", file, download_dir], check=True)
 
 
-def _download_open_data_add_args(parser: argparse.ArgumentParser) -> None:
+def _download_atlas_open_data_add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "-d",
         "--download-dir",
@@ -50,18 +50,19 @@ def _download_open_data_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _download_open_data_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+def _download_atlas_open_data_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     download_dir: Path = args.download_dir
     if not download_dir.exists():
         logging.info(f"Creating download directory {download_dir}")
         download_dir.mkdir(parents=True)
 
-    download_open_data(download_dir=download_dir, release=args.release, skim=args.skim)
+    download_atlas_open_data(download_dir=download_dir, release=args.release, skim=args.skim)
 
 
-download_open_data_cmd = Command(
-    name="download-open-data",
+download_atlas_open_data_cmd = Command(
+    name="download-atlas-open-data",
     help="Download ATLAS Open Data ROOT files for a given release/skim.\n",
-    add_args=_download_open_data_add_args,
-    run=_download_open_data_run,
+    add_args=_download_atlas_open_data_add_args,
+    run=_download_atlas_open_data_run,
+    needs_config=False,
 )

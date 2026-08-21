@@ -25,12 +25,15 @@ class Command:
         Runner called with the resolved Hydra `cfg` and the parsed
         `argparse.Namespace` carrying both the per-command flags and the
         Hydra `overrides` positional list.
+    needs_config : bool
+        Whether the command reads the YAML config.
     """
 
     name: str
     help: str = ""
     add_args: ArgsAdder | None = None
     run: RunFn = field(default=lambda cfg, args: None)
+    needs_config: bool = True
 
 
 COMMAND_REGISTRY: dict[str, Command] = {}

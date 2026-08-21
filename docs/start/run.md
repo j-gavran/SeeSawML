@@ -199,9 +199,24 @@ Histogram every column in every HDF5 pile under a source directory.
 
 Compute pile-level shape statistics for one HDF5 source directory.
 
-### `seesawml download-open-data`
+### `seesawml download-atlas-open-data`
 
 Download ATLAS Open Data ROOT files for a given release and skim.
+
+### `seesawml download-dataset`
+
+Download a public dataset from the host it was originally published at.
+
+The [collection](../api/datasets/collection.md) documents each dataset. Files land in `OUTPUT_DIR/<dataset>/`. An interrupted download resumes where it stopped.
+
+| Flag | Description |
+|---|---|
+| `-d`, `--dataset NAME [NAME ...]` | Dataset names from the collection (`--list` shows them). |
+| `-o`, `--output-dir DIR` | Directory that receives one sub-directory per dataset. Required to download, not needed with `--dry-run` or `--list`. |
+| `--include REGEX` | Only download the files whose path inside the dataset matches the regular expression. |
+| `-w`, `--workers N` | Files downloaded in parallel (default 4). |
+| `--dry-run` | List the files and their sizes without downloading. |
+| `--list` | Print the collection and exit. |
 
 ### `seesawml info`
 

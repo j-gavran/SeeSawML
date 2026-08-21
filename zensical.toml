@@ -80,6 +80,12 @@ nav = [
       { Configuration = "api/configuration/configuration.md" },
       { Registry = "api/configuration/registry.md" },
     ] },
+    { Datasets = [
+      { Collection = "api/datasets/collection.md" },
+      { Downloader = "api/datasets/downloader.md" },
+      { Sources = "api/datasets/sources.md" },
+      { "ATLAS Open Data" = "api/datasets/atlas_downloader.md" },
+    ] },
     { Inference = [
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
@@ -113,7 +119,6 @@ nav = [
       { Weights = "api/preprocessing/weights.md" },
     ] },
     { Scripts = [
-      { "Download Open Data" = "api/scripts/download_open_data.md" },
       { "HDF5 Content" = "api/scripts/hdf5_content.md" },
       { "HDF5 Statistics" = "api/scripts/hdf5_statistics.md" },
     ] },
