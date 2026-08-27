@@ -6,7 +6,7 @@ from typing import Any, Mapping
 
 import lightning as L
 import torch
-from f9columnar.ml.sources import SourcesConfig, parse_sources_config
+from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
 from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
@@ -175,7 +175,7 @@ class UnifiedLightningModule(L.LightningModule):
         if not isinstance(sources_conf, SourcesConfig):
             if isinstance(sources_conf, DictConfig):
                 sources_conf = OmegaConf.to_container(sources_conf, resolve=True)  # type: ignore[assignment]
-            sources_conf = parse_sources_config(sources_conf)  # type: ignore[arg-type]
+            sources_conf = SourcesConfigBuilder.from_config(sources_conf).build()  # type: ignore[arg-type]
 
         self.sources_conf: SourcesConfig = sources_conf
 

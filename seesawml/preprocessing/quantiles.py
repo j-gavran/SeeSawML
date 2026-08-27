@@ -3,7 +3,7 @@ import logging
 import os
 
 import numpy as np
-from f9columnar.ml.sources import StaticCombinedSourcesBuilder, parse_sources_config
+from f9columnar.ml.sources import SourcesConfigBuilder, StaticCombinedSourcesBuilder
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig, OmegaConf
 from pytdigest import TDigest
@@ -50,7 +50,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         raise RuntimeError("quantiles expects a multi-source `dataset_config`!")
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
-    sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)

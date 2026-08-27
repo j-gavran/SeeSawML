@@ -80,7 +80,11 @@ def _run_weights(
         "Configuration",
         SimpleNamespace(from_omegaconf=lambda _cfg: config),
     )
-    monkeypatch.setattr(weights_module, "parse_sources_config", lambda _cfg: sources_config)
+    monkeypatch.setattr(
+        weights_module,
+        "SourcesConfigBuilder",
+        SimpleNamespace(from_config=lambda _cfg: SimpleNamespace(build=lambda: sources_config)),
+    )
     monkeypatch.setattr(weights_module, "apply_preprocessing_overrides", lambda *_args: None)
     monkeypatch.setattr(weights_module, "get_hash_key", lambda *_args, **_kwargs: "fixture")
     monkeypatch.setattr(weights_module, "ensure_processors_registered", lambda: None)

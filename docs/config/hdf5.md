@@ -9,7 +9,7 @@ The converter reads these keys.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `labels` | (required) | Ordered list of class names. `LabelProcessor` matches the name of a file against the list, and the position of the match is the integer label. The converter stops with an error when the list is absent or empty, and it writes the list into the metadata of every pile. |
-| `sources` | (required) | List of sources, with the same shape as [`dataset_config.sources`](dataset.md#sources). Each source declares `data` (with `reader`, `paths`, and `key`), `partitioned`, and `processors`. The piles of one source go to one directory, and the name of the source names that directory. A relative path resolves against `ANALYSIS_ML_NTUPLES_DIR`. |
+| `sources` | (required) | List of sources, with the same shape as [`dataset_config.sources`](dataset.md#sources). Each source declares `data` (with `reader`, `paths`, and `key`), `partitioned`, and `processors`. The piles of one source go to one directory named by the source, or by the optional `output` key: sources with the same `output` append to the same piles one after the other (see [Shared piles](#shared-piles)). A relative path resolves against `ANALYSIS_ML_NTUPLES_DIR`. |
 | `flat` | (required) | Event-level branches to write. See [flat branches](#flat-branches). |
 | `jagged` | (required) | Per-particle branches to write. See [jagged branches](#jagged-branches). |
 | `convert_config` | `{}` | Settings of the conversion run. See [`convert_config`](#convert_config). |
@@ -31,12 +31,173 @@ The converter reads these six keys.
 | `num_workers` | `0` | Worker processes for parallel conversion. `-1` uses all the cores of the machine, and `0` runs one process. |
 | `multiprocessing_context` | `forkserver` | Python multiprocessing start method. |
 | `filter_file_name` | `null` | Regex pattern to select a subset of input files. `null` processes all. |
-| `step_size_split` | `true` | Split each step across worker processes. |
+| `step_size_split` | `true` | Deal chunks of `step_size` events from every file round-robin to the workers instead of giving each worker a contiguous block of files. Keeps every class in every pile when each class lives in its own file. Always on for the non-ROOT readers. |
+| `shuffle_piles` | `false` | Shuffle the events inside every pile after the conversion with `PileShuffler`, see [Shuffling](#shuffling). |
+| `shuffle_seed` | `0` | Seed of the pile shuffle. |
 
-The pile layout is not here. `Hdf5WriterProcessor` owns it, and the
-[section below](#hdf5writerprocessor) covers it.
+The pile layout is not here. `PileWriterProcessor` owns it, and the
+[section below](#pilewriterprocessor) covers it.
 
-## `Hdf5WriterProcessor`
+## Input formats
+
+`seesawml convert` reads the files of every source with the reader named by `data.reader`. ROOT files need no extra configuration. The raw formats in which public datasets are published (see the [collection](../api/datasets/collection.md)) map their datasets onto branch names with a `data.layout` block, so the same `flat`, `jagged` and `processors` configuration works for every format.
+
+| `data.reader` | Input | `data.key` | `data.layout` |
+|---|---|---|---|
+| `root` | ROOT files, read with uproot. | TTree name. | no |
+| `parquet` | Parquet files with flat and `list<...>` columns; the column names are the branch names. | no | no |
+| `hdf5` | Plain HDF5 files with padded 2-D arrays, structured arrays or `(N, M, F)` blocks. | optional group path | yes |
+| `hdfstore` | pandas `HDFStore` tables (`format="table"`). | table key | yes |
+| `npz` | numpy `npz` archives. | no | yes |
+| `piles` | HDF5 piles, the output of `convert`. Not an input. | no | no |
+
+The layout names the output branches. Every entry produces flat branches (`flat`) or the jagged branches of one modality (`jagged`). Jagged entries must say which padded slots are real with a `mask`.
+
+| Key | Description |
+|---|---|
+| `flat.<dataset>: <branch>` | A 1-D dataset becomes one flat branch. |
+| `flat.<dataset>.prefix` | A 1-D structured dataset becomes one branch per field, named `<prefix><field>`. `fields` restricts the fields. |
+| `flat.<dataset>.columns` | An `(N, F)` dataset becomes one branch per column, in order. |
+| `jagged.<modality>.datasets` | `{dataset: branch}` pairs of `(N, M)` padded datasets. |
+| `jagged.<modality>.dataset` + `prefix` | An `(N, M)` structured dataset becomes one branch per field, named `<prefix><field>`. `fields` restricts the fields. |
+| `jagged.<modality>.dataset` + `columns` | An `(N, M, F)` dataset becomes one branch per column, in order. |
+| `jagged.<modality>.regex` + `prefix` | (`hdfstore` only) wide columns matched by a regex with two groups `(name, slot)` become one jagged branch per name, named `<prefix><name>`. |
+| `jagged.<modality>.mask` | `{kind: field, column: valid}` uses a boolean field of the structured dataset; `{kind: nonzero, column: <branch>}` keeps the slots where that branch is not zero; `{kind: pad_value, column: <branch>, pad_value: <float>}` keeps the slots where it differs from `pad_value`. Under `datasets` the column may also name the dataset itself. |
+
+!!! example "Padded HDF5 (`atlas`), pandas HDFStore (`top`) and npz (`qg`)"
+    ```yaml
+    data:
+      reader: hdf5
+      paths: ["/data/atlas/test.h5"]
+      layout:
+        flat: {labels: label, weights: weights, fjet_pt: fjet_pt, fjet_eta: fjet_eta}
+        jagged:
+          clus:
+            datasets: {fjet_clus_pt: clus_pt, fjet_clus_eta: clus_eta, fjet_clus_phi: clus_phi, fjet_clus_E: clus_e}
+            mask: {kind: nonzero, column: clus_pt}
+    ```
+    ```yaml
+    data:
+      reader: hdfstore
+      paths: ["/data/top/val.h5"]
+      key: table
+      layout:
+        flat: {is_signal_new: is_signal}
+        jagged:
+          part:
+            regex: "^(E|PX|PY|PZ)_(\\d+)$"
+            prefix: part_
+            mask: {kind: nonzero, column: E}
+    ```
+    ```yaml
+    data:
+      reader: npz
+      paths: ["/data/qg/QG_jets_*.npz"]
+      layout:
+        flat: {y: label}
+        jagged:
+          part:
+            dataset: X
+            columns: [part_pt, part_y, part_phi, part_pdgid]
+            mask: {kind: nonzero, column: part_pt}
+    ```
+
+!!! example "Structured HDF5 (`atlas_flav`) and positional blocks (`aspen`)"
+    ```yaml
+    layout:
+      flat: {jets: {prefix: jet_, fields: [pt, eta, HadronConeExclTruthLabelID]}}
+      jagged:
+        tracks: {dataset: tracks, prefix: trk_, fields: [pt, eta, phi], mask: {kind: field, column: valid}}
+    ```
+    ```yaml
+    layout:
+      flat: {jet_kinematics: {columns: [jet_pt, jet_eta, jet_phi, jet_mass]}}
+      jagged:
+        part:
+          dataset: PFCands
+          columns: [part_px, part_py, part_pz, part_energy, part_d0val, part_d0err, part_dzval, part_dzerr, part_charge, part_pdgid, part_puppi]
+          mask: {kind: nonzero, column: part_energy}
+    ```
+
+Only the branches named under `flat` and `jagged` (`output` and `extra_input`) are read from the files. Branches named in the layout but not in the config are ignored. For `parquet` and `npz` the whole file is the unit of work given to a worker, the other readers hand out windows of `step_size` rows. An `npz` file is decompressed in memory once per worker.
+
+### Labels from a column
+
+`LabelProcessor` takes the class from the file name. Datasets that store the label inside the file use `ColumnLabelProcessor` instead; `labels` at the top level still lists the class names in label order for the pile metadata.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `field` | `null` | Branch holding an integer label per event. Give this or `one_hot_fields`. |
+| `one_hot_fields` | `null` | Branches holding one class each; the label is the position of the set branch. |
+| `value_map` | `null` | `{value in the file: label}` renumbering applied afterwards. Unlisted values stop the run. |
+| `offset` | `0` | Added to every label last. Use it to place the classes of one dataset after those of another when several datasets share piles. |
+| `drop_source` | `true` | Remove the source branch(es) once `y` is set. |
+
+!!! example
+    ```yaml
+    ColumnLabelProcessor: {field: label}
+    ColumnLabelProcessor: {one_hot_fields: [label_QCD, label_Hbb, label_Hcc]}
+    ColumnLabelProcessor: {field: jet_HadronConeExclTruthLabelID, value_map: {0: 0, 4: 1, 5: 2, 15: 3}}
+    ```
+
+### Jet features layout
+
+Every open jet dataset stores different constituent variables under different names. `JetFeaturesProcessor` computes one common set of branches from them, the `JetFeaturesLayout`, so a training config written against these names runs on every converted dataset. The jet-level branches are `jet_pt`, `jet_eta`, `jet_phi`, `jet_energy`, `jet_mass`, `jet_nparticles`. The per-constituent branches of the `part` modality come in three groups: `kinematics` (`part_pt`, `part_eta`, `part_phi`, `part_energy`, `part_deta`, `part_dphi`, `part_delta_r`, `part_log_pt`, `part_log_energy`, `part_log_pt_rel`, `part_log_energy_rel`), always computed, `track` (`part_charge`, `part_d0`, `part_d0_err`, `part_dz`, `part_dz_err`) and `pid` (`part_is_charged_hadron`, `part_is_neutral_hadron`, `part_is_photon`, `part_is_electron`, `part_is_muon`), only for datasets that carry the inputs. Put the input branches under `extra_input` and the layout branches under `output`, the processor drops the inputs once the features exist.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `particles` | (required) | `{role: branch}` of the constituents, roles `px, py, pz, energy` or `pt, eta, phi` plus `energy` or `mass` (massless when neither is given, for example `qg`). |
+| `jet` | `null` | `{role: branch}` of the jet, roles `pt, eta, phi` plus `energy` (`jetclass`) or `mass` (`atlas`, `aspen`). `null` sums the constituents, for datasets without jet-level branches (`top`, `qg`). |
+| `track` | `null` | Any of the roles `charge, d0, d0_err, dz, dz_err`. `charge` comes from `pid.pdgid` when not given. |
+| `pid` | `null` | `{pdgid: branch}` (`qg`, `aspen`) or the five flag branches `charged_hadron, neutral_hadron, photon, electron, muon` (`jetclass`). |
+| `split_modalities` | `false` | Write two typed sequences instead of the single `part` modality: `pf_*` holds every candidate with the kinematic branches plus `pf_is_charged`, and `trk_*` holds only the charged candidates, with the kinematic, `track` and `pid` branches. This is the input structure of the GN3 tagger. The charge comes from `track.charge`, from `pid.pdgid`, or from the pid flags; one of them is required. Declare the two modalities in the writer, for example `jagged: {pf: {output: [pf_pt, ...]}, trk: {output: [trk_charge, ...]}}`, and read them as two `collate.modalities` entries in training. |
+| `drop_inputs` | `true` | Remove the input branches that are not layout branches. |
+
+!!! example "JetClass"
+    ```yaml
+    JetFeaturesProcessor:
+      particles: {px: part_px, py: part_py, pz: part_pz, energy: part_energy}
+      jet: {pt: jet_pt, eta: jet_eta, phi: jet_phi, energy: jet_energy}
+      track: {charge: part_charge, d0: part_d0val, d0_err: part_d0err, dz: part_dzval, dz_err: part_dzerr}
+      pid: {charged_hadron: part_isChargedHadron, neutral_hadron: part_isNeutralHadron, photon: part_isPhoton, electron: part_isElectron, muon: part_isMuon}
+    ```
+
+Branches a dataset does not carry come from `ConstantBranchesProcessor`: `flat: {w: 1.0}` gives unweighted datasets a weight, `flat: {y: -1}` marks unlabeled ones, and `jagged: {part_charge: 0.0, ...}` with `like: part_pt` fills the `track` and `pid` groups with zeros for detectors without tracking, so every dataset can be written with the full layout. Values are written as `float32`, `enforce_types` casts the integer ones.
+
+### Splits
+
+Datasets published with their own train/val/test files keep those splits by declaring one source per split, each with its own `paths` and without `StageSplitProcessor`. To re-split a dataset without an event number, put `EventIndexProcessor` (one key, `field`, default `event_index`) in front of `StageSplitProcessor` and split on that branch. The index is the position of the event inside its file, so the split is reproducible.
+
+!!! example "Re-split with the event index"
+    ```yaml
+    chain: [CheckpointProcessor, EventIndexProcessor, ColumnLabelProcessor, StageSplitProcessor, PileWriterProcessor]
+    EventIndexProcessor: {field: event_index}
+    StageSplitProcessor: {stage: ${stage}, branch: event_index, divisor: 10}
+    ```
+
+### Shared piles
+
+Several sources can write into one pile directory, for example to pretrain on all the open jet
+datasets together. Give each of them the same `output` key and write each dataset with the same
+`flat` and `jagged` branches. The writer appends the sources one after the other, every pile gets
+chunks of every source, and `shuffle_piles: true` mixes them inside the piles at the end.
+`source_id` tells the datasets apart in the piles, and `ColumnLabelProcessor.offset` gives the
+labels of each dataset their own range.
+
+!!! warning "Shared piles need `append: true`"
+    Every source that shares an output must set `append: true` in its `PileWriterProcessor` block.
+    Without it a source writes over the piles of the sources before it, and their events are lost.
+    The converter refuses such a configuration before it reads a file.
+
+### Shuffling
+
+The writer sends each block of `default_chunk_shape` events to a pile of the subset of its worker,
+so a pile holds blocks of many files but keeps the sequence inside a block. `shuffle_piles: true`
+runs `PileShuffler` on each output directory after the conversion. The shuffler gives the events of
+one pile a new sequence with the seed `shuffle_seed`. It does not move an event to another pile, so
+`step_size_split: true` is what puts every class into every pile in the first place.
+
+## `PileWriterProcessor`
 
 The last processor of the chain writes the piles. Put it at the end of
 `processors.start_graph.chain`, and give its settings under a key of the same name.
@@ -54,7 +215,7 @@ The last processor of the chain writes the piles. Put it at the end of
 | `append` | `false` | `true` adds the events to the datasets of an existing file. `false` writes over them. |
 
 !!! note "`SourceIdProcessor` goes in by itself"
-    The converter adds `SourceIdProcessor` to the chain, in front of `Hdf5WriterProcessor`,
+    The converter adds `SourceIdProcessor` to the chain, in front of `PileWriterProcessor`,
     so every event carries the ID of its source. Do not put it in `chain` yourself, because
     a declared `SourceIdProcessor` stops the run with an error.
 
@@ -168,7 +329,7 @@ Only the three keys that the converter actually reads are honored. Anything else
           - WeightsProcessor
           - RemoveInvalidParticlesProcessor
           - SafeCastProcessor
-          - Hdf5WriterProcessor
+          - PileWriterProcessor
 
         CheckpointProcessor: {name: input}
         LabelProcessor:
@@ -185,7 +346,7 @@ Only the three keys that the converter actually reads are honored. Anything else
           modalities_metadata:
             jet: ${hdf5_config.jagged.jets.extra_input}
 
-        Hdf5WriterProcessor:
+        PileWriterProcessor:
           n_piles: ${hdf5_config.convert_config.n_piles}
           default_chunk_shape: ${hdf5_config.convert_config.chunk_shape}
           pile_assignment: ${hdf5_config.convert_config.pile_assignment}

@@ -48,7 +48,7 @@ def _build_processors_block(scale_dct: dict[str, float], dtype_dct: dict[str, st
                 "RemoveInvalidParticlesProcessor",
                 "ScaleBranchProcessor",
                 "SafeCastProcessor",
-                "Hdf5WriterProcessor",
+                "PileWriterProcessor",
             ],
             "CheckpointProcessor": {"name": "input"},
             "LabelProcessor": {"labels": TEST_LABELS, "other_label": False},
@@ -72,7 +72,7 @@ def _build_processors_block(scale_dct: dict[str, float], dtype_dct: dict[str, st
             },
             "ScaleBranchProcessor": {"scale_dct": scale_dct},
             "SafeCastProcessor": {"dtype_dct": dtype_dct},
-            "Hdf5WriterProcessor": {
+            "PileWriterProcessor": {
                 "n_piles": N_PILES,
                 "default_chunk_shape": CHUNK_SHAPE,
                 "pile_assignment": "random",

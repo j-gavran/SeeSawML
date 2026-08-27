@@ -2,23 +2,25 @@ import argparse
 import copy
 import glob
 import logging
+import multiprocessing
 import os
 import re
 from typing import Any
 
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
-from f9columnar.dataset_builder import RootPhysicsDataset
+from f9columnar.analysis.dataset_builder import PhysicsDataset, ReaderPhysicsDataset
+from f9columnar.analysis.run import ColumnarEventLoop
 from f9columnar.ml.sources import (
-    PartitionedRootConfig,
+    PartitionedConfig,
     SourceConfig,
     SourcesConfig,
+    SourcesConfigBuilder,
     filter_chain_by_reader,
-    parse_sources_config,
 )
-from f9columnar.processors import ProcessorsGraph
-from f9columnar.processors_collection import BranchFilter
-from f9columnar.run import ColumnarEventLoop
-from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_writer_branches
+from f9columnar.pipeline.processors import ProcessorsGraph
+from f9columnar.pipeline.readers import get_chunk_reader
+from f9columnar.utils.pile_helpers import get_pile_writer_branches
+from f9columnar.utils.pile_shuffler import PileShuffler
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
@@ -52,7 +54,7 @@ def _split_data_mc(paths: list[str]) -> tuple[list[str], list[str]]:
 
 
 def _group_files_by_partition(
-    partitioned_config: PartitionedRootConfig | None,
+    partitioned_config: PartitionedConfig | None,
     paths: list[str],
 ) -> dict[str, list[str]]:
     """Group `paths` into partitions for per-class dataset construction.
@@ -101,8 +103,9 @@ def _group_files_by_partition(
     return {name: files for name, files in grouped.items() if files}
 
 
-def _build_branch_filter(contents_config: dict[str, Any]) -> BranchFilter:
-    flat_branches, jagged_branches, _, _ = get_hdf5_writer_branches(contents_config)
+def _input_branches(contents_config: dict[str, Any]) -> set[str]:
+    """The branches to read from the input files: everything stored plus the `extra_input` ones."""
+    flat_branches, jagged_branches, _, _ = get_pile_writer_branches(contents_config)
 
     branches: set[str] = set()
     if flat_branches:
@@ -113,11 +116,50 @@ def _build_branch_filter(contents_config: dict[str, Any]) -> BranchFilter:
         branches.update(obj_dct.get("output", []))
         branches.update(obj_dct.get("extra_input", []))
 
-    bf = BranchFilter(nominal_only=True)
-    for b in branches:
-        bf.add_branch(b, is_varied=False)
+    return branches
 
-    return bf
+
+def _make_dataset(
+    source: SourceConfig,
+    ds_name: str,
+    files: list[str],
+    is_data: bool,
+    input_branches: set[str],
+    step_size: int,
+    num_workers: int,
+    multiprocessing_context: str,
+    step_size_split: bool,
+) -> PhysicsDataset:
+    """The dataset that reads `files` with the reader of `source`."""
+    reader = source.data.reader
+
+    if reader == "piles":
+        raise ValueError(f"Source {source.name!r}: reader 'piles' reads the piles that convert writes.")
+
+    chunk_reader = get_chunk_reader(
+        reader,
+        fields=sorted(input_branches),
+        key=source.data.key,
+        layout=source.data.layout,
+    )
+    dataset = ReaderPhysicsDataset(ds_name, files, is_data=is_data, reader=chunk_reader)
+
+    dataset.setup_dataloader(
+        step_size=step_size,
+        num_workers=num_workers,
+        multiprocessing_context=multiprocessing_context,
+        step_size_split=step_size_split,
+    )
+
+    return dataset
+
+
+def _shuffle_workers(num_workers: int) -> int:
+    """The worker count for `PileShuffler`, which needs a positive number."""
+    if num_workers == -1:
+        return multiprocessing.cpu_count()
+
+    return max(num_workers, 1)
 
 
 def _labels_metadata(labels: list[str], other_label: bool) -> dict[str, int]:
@@ -141,7 +183,7 @@ def _writer_kwargs(
     labels_metadata: dict[str, int],
     num_workers: int,
 ) -> dict[str, Any]:
-    flat_branches, jagged_branches, max_lengths, pad_values = get_hdf5_writer_branches(contents_config)
+    flat_branches, jagged_branches, max_lengths, pad_values = get_pile_writer_branches(contents_config)
 
     flat_output: list[str] = []
     if flat_branches:
@@ -183,7 +225,7 @@ def _inject_into_processors_cfg(
     source_name: str,
     writer_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    """Auto-inject `SourceIdProcessor` immediately before `Hdf5WriterProcessor`."""
+    """Auto-inject `SourceIdProcessor` immediately before `PileWriterProcessor`."""
     cfg = copy.deepcopy(processors_cfg)
 
     for subgraph in cfg.values():
@@ -198,21 +240,21 @@ def _inject_into_processors_cfg(
             if yaml_key == "SourceIdProcessor" or yaml_key.endswith("_SourceIdProcessor"):
                 raise ValueError(
                     f"Source {source_name!r}: `SourceIdProcessor` must not be declared in the user "
-                    "`processors` block; it is auto-injected before `Hdf5WriterProcessor`."
+                    "`processors` block; it is auto-injected before `PileWriterProcessor`."
                 )
 
-        if "Hdf5WriterProcessor" in chain:
-            idx = chain.index("Hdf5WriterProcessor")
+        if "PileWriterProcessor" in chain:
+            idx = chain.index("PileWriterProcessor")
             chain.insert(idx, "SourceIdProcessor")
         else:
             chain.append("SourceIdProcessor")
 
         subgraph["SourceIdProcessor"] = {"source_id": source_id}
 
-        if "Hdf5WriterProcessor" in chain:
-            existing = dict(subgraph.get("Hdf5WriterProcessor", {}) or {})
+        if "PileWriterProcessor" in chain:
+            existing = dict(subgraph.get("PileWriterProcessor", {}) or {})
             existing.update(writer_kwargs)
-            subgraph["Hdf5WriterProcessor"] = existing
+            subgraph["PileWriterProcessor"] = existing
 
     return cfg
 
@@ -221,7 +263,7 @@ def _build_processors_graph(source: SourceConfig, writer_kwargs: dict[str, Any])
     if source.processors_config is None:
         raise ValueError(f"Source {source.name!r}: `processors:` block is required.")
 
-    cfg = filter_chain_by_reader(source.processors_config, "root")
+    cfg = filter_chain_by_reader(source.processors_config, source.data.reader)
     cfg = _inject_into_processors_cfg(cfg, source.source_id, source.name, writer_kwargs)
 
     builder = AnalysisBuilder(cfg)
@@ -234,15 +276,48 @@ def _build_processors_graph(source: SourceConfig, writer_kwargs: dict[str, Any])
 
 def _writer_node_name(graph: ProcessorsGraph) -> str:
     for name in graph.processors:
-        if name == "hdf5WriterProcessor" or name.startswith("hdf5WriterProcessor__"):
+        if name == "pileWriterProcessor" or name.startswith("pileWriterProcessor__"):
             return name
-    raise RuntimeError("Hdf5WriterProcessor node not found in graph!")
+    raise RuntimeError("PileWriterProcessor node not found in graph!")
+
+
+def _check_sources(sources: list[SourceConfig], outputs: dict[str, str]) -> None:
+    """Refuse a configuration that the converter cannot write, before it removes any pile."""
+    for source in sources:
+        if source.data.reader == "piles":
+            raise ValueError(f"Source {source.name!r}: reader 'piles' reads the piles that convert writes.")
+
+    # sources that share an output write to the same piles, so each of them must append
+    sources_of_output: dict[str, list[SourceConfig]] = {}
+    for source in sources:
+        sources_of_output.setdefault(outputs[source.name], []).append(source)
+
+    for output, shared in sources_of_output.items():
+        if len(shared) == 1:
+            continue
+
+        names = []
+        for source in shared:
+            names.append(source.name)
+
+        for source in shared:
+            for subgraph in dict(source.processors_config or {}).values():
+                if not isinstance(subgraph, dict) or "PileWriterProcessor" not in subgraph:
+                    continue
+
+                if not bool(dict(subgraph["PileWriterProcessor"] or {}).get("append", False)):
+                    raise ValueError(
+                        f"Sources {sorted(names)} share the output {output!r}, so each of them needs "
+                        "`append: true` in its `PileWriterProcessor` block. Without it a source writes "
+                        "over the piles of the sources before it."
+                    )
 
 
 def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> None:
     """Run multi-source HDF5 conversion.
 
-    Each source writes to `<output_root>/<source.name>`. Pre-existing
+    Each source writes to `<output_root>/<source.output>` (`source.name` by default). Sources
+    that share an `output` append to the same piles, one after the other. Pre-existing
     `p*.hdf5` files in those subdirectories are removed first.
     """
     if OmegaConf.is_config(hdf5_cfg):
@@ -273,15 +348,24 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
     step_size = int(convert_config.get("step_size", 4096))
     multiprocessing_context = convert_config.get("multiprocessing_context", "forkserver")
     step_size_split = bool(convert_config.get("step_size_split", True))
+    shuffle_piles = bool(convert_config.get("shuffle_piles", False))
+    shuffle_seed = int(convert_config.get("shuffle_seed", 0))
 
-    sources_cfg: SourcesConfig = parse_sources_config({"sources": hdf5_dct["sources"]})
+    # `output` is a convert-only source key, taken out before the shared source parser sees it
+    outputs: dict[str, str] = {}
+    for raw_source in hdf5_dct["sources"]:
+        outputs[str(raw_source["name"])] = str(raw_source.pop("output", raw_source["name"]))
 
-    branch_filter = _build_branch_filter(contents_config)
+    sources_cfg: SourcesConfig = SourcesConfigBuilder.from_config({"sources": hdf5_dct["sources"]}).build()
+    _check_sources(sources_cfg.sources, outputs)
+
+    input_branches = _input_branches(contents_config)
     labels_metadata = _labels_metadata(labels, other_label=False)
 
-    mc_datasets: list[RootPhysicsDataset] = []
-    data_datasets: list[RootPhysicsDataset] = []
+    mc_datasets: list[PhysicsDataset] = []
+    data_datasets: list[PhysicsDataset] = []
     writers: list[Any] = []
+    source_outputs: list[str] = []
 
     for source in sources_cfg.sources:
         source_paths = _filter_files(source.data.paths, filter_file_name)
@@ -289,15 +373,17 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
             logging.warning(f"Source {source.name!r}: no files matched after filter, skipping.")
             continue
 
-        source_output = os.path.join(output_root, source.name)
-        os.makedirs(source_output, exist_ok=True)
+        source_output = os.path.join(output_root, outputs[source.name])
+        if source_output not in source_outputs:
+            source_outputs.append(source_output)
+            os.makedirs(source_output, exist_ok=True)
 
-        existing = glob.glob(os.path.join(source_output, "p*.hdf5"))
-        for f in existing:
-            os.remove(f)
+            existing = glob.glob(os.path.join(source_output, "p*.hdf5"))
+            for f in existing:
+                os.remove(f)
 
-        if existing:
-            logging.warning(f"Removed {len(existing)} existing HDF5 files in {source_output}.")
+            if existing:
+                logging.warning(f"Removed {len(existing)} existing HDF5 files in {source_output}.")
 
         writer_kwargs = _writer_kwargs(
             contents_config,
@@ -320,14 +406,16 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
                     continue
 
                 ds_name = f"{source.name}__{partition_name}{'_data' if is_data else '_mc'}"
-                ds = RootPhysicsDataset(ds_name, files, is_data=is_data)
-                ds.setup_dataloader(
-                    step_size=step_size,
-                    key=source.data.key,
-                    num_workers=num_workers,
-                    multiprocessing_context=multiprocessing_context,
-                    step_size_split=step_size_split,
-                    filter_name=branch_filter,
+                ds = _make_dataset(
+                    source,
+                    ds_name,
+                    files,
+                    is_data,
+                    input_branches,
+                    step_size,
+                    num_workers,
+                    multiprocessing_context,
+                    step_size_split,
                 )
                 ds.init_dataloader(processors=graph)
 
@@ -357,6 +445,13 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
 
     for writer in writers:
         writer.close()  # type: ignore[attr-defined]
+
+    if shuffle_piles:
+        for source_output in source_outputs:
+            logging.info(f"Shuffling the piles in {source_output} with seed {shuffle_seed}.")
+            PileShuffler(
+                source_output, seed=shuffle_seed, n_workers=_shuffle_workers(num_workers), overwrite=True
+            ).run()
 
 
 def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
@@ -399,6 +494,6 @@ def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
 convert = Command(
     name="convert",
-    help="Convert ROOT ntuples to HDF5 piles via a per-source processors graph.",
+    help="Convert ROOT, parquet, HDF5, HDFStore or npz inputs to HDF5 piles via a per-source processors graph.",
     run=_convert_run,
 )

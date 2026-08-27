@@ -34,7 +34,7 @@ F9Columnar reads almost every key on this page. `weights_calc`, `preprocessing_o
       - name: <first_source_name>
         id: 0 # used for source conditioning
         data:
-          reader: root            # `root` or `hdf5`, required
+          reader: root            # `root` or `piles`, required
           key: NOSYS/physics      # required for `root`
           paths: [...]
         collate:
@@ -75,9 +75,12 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 |-----|---------|-------------|
 | `name` | (required) | Source name. Referenced by `backbone_config.inference.source_name` and tracker configs. |
 | `id` | (required) | Integer source ID. Sources sharing the same `id` are treated as the same physics process for source conditioning. |
-| `data.paths` | (required) | List of glob patterns pointing to ROOT files (or HDF5 piles). |
-| `data.key` | (required for `root`) | TTree key inside the ROOT file, e.g. `NOSYS/physics`. A ROOT source without this key stops the run with an error. |
-| `data.reader` | (required) | `root` for direct ROOT loading or `hdf5` for pre-converted HDF5 piles. |
+| `data.paths` | (required) | List of glob patterns pointing to the input files (ROOT files, HDF5 piles, or the raw formats listed under `data.reader`). Give either this or `data.stage_paths`. |
+| `data.stage_paths` | (required) | The files of every stage, `{train: [...], val: [...], test: [...]}`, one glob list per stage, for a dataset whose splits live in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Replaces `data.paths` and makes the `StageSplitProcessor` unnecessary, see [Stage splitting](#stage-splitting). |
+| `data.stage_split_piles` | `null` | HDF5 piles only: the piles of every stage, `{train: [0, 1], val: [2]}`, or how many piles each stage gets, `{train: 800, val: 100, test: 124}`. Also makes the `StageSplitProcessor` unnecessary. |
+| `data.key` | (required for `root`, `hdfstore`) | TTree key inside the ROOT file, e.g. `NOSYS/physics`, or the table key of a pandas HDFStore. Optional group path for `hdf5`, not allowed for `parquet` and `npz`. |
+| `data.reader` | (required) | `piles` for pre-converted HDF5 piles, `root` for direct ROOT loading, or one of `parquet`, `hdf5`, `hdfstore` and `npz` to read that format directly (see [Input formats](hdf5.md#input-formats)). Every reader works for both `seesawml convert` and training. |
+| `data.layout` | (required for `hdf5`, `hdfstore`, `npz`) | Mapping from datasets in the file to branch names, see [Input formats](hdf5.md#input-formats). Not allowed for the other readers. |
 | `data.num_workers` | `0` | DataLoader worker processes. `-1` uses all the cores of the machine. |
 | `data.prefetch_factor` | `null` | Batches to prefetch per worker. Forwarded to the DataLoader only when `num_workers > 0`. |
 | `data.step_size` | `null` | Events per read step from disk (HDF5 / uproot iterate chunk size). |
@@ -88,12 +91,12 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | <code style="color:#f44336">partitioned</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Partition settings (see [Partitioned loader](#partitioned-loader){ style="color:#f44336" }).</span> |
 | <code style="color:#f44336">processors</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Source processor graph (see [Processors](#processors){ style="color:#f44336" }).</span> |
 | <code style="color:#f44336">feature_scaling</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Scaler settings (see [Feature scaling](#feature-scaling){ style="color:#f44336" }).</span> |
-| `imbalanced_sampler` | `null` | Class resampling of each batch, for HDF5 sources only (see [Imbalanced sampler](#imbalanced-sampler)). |
+| `imbalanced_sampler` | `null` | Class resampling of each batch, for sources without a `partitioned` block (see [Imbalanced sampler](#imbalanced-sampler)). |
 | `sampling.weight` | `1.0` | Relative sampling weight when `mixing.weight_strategy: user_specified`. |
 | `sampling.batch_size` | (required) | Per-source batch size. |
 
 !!! warning "Rules that stop the run or drop a block"
-    Two source names must not be the same. A `root` source must set `data.key`. A `partitioned` block on an `hdf5` source is ignored, and a `imbalanced_sampler` block on a `root` source is ignored. The two cases that are ignored write a warning to the log.
+    Two source names must not be the same. A `root` or `hdfstore` source must set `data.key`, and a `hdf5`, `hdfstore` or `npz` source must set `data.layout`. A `partitioned` block on a `piles` source is ignored, because the piles are already shuffled, and an `imbalanced_sampler` block on a partitioned source is ignored, because partitions balance the classes themselves. Both cases write a warning to the log.
 
 ### Collate
 
@@ -124,7 +127,7 @@ The partitioned loader splits each source's files into class partitions (matched
 | `partition_drop_last_batch` | `false` | Drop the incomplete last batch from each partition. |
 | `equalize_partition_chunks` | `false` | Split partitions into equal-size chunks so all classes yield the same step count. Set `partition_mode: max_size` with this key. The other two modes stop the run with an error. |
 
-Only a `root` source uses this loader. An `hdf5` source ignores the block, because the piles are already partitioned on disk.
+Every reader that reads files (`root`, `parquet`, `hdf5`, `hdfstore`, `npz`) can use this loader, and it is the only way to balance the classes of a source whose files hold one class each. Without the block those sources build batches by concatenating chunks, which is what a pre-shuffled input wants. A `piles` source ignores the block, because the piles are already shuffled on disk.
 
 <figure markdown="span">
   ![One batch of the partitioned loader](../images/dl_shuffle.png){ width="900" }
@@ -146,6 +149,29 @@ Entry point of the graph. The node passes the events through without a change, a
 
 !!! note "The source id comes from a processor you do not declare"
     `SourceIdProcessor` writes the `source_id` of the source onto every batch. SeeSawML adds it to the end of every chain by itself. Do not put it in `chain`. A declared `SourceIdProcessor` stops the run with an error.
+
+### Stage splitting
+
+A source must send every event to exactly one of the `train`, `val` and `test` stages. There are three ways to say how, and a source picks one.
+
+| Way | Key | Use it when |
+|-----|-----|-------------|
+| By event number | `StageSplitProcessor` in the `processors` chain | One set of files holds all three stages, which is the usual case for analysis ntuples. |
+| By path | `data.stage_paths` | The dataset ships its splits separately, in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Works for every reader. |
+| By pile index | `data.stage_split_piles` | The piles of one `seesawml convert` run are to be divided between the stages. HDF5 piles only. |
+
+The last two make the `StageSplitProcessor` unnecessary, and the data module tells the source which stage it is building.
+
+!!! example "One directory per stage"
+    ```yaml
+    data:
+      reader: root
+      key: tree
+      stage_paths:
+        train: ["${oc.env:OPEN_DATA_DIR}/jetclass/*.root"]
+        val:   ["${oc.env:OPEN_DATA_DIR}/jetclass/val_5M/*.root"]
+        test:  ["${oc.env:OPEN_DATA_DIR}/jetclass/test_20M/*.root"]
+    ```
 
 #### `StageSplitProcessor`
 
@@ -218,14 +244,15 @@ Casts branches to explicit dtypes. Useful for integer count branches that arrive
 
 #### Reader-Gated Processors
 
-By default every entry in `chain` runs for both ROOT and HDF5 readers. Two optional sibling keys next to `chain` filter that list by reader.
+By default every entry in `chain` runs for every reader. Optional sibling keys next to `chain`, one per reader, filter that list by reader.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `root_processors` | `null` | Entries that run **only** when `data.reader: root`. They are dropped from the chain for HDF5 sources. |
-| `hdf5_processors` | `null` | Entries that run **only** when `data.reader: hdf5`. They are dropped from the chain for ROOT sources. |
+| `root_processors` | `null` | Entries that run **only** when `data.reader: root`. They are dropped from the chain for the other readers. |
+| `piles_processors` | `null` | Entries that run **only** when `data.reader: piles`. They are dropped from the chain for the other readers. |
+| `<reader>_processors` | `null` | The same for `parquet`, `hdf5`, `hdfstore` and `npz`. |
 
-The lists must reference processor names already present in `chain`. An entry that appears in both lists is rejected as a contradiction. Anything not listed in either runs for both readers.
+The lists must reference processor names already present in `chain`. An entry listed under several keys runs for each of those readers; an entry listed under every reader is rejected (drop the keys instead). Anything not listed runs for every reader.
 
 !!! example "Same `processors:` block for ROOT and HDF5"
     ```yaml
@@ -242,7 +269,7 @@ The lists must reference processor names already present in `chain`. An entry th
           - WeightsProcessor
           - RemoveInvalidParticlesProcessor
     ```
-    For a `data.reader: root` source the chain is the full list. For a `data.reader: hdf5` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
+    For a `data.reader: root` source the chain is the full list. For a `data.reader: piles` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
 
 #### Example Graph
 
@@ -332,7 +359,7 @@ The lists must reference processor names already present in `chain`. An entry th
 
 ### Imbalanced Sampler
 
-The optional per-source `imbalanced_sampler` block resamples each batch by class label, so the batch follows the class distribution you ask for. Only HDF5 sources read the block. A `root` source ignores it and writes a warning. Use the `partition_mode` of the [partitioned loader](#partitioned-loader) for class balancing on ROOT.
+The optional per-source `imbalanced_sampler` block resamples each chunk by class label, so the batches follow the class distribution you ask for. Every reader reads the block, except a source that also declares a `partitioned` block: partitions balance the classes themselves with `partition_mode`, so the sampler is ignored there and the run writes a warning. The sampler is not supported under DDP.
 
 The sampler reads the label out of the batch. Declare the label field under `modalities` or `modalities_metadata` in the `collate` block of the source, or the sampler cannot find it.
 

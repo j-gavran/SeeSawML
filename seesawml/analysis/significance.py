@@ -223,7 +223,7 @@ def binned_significance(
         background_var, _ = np.histogram(bkg_scores, bins=bin_edges, weights=bkg_weights**2)
         sb_yields = signal_yields + background_yields
 
-        from f9columnar.histograms import rebin_min_stats
+        from f9columnar.analysis.histograms import rebin_min_stats
 
         _, _, bin_edges = rebin_min_stats(
             background_yields,

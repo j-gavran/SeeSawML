@@ -112,6 +112,7 @@ nav = [
     { Preprocessing = [
       { "Dataset Scaling" = "api/preprocessing/dataset_scaling.md" },
       { "HDF5 Converter" = "api/preprocessing/hdf5_converter.md" },
+      { "Jet Features" = "api/preprocessing/jet_features.md" },
       { Overrides = "api/preprocessing/overrides.md" },
       { Quantiles = "api/preprocessing/quantiles.md" },
       { "Source Groups" = "api/preprocessing/source_groups.md" },

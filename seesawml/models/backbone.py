@@ -18,7 +18,7 @@ class Backbone(ABC, nn.Module):
     """Common base class for all source-config-aware backbones.
 
     A *backbone* takes a per-source modality dict (the model-facing form of
-    `f9columnar.ak_collate_fn.AwkwardCollate`'s output) and returns per-task logits.
+    `f9columnar.ml.collate.AwkwardCollate`'s output) and returns per-task logits.
 
     1. Run a `Composer` to embed per-modality columns into a single
     token stream (dense or varlen).

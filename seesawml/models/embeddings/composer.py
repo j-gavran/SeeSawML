@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
-from f9columnar.ml.sources import SourcesConfig, parse_sources_config
+from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.models.attention.pooling import FieldAttentionPool
@@ -678,7 +678,7 @@ def build_model_composer(
         if isinstance(sources_conf, DictConfig):
             sources_conf = OmegaConf.to_container(sources_conf, resolve=True)  # type: ignore[assignment]
 
-        sources_conf = parse_sources_config(sources_conf)
+        sources_conf = SourcesConfigBuilder.from_config(sources_conf).build()
 
     _validate_modality_alignment(embedders_cfg, sources_conf)
 

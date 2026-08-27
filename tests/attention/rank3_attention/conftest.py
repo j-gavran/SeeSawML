@@ -28,7 +28,7 @@ def _install_f9columnar_stub() -> None:
 
     fake.SourcesConfig = _Stub  # type: ignore[attr-defined]
     fake.SourceConfig = _Stub  # type: ignore[attr-defined]
-    fake.parse_sources_config = lambda *_a, **_kw: None  # type: ignore[attr-defined]
+    fake.SourcesConfigBuilder = _Stub  # type: ignore[attr-defined]
     fake.StaticCombinedSourcesBuilder = _Stub  # type: ignore[attr-defined]
     sys.modules["f9columnar.ml.sources"] = fake
 

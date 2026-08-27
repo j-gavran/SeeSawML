@@ -79,6 +79,11 @@ test:
         - tests/dataset/test_label_processor.py
         - tests/dataset/test_tthcc_signal_converter.py
         - tests/dataset/test_weights_preprocessing.py
+        - tests/dataset/test_convert_readers.py
+        - tests/dataset/test_column_label_processor.py
+        - tests/dataset/test_event_index_processor.py
+        - tests/dataset/test_jet_features.py
+        - tests/dataset/test_constant_branches_processor.py
         # pipeline integration tests
         - tests/training/test_tthcc_signal_training.py
         - tests/training/test_e2e_pipeline.py

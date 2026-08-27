@@ -4,7 +4,7 @@ import re
 
 import awkward as ak
 import numpy as np
-from f9columnar.processors import Processor
+from f9columnar.pipeline.processors import Processor
 from f9columnar.utils.helpers import INVALID_CATEG_TOKEN
 from f9columnar.utils.regex_helpers import extract_dataset_from_job
 
@@ -15,6 +15,10 @@ _DEFAULT_STRIP_SUFFIXES: tuple[str, ...] = (
     ".tree.root",
     ".tree_metadata.root",
     ".root",
+    ".parquet",
+    ".hdf5",
+    ".h5",
+    ".npz",
 )
 
 
@@ -183,6 +187,62 @@ class WeightsProcessor(Processor):
 
         if self.drop_source and self.weights_field != "w":
             arrays = ak.without_field(arrays, self.weights_field)
+
+        return {"arrays": arrays}
+
+
+@register_processor
+class ConstantBranchesProcessor(Processor):
+    """Add branches with one constant value each, for what a dataset does not carry.
+
+    `flat` branches get one value per event, `jagged` branches one value per object with the
+    structure of the `like` branch. Typical uses: `w: 1.0` for unweighted datasets, `y: -1` for
+    unlabeled ones, zero track and pid branches for detectors without tracking.
+
+    Parameters
+    ----------
+    flat : dict[str, float] or None
+        `{branch: value}` event-level branches.
+    jagged : dict[str, float] or None
+        `{branch: value}` per-object branches shaped like `like`.
+    like : str or None
+        Jagged branch whose structure the `jagged` branches copy, required with `jagged`.
+    name : str
+        Processor instance name (override only for graph-naming reasons).
+    """
+
+    def __init__(
+        self,
+        flat: dict[str, float] | None = None,
+        jagged: dict[str, float] | None = None,
+        like: str | None = None,
+        name: str = "constantBranchesProcessor",
+    ) -> None:
+        super().__init__(name=name)
+        self.flat = {} if flat is None else {str(k): float(v) for k, v in flat.items()}
+        self.jagged = {} if jagged is None else {str(k): float(v) for k, v in jagged.items()}
+        self.like = None if like is None else str(like)
+
+        if not self.flat and not self.jagged:
+            raise ValueError("ConstantBranchesProcessor: give `flat` or `jagged` branches to add.")
+
+        if self.jagged and self.like is None:
+            raise ValueError(
+                "ConstantBranchesProcessor: `jagged` branches need `like`, the branch whose structure they copy."
+            )
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        for branch, value in self.flat.items():
+            arrays[branch] = np.full(len(arrays), value, dtype=np.float32)
+
+        if self.jagged:
+            if self.like not in arrays.fields:
+                raise RuntimeError(
+                    f"ConstantBranchesProcessor: `like` branch {self.like!r} not in arrays (available: {arrays.fields})."
+                )
+
+            for branch, value in self.jagged.items():
+                arrays[branch] = ak.values_astype(ak.full_like(arrays[self.like], value), np.float32)
 
         return {"arrays": arrays}
 
@@ -511,4 +571,134 @@ class RemoveInvalidParticlesProcessor(Processor):
 
                 arrays[branch] = arrays[branch][mask]
 
+        return {"arrays": arrays}
+
+
+@register_processor
+class ColumnLabelProcessor(Processor):
+    """Set the integer label `y` from a column of the input.
+
+    The counterpart of `LabelProcessor` for files that store the label inside rather than in
+    the file name. `field` takes an integer column as it is, `one_hot_fields` takes the argmax
+    over several boolean or integer columns. `value_map` renumbers the labels afterwards and
+    rejects values it does not list.
+
+    Parameters
+    ----------
+    field : str or None
+        Column holding an integer label per event.
+    one_hot_fields : list[str] or None
+        Columns holding one class each, the label is the position of the column that is set.
+    value_map : dict[int, int] or None
+        Mapping `{value in the file: label}` applied after reading.
+    offset : int
+        Added to every label last, to place the classes of one dataset after those of another.
+    drop_source : bool
+        Remove the source column(s) from the arrays once `y` is set.
+    name : str
+        Processor instance name (override only for graph-naming reasons).
+    """
+
+    def __init__(
+        self,
+        field: str | None = None,
+        one_hot_fields: list[str] | None = None,
+        value_map: dict[int, int] | None = None,
+        offset: int = 0,
+        drop_source: bool = True,
+        name: str = "columnLabelProcessor",
+    ) -> None:
+        super().__init__(name=name)
+
+        self.field = None if field is None else str(field)
+        self.one_hot_fields = None if one_hot_fields is None else [str(column) for column in one_hot_fields]
+        self.value_map = None if value_map is None else {int(k): int(v) for k, v in value_map.items()}
+        self.offset = int(offset)
+        self.drop_source = bool(drop_source)
+
+        if (self.field is None) == (self.one_hot_fields is None):
+            raise ValueError("ColumnLabelProcessor: give exactly one of `field` or `one_hot_fields`.")
+
+        if self.one_hot_fields is not None and len(self.one_hot_fields) < 2:
+            raise ValueError("ColumnLabelProcessor: `one_hot_fields` needs at least two columns.")
+
+    def _source_columns(self) -> list[str]:
+        if self.field is not None:
+            return [self.field]
+
+        return list(self.one_hot_fields or [])
+
+    def _read_labels(self, arrays: ak.Array) -> np.ndarray:
+        columns = []
+        for column in self._source_columns():
+            if column not in arrays.fields:
+                raise RuntimeError(
+                    f"ColumnLabelProcessor: column {column!r} not in arrays (available: {arrays.fields})."
+                )
+
+            columns.append(np.asarray(ak.to_numpy(arrays[column])))
+
+        if self.field is not None:
+            return columns[0].astype(np.int64)
+
+        one_hot = np.stack(columns, axis=1)
+
+        empty = np.flatnonzero(~one_hot.any(axis=1))
+        if empty.size:
+            raise ValueError("ColumnLabelProcessor: every row must set one column.")
+
+        return np.argmax(one_hot, axis=1).astype(np.int64)
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        labels = self._read_labels(arrays)
+
+        if self.value_map is not None:
+            unknown = sorted(set(np.unique(labels).tolist()) - set(self.value_map))
+            if unknown:
+                raise ValueError(
+                    f"ColumnLabelProcessor: values {unknown} are not in value_map {self.value_map}. "
+                    "Add them to the map or drop those events upstream."
+                )
+
+            mapped = np.empty_like(labels)
+            for value, label in self.value_map.items():
+                mapped[labels == value] = label
+            labels = mapped
+
+        arrays["y"] = labels + self.offset
+
+        if self.drop_source:
+            for column in self._source_columns():
+                if column != "y":
+                    arrays = ak.without_field(arrays, column)
+
+        return {"arrays": arrays}
+
+
+@register_processor
+class EventIndexProcessor(Processor):
+    """Add the running index of every event inside its input file.
+
+    Public datasets rarely carry an event number, this index lets `StageSplitProcessor` split
+    them by modulo all the same. It is the chunk start from the reports plus the position in
+    the chunk, so it is unique inside a file and reproducible across runs.
+
+    Parameters
+    ----------
+    field : str
+        Name of the index column.
+    name : str
+        Processor instance name (override only for graph-naming reasons).
+    """
+
+    def __init__(self, field: str = "event_index", name: str = "eventIndexProcessor") -> None:
+        super().__init__(name=name)
+        self.field = str(field)
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        start = self.reports.get("start")
+        if start is None:
+            raise RuntimeError("EventIndexProcessor requires `reports['start']`!")
+
+        arrays[self.field] = np.arange(int(start), int(start) + len(arrays), dtype=np.int64)
         return {"arrays": arrays}

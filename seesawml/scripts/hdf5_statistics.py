@@ -7,8 +7,8 @@ import re
 import matplotlib.pyplot as plt
 import mplhep as hep
 import numpy as np
-from f9columnar.dataset_builder import Hdf5PhysicsDataset
-from f9columnar.utils.hdf5_dataloader_helpers import get_hdf5_metadata, get_hdf5_shapes
+from f9columnar.analysis.dataset_builder import PilePhysicsDataset
+from f9columnar.utils.pile_helpers import get_pile_metadata, get_pile_shapes
 from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
@@ -24,13 +24,13 @@ def get_detailed_statistics(
 ) -> dict[str, dict[str, int]]:
     piles_path_wildcard = os.path.join(piles_path, "*")
 
-    metadata = get_hdf5_metadata(piles_path_wildcard, resolve_path=True)
+    metadata = get_pile_metadata(piles_path_wildcard, resolve_path=True)
     labels = metadata.get("labels", None)
     if labels is None:
         raise RuntimeError(f"No `labels` block in HDF5 metadata under {piles_path!r}.")
 
     logging.info("[green]Initializing dataloaders...[/green]")
-    ds = Hdf5PhysicsDataset(
+    ds = PilePhysicsDataset(
         name="hdf5_statistics",
         hdf5_files=piles_path_wildcard,
         column_names=["y"],
@@ -227,7 +227,7 @@ def run_get_stats(piles_path: str, detail: bool, num_workers: int) -> None:
             raise ValueError(f"Could not extract pile number from filename: {hdf5_file}")
 
         files_stats[p_number] = {}
-        shapes_dct = get_hdf5_shapes(hdf5_file)
+        shapes_dct = get_pile_shapes(hdf5_file)
         for key, shape in shapes_dct.items():
             files_stats[p_number][key] = shape
 

@@ -3,7 +3,7 @@ import logging
 from dataclasses import replace
 
 from f9columnar.ml.dataset_scaling import DatasetScaler, MultiSourceDatasetScaler
-from f9columnar.ml.sources import parse_sources_config
+from f9columnar.ml.sources import SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
@@ -34,7 +34,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_yaml = OmegaConf.to_container(dataset_config, resolve=True)
     extra_hash = get_hash_key(dataset_config)
 
-    sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     ensure_processors_registered()

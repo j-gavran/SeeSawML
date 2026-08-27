@@ -16,7 +16,7 @@ import torch
 import yaml
 from f9columnar.analysis.analysis_builder import AnalysisBuilder, PreselectionPhysicsAnalysis
 from f9columnar.analysis.config.analysis_config import PlotConfig
-from f9columnar.histograms import HistogramProcessor
+from f9columnar.analysis.histograms import HistogramProcessor
 from f9columnar.ml.inference_server import InferenceServer
 from f9columnar.ml.ml_score import (
     DiscriminantArraysSaver,
@@ -27,7 +27,7 @@ from f9columnar.ml.ml_score import (
     MLScoreProcessor,
     ModelInputSpec,
 )
-from f9columnar.processors import CheckpointProcessor, Processor, ProcessorsGraph
+from f9columnar.pipeline.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command

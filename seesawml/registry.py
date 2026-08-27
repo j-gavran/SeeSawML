@@ -139,7 +139,7 @@ from typing import TYPE_CHECKING
 from seesawml.commands import COMMAND_REGISTRY, register_command
 
 if TYPE_CHECKING:
-    from f9columnar.processors import Processor
+    from f9columnar.pipeline.processors import Processor
 
     from seesawml.models.backbone import Backbone
     from seesawml.models.tasks.base import Task
@@ -238,7 +238,7 @@ PROCESSORS_REGISTRY: dict[str, type[Processor]] = {}
 
 def register_processor(cls: type[Processor], name: str | None = None) -> type[Processor]:
     """Add a `Processor` subclass to the SeeSawML `PROCESSORS_REGISTRY`."""
-    from f9columnar.processors import Processor
+    from f9columnar.pipeline.processors import Processor
 
     if not isinstance(cls, type) or not issubclass(cls, Processor):
         raise TypeError(f"register_processor expected a Processor subclass, got {cls!r}.")
@@ -349,7 +349,7 @@ def ensure_processors_registered() -> None:
     if _builtins_loaded["processors"]:
         return None
 
-    from seesawml.preprocessing import source_processors  # noqa: F401
+    from seesawml.preprocessing import jet_features, source_processors  # noqa: F401
 
     _builtins_loaded["processors"] = True
 

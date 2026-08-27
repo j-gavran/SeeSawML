@@ -4,7 +4,7 @@ import os
 from typing import Any
 
 import torch
-from f9columnar.ml.sources import SourceConfig, StaticCombinedSourcesBuilder, parse_sources_config
+from f9columnar.ml.sources import SourceConfig, SourcesConfigBuilder, StaticCombinedSourcesBuilder
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig, OmegaConf
 from pytdigest import TDigest
@@ -349,7 +349,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         return
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
-    sources_conf = parse_sources_config(sources_yaml)  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     extra_hash = get_hash_key(dataset_conf, to_hash=True)

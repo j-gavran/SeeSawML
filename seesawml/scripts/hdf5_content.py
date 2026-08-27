@@ -43,7 +43,7 @@ def _discover_columns(pile_file: str) -> dict[str, list[str]]:
 def _is_padded(f: h5py.File, modality: str) -> bool:
     """Padding mode = no `<modality>_culens` sibling dataset.
 
-    The Hdf5WriterProcessor emits a per-modality cumulative-lengths dataset
+    The PileWriterProcessor emits a per-modality cumulative-lengths dataset
     (`<modality>_culens`) only in varlen mode. When absent, the modality is
     stored as `(n_events, max_length, ...)` padded slots and we mask via the
     `valid` boolean field that the writer also stores.

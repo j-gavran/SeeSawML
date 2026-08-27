@@ -27,7 +27,7 @@ import torch.nn as nn
 from conftest import ttHcc2L
 from f9columnar.ml.dataset_scaling import MultiSourceDatasetScaler
 from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModule
-from f9columnar.ml.sources import parse_sources_config
+from f9columnar.ml.sources import SourcesConfigBuilder
 from omegaconf import OmegaConf, open_dict
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.embeddings.composer import Composer
@@ -451,7 +451,7 @@ def scaled_sources_cfg(root_data_dir: Path, tmp_path_factory: pytest.TempPathFac
     model_cfg = OmegaConf.create(_model_config(scaled=True))
     extra_hash = get_hash_key(model_cfg)
 
-    parsed = parse_sources_config(cfg)
+    parsed = SourcesConfigBuilder.from_config(cfg).build()
     MultiSourceDatasetScaler(parsed, extra_hash=extra_hash).feature_scale()
 
     return cfg

@@ -173,7 +173,7 @@ def _lens_to_culens(lengths: list[int]) -> torch.Tensor:
 def _make_varlen_batch(lens: dict[str, list[int]], seed: int = 0) -> dict[str, dict[str, torch.Tensor]]:
     """Build a varlen batch matching the dataloader's combined contract.
 
-    Uses `f9columnar.utils.hdf5_dataloader_helpers.torch_compute_varlen_reorder_perm`
+    Uses `f9columnar.utils.array_utils.torch_compute_varlen_reorder_perm`
     when available; falls back to a manual modality-major-within-event perm.
     """
     from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm

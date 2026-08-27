@@ -42,9 +42,9 @@ Positional `key=value` arguments after the command override any config field wit
 
 ### `seesawml convert`
 
-Convert ROOT ntuples to HDF5 piles via a per-source processors graph.
+Convert ROOT, parquet, HDF5, HDFStore or npz inputs to HDF5 piles via a per-source processors graph.
 
-Reads the ROOT files listed under each `hdf5_config.sources[*].data.paths` and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Relative source paths are resolved against `ANALYSIS_ML_NTUPLES_DIR`. Optional - direct ROOT loading is also supported without this step.
+Reads the files listed under each `hdf5_config.sources[*].data.paths` with the reader named by `data.reader` (`root`, `parquet`, `hdf5`, `hdfstore`, `npz`, see [Input formats](../config/hdf5.md#input-formats)) and writes HDF5 files to `ANALYSIS_ML_DATA_DIR`. Relative source paths are resolved against `ANALYSIS_ML_NTUPLES_DIR`. `convert_config.shuffle_piles: true` shuffles the events inside every pile once they are written. Optional for ROOT inputs - direct ROOT loading is also supported without this step.
 
 ### `seesawml scale`
 
