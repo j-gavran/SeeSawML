@@ -118,6 +118,7 @@ nav = [
       { "Source Groups" = "api/preprocessing/source_groups.md" },
       { "Source Processors" = "api/preprocessing/source_processors.md" },
       { Weights = "api/preprocessing/weights.md" },
+      { "2D Weights" = "api/preprocessing/weights_2d.md" },
     ] },
     { Scripts = [
       { "HDF5 Content" = "api/scripts/hdf5_content.md" },

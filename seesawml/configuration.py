@@ -168,7 +168,13 @@ class Configuration:
             logging.info(f"Saving tracker metrics in {self.experiment_config.tracker_path}.")
             logging.info(f"Checkpointing models in {self.backbone_config.checkpoint.save_path}.")
             for source in self.dataset_config.sources:
-                logging.info(f"Source {source.name!r}: data paths {list(source.data.paths)}.")
+                paths = source.data.get("paths", None)
+                if paths is None:
+                    # a source that splits its stages by path holds one list per stage
+                    stage_paths = dict(source.data.get("stage_paths", {}) or {})
+                    logging.info(f"Source {source.name!r}: stage paths {stage_paths}.")
+                else:
+                    logging.info(f"Source {source.name!r}: data paths {list(paths)}.")
 
     def resolve_load_path(self) -> str | None:
         """Return the full path to the checkpoint or `None` when `checkpoint.load` is unset."""

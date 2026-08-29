@@ -79,6 +79,7 @@ test:
         - tests/dataset/test_label_processor.py
         - tests/dataset/test_tthcc_signal_converter.py
         - tests/dataset/test_weights_preprocessing.py
+        - tests/dataset/test_weights_2d.py
         - tests/dataset/test_convert_readers.py
         - tests/dataset/test_column_label_processor.py
         - tests/dataset/test_event_index_processor.py

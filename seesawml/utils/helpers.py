@@ -128,7 +128,7 @@ def load_config(config_dir: str | Path, config_name: str, overrides: list[str] |
 
     config_dir_abs = str(Path(config_dir).resolve())
 
-    with initialize_config_dir(config_dir=config_dir_abs, version_base=None):
+    with initialize_config_dir(config_dir=config_dir_abs):
         cfg = compose(config_name=config_name, overrides=overrides or [])
 
     return cfg

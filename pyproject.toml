@@ -36,7 +36,7 @@ dependencies = [
     "huggingface-hub>=0.34,<2",
     "pytorch-optimizer>=3.7.0,<4",
     "pytdigest>=0.1.4,<1",
-    "hydra-core==1.4.0.dev6",
+    "hydra-core>=1.4.0.dev8",
     "omegaconf>=2.4.0.dev13",
     "bitsandbytes>=0.49.2,<1",
     "nvidia-ml-py==13.595.45",
@@ -117,7 +117,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "a4765053578299b11eb1415fd7c3cbb136a718cf" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "1a8536db7ce563b328ba7a63aaae3ee568f3ea82" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -192,6 +192,7 @@ convert = "seesawml.preprocessing.hdf5_converter:convert"
 scale = "seesawml.preprocessing.dataset_scaling:scale"
 quantiles = "seesawml.preprocessing.quantiles:quantiles"
 weights = "seesawml.preprocessing.weights:weights"
+weights-2d = "seesawml.preprocessing.weights_2d:weights_2d"
 prepare = "seesawml.preprocessing.prepare:prepare"
 hdf5-statistics = "seesawml.scripts.hdf5_statistics:hdf5_statistics"
 hdf5-content = "seesawml.scripts.hdf5_content:hdf5_content"

@@ -140,6 +140,13 @@ Only the branches named under `flat` and `jagged` (`output` and `extra_input`) a
     ColumnLabelProcessor: {field: jet_HadronConeExclTruthLabelID, value_map: {0: 0, 4: 1, 5: 2, 15: 3}}
     ```
 
+### 2D weighting
+
+`seesawml weights-2d` fits per-class 2D weight histograms that flatten the spectrum of every
+class in two chosen variables, and [`Weights2DProcessor`](dataset.md#weights2dprocessor) applies
+them in a convert chain, into the weight branch `w`. The fit block and the processor are
+documented in [2D weights](dataset.md#2d-weights).
+
 ### Jet features layout
 
 Every open jet dataset stores different constituent variables under different names. `JetFeaturesProcessor` computes one common set of branches from them, the `JetFeaturesLayout`, so a training config written against these names runs on every converted dataset. The jet-level branches are `jet_pt`, `jet_eta`, `jet_phi`, `jet_energy`, `jet_mass`, `jet_nparticles`. The per-constituent branches of the `part` modality come in three groups: `kinematics` (`part_pt`, `part_eta`, `part_phi`, `part_energy`, `part_deta`, `part_dphi`, `part_delta_r`, `part_log_pt`, `part_log_energy`, `part_log_pt_rel`, `part_log_energy_rel`), always computed, `track` (`part_charge`, `part_d0`, `part_d0_err`, `part_dz`, `part_dz_err`) and `pid` (`part_is_charged_hadron`, `part_is_neutral_hadron`, `part_is_photon`, `part_is_electron`, `part_is_muon`), only for datasets that carry the inputs. Put the input branches under `extra_input` and the layout branches under `output`, the processor drops the inputs once the features exist.

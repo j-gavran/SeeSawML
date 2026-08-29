@@ -215,6 +215,24 @@ Reads the per-event weight branch and makes it available as `w` in the batch. Op
 | `weights_field` | `eventWeight` | Branch name holding the event weight. |
 | `drop_source` | `true` | Remove the raw weight branch from the feature dict after reading. |
 
+#### `Weights2DProcessor`
+
+Applies a weight map fitted by `seesawml weights-2d` to each event, into the weight branch `w`. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `x_field`, `y_field` | (required) | The branches the lookup reads. |
+| `source_name` | `null` | The fitted source whose pickle the processor loads. The command saves `<source>_<hash>.p`, and the processor takes the one pickle of the source. |
+| `weights_hash` | `null` | The config hash of the fit, to select one of several pickles of the source. |
+| `weights_dir` | `null` | The directory of the pickles. `null` reads `ANALYSIS_ML_RESULTS_DIR/weights_2d`. |
+| `weights_path` | `null` | An explicit pickle file, in place of `source_name`. Give one of the two. |
+| `label_field` | `y` | Branch of the integer class label. |
+| `mode` | `multiply` | `multiply` multiplies into the `w` branch. `replace` writes `w`, for a dataset without a weight. |
+
+`x_field`, `y_field` and `label_field` have to name the branches the map was fitted with. The
+pickle carries the config of the fit and the processor raises when they differ, because a lookup
+in the wrong variables returns wrong weights instead of failing.
+
 #### `RemoveInvalidParticlesProcessor`
 
 Filters jagged particle arrays in-place, keeping only particles whose type flag matches an allowed value. Operates on all modalities listed in `modality_fields`.
@@ -525,6 +543,140 @@ The clip and mean tables are a `[n_source_names, n_classes]` matrix indexed by s
     ```
 
     Then run `seesawml weights` once before training to populate the caches.
+
+### 2D Weights
+
+The classes of a training mixture can have different distributions in a pair of variables (e.g., `(pT, eta)` in
+flavour tagging) so a classifier can use those variables in place of the structure it should
+learn. `seesawml weights-2d` fits one 2D weight histogram per class over any two event variables,
+which makes the weighted distribution of each class flat (or equal to a reference class). The fit
+reads the sources of `dataset_config` through their readers, so the histograms can come from ROOT
+files and the weights can go into piles.
+
+[`Weights2DProcessor`](#weights2dprocessor) applies the
+fitted map: put it in a convert chain after the label and the axis branches exist, or in the
+`processors` graph of a training source. Training multiplies the loss by `w` with
+`use_mc_weights: true`.
+
+| Key (`dataset_config.weights_2d`) | Default | Description |
+|-----|---------|-------------|
+| `x_field`, `y_field` | (required) | The two axis branches of the fit, which `collate.modalities_metadata.events` must declare. |
+| `x_min`, `x_max`, `y_min`, `y_max` | (required) | The axis ranges. Events outside the edges take the boundary bins. |
+| `x_bins`, `y_bins` | `50`, `50` | The number of bins per axis. |
+| `x_spacing`, `y_spacing` | `linear` | `linear` or `log` bin spacing per axis. `log` needs a positive lower edge. |
+| `abs_x`, `abs_y` | `false` | Bin the absolute value of that axis, for example `|eta|`. |
+| `label_field` | `y` | Branch of the integer class label. |
+| `target` | `flat` | `flat` makes each class flat. A class name from `labels` reshapes every class to that class. |
+| `clip_percentile` | `99.9` | The weights are clipped at this percentile, and then the mean weight of each class is set to one. |
+| `save_path` | `null` | Output directory. `null` writes to `ANALYSIS_ML_RESULTS_DIR/weights_2d/`. |
+
+#### How the Map is Fitted
+
+The fit streams every event once and fills one 2D histogram per class, $N_c(i, j)$, over the bins
+of the two axes. An event outside the axis ranges falls outside every bin and is dropped from the
+fit, while the lookup that applies the map puts it in the boundary bin, so keep the ranges wide
+enough to hold the sample. Each histogram becomes the density of that class:
+
+$$
+p_c(i, j) = \frac{N_c(i, j)}{\sum_{i', j'} N_c(i', j')}
+$$
+
+`target` names the density every class is reshaped onto. `flat` is uniform over the $n_c$ bins the
+class occupies. A class name is the density of that reference class $r$, smoothed with a
+pseudocount of $\tfrac{1}{2}$ per bin so that no bin has target exactly zero:
+
+$$
+t_c(i, j) = \frac{1}{n_c} \quad \text{(flat)},
+\qquad
+t_c(i, j) = \frac{N_r(i, j) + \tfrac{1}{2}}{\sum_{i', j'} \left( N_r(i', j') + \tfrac{1}{2} \right)} \quad \text{(reference class } r \text{)}
+$$
+
+The weight of a bin is the ratio of the two, so a class that is under-represented in a bin is
+weighted up and one that is over-represented is weighted down:
+
+$$
+w_c(i, j) = \frac{t_c(i, j)}{p_c(i, j)}
+$$
+
+An event in a bin the class never occupied cannot be weighted this way, because $p_c$ is zero
+there. Those bins, and the tail of the ratio, are handled by the clip: $q_c$ is the
+`clip_percentile` percentile of the per-event weight distribution of the class (each bin weight
+counted $N_c(i, j)$ times), every weight is capped at it, and the empty bins are set to it.
+
+$$
+w^{\text{clip}}_c(i, j) = \min\left(w_c(i, j),\, q_c\right)
+$$
+
+Finally each class is divided by its own mean per-event weight, so the mean weight of every class
+is exactly one:
+
+$$
+\hat{w}_c(i, j) = \frac{w^{\text{clip}}_c(i, j)}{\overline{w}_c},
+\qquad
+\overline{w}_c = \frac{\sum_{i, j} w^{\text{clip}}_c(i, j)\, N_c(i, j)}{\sum_{i, j} N_c(i, j)}
+$$
+
+That last step is why the map reshapes the two variables without rebalancing the classes: the
+total weight of each class is left at its event count, so the mixture the model sees is unchanged.
+Class rebalancing is a separate mechanism, `class_weights` on the task.
+
+#### Choosing the Target
+
+Reshaping costs statistics, because a weighted sample carries less information than an unweighted
+one of the same size. The command reports that cost per class as the effective sample size
+
+$$
+\text{ESS}_c = \frac{\left(\sum_{i, j} \hat{w}_c(i, j)\, N_c(i, j)\right)^2}{\sum_{i, j} \hat{w}_c(i, j)^2\, N_c(i, j)}
+$$
+
+which is *the number of unweighted events the weighted class is worth*. It equals the event count
+when all weights are one, and falls as the weights spread out. Read the percentages the fit logs
+per class, they are the price of the target:
+
+- `flat` removes the most, and costs the most. A steeply falling spectrum needs very large weights
+  in its sparse tail, so the ESS of a class can drop to a small fraction of its events.
+- A reference class removes only the differences *between* the classes, which is all a classifier
+  can exploit anyway, and leaves the shape they already share alone. The weights stay near one and
+  most of the sample survives. Pick the class the discriminant is measured against, usually the
+  background.
+
+!!! warning "The reference class should cover the whole fit region"
+    A bin can hold events of some class while the reference class has none there. Those events
+    get a very small weight, so they nearly drop out of the training. A few of them are fine:
+    in that region the events are recognizable by kinematics alone, which is exactly what the
+    map is meant to remove. But when a class loses a large share of its events this way, the
+    fit region is wrong. The fit logs a warning with the class and the lost share. To fix it,
+    shrink `x_min`, `x_max`, `y_min` and `y_max` to the region where the reference class has
+    events, use fewer bins, or use `target: flat`.
+
+!!! example
+    The flavour-tagging fit, log-spaced in pT and uniform in `|eta|`:
+
+    ```yaml
+    dataset_config:
+      weights_2d:
+        x_field: jet_pt
+        x_min: 20.0
+        x_max: 6000.0
+        x_spacing: log
+        y_field: jet_eta
+        y_min: 0.0
+        y_max: 2.5
+        y_bins: 10
+        abs_y: true
+    ```
+
+!!! note "Which training flags to set"
+    `use_mc_weights: true` multiplies the loss by `w` exactly as stored. The per-class clip and
+    rescale of the MC normalization runs only with `mc_weight_normalization: true` on the task.
+    Leave it off with `mode: replace`. The fit already clips at `clip_percentile` and sets the
+    mean weight of each class to one, so the map is the finished training weight. Turn it on with
+    `mode: multiply` to tame the raw MC factor, and run `seesawml weights --mc` after the map is
+    applied, so the cached statistics see the combined weight.
+
+!!! warning "Re-fit the MC normalization"
+    The MC-loss normalization (`seesawml weights --mc`) clips and rescales `w` per class. Run it
+    again after the 2D weights change `w`, or the normalization flattens the fitted shape.
 
 ## Preprocessing Overrides
 
