@@ -9,8 +9,10 @@ from seesawml.commands import Command
 from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
+    cli_arguments,
     freeze_resolved_config,
-    recover_log_level_flag,
+    inject_trainer_overrides,
+    parse_bind_entries,
     resolve_run_name,
 )
 from seesawml.utils.submit.slurm_handler import SlurmHandler
@@ -135,34 +137,11 @@ def _collect_binds(extra: list[str] | None, seesawml_dir: str) -> list[tuple[str
             seen.add(value)
             binds.append((value, value))
 
-    for entry in extra or []:
-        src, _, dst = entry.partition(":")
-        dst = dst or src
-        if (src, dst) not in binds:
-            binds.append((src, dst))
+    for bind in parse_bind_entries(extra):
+        if bind not in binds:
+            binds.append(bind)
 
     return binds
-
-
-def _inject_trainer_overrides(
-    subcommand: str,
-    overrides: list[str],
-    nodes: int,
-    gpus_per_node: int,
-    use_gpu: bool,
-) -> list[str]:
-    if subcommand not in TRAINING_SUBCOMMANDS or not use_gpu:
-        return overrides
-
-    keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
-    injected = list(overrides)
-    if "experiment_config.devices" not in keys:
-        injected.append(f"++experiment_config.devices={gpus_per_node}")
-
-    if "experiment_config.num_nodes" not in keys:
-        injected.append(f"++experiment_config.num_nodes={nodes}")
-
-    return injected
 
 
 def _inject_resubmit_overrides(
@@ -215,9 +194,7 @@ def _build_cli_invocation(
     gpus_per_node: int,
     nodes: int,
 ) -> str:
-    log_flag = " ".join(recover_log_level_flag())
-    config_flags = f'--config-dir "{frozen_dir}" --config-name {tag}'
-    cli_args = " ".join(p for p in (config_flags, log_flag, subcommand) if p)
+    cli_args = cli_arguments(subcommand, tag, frozen_dir)
 
     if not use_gpu:
         launcher = "python -m seesawml.cli"
@@ -331,12 +308,11 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["error"] = f"{log_path}/%x-%j.err"
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
-    overrides = _inject_trainer_overrides(
+    overrides = inject_trainer_overrides(
         args.subcommand,
         forwarded_args,
-        nodes=args.nodes,
-        gpus_per_node=gpus_per_node,
-        use_gpu=use_gpu,
+        devices=gpus_per_node if use_gpu else None,
+        num_nodes=args.nodes if use_gpu else None,
     )
     n_resubmit = int(getattr(args, "n_resubmit", 0) or 0)
     if n_resubmit >= 2 and args.subcommand != "train":

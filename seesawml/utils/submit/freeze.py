@@ -38,7 +38,7 @@ def freeze_resolved_config(
 
 def recover_log_level_flag() -> list[str]:
     """Recover the top-level `--log-level` flag the parent CLI consumed before
-    dispatching to `condor`/`slurm`, so the worker logs at the same level.
+    dispatching to `arc`/`condor`/`slurm`, so the worker logs at the same level.
     """
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--log-level", default=None)
@@ -48,3 +48,49 @@ def recover_log_level_flag() -> list[str]:
         return ["--log-level", parsed.log_level]
 
     return []
+
+
+def cli_arguments(subcommand: str, tag: str, config_dir: str | Path) -> str:
+    """Build the `seesawml.cli` arguments a worker runs, without the launcher."""
+    log_flag = " ".join(recover_log_level_flag())
+    config_flags = f'--config-dir "{config_dir}" --config-name {tag}'
+
+    return " ".join(part for part in (config_flags, log_flag, subcommand) if part)
+
+
+def inject_trainer_overrides(
+    subcommand: str,
+    overrides: list[str],
+    devices: int | None,
+    num_nodes: int | None,
+) -> list[str]:
+    """Add the Trainer overrides that describe the allocation, unless the caller
+    set them. `None` leaves a key out, which is what a scheduler that only knows
+    its allocation on the worker needs.
+    """
+    if subcommand not in TRAINING_SUBCOMMANDS:
+        return overrides
+
+    keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
+    injected = list(overrides)
+
+    if devices is not None and "experiment_config.devices" not in keys:
+        injected.append(f"++experiment_config.devices={devices}")
+
+    if num_nodes is not None and "experiment_config.num_nodes" not in keys:
+        injected.append(f"++experiment_config.num_nodes={num_nodes}")
+
+    return injected
+
+
+def parse_bind_entries(entries: list[str] | None) -> list[tuple[str, str]]:
+    """Turn `SRC[:DST]` strings into (source, destination) pairs. Without a
+    destination the path keeps its name inside the container.
+    """
+    binds: list[tuple[str, str]] = []
+
+    for entry in entries or []:
+        source, _, destination = entry.partition(":")
+        binds.append((source, destination or source))
+
+    return binds

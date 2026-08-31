@@ -240,6 +240,34 @@ Save the fully-resolved Hydra config to a YAML file.
 |---|---|
 | `--save-path PATH` | Destination `.yaml` file (required). |
 
+### `seesawml renumber-piles`
+
+Give several directories of HDF5 piles one continuous index, so they can be read as one dataset and uploaded to one rucio scope.
+
+| Flag | Description |
+|---|---|
+| `directories` | Directories to renumber, in the order the indices should run. |
+| `--start N` | Index the first pile of the first directory gets (default `0`). |
+| `--dry-run` | Print what would be renamed and change nothing. |
+
+```shell
+seesawml renumber-piles inputs/train inputs/val inputs/test --dry-run
+seesawml renumber-piles inputs/train inputs/val inputs/test
+```
+
+It prints the `stage_split_piles` block that reads the result back, so a config that split the stages by directory can split them by index instead:
+
+```yaml
+data:
+  reader: piles
+  paths: ["p*"]
+  stage_split_piles: {train: 1024, val: 1024, test: 1024}
+```
+
+### `seesawml arc`
+
+Submit any `seesawml` subcommand as an ARC job on the Vega GPU partition. Unlike `condor` and `slurm` this submits the job, use `--dry-run` to only write the files. See the [ARC guide](arc.md) for the full flag reference, the container and staging rules, and how to ask for more than one GPU.
+
 ### `seesawml condor`
 
 Submit any `seesawml` subcommand as an HTCondor job. See the [lxplus guide](lxplus.md) for full flag reference and examples.

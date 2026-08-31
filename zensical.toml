@@ -21,6 +21,7 @@ nav = [
     { "YAML Configuration" = "start/config_yaml.md" },
     { lxplus = "start/lxplus.md" },
     { Slurm = "start/slurm.md" },
+    { ARC = "start/arc.md" },
     { "Command Reference" = "start/run.md" },
     { "Documentation Guide" = "start/docs.md" },
   ] },
@@ -123,6 +124,7 @@ nav = [
     { Scripts = [
       { "HDF5 Content" = "api/scripts/hdf5_content.md" },
       { "HDF5 Statistics" = "api/scripts/hdf5_statistics.md" },
+      { "Renumber Piles" = "api/scripts/renumber_piles.md" },
     ] },
     { Training = [
       { "Class Weights" = "api/training/class_weights.md" },
@@ -138,6 +140,8 @@ nav = [
       { "Z per Class" = "api/training/z_per_class.md" },
     ] },
     { Utilities = [
+      { "ARC Handler" = "api/utils/arc_handler.md" },
+      { "ARC Submit" = "api/utils/arc_submit.md" },
       { "Condor Handler" = "api/utils/condor_handler.md" },
       { "Condor Submit" = "api/utils/condor_submit.md" },
       { Constants = "api/utils/constants.md" },

@@ -117,7 +117,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "1a8536db7ce563b328ba7a63aaae3ee568f3ea82" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "619a47e187d7f78380958b50085fc54eb641e6df" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -196,8 +196,10 @@ weights-2d = "seesawml.preprocessing.weights_2d:weights_2d"
 prepare = "seesawml.preprocessing.prepare:prepare"
 hdf5-statistics = "seesawml.scripts.hdf5_statistics:hdf5_statistics"
 hdf5-content = "seesawml.scripts.hdf5_content:hdf5_content"
+renumber-piles = "seesawml.scripts.renumber_piles:renumber_piles"
 download-atlas-open-data = "seesawml.datasets.atlas_downloader:download_atlas_open_data_cmd"
 download-dataset = "seesawml.datasets.downloader:download_dataset"
+arc = "seesawml.utils.submit.arc_submit:arc"
 condor = "seesawml.utils.submit.condor_submit:condor"
 slurm = "seesawml.utils.submit.slurm_submit:slurm"
 onnx-export = "seesawml.inference.onnx_export:onnx_export"

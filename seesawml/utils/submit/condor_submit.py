@@ -10,8 +10,9 @@ from seesawml.utils.setup.run_setup import EXPORTED
 from seesawml.utils.submit.condor_handler import CondorHandler
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
+    cli_arguments,
     freeze_resolved_config,
-    recover_log_level_flag,
+    inject_trainer_overrides,
     resolve_run_name,
 )
 
@@ -107,20 +108,6 @@ def _condor_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _inject_trainer_overrides(subcommand: str, overrides: list[str], devices: int | None, use_gpu: bool) -> list[str]:
-    if subcommand not in TRAINING_SUBCOMMANDS or not use_gpu:
-        return overrides
-
-    keys = {o.split("=", 1)[0] for o in overrides if "=" in o}
-    injected = list(overrides)
-    if "experiment_config.devices" not in keys:
-        injected.append(f"++experiment_config.devices={devices}")
-    if "experiment_config.num_nodes" not in keys:
-        injected.append("++experiment_config.num_nodes=1")
-
-    return injected
-
-
 def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: bool, in_memory: bool) -> str:
     command = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\n"
     if in_memory:
@@ -150,9 +137,7 @@ def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: 
         command += 'echo "Checking CUDA version..."\n'
         command += "(nvcc --version || nvidia-smi)\n"
 
-    log_flag = " ".join(recover_log_level_flag())
-    config_flags = f'--config-dir "{frozen_dir}" --config-name {tag}'
-    cli_invocation = " ".join(p for p in ("python -m seesawml.cli", config_flags, log_flag, subcommand) if p)
+    cli_invocation = f"python -m seesawml.cli {cli_arguments(subcommand, tag, frozen_dir)}"
     command += 'echo "Running seesawml job"\n'
     command += f"{cli_invocation}\n"
     command += 'echo "Job done"\n'
@@ -213,11 +198,11 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["containerargs"] = f'"{nv_flag}--writable-tmpfs --bind /eos --bind /afs"'
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
-    overrides = _inject_trainer_overrides(
+    overrides = inject_trainer_overrides(
         args.subcommand,
         forwarded_args,
-        devices=args.gpu,
-        use_gpu=bool(args.gpu),
+        devices=args.gpu if args.gpu else None,
+        num_nodes=1 if args.gpu else None,
     )
 
     run_name = resolve_run_name(cfg) if args.subcommand in TRAINING_SUBCOMMANDS else None
