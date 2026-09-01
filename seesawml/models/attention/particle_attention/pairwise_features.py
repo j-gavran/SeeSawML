@@ -1,3 +1,6 @@
+import functools
+from collections.abc import Callable
+
 import torch
 from torch import nn
 
@@ -7,16 +10,23 @@ from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
 from seesawml.models.components.ff_blocks import select_ff_block
 
 
-class PerChannelAffine(nn.Module):
-    """Learnable per-channel affine `y = x * weight + bias` over the last (feature) dim."""
+@torch.compiler.disable
+@functools.lru_cache(maxsize=64)
+def tril_pair_indices(num_tokens: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Row and column indices of the lower triangle, diagonal included.
 
-    def __init__(self, num_channels: int) -> None:
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(num_channels))
-        self.bias = nn.Parameter(torch.zeros(num_channels))
+    The pair matrix is symmetric and its diagonal carries the self-interaction
+    features, so these `N (N + 1) / 2` positions describe it fully.
+    """
+    i, j = torch.tril_indices(num_tokens, num_tokens, offset=0, device=device)
+    return i, j
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x * self.weight + self.bias
+
+@torch.compiler.disable
+def valid_pair_index(pair_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Batch and pair indices of the `(B, P)` pairs whose two particles are both real."""
+    valid = torch.nonzero(~pair_mask)  # (T, 2)
+    return valid[:, 0], valid[:, 1]
 
 
 def derive_energy_from_mass(
@@ -29,10 +39,9 @@ def derive_energy_from_mass(
     if rest_mass < 0.0:
         raise ValueError("rest_mass must be non-negative when deriving energy.")
 
-    mass = pt.new_tensor(rest_mass)
-    # Use exp-based cosh for ONNX compatibility: cosh(x) = (e^x + e^(-x)) / 2
+    # use exp-based cosh for ONNX compatibility: cosh(x) = (e^x + e^(-x)) / 2
     cosh_eta = (torch.exp(eta) + torch.exp(-eta)) * 0.5
-    energy_sq = (pt * cosh_eta) ** 2 + mass**2
+    energy_sq = (pt * cosh_eta) ** 2 + rest_mass * rest_mass
     return torch.sqrt(torch.clamp(energy_sq, min=epsilon))
 
 
@@ -41,6 +50,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         self,
         epsilon: float = 1e-6,
         use_log: bool = True,
+        log_kind: str = "log1p",
         quantities: list[str] | None = None,
         met: METPairwiseFeatures | None = None,
         ftag: FTagPairwiseFeatures | None = None,
@@ -56,9 +66,12 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         epsilon : float, optional
             Small value for numerical stability, by default 1e-6.
         use_log : bool, optional
-            Whether to apply log(1 + x) transformation to the kinematic
+            Whether to apply a log transformation to the kinematic
             features, by default True. MET and ftag channels are never
             log-transformed (they are bounded or already logged).
+        log_kind : str, optional
+            Which log the kinematic features use, `"log1p"` (default) or
+            `"log"`. `"log"` is `log(clamp(x, epsilon))`.
         quantities : list[str] | None, optional
             List of kinematic quantities to compute. Available quantities:
             "delta_r", "kt", "z", "m2", "m_t", "fw_l1".."fw_l4". If None,
@@ -74,6 +87,10 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         """
         super().__init__(epsilon=epsilon)
         self.use_log = use_log
+
+        self.log_kind = str(log_kind)
+        if self.log_kind not in ("log1p", "log"):
+            raise ValueError(f"log_kind must be 'log1p' or 'log', got {self.log_kind!r}.")
 
         self.met = met
         self.ftag = ftag
@@ -108,6 +125,17 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         self._force_is_in_onnx_export = False  # for testing ONNX export path without actually exporting
 
+    def _log_kinematic(self, x: torch.Tensor) -> torch.Tensor:
+        """The configured log transform of the kinematic pair channels."""
+        if self.log_kind == "log":
+            return self._log_clamp(x)
+
+        return self._log1p_clamp(x)
+
+    def is_in_onnx_export(self) -> bool:
+        """True when the full `(B, N, N, C)` matrix must be built instead of pair rows."""
+        return torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export
+
     @property
     def active_quantities(self) -> tuple[str, ...]:
         """Enabled quantities in the order `forward` emits them as feature channels.
@@ -124,7 +152,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         return names
 
     def _calculate_pz(self, pt: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
-        # Use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
+        # use exp-based sinh for ONNX compatibility: sinh(x) = (e^x - e^(-x)) / 2
         sinh_eta = (torch.exp(eta) - torch.exp(-eta)) * 0.5
         return pt * sinh_eta
 
@@ -135,158 +163,17 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         rapidity = 0.5 * self._log_clamp(e_plus_pz / e_minus_pz)
         return rapidity
 
-    def _calculate_delta_r_ij(
-        self,
-        phi: torch.Tensor,
-        rapidity: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> torch.Tensor:
-        """Compute raw delta_r for particle pairs. Log transform is NOT applied here.
+    @staticmethod
+    def _scatter_pair_rows(pair_features: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mirror `(B, P, C)` pair rows into the symmetric `(B, N, N, C)` matrix."""
+        b, n = mask.shape
+        i, j = tril_pair_indices(n, pair_features.device)
 
-        Returns raw delta_r so callers can decide whether to apply log (for delta_r feature)
-        or use raw value (for kt = min_pt * delta_r before logging).
-        """
-        phi_i, phi_j = phi[:, i], phi[:, j]
-        rap_i, rap_j = rapidity[:, i], rapidity[:, j]
+        features = pair_features.new_zeros(b, n, n, pair_features.shape[-1])
+        features[:, i, j, :] = pair_features
+        features[:, j, i, :] = pair_features  # mirror to upper triangle
 
-        delta_rap = rap_i - rap_j
-        delta_phi = self._wrap_delta_phi(phi_i - phi_j)
-
-        delta_r = (delta_rap.square() + delta_phi.square()).clamp(min=self.epsilon).sqrt()
-
-        return delta_r
-
-    def _calculate_kt_ij(
-        self,
-        pt: torch.Tensor,
-        delta_r_ij: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> torch.Tensor:
-        pt_i, pt_j = pt[:, i], pt[:, j]
-
-        min_pt = torch.minimum(pt_i, pt_j)
-
-        kt = min_pt * delta_r_ij
-
-        if self.use_log:
-            kt = self._log1p_clamp(kt)
-
-        return kt
-
-    def _calculate_z_ij(
-        self,
-        pt: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> torch.Tensor:
-        pt_i, pt_j = pt[:, i], pt[:, j]
-
-        min_pt = torch.minimum(pt_i, pt_j)
-
-        z = min_pt / (pt_i + pt_j + self.epsilon)
-
-        if self.use_log:
-            z = self._log1p_clamp(z)
-
-        return z
-
-    def _calculate_invariant_mass_sq_raw_ij(
-        self,
-        pt: torch.Tensor,
-        phi: torch.Tensor,
-        pz: torch.Tensor,
-        energy: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> torch.Tensor:
-        """Raw (un-logged) pair invariant mass squared. Callers apply log or sqrt."""
-        px = pt * torch.cos(phi)
-        py = pt * torch.sin(phi)
-
-        px_i, px_j = px[:, i], px[:, j]
-        py_i, py_j = py[:, i], py[:, j]
-        pz_i, pz_j = pz[:, i], pz[:, j]
-        energy_i, energy_j = energy[:, i], energy[:, j]
-
-        sum_px = px_i + px_j
-        sum_py = py_i + py_j
-        sum_pz = pz_i + pz_j
-        sum_energy = energy_i + energy_j
-
-        return sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
-
-    def _calculate_transverse_mass_sq_ij(
-        self,
-        pt: torch.Tensor,
-        phi: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> torch.Tensor:
-        """Compute transverse mass squared for particle pairs (i, j).
-
-        m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
-
-        Returns log1p(m_T^2) when use_log=True, consistent with invariant mass transform.
-        Using m_T^2 directly (no sqrt) avoids unnecessary computation.
-        """
-        pt_i, pt_j = pt[:, i], pt[:, j]
-        phi_i, phi_j = phi[:, i], phi[:, j]
-
-        delta_phi = self._wrap_delta_phi(phi_i - phi_j)
-        cos_dphi = torch.cos(delta_phi)
-
-        m_t_sq = 2 * pt_i * pt_j * (1 - cos_dphi)
-
-        if self.use_log:
-            m_t_sq = self._log1p_clamp(m_t_sq)
-
-        return m_t_sq
-
-    def _calculate_fox_wolfram_ij(
-        self,
-        pt: torch.Tensor,
-        phi: torch.Tensor,
-        pz: torch.Tensor,
-        i: torch.Tensor,
-        j: torch.Tensor,
-    ) -> list[torch.Tensor]:
-        """Energy-weighted Legendre kernels |p_i||p_j| P_l(cos theta_ij) for l=1..4.
-
-        Returns a list of tensors (one per enabled fw_l*), in order l=1,2,3,4.
-        """
-        px = pt * torch.cos(phi)
-        py = pt * torch.sin(phi)
-
-        px_i, px_j = px[:, i], px[:, j]
-        py_i, py_j = py[:, i], py[:, j]
-        pz_i, pz_j = pz[:, i], pz[:, j]
-
-        p_mag_i = (px_i.square() + py_i.square() + pz_i.square()).clamp(min=self.epsilon).sqrt()
-        p_mag_j = (px_j.square() + py_j.square() + pz_j.square()).clamp(min=self.epsilon).sqrt()
-
-        dot = px_i * px_j + py_i * py_j + pz_i * pz_j
-        x = (dot / (p_mag_i * p_mag_j + self.epsilon)).clamp(-1.0, 1.0)
-        weight = p_mag_i * p_mag_j
-
-        x2 = x * x
-        results: list[torch.Tensor] = []
-
-        if self.use_fw_l1:
-            val = weight * x
-            results.append(self._signed_log1p(val) if self.use_log else val)
-        if self.use_fw_l2:
-            val = weight * (1.5 * x2 - 0.5)
-            results.append(self._signed_log1p(val) if self.use_log else val)
-        if self.use_fw_l3:
-            val = weight * (2.5 * x2 * x - 1.5 * x)
-            results.append(self._signed_log1p(val) if self.use_log else val)
-        if self.use_fw_l4:
-            val = weight * (4.375 * x2 * x2 - 3.75 * x2 + 0.375)
-            results.append(self._signed_log1p(val) if self.use_log else val)
-
-        return results
+        return features, mask.unsqueeze(2) | mask.unsqueeze(1)
 
     @torch.no_grad()
     def forward(
@@ -299,44 +186,185 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         flavor: torch.Tensor | None = None,
         met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return ParT-style pairwise features with shape (B, N, N, C).
+        """Return ParT-style pairwise features with shape (B, N, N, C)."""
+        if self.is_in_onnx_export():
+            with torch.amp.autocast(device_type=pt.device.type, enabled=False):
+                return self._forward_full_matrix(
+                    pt.float(),
+                    eta.float(),
+                    phi.float(),
+                    energy.float(),
+                    mask,
+                    flavor.float() if flavor is not None else None,
+                    met_features.float() if met_features is not None else None,
+                )
 
-        Uses rapidity (computed from E and pz) instead of pseudorapidity for angular features.
-        If torch.onnx.is_in_onnx_export() is True, computes full NxN matrix using broadcasting.
-        Otherwise, computes only lower triangle + diagonal and mirrors to upper triangle (faster).
-        Diagonal contains self-interaction features (e.g., z~0.5, m^2=4m^2).
+        pair_features, _ = self.pair_forward(pt, eta, phi, energy, mask, flavor, met_features)
+        return self._scatter_pair_rows(pair_features, mask)
 
-        The computation is forced to fp32 by disabling autocast and
-        upcasting the inputs — catastrophic cancellation in
-        ``energy - pz`` (high-|η| particles) and ``1 - cos(Δφ)`` (collinear
-        pairs) produces qualitatively wrong features in bf16 / fp16.
-        Output features are fp32; the downstream embedder's autocast
-        handles the bf16 downcast at the first Conv1d.
-
-        `flavor` is the per-particle ftag quantile `(B, N)` (required when the
-        `ftag` channel builder is configured). `met_features` are the
-        per-particle MET features `(B, N, C_met)` from
-        `METParticleFeatureCalculator` (required when the `met` channel
-        builder is configured).
-
-        """
-        if self.met is not None and met_features is None:
-            raise RuntimeError("PairwiseFeaturesCalculator has MET channels but `met_features` was not passed.")
-        if self.ftag is not None and flavor is None:
-            raise RuntimeError("PairwiseFeaturesCalculator has ftag channels but `flavor` was not passed.")
-
+    @torch.no_grad()
+    def pair_forward(
+        self,
+        pt: torch.Tensor,
+        eta: torch.Tensor,
+        phi: torch.Tensor,
+        energy: torch.Tensor,
+        mask: torch.Tensor,
+        flavor: torch.Tensor | None = None,
+        met_features: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the `(B, P, C)` lower-triangle pair rows and their `(B, P)` mask."""
         with torch.amp.autocast(device_type=pt.device.type, enabled=False):
-            pt = pt.float()
-            eta = eta.float()
-            phi = phi.float()
-            energy = energy.float()
-            flavor = flavor.float() if flavor is not None else None
-            met_features = met_features.float() if met_features is not None else None
+            return self._forward_triangular(
+                pt.float(),
+                eta.float(),
+                phi.float(),
+                energy.float(),
+                mask,
+                flavor.float() if flavor is not None else None,
+                met_features.float() if met_features is not None else None,
+            )
 
-            if torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export:
-                return self._forward_full_matrix(pt, eta, phi, energy, mask, flavor, met_features)
+    def _pair_channels(
+        self,
+        pt: torch.Tensor,
+        eta: torch.Tensor,
+        phi: torch.Tensor,
+        energy: torch.Tensor,
+        mask: torch.Tensor,
+        flavor: torch.Tensor | None,
+        met_features: torch.Tensor | None,
+        pair: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]],
+    ) -> list[torch.Tensor]:
+        """Enabled pair channels in order, one tensor per channel.
 
-            return self._forward_triangular(pt, eta, phi, energy, mask, flavor, met_features)
+        `pair(t)` makes the two per-pair views of a per-particle tensor `t`.
+        `t_i` holds the value of the first particle of each pair. `t_j` holds
+        the value of the second particle. On the full-matrix path the views
+        are `(B, N, 1)` and `(B, 1, N)`, and each formula expands them to the
+        `(B, N, N)` matrix through broadcasting. On the triangular path the
+        views are `(B, P)` rows, with one entry for each lower-triangle pair.
+        """
+        need_m2_raw = self.use_m2 or (self.ftag is not None and self.ftag.needs_mass)
+        need_momenta = need_m2_raw or self._need_fw
+
+        # per-particle intermediates, each passed through `pair` at most once
+        if self.use_delta_r or self.use_kt or need_momenta:
+            pz = self._calculate_pz(pt, eta)
+
+        if self.use_kt or self.use_z or self.use_m_t:
+            pt_i, pt_j = pair(pt)
+
+        if self.use_delta_r or self.use_kt or self.use_m_t:
+            phi_i, phi_j = pair(phi)
+            delta_phi = self._wrap_delta_phi(phi_i - phi_j)
+
+        if need_momenta:
+            px = pt * torch.cos(phi)
+            py = pt * torch.sin(phi)
+            px_i, px_j = pair(px)
+            py_i, py_j = pair(py)
+            pz_i, pz_j = pair(pz)
+
+        calculated: list[torch.Tensor] = []
+
+        if self.use_delta_r or self.use_kt:
+            rapidity = self._calculate_rapidity(pz, energy)
+            rap_i, rap_j = pair(rapidity)
+
+            delta_r = ((rap_i - rap_j).square() + delta_phi.square()).clamp(min=self.epsilon).sqrt()
+
+            if self.use_delta_r:
+                calculated.append(self._log_kinematic(delta_r) if self.use_log else delta_r)
+
+        if self.use_kt:
+            kt = torch.minimum(pt_i, pt_j) * delta_r
+
+            if self.use_log:
+                kt = self._log_kinematic(kt)
+
+            calculated.append(kt)
+
+        if self.use_z:
+            z = torch.minimum(pt_i, pt_j) / (pt_i + pt_j + self.epsilon)
+
+            if self.use_log:
+                z = self._log_kinematic(z)
+
+            calculated.append(z)
+
+        if need_m2_raw:
+            energy_i, energy_j = pair(energy)
+
+            sum_px = px_i + px_j
+            sum_py = py_i + py_j
+            sum_pz = pz_i + pz_j
+            sum_energy = energy_i + energy_j
+
+            # invariant mass squared
+            m2_raw = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
+
+            if self.use_m2:
+                calculated.append(self._log_kinematic(m2_raw) if self.use_log else m2_raw)
+
+        if self.use_m_t:
+            # transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
+            m_t_sq = 2 * pt_i * pt_j * (1 - torch.cos(delta_phi))
+
+            if self.use_log:
+                m_t_sq = self._log_kinematic(m_t_sq)
+
+            calculated.append(m_t_sq)
+
+        if self._need_fw:
+            # energy-weighted Legendre kernels |p_i||p_j| P_l(cos theta_ij) for l=1..4,
+            # 3-momentum magnitudes per particle (B, N), then paired
+            p_mag = (px.square() + py.square() + pz.square()).clamp(min=self.epsilon).sqrt()
+            p_mag_i, p_mag_j = pair(p_mag)
+            weight = p_mag_i * p_mag_j
+
+            dot = px_i * px_j + py_i * py_j + pz_i * pz_j
+            x = (dot / (weight + self.epsilon)).clamp(-1.0, 1.0)
+
+            x2 = x * x
+
+            if self.use_fw_l1:
+                val = weight * x
+                calculated.append(self._signed_log1p(val) if self.use_log else val)
+
+            if self.use_fw_l2:
+                val = weight * (1.5 * x2 - 0.5)
+                calculated.append(self._signed_log1p(val) if self.use_log else val)
+
+            if self.use_fw_l3:
+                val = weight * (2.5 * x2 * x - 1.5 * x)
+                calculated.append(self._signed_log1p(val) if self.use_log else val)
+
+            if self.use_fw_l4:
+                val = weight * (4.375 * x2 * x2 - 3.75 * x2 + 0.375)
+                calculated.append(self._signed_log1p(val) if self.use_log else val)
+
+        if self.met is not None:
+            if met_features is None:
+                raise RuntimeError("PairwiseFeaturesCalculator has MET channels but `met_features` was not passed.")
+
+            f_i, f_j = pair(met_features)
+            calculated.extend(self.met.pair_channels(f_i, f_j))
+
+        if self.ftag is not None:
+            if flavor is None:
+                raise RuntimeError("PairwiseFeaturesCalculator has ftag channels but `flavor` was not passed.")
+
+            w = self.ftag.quantile_weight(flavor).masked_fill(mask, 0.0)  # (B, N)
+            w_i, w_j = pair(w)
+
+            m: torch.Tensor | None = None
+            if self.ftag.needs_mass:
+                m = m2_raw.clamp(min=self.epsilon).sqrt()
+
+            calculated.extend(self.ftag.pair_channels(w_i, w_j, m))
+
+        return calculated
 
     def _forward_full_matrix(
         self,
@@ -348,150 +376,18 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         flavor: torch.Tensor | None = None,
         met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Full NxN matrix computation using broadcasting (ONNX-compatible)."""
-        b, n = pt.shape
-        need_m2_raw = self.use_m2 or (self.ftag is not None and self.ftag.needs_mass)
+        """Full `(B, N, N, C)` matrix via broadcast pair views (ONNX-compatible)."""
 
-        # Build pairwise mask: True if either particle is padded (B, N, N)
+        def pair(t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            return t.unsqueeze(2), t.unsqueeze(1)
+
+        # True if either particle is padded (B, N, N)
         pair_mask = mask.unsqueeze(2) | mask.unsqueeze(1)
 
-        # Pre-compute pz for rapidity and m2
-        pz = self._calculate_pz(pt, eta)
+        calculated = self._pair_channels(pt, eta, phi, energy, mask, flavor, met_features, pair)
 
-        calculated: list[torch.Tensor] = []
-        delta_r: torch.Tensor | None = None
-        delta_phi: torch.Tensor | None = None
-
-        if self.use_delta_r or self.use_kt:
-            rapidity = self._calculate_rapidity(pz, energy)
-
-            # Delta rapidity: (B, N, N)
-            delta_rap = rapidity.unsqueeze(2) - rapidity.unsqueeze(1)
-
-            # Delta phi with wrapping: (B, N, N)
-            delta_phi = self._wrap_delta_phi(phi.unsqueeze(2) - phi.unsqueeze(1))
-
-            # Delta R: (B, N, N)
-            delta_r = (delta_rap.square() + delta_phi.square()).clamp(min=self.epsilon).sqrt()
-
-            if self.use_delta_r:
-                delta_r_out = self._log1p_clamp(delta_r) if self.use_log else delta_r
-                calculated.append(delta_r_out)
-
-        if self.use_kt:
-            # min(pt_i, pt_j) * delta_r
-            pt_i = pt.unsqueeze(2)  # (B, N, 1)
-            pt_j = pt.unsqueeze(1)  # (B, 1, N)
-            min_pt = torch.minimum(pt_i, pt_j)
-
-            kt = min_pt * delta_r  # type: ignore[operator]
-
-            if self.use_log:
-                kt = self._log1p_clamp(kt)
-
-            calculated.append(kt)
-
-        if self.use_z:
-            pt_i = pt.unsqueeze(2)
-            pt_j = pt.unsqueeze(1)
-            min_pt = torch.minimum(pt_i, pt_j)
-
-            z = min_pt / (pt_i + pt_j + self.epsilon)
-
-            if self.use_log:
-                z = self._log1p_clamp(z)
-
-            calculated.append(z)
-
-        m2_raw: torch.Tensor | None = None
-        if need_m2_raw:
-            # Compute 4-momentum components
-            px = pt * torch.cos(phi)
-            py = pt * torch.sin(phi)
-
-            # Sum of 4-momenta for pairs: (B, N, N)
-            sum_px = px.unsqueeze(2) + px.unsqueeze(1)
-            sum_py = py.unsqueeze(2) + py.unsqueeze(1)
-            sum_pz = pz.unsqueeze(2) + pz.unsqueeze(1)
-            sum_energy = energy.unsqueeze(2) + energy.unsqueeze(1)
-
-            # Invariant mass squared
-            m2_raw = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
-
-        if self.use_m2:
-            m2 = self._log1p_clamp(m2_raw) if self.use_log else m2_raw
-            calculated.append(m2)  # type: ignore[arg-type]
-
-        if self.use_m_t:
-            # Transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
-            if delta_phi is None:
-                delta_phi = self._wrap_delta_phi(phi.unsqueeze(2) - phi.unsqueeze(1))
-
-            cos_dphi = torch.cos(delta_phi)
-
-            pt_i = pt.unsqueeze(2)  # (B, N, 1)
-            pt_j = pt.unsqueeze(1)  # (B, 1, N)
-
-            m_t_sq = 2 * pt_i * pt_j * (1 - cos_dphi)
-
-            if self.use_log:
-                m_t_sq = self._log1p_clamp(m_t_sq)
-
-            calculated.append(m_t_sq)
-
-        if self._need_fw:
-            # Compute 3-momentum components (reuse px/py if already computed for m2)
-            if not need_m2_raw:
-                px = pt * torch.cos(phi)
-                py = pt * torch.sin(phi)
-
-            # 3-momentum magnitudes: (B, N)
-            p_mag = (px.square() + py.square() + pz.square()).clamp(min=self.epsilon).sqrt()  # type: ignore[possibly-undefined]
-
-            # cos(theta_ij) via broadcasting: (B, N, N)
-            dot = (
-                px.unsqueeze(2) * px.unsqueeze(1)  # type: ignore[possibly-undefined]
-                + py.unsqueeze(2) * py.unsqueeze(1)  # type: ignore[possibly-undefined]
-                + pz.unsqueeze(2) * pz.unsqueeze(1)
-            )
-            x = (dot / (p_mag.unsqueeze(2) * p_mag.unsqueeze(1) + self.epsilon)).clamp(-1.0, 1.0)
-            weight = p_mag.unsqueeze(2) * p_mag.unsqueeze(1)
-
-            x2 = x * x
-            for use_flag, poly_val in [
-                (self.use_fw_l1, x),
-                (self.use_fw_l2, 1.5 * x2 - 0.5),
-                (self.use_fw_l3, 2.5 * x2 * x - 1.5 * x),
-                (self.use_fw_l4, 4.375 * x2 * x2 - 3.75 * x2 + 0.375),
-            ]:
-                if use_flag:
-                    val = weight * poly_val
-                    if self.use_log:
-                        val = self._signed_log1p(val)
-                    calculated.append(val)
-
-        if self.met is not None:
-            f_i = met_features.unsqueeze(2)  # type: ignore[union-attr]  # (B, N, 1, C)
-            f_j = met_features.unsqueeze(1)  # type: ignore[union-attr]  # (B, 1, N, C)
-            calculated.extend(self.met.pair_channels(f_i, f_j))
-
-        if self.ftag is not None:
-            w = self.ftag.quantile_weight(flavor).masked_fill(mask, 0.0)  # (B, N)
-            w_i = w.unsqueeze(2)  # (B, N, 1)
-            w_j = w.unsqueeze(1)  # (B, 1, N)
-
-            m: torch.Tensor | None = None
-            if self.ftag.needs_mass:
-                m = m2_raw.clamp(min=self.epsilon).sqrt()  # type: ignore[union-attr]  # (B, N, N)
-
-            for channel in self.ftag.pair_channels(w_i, w_j, m):
-                calculated.append(channel.expand(b, n, n))
-
-        # Stack features: (B, N, N, C)
-        features = torch.stack(calculated, dim=-1)
-
-        # Apply pair mask (zero out padded pairs)
-        features = features.masked_fill(pair_mask.unsqueeze(-1), 0.0)
+        features = torch.stack(calculated, dim=-1)  # (B, N, N, C)
+        features.masked_fill_(pair_mask.unsqueeze(-1), 0.0)
 
         return features, pair_mask
 
@@ -505,83 +401,36 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         flavor: torch.Tensor | None = None,
         met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Lower triangle + diagonal computation with mirroring (faster, not ONNX-compatible)."""
-        b, n = pt.shape
+        """Lower triangle + diagonal pair rows `(B, P, C)` and their mask (not ONNX-compatible)."""
+        n = pt.shape[1]
 
-        # Get lower triangular indices including diagonal (self-interaction features)
-        i, j = torch.tril_indices(n, n, offset=0, device=pt.device)
+        # lower triangular indices including diagonal (self-interaction features)
+        i, j = tril_pair_indices(n, pt.device)
 
-        mask_i, mask_j = mask[:, i], mask[:, j]
+        def pair(t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            return t[:, i], t[:, j]
 
-        calculated: list[torch.Tensor] = []
-        pz: torch.Tensor | None = None
-        delta_r_ij: torch.Tensor | None = None
+        # True if either particle is padded (B, num_pairs)
+        pair_mask = mask[:, i] | mask[:, j]
 
-        if self.use_delta_r or self.use_kt:
-            pz = self._calculate_pz(pt, eta)
-            rapidity = self._calculate_rapidity(pz, energy)
-            delta_r_ij = self._calculate_delta_r_ij(phi, rapidity, i, j)
-
-            if self.use_delta_r:
-                delta_r_out = self._log1p_clamp(delta_r_ij) if self.use_log else delta_r_ij
-                calculated.append(delta_r_out)
-
-        if self.use_kt:
-            kt_ij = self._calculate_kt_ij(pt, delta_r_ij, i, j)  # type: ignore[arg-type]
-            calculated.append(kt_ij)
-
-        if self.use_z:
-            z_ij = self._calculate_z_ij(pt, i, j)
-            calculated.append(z_ij)
-
-        m2_raw_ij: torch.Tensor | None = None
-        if self.use_m2 or (self.ftag is not None and self.ftag.needs_mass):
-            if pz is None:
-                pz = self._calculate_pz(pt, eta)
-            m2_raw_ij = self._calculate_invariant_mass_sq_raw_ij(pt, phi, pz, energy, i, j)
-
-        if self.use_m2:
-            m2_ij = self._log1p_clamp(m2_raw_ij) if self.use_log else m2_raw_ij
-            calculated.append(m2_ij)  # type: ignore[arg-type]
-
-        if self.use_m_t:
-            m_t_sq_ij = self._calculate_transverse_mass_sq_ij(pt, phi, i, j)
-            calculated.append(m_t_sq_ij)
-
-        if self._need_fw:
-            if pz is None:
-                pz = self._calculate_pz(pt, eta)
-            calculated.extend(self._calculate_fox_wolfram_ij(pt, phi, pz, i, j))
-
-        if self.met is not None:
-            f_i = met_features[:, i, :]  # type: ignore[index]  # (B, num_pairs, C)
-            f_j = met_features[:, j, :]  # type: ignore[index]  # (B, num_pairs, C)
-            calculated.extend(self.met.pair_channels(f_i, f_j))
-
-        if self.ftag is not None:
-            w = self.ftag.quantile_weight(flavor).masked_fill(mask, 0.0)  # (B, N)
-            w_i, w_j = w[:, i], w[:, j]  # (B, num_pairs)
-
-            m: torch.Tensor | None = None
-            if self.ftag.needs_mass:
-                m = m2_raw_ij.clamp(min=self.epsilon).sqrt()  # type: ignore[union-attr]
-
-            calculated.extend(self.ftag.pair_channels(w_i, w_j, m))
+        calculated = self._pair_channels(pt, eta, phi, energy, mask, flavor, met_features, pair)
 
         pair_features = torch.stack(calculated, dim=-1)  # (B, num_pairs, C)
+        pair_features.masked_fill_(pair_mask.unsqueeze(-1), 0.0)
 
-        pair_mask = mask_i | mask_j  # True if padded and should be masked
-        pair_features = pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0)
+        return pair_features, pair_mask
 
-        # Build symmetric output matrix (B, N, N, C) with self-interaction diagonal
-        features = pt.new_zeros(b, n, n, len(calculated))
-        features[:, i, j, :] = pair_features
-        features[:, j, i, :] = pair_features  # Mirror to upper triangle
 
-        # Return full pairwise mask (B, N, N) for consistency with _forward_full_matrix
-        full_pair_mask = mask.unsqueeze(2) | mask.unsqueeze(1)
+class PerChannelAffine(nn.Module):
+    """Learnable per-channel affine `y = x * weight + bias` over the last (feature) dim."""
 
-        return features, full_pair_mask
+    def __init__(self, num_channels: int) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(num_channels))
+        self.bias = nn.Parameter(torch.zeros(num_channels))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x * self.weight + self.bias
 
 
 class PairwiseFeaturesEmbedder(nn.Module):
@@ -669,8 +518,15 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         self._force_is_in_onnx_export = False
 
+    def is_in_onnx_export(self) -> bool:
+        """True when the bias must be built from the full matrix instead of pair rows."""
+        return torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export
+
     def forward(self, pairwise_features: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """Embed pairwise features.
+
+        Training goes through `pair_forward` instead, which takes the compact
+        pair rows and skips the padded ones.
 
         Parameters
         ----------
@@ -684,10 +540,59 @@ class PairwiseFeaturesEmbedder(nn.Module):
             `num_layers == 1`) or a list of `num_layers` such tensors.
 
         """
-        if torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export:
+        if self.is_in_onnx_export():
             biases = self._forward_full_matrix(pairwise_features)
         else:
             biases = self._forward_triangular(pairwise_features)
+
+        return biases[0] if self.num_layers == 1 else biases
+
+    def pair_forward(
+        self,
+        pair_features: torch.Tensor,
+        pair_mask: torch.Tensor,
+        num_tokens: int,
+    ) -> torch.Tensor | list[torch.Tensor]:
+        """Embed compact `(B, P, C)` pair rows into the `(B, output_dim, N, N)` bias.
+
+        Only pairs whose two particles are both real reach the feed-forward stack.
+
+        Parameters
+        ----------
+        pair_features : torch.Tensor
+            `(B, P, C)` pair rows from `PairwiseFeaturesCalculator.pair_forward`.
+        pair_mask : torch.Tensor
+            `(B, P)`, True where either particle of the pair is padded.
+        num_tokens : int
+            `N`, the token-axis length of the bias to build.
+
+        Returns
+        -------
+        torch.Tensor | list[torch.Tensor]
+            Same as `forward`: one bias tensor when `num_layers == 1`,
+            otherwise a list of `num_layers` of them.
+
+        """
+        b = pair_features.shape[0]
+        n = num_tokens
+        i, j = tril_pair_indices(n, pair_features.device)
+
+        batch_idx, pair_idx = valid_pair_index(pair_mask)
+        h = self.shared_lin(pair_features[batch_idx, pair_idx])  # (T, hidden_dim)
+
+        # flat NxN positions of each kept row and of its mirror image
+        lower = i[pair_idx] * n + j[pair_idx]
+        upper = j[pair_idx] * n + i[pair_idx]
+
+        biases: list[torch.Tensor] = []
+        for head in self.head_projs:
+            embedded = head(h)  # (T, output_dim)
+
+            output = embedded.new_zeros(b, n * n, self.output_dim)
+            output[batch_idx, lower] = embedded
+            output[batch_idx, upper] = embedded
+
+            biases.append(output.permute(0, 2, 1).reshape(b, self.output_dim, n, n))
 
         return biases[0] if self.num_layers == 1 else biases
 
@@ -695,10 +600,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
         """Full NxN matrix processing (ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
-        # Shared shared linear: (B, N, N, C) -> (B, N, N, hidden_dim)
+        # shared shared linear: (B, N, N, C) -> (B, N, N, hidden_dim)
         h = self.shared_lin(pairwise_features)
 
-        # Per-head projections: each (B, N, N, output_dim) -> (B, output_dim, N, N)
+        # per-head projections: each (B, N, N, output_dim) -> (B, output_dim, N, N)
         outputs: list[torch.Tensor] = []
         for head in self.head_projs:
             out = head(h).permute(0, 3, 1, 2).reshape(b, self.output_dim, n, n)
@@ -710,10 +615,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
         """Lower triangle + diagonal processing with mirroring (faster, not ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
-        # Get lower triangular indices including diagonal (self-interaction)
-        i, j = torch.tril_indices(n, n, offset=0, device=pairwise_features.device)
+        # get lower triangular indices including diagonal (self-interaction)
+        i, j = tril_pair_indices(n, pairwise_features.device)
 
-        # Shared shared linear on lower triangle: (B, num_pairs, C) -> (B, num_pairs, hidden_dim)
+        # shared shared linear on lower triangle: (B, num_pairs, C) -> (B, num_pairs, hidden_dim)
         h = self.shared_lin(pairwise_features[:, i, j, :])
 
         outputs: list[torch.Tensor] = []

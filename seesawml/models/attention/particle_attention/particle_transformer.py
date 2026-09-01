@@ -26,6 +26,7 @@ from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
     derive_energy_from_mass,
+    tril_pair_indices,
 )
 from seesawml.models.attention.pooling import (
     AttentionPooling,
@@ -203,6 +204,7 @@ class ParticleTransformer(Backbone):
 
         self.pairwise_calculator = PairwiseFeaturesCalculator(
             quantities=list(self.particle_attention.kinematic_quantities),
+            log_kind=self.particle_attention.log_kind,
             met=met_pairwise,
             ftag=ftag_pairwise,
         )
@@ -996,20 +998,30 @@ class ParticleTransformer(Backbone):
         """
         pt, eta, phi, energy, invalid, modality_ids, flavor = kin
 
-        # full channel stack (kinematic + MET + ftag) from the no-grad calculator
-        pair_raw, _ = self.pairwise_calculator(
-            pt,
-            eta,
-            phi,
-            energy,
-            invalid,
-            flavor=flavor,
-            met_features=met_features,
-        )
-
-        pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
-
-        bias = self.pairwise_embedder(pair_raw)
+        if self.pairwise_calculator.is_in_onnx_export():
+            pair_raw, _ = self.pairwise_calculator(
+                pt,
+                eta,
+                phi,
+                energy,
+                invalid,
+                flavor=flavor,
+                met_features=met_features,
+            )
+            pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
+            bias = self.pairwise_embedder(pair_raw)
+        else:
+            pair_raw, pair_mask = self.pairwise_calculator.pair_forward(
+                pt,
+                eta,
+                phi,
+                energy,
+                invalid,
+                flavor=flavor,
+                met_features=met_features,
+            )
+            pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
+            bias = self.pairwise_embedder.pair_forward(pair_raw, pair_mask, pt.shape[1])
 
         if scatter_index is not None:
             idx = scatter_index
@@ -1019,10 +1031,19 @@ class ParticleTransformer(Backbone):
         return self._finalize_bias(bias, idx, n_total)
 
     def _apply_quantity_modality_gate(self, pair_features: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
-        """Zero out per-pair channels that neither token's modality enables."""
+        """Zero out per-pair channels that neither token's modality enables.
+
+        Takes either layout: `(B, P, C)` pair rows or the `(B, N, N, C)` matrix.
+        """
         # `_quantity_modality_mask` is a (n_modalities, C) bool buffer
         per_token = self._quantity_modality_mask[modality_ids]  # (B, N, C)
-        gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
+
+        if pair_features.dim() == 3:
+            i, j = tril_pair_indices(per_token.shape[1], per_token.device)
+            gate = per_token[:, i, :] | per_token[:, j, :]  # (B, P, C)
+        else:
+            gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
+
         return pair_features * gate.to(pair_features.dtype)
 
     def _finalize_bias(

@@ -281,6 +281,7 @@ class ParticleAttentionConfig:
     met_injection: METInjectionConfig | None = None
     pairwise_embedder: PairwiseEmbedderConfig = field(default_factory=PairwiseEmbedderConfig)
     rank3_config: Rank3Config | None = None
+    log_kind: str = "log1p"
 
     def __post_init__(self) -> None:
         met_blocks = [spec.met for spec in self.specs if spec.met is not None]
@@ -666,6 +667,7 @@ def build_particle_attention(
         met_injection=met_injection,
         pairwise_embedder=pairwise_embedder,
         rank3_config=rank3_config,
+        log_kind=str(pa_cfg.get("log_kind", "log1p")),
     )
 
 

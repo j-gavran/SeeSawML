@@ -153,7 +153,7 @@ def plot_binary_bkg_rej_vs_sig_eff(
             color=c,
             s=30,
             zorder=5,
-            label=rf"$\varepsilon_\mathrm{{sig}}={eff:.2f}$:  $1/\varepsilon_\mathrm{{bkg}}={rej:.3g}$",
+            label=rf"$\varepsilon_\mathrm{{sig}}={eff:g}$:  $1/\varepsilon_\mathrm{{bkg}}$ = {rej:.3g}",
         )
         handles.append(sc)
 

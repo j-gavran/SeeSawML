@@ -73,6 +73,13 @@ These keys apply to every tracker entry.
 !!! note "Per-source variants"
     The `PerSource*` trackers key their internal accumulators on `view.source_name` (falling back to `source_<id>` when no name is set). They rely on each per-source dataloader yielding batches in `source_name`, which is the default behaviour of the data module. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys when they have different names.
 
+!!! note "Signal-efficiency working points"
+    `BackgroundRejection` and `PerSourceBackgroundRejection` report how strongly the model rejects the background at a signal efficiency you fix in advance. Set the points with `working_points`, as a list of fractions between 0 and 1. Leave the key out to keep the default `[0.3, 0.5, 0.7, 0.85]`.
+
+    Each point becomes one scalar named `rej_eff<percent>_<group>`, so `working_points: [0.5, 0.995]` logs `rej_eff50_<group>` and `rej_eff99p5_<group>`.
+
+    The rejection ROC uses the two-class score `p_S / (p_S + p_B)` from the ParT paper ([arXiv:2202.03772](https://arxiv.org/abs/2202.03772)). Classes outside the group do not enter the score.
+
 ## Putting It Together
 
 !!! example "Classification trackers for a 9-class multi-source training"

@@ -1,17 +1,17 @@
 """Unit tests for the varlen path in :class:`ParticleTransformer`.
 
-Exercises the data flow that ``use_varlen=True`` uses without MET:
+Exercises the data flow that `use_varlen=True` uses without MET:
 
-* ``_extract_kinematics`` dispatches on the presence of per-modality
-  ``cu_seqlens``. The varlen path densifies packed inputs into a
-  ``(B, max_combined)`` compact layout following the dataloader's
-  ``combined_perm``; the dense path stacks per-modality dense tensors
-  into ``(B, sum_caps)``.
-* ``_varlen_scatter_index`` returns ``[n_pre, n_pre + max_combined)`` so
+* `_extract_kinematics` dispatches on the presence of per-modality
+  `cu_seqlens`. The varlen path densifies packed inputs into a
+  `(B, max_combined)` compact layout following the dataloader's
+  `combined_perm`; the dense path stacks per-modality dense tensors
+  into `(B, sum_caps)`.
+* `_varlen_scatter_index` returns `[n_pre, n_pre + max_combined)` so
   the pairwise bias scatters into the same positions the
-  ``LayoutConverter`` will place the compact particle tokens at.
-* ``_build_pairwise_bias`` scatters per-event pair features into the
-  full ``(B, H, N, N)`` stream bias with zeros outside the scatter
+  `LayoutConverter` will place the compact particle tokens at.
+* `_build_pairwise_bias` scatters per-event pair features into the
+  full `(B, H, N, N)` stream bias with zeros outside the scatter
   window.
 * The varlen path raises a clear error when the dataloader did not
   emit the combined-reorder metadata.
@@ -380,11 +380,19 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
         assert torch.all(bias[:, :, :n_pre, :] == 0.0)
         assert torch.all(bias[:, :, :, :n_pre] == 0.0)
 
-    # The scattered block should equal the un-scattered raw bias.
-    pair_raw, _ = model.pairwise_calculator(*kin[:5])
+    # The scattered block should equal the un-scattered raw bias on every pair
+    # of two real particles. Padded pairs are skipped by the embedder's
+    # `pair_forward` and stay at zero, where the dense reference path instead
+    # leaves the feed-forward stack's bias applied to zeroed features.
+    pair_raw, pair_mask = model.pairwise_calculator(*kin[:5])
     pair_raw = model._apply_quantity_modality_gate(pair_raw, kin[5])
     expected_core = model.pairwise_embedder(pair_raw)
-    torch.testing.assert_close(bias[:, :, n_pre : n_pre + max_combined, n_pre : n_pre + max_combined], expected_core)
+
+    core = bias[:, :, n_pre : n_pre + max_combined, n_pre : n_pre + max_combined]
+    valid = (~pair_mask).unsqueeze(1)  # (B, 1, N, N)
+
+    torch.testing.assert_close(core * valid, expected_core * valid)
+    assert torch.all(core[valid.expand_as(core).logical_not()] == 0.0)
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,10 @@
+import logging
 import os
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
+from sklearn.metrics import roc_auc_score
 from torchmetrics.classification import (
     BinaryAUROC,
     BinaryConfusionMatrix,
@@ -129,6 +131,41 @@ def _parse_signal_groups(
     return parsed
 
 
+def _two_class_signal_score(y_pred: np.ndarray, sig_idx: list[int], bkg_idx: list[int]) -> np.ndarray:
+    """ParT-style two-class score `p_S / (p_S + p_B)` for the rejection ROC."""
+    sum_sig = y_pred[:, sig_idx].sum(axis=1)
+    sum_bkg = y_pred[:, bkg_idx].sum(axis=1)
+    return sum_sig / np.clip(sum_sig + sum_bkg, 1e-12, None)
+
+
+def _working_point_label(working_point: float) -> str:
+    """Percent label a working point contributes to its metric key, `0.995` gives `99p5`."""
+    percent = round(working_point * 100, 1)
+    if percent == int(percent):
+        return str(int(percent))
+    return str(percent).replace(".", "p")
+
+
+def _parse_working_points(cls_name: str, working_points: Sequence[float] | None) -> tuple[float, ...]:
+    """Validate the fixed signal-efficiency working points, keeping the given order."""
+    if working_points is None:
+        return REJECTION_WORKING_POINTS
+
+    parsed = tuple(float(wp) for wp in working_points)
+    if not parsed:
+        raise ValueError(f"{cls_name}: `working_points` must be non-empty when it is set.")
+
+    outside = [wp for wp in parsed if not 0.0 < wp < 1.0]
+    if outside:
+        raise ValueError(f"{cls_name}: working points {outside} are outside (0, 1).")
+
+    labels = [_working_point_label(wp) for wp in parsed]
+    if len(set(labels)) != len(labels):
+        raise ValueError("Keep working points 0.1 percent apart.")
+
+    return parsed
+
+
 @register_tracker
 class BinaryROCTrackerTask(TrackerTask):
     """Binary AUROC scalar plus ROC and background-rejection plots."""
@@ -247,14 +284,25 @@ class BinaryF1ScoreTrackerTask(TrackerTask):
 
 @register_tracker
 class MulticlassAccuracyTrackerTask(TrackerTask):
-    """Plain multiclass accuracy (top-1)."""
+    """Multiclass accuracy."""
 
     kind = "MulticlassAccuracy"
 
-    def __init__(self, n_classes: int, name: str = "multiclass_accuracy", plot: bool = False) -> None:
+    def __init__(
+        self,
+        n_classes: int,
+        name: str = "multiclass_accuracy",
+        plot: bool = False,
+        average: str = "macro",
+    ) -> None:
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
-        self.acc = MulticlassAccuracy(num_classes=self.n_classes)
+
+        average = str(average)
+        if average not in ("micro", "macro"):
+            raise ValueError(f"MulticlassAccuracy: average must be 'micro' or 'macro', got {average!r}.")
+
+        self.acc = MulticlassAccuracy(num_classes=self.n_classes, average=average)  # type: ignore[arg-type]
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         self.acc.update(logits.detach(), view.y.detach().long())
@@ -385,7 +433,13 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
 
 @register_tracker
 class MulticlassAUROCTrackerTask(TrackerTask):
-    """One-vs-rest multiclass AUROC."""
+    """Macro-averaged multiclass AUROC.
+
+    `multi_class="ovr"` (default) is the torchmetrics one-vs-rest AUROC.
+    `"ovo"` averages over class pairs instead, computed with scikit-learn,
+    which is the definition the JetClass papers quote. On balanced classes
+    the two differ only at the fourth decimal or later.
+    """
 
     kind = "MulticlassAUROC"
 
@@ -395,10 +449,16 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         name: str = "multiclass_auroc",
         plot: bool = False,
         classes: Mapping[str, int] | list[str] | None = None,
+        multi_class: str = "ovr",
     ) -> None:
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
-        self.auroc = MulticlassAUROC(num_classes=self.n_classes)
+        self.multi_class = str(multi_class)
+        if self.multi_class not in ("ovr", "ovo"):
+            raise ValueError(f"MulticlassAUROC: multi_class must be 'ovr' or 'ovo', got {self.multi_class!r}.")
+
+        # the ovo path needs the full probabilities anyway, so it skips the torchmetrics state
+        self.auroc = MulticlassAUROC(num_classes=self.n_classes) if self.multi_class == "ovr" else None
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
 
         # gathered across ranks at compute time
@@ -410,23 +470,45 @@ class MulticlassAUROCTrackerTask(TrackerTask):
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
         target = view.y.detach().long()
-        self.auroc.update(probs, target)
 
-        if self.plot_enabled:
+        if self.auroc is not None:
+            self.auroc.update(probs, target)
+
+        if self.multi_class == "ovo" or self.plot_enabled:
             self._probs_chunks.append(probs)
             self._target_chunks.append(target)
 
     def compute(self) -> dict[str, torch.Tensor]:
-        if self.plot_enabled and not _state_is_empty(self._probs_chunks):
+        y_pred: np.ndarray | None = None
+        y_true: np.ndarray | None = None
+
+        if not _state_is_empty(self._probs_chunks):
             # state is gathered across ranks here
             y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
             y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
-            self._plot_cache = (y_pred, y_true)
-        return {"auroc": self.auroc.compute()}
+            if self.plot_enabled:
+                self._plot_cache = (y_pred, y_true)  # type: ignore[assignment]
+
+        if self.auroc is not None:
+            return {"auroc": self.auroc.compute()}
+
+        if y_pred is None or y_true is None:
+            return {}
+
+        present = int(np.unique(y_true).size)
+        if present < self.n_classes:
+            # a short eval (e.g. the sanity check) can miss classes, and sklearn
+            # then cannot form every class pair - skip instead of stopping the run
+            logging.warning(f"{self.task_name}: only {present} of {self.n_classes} classes are present, skipping.")
+            return {}
+
+        value = roc_auc_score(y_true, y_pred, average="macro", multi_class="ovo")
+        return {"auroc": torch.tensor(float(value))}
 
     def reset(self) -> None:
         super().reset()
-        self.auroc.reset()
+        if self.auroc is not None:
+            self.auroc.reset()
         self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
@@ -1082,6 +1164,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         kind: BackgroundRejection
         classes: *classes
         signal_groups: *signal_groups   # same schema as Significance
+        working_points: [0.3, 0.5, 0.77]  # signal efficiencies, omit for the default
         plot: true
     ```
     """
@@ -1095,11 +1178,13 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         n_classes: int | None = None,
         name: str = "background_rejection",
         plot: bool = False,
+        working_points: Sequence[float] | None = None,
     ) -> None:
         super().__init__(name=name, plot=plot)
 
         self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
+        self.working_points = _parse_working_points(type(self).__name__, working_points)
 
         # rejection is unweighted, so no weight state is gathered
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
@@ -1129,13 +1214,13 @@ class BackgroundRejectionTrackerTask(TrackerTask):
             sig_idx = idx["signal"]
             bkg_idx = idx["background"]
 
-            scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+            scores = _two_class_signal_score(y_pred, sig_idx, bkg_idx)
             is_signal = np.isin(y_true, sig_idx)
             in_play = is_signal | np.isin(y_true, bkg_idx)
 
-            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play], self.working_points)
             for eff, value in rej.items():
-                out[f"rej_eff{int(round(eff * 100))}_{group_name}"] = torch.tensor(value)
+                out[f"rej_eff{_working_point_label(eff)}_{group_name}"] = torch.tensor(value)
 
             self._cached[group_name] = (fpr, tpr)
 
@@ -1152,7 +1237,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         for group_name, (fpr, tpr) in self._cached.items():
             if fpr.size:
                 group_postfix = f"{group_name}_{postfix}" if postfix else group_name
-                plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, group_postfix)
+                plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, group_postfix, self.working_points)
 
 
 @register_tracker
@@ -1168,11 +1253,13 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
         n_classes: int | None = None,
         name: str = "per_source_background_rejection",
         plot: bool = False,
+        working_points: Sequence[float] | None = None,
     ) -> None:
         super().__init__(name=name, plot=plot)
 
         self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
+        self.working_points = _parse_working_points(type(self).__name__, working_points)
 
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
@@ -1213,13 +1300,18 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
                 sig_idx = idx["signal"]
                 bkg_idx = idx["background"]
 
-                scores = compute_signal_score(y_pred, sig_idx, bkg_idx)
+                scores = _two_class_signal_score(y_pred, sig_idx, bkg_idx)
                 is_signal = np.isin(y_true, sig_idx)
                 in_play = is_signal | np.isin(y_true, bkg_idx)
 
-                fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play])
+                fpr, tpr, rej = compute_rejection_working_points(
+                    scores[in_play],
+                    is_signal[in_play],
+                    self.working_points,
+                )
+
                 for eff, value in rej.items():
-                    out[f"rej_eff{int(round(eff * 100))}_{group_name}_{label}"] = torch.tensor(value)
+                    out[f"rej_eff{_working_point_label(eff)}_{group_name}_{label}"] = torch.tensor(value)
 
                 per_group[group_name] = (fpr, tpr)
 
@@ -1239,7 +1331,13 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
             for group_name, (fpr, tpr) in per_group.items():
                 if fpr.size:
                     source_postfix = f"{label}_{postfix}" if postfix else label
-                    plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, save_dir, f"{group_name}_{source_postfix}")
+                    plot_binary_bkg_rej_vs_sig_eff(
+                        fpr,
+                        tpr,
+                        save_dir,
+                        f"{group_name}_{source_postfix}",
+                        self.working_points,
+                    )
 
 
 @register_tracker

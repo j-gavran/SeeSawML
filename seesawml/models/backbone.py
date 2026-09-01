@@ -17,7 +17,7 @@ from seesawml.models.tasks.base import Task
 class Backbone(ABC, nn.Module):
     """Common base class for all source-config-aware backbones.
 
-    A *backbone* takes a per-source modality dict (the model-facing form of
+    A backbone takes a per-source modality dict (the model-facing form of
     `f9columnar.ml.collate.AwkwardCollate`'s output) and returns per-task logits.
 
     1. Run a `Composer` to embed per-modality columns into a single
@@ -42,24 +42,27 @@ class Backbone(ABC, nn.Module):
 
     Subclasses with model-specific options declare a `ModelConfig`
     subclass and point `model_config_cls` at it. The generic builder
-    in `seesawml.models.model_builder` calls `cls.from_yaml(...)`,
-    so the builder stays backbone-agnostic.
+    in `seesawml.models.model_builder` calls `model_config_cls.from_yaml(...)`,
+    so the builder stays specific backbone free.
 
     Parameters
     ----------
-    embedding_dim : int
-        Width of the backbone's token features.
-    composer : Composer or `Non
+    embedding_dim : int or None
+        Width of the backbone's token features. `None` takes it from
+        `attn_config.block.embedding_dim` instead, and one of the two must
+        be given.
+    composer : Composer or None
         Builds the input token stream from per-modality columns. May be
         `None` for backbones that operate on pre-tokenized inputs.
     stream_fuser : StreamFuser or None
         Optional pre/post-backbone routing of side-token groups.
     tasks : Task or list[Task]
         One or more `Task` instances. Each task carries its own
-        head (built via `task.build_head(...)`) and its own loss; the
-        backbone hosts the heads under [`heads`][]. Task names must be
-        unique. The first entry is treated as the **primary** task and
-        drives auxiliary-head sizing.
+        head (built via `task.build_head(...)`) and its own loss. The
+        backbone hosts the heads under [`heads`][]. An empty name raises.
+        Repeated names are made unique by suffixing the later ones
+        (`classification`, `classification__1`, ...), which is what happens
+        by default when two tasks of the same kind carry no `task_name`.
     use_varlen : bool
         Whether the backbone runs the varlen kernel path.
     source_conditioning_config : SourceConditioningConfig or None
@@ -68,7 +71,9 @@ class Backbone(ABC, nn.Module):
 
     Notes
     -----
-    Three source-name lookups are built once from `sources_conf`:
+    Three source-name lookups are built once from `source_conditioning_config`,
+    whose `source_names` / `source_ids` `seesawml.models.model_builder` fills in
+    from `sources_conf`:
 
     `source_names` holds the unique source names in yaml declaration order. It
     defines the slot index for every name-keyed axis in the model: MoEFFN's
@@ -112,9 +117,8 @@ class Backbone(ABC, nn.Module):
 
         if embedding_dim is None:
             if attn_config is None:
-                raise ValueError(
-                    "Backbone requires either `embedding_dim` or `attn_config` to size the per-token width."
-                )
+                raise ValueError("Backbone requires either `embedding_dim` or `attn_config` for per-token width.")
+
             embedding_dim = attn_config.block.embedding_dim
 
         self.attn_config = attn_config
@@ -165,7 +169,7 @@ class Backbone(ABC, nn.Module):
         self.heads = nn.ModuleDict({t.name: t.build_head(embedding_dim) for t in task_list})
 
         # tasks whose head additionally reads a normed masked-mean residual of the
-        # post-composer embedding tokens (see the class Notes)
+        # post-composer embedding tokens (see `_save_embedding_pool` and `_apply_head`)
         self._embedding_residual_tasks: set[str] = set()
         for t in task_list:
             if getattr(t, "embedding_residual", False):
@@ -199,17 +203,12 @@ class Backbone(ABC, nn.Module):
             raise ValueError("Composer is flat-only (no main embedders) but has no side embedders.")
 
         if stream_fuser is None:
-            raise ValueError(
-                "Composer is flat-only (no main embedders); the backbone needs a `StreamFuser` "
-                f"with `pre_backbone_groups=[<side modality>]` to prepend side tokens "
-                f"(known side modalities: {side_names})."
-            )
+            raise ValueError(f"Composer is flat-only: needs a StreamFuser with pre_backbone_groups=[{side_names[0]}].")
 
         prepended = set(getattr(stream_fuser, "pre_backbone_groups", []) or [])
         if not (prepended & set(side_names)):
             raise ValueError(
-                "Composer is flat-only but the StreamFuser does not prepend any of the side "
-                f"modalities ({side_names}) onto the main stream."
+                f"pre_backbone_groups={sorted(prepended)} prepends none of the side modalities {side_names}."
             )
 
     def _pre_main_encoder_hook(
@@ -219,15 +218,8 @@ class Backbone(ABC, nn.Module):
     ) -> None:
         """Hook called between pairwise-bias build and the main encoder.
 
-        Subclasses override to stash per-forward state on ``self`` so
-        blocks installed inside the encoder can read it via a backbone
-        backref (e.g. CANDY computes the rank-3 triplet bias + mask
-        payload here and sets ``self._current_triplet_payload``, which
-        every ``Rank3AttentionBlock`` then reads). Default: pass-through.
-
-        ``kin`` is the optional kinematics tuple as produced by the
-        concrete backbone (or ``None`` if it does not compute kinematics).
-        Subclasses refine the annotation in their override.
+        `kin` is the optional kinematics tuple as produced by the
+        concrete backbone (or `None` if it does not compute kinematics).
         """
         return None
 
@@ -238,12 +230,7 @@ class Backbone(ABC, nn.Module):
     ) -> DenseTokenStream | VarlenTokenStream:
         """Hook called between main encoder output and the pooling tail.
 
-        Subclasses override to insert post-main-encoder steps. Default:
-        pass-through.
-
-        ``bias`` is the rank-2 pairwise bias as seen by the main encoder
-        (or ``None``). Subclasses that need it for sub-stream attention
-        read it from here so we don't recompute.
+        `bias` is the pairwise bias as seen by the main encoder (or `None`).
         """
         return any_stream
 
