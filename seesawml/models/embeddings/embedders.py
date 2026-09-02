@@ -652,7 +652,9 @@ def _varlen_sample_id(cu_seqlens: torch.Tensor, n_tokens: int) -> torch.Tensor:
     """
     B = cu_seqlens.shape[0] - 1
     lens = (cu_seqlens[1:] - cu_seqlens[:-1]).long()
-    return torch.repeat_interleave(torch.arange(B, device=cu_seqlens.device, dtype=torch.long), lens)
+    return torch.repeat_interleave(
+        torch.arange(B, device=cu_seqlens.device, dtype=torch.long), lens, output_size=n_tokens
+    )
 
 
 class TokenConditioning(nn.Module):

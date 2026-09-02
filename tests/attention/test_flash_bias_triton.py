@@ -15,6 +15,7 @@ requires_cuda = pytest.mark.skipif(not HAS_CUDA, reason="the Triton kernel requi
 
 if HAS_CUDA:
     from seesawml.models.attention.flash_bias_triton import (
+        _flash_bias_varlen_fwd,
         flash_bias_varlen_attention,
         flash_bias_varlen_self_attention,
     )
@@ -261,3 +262,74 @@ class TestValidation:
         cu = torch.tensor([0, 4], dtype=torch.int32, device=DEV)
         with pytest.raises(ValueError, match="head dim"):
             flash_bias_varlen_self_attention(q, q, q, cu, 4)
+
+
+# ---------------------------------------------------------------------------
+# torch.compile: the kernel is a custom op that stays inside the graph
+# ---------------------------------------------------------------------------
+
+
+def _model_layout_inputs(
+    lens: list[int], H: int, D: int, with_bias: bool
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    """q/k/v and bias with the strides the varlen model produces: k/v are chunks of one projection,
+    the bias is a permuted `(B, P, H)` view. Fake kernels must predict output layouts for these too."""
+    q, cu = _make_pack(lens, H, D, torch.float32, seed=0)
+    kv, _ = _make_pack(lens, H, 2 * D, torch.float32, seed=1)
+    k, v = kv.chunk(2, dim=-1)
+    q.requires_grad_(True)
+    k.requires_grad_(True)
+    v.requires_grad_(True)
+
+    bias = None
+    if with_bias:
+        L = max(lens)
+        bias = torch.randn(len(lens), L * L, H, device=DEV).permute(0, 2, 1).reshape(len(lens), H, L, L)
+        bias.requires_grad_(True)
+
+    return q, k, v, bias, cu
+
+
+@requires_cuda
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_custom_op_passes_opcheck(with_bias: bool) -> None:
+    """Schema, fake tensor, autograd registration and AOT dispatch agree with the eager kernel."""
+    lens = [3, 12, 1, 7]
+    q, k, v, bias, cu = _model_layout_inputs(lens, H=2, D=16, with_bias=with_bias)
+
+    torch.library.opcheck(_flash_bias_varlen_fwd, (q, k, v, bias, cu, cu, max(lens), max(lens), 0.25))
+
+
+@requires_cuda
+def test_compiled_fullgraph_matches_eager() -> None:
+    """`fullgraph=True` holds the kernel in one graph, reuses it across lengths, and matches eager forward and backward."""
+
+    def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu: torch.Tensor, max_len: int, bias: torch.Tensor):
+        return flash_bias_varlen_self_attention(q * 1.5, k, v, cu, max_len, bias=bias)
+
+    torch._dynamo.reset()
+    compiled = torch.compile(attend, fullgraph=True, dynamic=True)
+
+    # all sizes distinct on the first call (B=4, H=2, D=16, L=12): dynamo gives equal sizes one shared symbol
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        for lens in ([3, 12, 1, 7], [5, 2, 9]):
+            q, k, v, bias, cu = _model_layout_inputs(lens, H=2, D=16, with_bias=True)
+            assert bias is not None
+            leaves = [q, k, v, bias]
+
+            out = attend(q, k, v, cu, max(lens), bias)
+            out.square().sum().backward()
+            grads = []
+            for t in leaves:
+                assert t.grad is not None
+                grads.append(t.grad.clone())
+                t.grad = None
+
+            out_compiled = compiled(q, k, v, cu, max(lens), bias)
+            out_compiled.square().sum().backward()
+
+            torch.testing.assert_close(out_compiled, out)
+            for t, want in zip(leaves, grads):
+                torch.testing.assert_close(t.grad, want)
+
+    torch._dynamo.reset()

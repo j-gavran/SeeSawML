@@ -438,8 +438,10 @@ def _flash_attn_varlen_forward(
     _, nheads, headdim = q.shape
 
     seqlen_q_rounded = math.ceil(max(max_seqlen_q, 1) / 128) * 128
-    lse = torch.empty((batch * nheads, seqlen_q_rounded), device=q.device, dtype=torch.float32)
-    out = torch.empty_like(q)
+    # zeros, not empty: the kernel only writes the real query rows and a custom op must return deterministic outputs
+    lse = torch.zeros((batch * nheads, seqlen_q_rounded), device=q.device, dtype=torch.float32)
+    # custom-op outputs must have the layout the fake kernel predicts: always contiguous
+    out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
 
     has_bias = bias is not None
     bias_strides = (
@@ -501,12 +503,12 @@ def _flash_attn_varlen_backward(
 
     # fp32 accumulator for dq (read-modify-write across kv blocks), zeroed by
     # the autotune pre-hook before every kernel launch
-    dq_accum = torch.empty_like(q, dtype=torch.float32)
-    dk = torch.zeros_like(k)
-    dv = torch.zeros_like(v)
+    dq_accum = torch.empty(q.shape, dtype=torch.float32, device=q.device)
+    dk = torch.zeros(k.shape, dtype=k.dtype, device=k.device)  # contiguous, like every custom-op output
+    dv = torch.zeros(v.shape, dtype=v.dtype, device=v.device)
 
     has_bias = bias is not None
-    dbias = torch.zeros_like(bias) if has_bias else None
+    dbias = torch.zeros(bias.shape, dtype=bias.dtype, device=bias.device) if bias is not None else None
 
     delta = torch.empty_like(lse)
     block_headdim = max(triton.next_power_of_2(headdim), 16)
@@ -581,61 +583,132 @@ def _flash_attn_varlen_backward(
     return dq, dk, dv, dbias
 
 
-class FlashBiasVarlenFunc(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale):
-        q, k, v = (_require_last_dim_contiguous(t) for t in (q, k, v))
-        if bias is not None:
-            bias = _require_last_dim_contiguous(bias)
+@torch.library.custom_op("seesawml::flash_bias_varlen_fwd", mutates_args=())
+def _flash_bias_varlen_fwd(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    bias: torch.Tensor | None,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Forward kernel as a custom op: `torch.compile` keeps it in the graph as one opaque node. Returns `(out, lse)`."""
+    q, k, v = (_require_last_dim_contiguous(t) for t in (q, k, v))
+    if bias is not None:
+        bias = _require_last_dim_contiguous(bias)
 
-        if q.shape[0] == 0 or k.shape[0] == 0:
-            # degenerate packs: attention over nothing is defined as zero
-            out = torch.zeros_like(q)
-            lse = torch.zeros(0, device=q.device, dtype=torch.float32)
-        else:
-            out, lse = _flash_attn_varlen_forward(
-                q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
-            )
+    if q.shape[0] == 0 or k.shape[0] == 0:
+        # degenerate packs: attention over nothing is defined as zero
+        batch, nheads = cu_seqlens_q.shape[0] - 1, q.shape[1]
+        seqlen_q_rounded = ((max(max_seqlen_q, 1) + 127) // 128) * 128
+        lse = torch.zeros((batch * nheads, seqlen_q_rounded), device=q.device, dtype=torch.float32)
+        return torch.zeros(q.shape, dtype=q.dtype, device=q.device), lse
 
-        ctx.save_for_backward(q, k, v, out, lse, cu_seqlens_q, cu_seqlens_k)
-        ctx.bias = bias
-        ctx.max_seqlen_q = max_seqlen_q
-        ctx.max_seqlen_k = max_seqlen_k
-        ctx.softmax_scale = softmax_scale
-        return out
+    return _flash_attn_varlen_forward(
+        q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
+    )
 
-    @staticmethod
-    def backward(ctx, do):
-        q, k, v, out, lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
-        bias = ctx.bias
 
-        if q.shape[0] == 0 or k.shape[0] == 0:
-            dbias = torch.zeros_like(bias) if bias is not None else None
-            return torch.zeros_like(q), torch.zeros_like(k), torch.zeros_like(v), dbias, None, None, None, None, None
+@_flash_bias_varlen_fwd.register_fake
+def _flash_bias_varlen_fwd_fake(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    bias: torch.Tensor | None,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    # output shapes only, `max_seqlen_q` may be a symbolic int here
+    batch, nheads = cu_seqlens_q.shape[0] - 1, q.shape[1]
+    seqlen_q_rounded = ((torch.sym_max(max_seqlen_q, 1) + 127) // 128) * 128
+    return q.new_empty(q.shape), q.new_empty((batch * nheads, seqlen_q_rounded), dtype=torch.float32)
 
-        # note: no inference_mode here - grads returned to autograd must be
-        # regular tensors (they get accumulated in-place downstream). The
-        # autotune pre-hook only mutates the fresh dq accumulator, never a
-        # saved tensor, so there is no version-counter hazard.
-        dq, dk, dv, dbias = _flash_attn_varlen_backward(
-            do,
-            q,
-            k,
-            v,
-            bias,
-            out,
-            lse,
-            cu_seqlens_q,
-            cu_seqlens_k,
-            ctx.max_seqlen_q,
-            ctx.max_seqlen_k,
-            ctx.softmax_scale,
+
+@torch.library.custom_op("seesawml::flash_bias_varlen_bwd", mutates_args=())
+def _flash_bias_varlen_bwd(
+    do: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    bias: torch.Tensor | None,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Backward kernel as a custom op. Returns `(dq, dk, dv, dbias)`, `dbias` is empty without a bias."""
+    q, k, v = (_require_last_dim_contiguous(t) for t in (q, k, v))
+    if bias is not None:
+        bias = _require_last_dim_contiguous(bias)
+
+    if q.shape[0] == 0 or k.shape[0] == 0:
+        dq_zero = torch.zeros(q.shape, dtype=q.dtype, device=q.device)
+        dk_zero = torch.zeros(k.shape, dtype=k.dtype, device=k.device)
+        dv_zero = torch.zeros(v.shape, dtype=v.dtype, device=v.device)
+        dbias_zero = (
+            torch.zeros(bias.shape, dtype=bias.dtype, device=bias.device) if bias is not None else q.new_empty(0)
         )
+        return dq_zero, dk_zero, dv_zero, dbias_zero
 
-        return dq, dk, dv, dbias, None, None, None, None, None
+    # note: no inference_mode here - grads returned to autograd must be
+    # regular tensors (they get accumulated in-place downstream). The
+    # autotune pre-hook only mutates the fresh dq accumulator, never a
+    # saved tensor, so there is no version-counter hazard.
+    dq, dk, dv, dbias = _flash_attn_varlen_backward(
+        do, q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
+    )
+    return dq, dk, dv, (dbias if dbias is not None else q.new_empty(0))
 
 
-@torch.compiler.disable
+@_flash_bias_varlen_bwd.register_fake
+def _flash_bias_varlen_bwd_fake(
+    do: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    bias: torch.Tensor | None,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    dbias = bias.new_empty(bias.shape) if bias is not None else q.new_empty(0)
+    return q.new_empty(q.shape), k.new_empty(k.shape), v.new_empty(v.shape), dbias
+
+
+def _flash_bias_varlen_setup_context(ctx, inputs, output) -> None:
+    q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale = inputs
+    out, lse = output
+    ctx.save_for_backward(q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k)
+    ctx.max_seqlen_q = max_seqlen_q
+    ctx.max_seqlen_k = max_seqlen_k
+    ctx.softmax_scale = softmax_scale
+
+
+def _flash_bias_varlen_backward(ctx, dout: torch.Tensor, dlse: torch.Tensor) -> tuple:
+    q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
+    dq, dk, dv, dbias = _flash_bias_varlen_bwd(
+        dout, q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k, ctx.max_seqlen_q, ctx.max_seqlen_k, ctx.softmax_scale
+    )
+    # one entry per forward input, `None` for the non-differentiable ones
+    return dq, dk, dv, (dbias if bias is not None else None), None, None, None, None, None
+
+
+_flash_bias_varlen_fwd.register_autograd(_flash_bias_varlen_backward, setup_context=_flash_bias_varlen_setup_context)
+
+
 def flash_bias_varlen_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -681,12 +754,12 @@ def flash_bias_varlen_attention(
     if softmax_scale is None:
         softmax_scale = 1.0 / math.sqrt(q.shape[-1])
 
-    return FlashBiasVarlenFunc.apply(
+    out, _ = _flash_bias_varlen_fwd(
         q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
     )
+    return out
 
 
-@torch.compiler.disable
 def flash_bias_varlen_self_attention(
     q: torch.Tensor,
     k: torch.Tensor,

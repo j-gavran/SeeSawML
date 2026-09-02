@@ -152,6 +152,8 @@ The four events in the diagram hold 30 particles in total. The padded batch keep
 
 Set `collate.layout: varlen` in the dataset config to select the packed layout. The model then keeps the pack from the first layer to the last one. The embedders, the attention, the MET injection, and the pooling all work on the packed tokens. The model does not add the padding again.
 
+The pairwise features are computed for the pairs of real particles only. The collate counts those pairs on the CPU and ships the number as `combined_num_pairs` (part of the `combine_varlen_objects` metadata), so the model never has to ask the GPU how many pairs there are. This keeps every shape static under `torch.compile`.
+
 ### The Attention Kernel
 
 Attention on the packed layout runs through the kernel named by [`backbone.attention.varlen_backend`](../config/backbone.md#backboneattentionvarlen_backend). The default `triton` backend is an in-house flash-attention kernel. It is the only backend that accepts the trainable additive pairwise bias. If the bias is not used, all backends are available.
@@ -163,7 +165,7 @@ Attention on the packed layout runs through the kernel named by [`backbone.atten
     |-------|------------|
     | The class-attention tail does not run on the pack. | Set [`pooling.kind: cross`](../config/backbone.md#backbonepooling). |
     | `talking_heads` does not run on the pack. | Keep the key `false`. |
-    | `torch.compile` cannot hold the attention kernel in the graph. | Set `fullgraph=false` and `dynamic=true`. |
+    | `torch.compile` cannot hold the `kernels` and SDPA varlen backends in the graph. | Use the `triton` backend (a custom op, `fullgraph=true` works), or set `fullgraph=false`. Always set `dynamic=true`. |
 
 !!! note "Same weights, both layouts"
     The dense and varlen paths share the same modules and parameters, so a checkpoint trained on the varlen layout runs unchanged on the dense path. This is what [ONNX export](../config/onnx.md) relies on: training uses the packed Triton kernel, the exported graph uses dense SDPA.

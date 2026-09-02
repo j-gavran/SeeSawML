@@ -113,9 +113,9 @@ class FTagPairwiseFeatures(nn.Module):
         """Selected symmetric per-pair quantities, one tensor per channel.
 
         `w_i` / `w_j` are the per-jet weights broadcast over pairs - either
-        `(B, num_pairs)` (triangular path) or `(B, N, 1)` / `(B, 1, N)`
-        (full-matrix path). `ftag_mass_window` additionally needs the linear
-        pair mass `m` with the matching pair shape.
+        `(T,)` (pair path) or `(B, N, 1)` / `(B, 1, N)` (full-matrix path).
+        `ftag_mass_window` additionally needs the linear pair mass `m` with
+        the matching pair shape.
         """
         prod = w_i * w_j
 

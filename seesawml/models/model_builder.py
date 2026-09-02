@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from f9columnar.ml.sources import SourcesConfig
@@ -22,6 +22,39 @@ if TYPE_CHECKING:
 
 def _uses_varlen(sources_conf: SourcesConfig) -> bool:
     return any(s.collate_config is not None and s.collate_config.layout == "varlen" for s in sources_conf.sources)
+
+
+def _patch_inductor_divisibility() -> None:
+    """Teach inductor that `E * (T + B)` is divisible by `T + B`.
+
+    When side tokens are prepended, the token stream has `T + B` rows (`T` particles
+    plus one token per event) and `E` columns (the embedding width). That tensor has
+    `E * (T + B)` elements, which inductor writes as `E*T + E*B`. Asked whether that
+    is a multiple of `T + B`, it says no, so it cannot lay out one kernel over both
+    the flat tensor and its rows, and compiling the backward of the whole model as
+    one graph failed with `CantSplit`. This adds the missing algebra step (cancel the
+    fraction, the result is exactly `E`). Safe to call more than once.
+    """
+    import sympy
+    from torch._inductor.sizevars import SizeVarAllocator
+
+    original = SizeVarAllocator.statically_known_multiple_of
+    if getattr(original, "_seesawml_cancel", False):
+        return None
+
+    def statically_known_multiple_of(self: SizeVarAllocator, numerator: Any, denominator: Any) -> bool:
+        if original(self, numerator, denominator):
+            return True
+
+        if isinstance(denominator, (int, sympy.Integer)):
+            return False
+
+        quotient = sympy.cancel(sympy.sympify(numerator) / sympy.sympify(denominator))  # type: ignore[unreachable]
+        return quotient.is_integer is True
+
+    statically_known_multiple_of._seesawml_cancel = True  # type: ignore[attr-defined]
+    SizeVarAllocator.statically_known_multiple_of = statically_known_multiple_of  # type: ignore[method-assign]
+    return None
 
 
 def build_backbone(
@@ -89,6 +122,7 @@ def build_backbone(
     moe_cfg_raw = backbone_cfg.get("moe", None)
     if moe_cfg_raw is not None and OmegaConf.is_config(moe_cfg_raw):
         moe_cfg_raw = OmegaConf.to_container(moe_cfg_raw, resolve=True)
+
     moe_cfg = MoEConfig.from_yaml(moe_cfg_raw)
 
     # per-backbone extras
@@ -122,17 +156,21 @@ def build_backbone(
             logging.info("Attention backend: dense manual (einsum) attention, no sdp_backend set.")
 
     if backbone_cfg.get("compile", False):
-        compile_kwargs = OmegaConf.to_container(backbone_cfg.get("compile_kwargs", {}), resolve=True) or {}
+        compile_kwargs = cast(
+            dict[str, Any], OmegaConf.to_container(backbone_cfg.get("compile_kwargs", {}), resolve=True) or {}
+        )
+        _patch_inductor_divisibility()
         if getattr(backbone, "use_varlen", False):
             import torch._inductor.config as _inductor_cfg
 
             # hack to make varlen models compile without triton errors
             _inductor_cfg.triton.coalesce_tiling_analysis = False
 
-            if compile_kwargs.get("fullgraph", False):
+            varlen_backend = attn_config.block.varlen_backend if attn_config is not None else None
+            if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
                 logging.warning(
-                    "compile_kwargs.fullgraph=true is incompatible with the varlen path "
-                    "(the attention kernel runs outside the compiled graph). Forcing fullgraph=false."
+                    f"compile_kwargs.fullgraph=true is incompatible with varlen_backend={varlen_backend!r} "
+                    "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
                 )
                 compile_kwargs["fullgraph"] = False
 
@@ -142,6 +180,11 @@ def build_backbone(
                     "varlen path and will exhaust the recompile limit. Forcing dynamic=true."
                 )
                 compile_kwargs["dynamic"] = True
+
+        if compile_kwargs.get("fullgraph", False):
+            # the dense layout counts its particle pairs on the device (`.item()`)
+            torch._dynamo.config.capture_scalar_outputs = True
+            logging.info("compile_kwargs.fullgraph=true: data-dependent scalars (`.item()`) are kept in the graph.")
 
         recompile_limit = int(backbone_cfg.get("recompile_limit", 8))
         torch._dynamo.config.recompile_limit = recompile_limit

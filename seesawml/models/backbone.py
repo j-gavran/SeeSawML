@@ -252,7 +252,7 @@ class Backbone(ABC, nn.Module):
         if isinstance(stream, VarlenTokenStream):
             lengths = (stream.cu_seqlens[1:] - stream.cu_seqlens[:-1]).long()
             B = lengths.shape[0]
-            seg = torch.repeat_interleave(torch.arange(B, device=tokens.device), lengths)
+            seg = torch.repeat_interleave(torch.arange(B, device=tokens.device), lengths, output_size=tokens.shape[0])
             pool = tokens.new_zeros(B, tokens.shape[-1]).index_add_(0, seg, tokens)
             return pool / lengths.to(tokens.dtype).clamp_min(1).unsqueeze(-1)
 

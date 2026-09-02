@@ -20,9 +20,11 @@ from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
     ParticleFeatureCalculator,
+    _tril_pair_indices_traced,
+    count_valid_pairs,
     derive_energy_from_mass,
+    enumerate_valid_pairs,
     tril_pair_indices,
-    valid_pair_index,
 )
 from torch import nn
 
@@ -687,18 +689,25 @@ def _pair_calculator(quantities: list[str] | None = None) -> PairwiseFeaturesCal
     return PairwiseFeaturesCalculator(quantities=quantities or ["delta_r", "kt", "z", "m2", "m_t"])
 
 
+def _pairs(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Enumerate the real pairs of a `(B, N)` padding mask."""
+    valid = ~mask
+    return enumerate_valid_pairs(valid, count_valid_pairs(valid))
+
+
 def test_pair_forward_shapes() -> None:
-    """pair_forward returns (B, P, C) rows and a (B, P) mask, P = N(N+1)/2."""
+    """pair_forward returns (T, C) rows and a (T,) mask, T = sum n_b (n_b + 1) / 2 over the real tokens."""
     torch.manual_seed(42)
-    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=6)
+    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=6)  # the last of 6 tokens is padded: 5 real per event
     calc = _pair_calculator()
 
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
+    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *_pairs(mask))
 
-    num_pairs = 6 * 7 // 2
-    assert pair_features.shape == (3, num_pairs, 5)
-    assert pair_mask.shape == (3, num_pairs)
+    num_pairs = 3 * (5 * 6 // 2)
+    assert pair_features.shape == (num_pairs, 5)
+    assert pair_mask.shape == (num_pairs,)
     assert pair_mask.dtype == torch.bool
+    assert not pair_mask.any()
 
 
 @pytest.mark.parametrize("channels", ["kinematic", "met", "ftag"])
@@ -727,14 +736,21 @@ def test_pair_forward_mirrors_to_forward(channels: str) -> None:
         extra["flavor"] = torch.randint(-1, 7, (3, 6)).float()
 
     dense, dense_mask = calc(pt, eta, phi, energy, mask, **extra)
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, **extra)
+    batch_idx, row_idx, col_idx = _pairs(mask)
+    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, batch_idx, row_idx, col_idx, **extra)
 
     assert pair_features.shape[-1] == len(calc.active_quantities)
+    assert not pair_mask.any()
 
-    i, j = tril_pair_indices(6, pt.device)
-    torch.testing.assert_close(dense[:, i, j, :], pair_features, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(dense[:, j, i, :], pair_features, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(dense_mask[:, i, j], pair_mask)
+    torch.testing.assert_close(dense[batch_idx, row_idx, col_idx], pair_features, atol=0.0, rtol=0.0)
+    torch.testing.assert_close(dense[batch_idx, col_idx, row_idx], pair_features, atol=0.0, rtol=0.0)
+
+    # the rows cover every real pair, both triangles, and the padded pairs are zero
+    covered = torch.zeros_like(dense_mask)
+    covered[batch_idx, row_idx, col_idx] = True
+    covered[batch_idx, col_idx, row_idx] = True
+    assert torch.equal(covered, ~dense_mask)
+    assert torch.all(dense[dense_mask] == 0.0)
 
 
 def test_pair_forward_requires_met_and_ftag_inputs() -> None:
@@ -742,13 +758,15 @@ def test_pair_forward_requires_met_and_ftag_inputs() -> None:
     torch.manual_seed(42)
     pt, eta, phi, energy, mask = _make_kinematics(B=2, N=4)
 
+    pairs = _pairs(mask)
+
     calc_met = PairwiseFeaturesCalculator(quantities=["delta_r"], met=METPairwiseFeatures(quantities=["cos_dphi"]))
     with pytest.raises(RuntimeError, match="met_features"):
-        calc_met.pair_forward(pt, eta, phi, energy, mask)
+        calc_met.pair_forward(pt, eta, phi, energy, mask, *pairs)
 
     calc_ftag = PairwiseFeaturesCalculator(quantities=["delta_r"], ftag=FTagPairwiseFeatures(quantities=["ftag_prod"]))
     with pytest.raises(RuntimeError, match="flavor"):
-        calc_ftag.pair_forward(pt, eta, phi, energy, mask)
+        calc_ftag.pair_forward(pt, eta, phi, energy, mask, *pairs)
 
 
 # ===================================================================
@@ -774,6 +792,21 @@ def _biases(out: torch.Tensor | list[torch.Tensor]) -> list[torch.Tensor]:
     return out if isinstance(out, list) else [out]
 
 
+def _compact_bias(
+    embedder: PairwiseFeaturesEmbedder,
+    calc: PairwiseFeaturesCalculator,
+    pt: torch.Tensor,
+    eta: torch.Tensor,
+    phi: torch.Tensor,
+    energy: torch.Tensor,
+    mask: torch.Tensor,
+) -> torch.Tensor | list[torch.Tensor]:
+    """The compact path end to end: enumerate the real pairs, featurize them, embed them."""
+    pairs = _pairs(mask)
+    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+    return embedder.pair_forward(pair_features, pair_mask, *pairs, mask.shape[0], mask.shape[1])
+
+
 @pytest.mark.parametrize("num_layers", [1, 3])
 def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int) -> None:
     """pair_forward equals the dense path on every pair of two real particles."""
@@ -787,11 +820,10 @@ def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int) -> 
     embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers)
 
     dense, dense_mask = calc(pt, eta, phi, energy, mask)
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
 
     with torch.no_grad():
         expected = _biases(embedder(dense))
-        got = _biases(embedder.pair_forward(pair_features, pair_mask, n))
+        got = _biases(_compact_bias(embedder, calc, pt, eta, phi, energy, mask))
 
     assert len(got) == num_layers
     valid = (~dense_mask).unsqueeze(1)  # (B, 1, N, N)
@@ -817,10 +849,9 @@ def test_embedder_pair_forward_is_symmetric() -> None:
 
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities))
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
 
     with torch.no_grad():
-        bias = embedder.pair_forward(pair_features, pair_mask, n)
+        bias = _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
 
     assert isinstance(bias, torch.Tensor)
     torch.testing.assert_close(bias, bias.transpose(-1, -2), atol=0.0, rtol=0.0)
@@ -842,7 +873,6 @@ def test_embedder_pair_forward_gradients_match_dense() -> None:
 
     calc = _pair_calculator()
     dense, dense_mask = calc(pt, eta, phi, energy, mask)
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
     weight = (~dense_mask).unsqueeze(1).float()
 
     embedder = _pair_embedder(len(calc.active_quantities), num_layers=2)
@@ -853,7 +883,7 @@ def test_embedder_pair_forward_gradients_match_dense() -> None:
     # so their graph can only be walked once.
     sum((bias * weight).square().sum() for bias in _biases(reference(dense))).backward()
     sum(
-        (bias * weight).square().sum() for bias in _biases(embedder.pair_forward(pair_features, pair_mask, n))
+        (bias * weight).square().sum() for bias in _biases(_compact_bias(embedder, calc, pt, eta, phi, energy, mask))
     ).backward()
 
     for (name, expected), (_, got) in zip(reference.named_parameters(), embedder.named_parameters()):
@@ -883,10 +913,9 @@ def test_embedder_pair_forward_edge_cases(b: int, n: int, describe: str) -> None
 
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities))
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
 
     with torch.no_grad():
-        bias = embedder.pair_forward(pair_features, pair_mask, n)
+        bias = _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
 
     assert isinstance(bias, torch.Tensor)
     assert bias.shape == (b, embedder.output_dim, n, n)
@@ -897,25 +926,48 @@ def test_embedder_pair_forward_edge_cases(b: int, n: int, describe: str) -> None
         assert torch.all(bias[0] == 0.0)
 
 
-def test_valid_pair_index_selects_unpadded_pairs() -> None:
-    """valid_pair_index returns exactly the (batch, pair) slots of real pairs."""
-    pair_mask = torch.tensor([[False, True, False], [True, True, True]])
+@pytest.mark.parametrize(
+    "valid",
+    [
+        [[True, True, True, False, False], [True, False, False, False, False], [True] * 5],  # padding at the end
+        [[True, False, True, False, True], [False, True, True, False, False], [False] * 5],  # holes, an empty event
+        [[False] * 5, [False] * 5],  # nothing real at all
+    ],
+    ids=["prefix", "scattered", "empty"],
+)
+def test_enumerate_valid_pairs_matches_nonzero(valid: list[list[bool]]) -> None:
+    """Static enumeration yields exactly the lower-triangle pairs of real tokens, in `nonzero` order."""
+    valid_t = torch.tensor(valid)
+    n = valid_t.shape[1]
 
-    batch_idx, pair_idx = valid_pair_index(pair_mask)
+    batch_idx, row_idx, col_idx = enumerate_valid_pairs(valid_t, count_valid_pairs(valid_t))
 
-    assert torch.equal(batch_idx, torch.tensor([0, 0]))
-    assert torch.equal(pair_idx, torch.tensor([0, 2]))
+    pair_valid = valid_t.unsqueeze(2) & valid_t.unsqueeze(1) & torch.ones(n, n, dtype=torch.bool).tril()
+    expected = torch.nonzero(pair_valid)  # (T, 3) rows of (batch, row, col), row-major
 
-    empty_batch, empty_pair = valid_pair_index(torch.ones(2, 3, dtype=torch.bool))
-    assert empty_batch.numel() == 0 and empty_pair.numel() == 0
+    assert torch.equal(torch.stack([batch_idx, row_idx, col_idx], dim=1), expected)
+
+
+def test_enumerate_valid_pairs_compiles_once_for_any_batch() -> None:
+    """Under `dynamic=True` the batch size, token count and pair count stay symbolic: no recompile."""
+
+    def pairs(valid: torch.Tensor, num_pairs: int) -> torch.Tensor:
+        return torch.stack(enumerate_valid_pairs(valid, num_pairs), dim=1)
+
+    torch._dynamo.reset()
+    compiled = torch.compile(pairs, dynamic=True, fullgraph=True, backend="eager")
+    # all sizes distinct on the first call: dynamo gives equal sizes one shared symbol
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        for b, n in ((3, 7), (4, 5), (2, 9)):
+            valid = torch.arange(n).unsqueeze(0) < torch.randint(1, n + 1, (b, 1))
+            num_pairs = count_valid_pairs(valid)
+            assert torch.equal(compiled(valid, num_pairs), pairs(valid, num_pairs))
+
+    torch._dynamo.reset()
 
 
 def test_embedder_pair_forward_under_torch_compile() -> None:
-    """The compiled embedder matches eager across changing token counts.
-
-    `valid_pair_index` is data-dependent, so this pins that the graph break it
-    forces does not change results and that a second token count is handled.
-    """
+    """The compiled embedder matches eager across changing token and pair counts."""
     torch.manual_seed(42)
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities))
@@ -924,11 +976,12 @@ def test_embedder_pair_forward_under_torch_compile() -> None:
     for n in (5, 7):
         pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
         mask[0, n - 1] = True
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
+        pairs = _pairs(mask)
+        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
 
         with torch.no_grad():
-            expected = embedder.pair_forward(pair_features, pair_mask, n)
-            got = compiled(pair_features, pair_mask, n)
+            expected = embedder.pair_forward(pair_features, pair_mask, *pairs, 2, n)
+            got = compiled(pair_features, pair_mask, *pairs, 2, n)
 
         torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
 
@@ -975,10 +1028,10 @@ def test_padded_pair_bias_does_not_reach_attention() -> None:
 def test_pair_forward_does_not_recompile_per_token_count() -> None:
     """The compiled graph count stays flat as the batch-max token count varies.
 
-    `tril_pair_indices` and `valid_pair_index` are `torch.compiler.disable`d so
-    the token count can stay symbolic. Without that, `torch.tril_indices` pins it
-    static, every new batch-max sequence length compiles a fresh graph, and a
-    varlen run burns through `backbone.recompile_limit` and falls back to eager.
+    The pair index comes from `arange` and integer math, so the token and pair
+    counts stay symbolic. Were they specialized, every new batch-max sequence
+    length would compile a fresh graph, and a varlen run would burn through
+    `backbone.recompile_limit` and fall back to eager.
     """
     import torch._dynamo
 
@@ -999,9 +1052,10 @@ def test_pair_forward_does_not_recompile_per_token_count() -> None:
     warmed_up = 0
     for seen, n in enumerate(token_counts, 1):
         pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask)
+        pairs = _pairs(mask)
+        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
         with torch.no_grad():
-            compiled(pair_features, pair_mask, n)
+            compiled(pair_features, pair_mask, *pairs, 2, n)
 
         # dynamic shapes settle after the first couple of calls
         if seen == 3:
@@ -1026,8 +1080,9 @@ def test_log_kind_log_is_log_clamp_of_raw(kinematics: list[str]) -> None:
     raw_calc = PairwiseFeaturesCalculator(quantities=kinematics, use_log=False, epsilon=eps)
     ln_calc = PairwiseFeaturesCalculator(quantities=kinematics, log_kind="log", epsilon=eps)
 
-    raw, _ = raw_calc.pair_forward(pt, eta, phi, energy, mask)
-    ln_features, pair_mask = ln_calc.pair_forward(pt, eta, phi, energy, mask)
+    pairs = _pairs(mask)
+    raw, _ = raw_calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+    ln_features, pair_mask = ln_calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
 
     expected = torch.log(torch.clamp(raw, min=eps)).masked_fill(pair_mask.unsqueeze(-1), 0.0)
     torch.testing.assert_close(ln_features, expected, atol=0.0, rtol=0.0)
@@ -1088,3 +1143,34 @@ def test_log_kind_parsed_from_yaml() -> None:
 
     parsed = build_particle_attention({"particle_attention": {"modalities": [entry]}}, {"jet": {}})
     assert parsed is not None and parsed.log_kind == "log1p"
+
+
+# ===================================================================
+# tril_pair_indices - closed form under torch.compile
+# ===================================================================
+@pytest.mark.parametrize("n", [0, 1, 2, 3, 7, 64, 129])
+def test_tril_pair_indices_traced_matches_torch(n: int) -> None:
+    """The closed form used under `torch.compile` reproduces `torch.tril_indices` exactly."""
+    i, j = _tril_pair_indices_traced(n, torch.device("cpu"))
+    expected = torch.tril_indices(n, n, offset=0)
+
+    assert i.dtype == expected.dtype
+    assert torch.equal(i, expected[0])
+    assert torch.equal(j, expected[1])
+
+
+def test_tril_pair_indices_compiles_once_for_any_token_count() -> None:
+    """Under `dynamic=True` the token count stays symbolic: no recompile when `N` changes."""
+
+    def gather_pairs(x: torch.Tensor) -> torch.Tensor:
+        i, j = tril_pair_indices(x.shape[1], x.device)
+        return x[:, i] + x[:, j]
+
+    torch._dynamo.reset()
+    compiled = torch.compile(gather_pairs, dynamic=True, fullgraph=True, backend="eager")
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        for n in (16, 9, 5):
+            x = torch.randn(3, n)
+            torch.testing.assert_close(compiled(x), gather_pairs(x))
+
+    torch._dynamo.reset()

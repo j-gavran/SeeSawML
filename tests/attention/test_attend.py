@@ -88,6 +88,27 @@ class TestScatterPairwiseBias:
         assert out[0, 0, 2, 4].item() == bias[0, 0, 1, 2].item()
         assert out[0, 0, 4, 4].item() == bias[0, 0, 2, 2].item()
 
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.bfloat16])
+    def test_export_branch_matches_training_branch(self, monkeypatch: pytest.MonkeyPatch, dtype: torch.dtype) -> None:
+        """The ONNX branch scatters exactly what training scatters.
+
+        Training uses an index-put, the export uses a one-hot matmul because the
+        exporter cannot lower a two-index `index_put`. A trained checkpoint and its
+        exported graph must produce the same bias, so the two have to agree bit for
+        bit, in every dtype the bias can carry.
+        """
+        B, H, K, N = 2, 3, 4, 9
+        bias = torch.randn(B, H, K, K, dtype=dtype)
+        idx = torch.tensor([0, 3, 4, 8], dtype=torch.long)  # non-contiguous, so gaps stay zero
+
+        from_training = scatter_pairwise_bias(bias, idx, n_total=N)
+
+        monkeypatch.setattr(torch.onnx, "is_in_onnx_export", lambda: True)
+        from_export = scatter_pairwise_bias(bias, idx, n_total=N)
+
+        assert from_export.dtype == from_training.dtype
+        torch.testing.assert_close(from_export, from_training, atol=0.0, rtol=0.0)
+
 
 def _make_qkv(B: int, H: int, Nq: int, Nk: int, Dh: int, device: str = "cpu") -> tuple[torch.Tensor, ...]:
     q = torch.randn(B, H, Nq, Dh, device=device)

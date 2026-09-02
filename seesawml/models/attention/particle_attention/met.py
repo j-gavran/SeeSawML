@@ -136,9 +136,9 @@ class METPairwiseFeatures:
         """Symmetric pair channels `(f_i + f_j, |f_i - f_j|)` per quantity.
 
         `f_i` / `f_j` are the per-particle MET features broadcast over pairs -
-        either `(B, num_pairs, C)` (triangular path) or `(B, N, 1, C)` /
-        `(B, 1, N, C)` (full-matrix path). Returns `2 * C` tensors with the
-        feature dim consumed.
+        either `(T, C)` (pair path) or `(B, N, 1, C)` / `(B, 1, N, C)`
+        (full-matrix path). Returns `2 * C` tensors with the feature dim
+        consumed.
         """
         f_sum = f_i + f_j
         f_absdiff = (f_i - f_j).abs()

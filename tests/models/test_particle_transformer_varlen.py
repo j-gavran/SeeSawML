@@ -33,6 +33,7 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
+from seesawml.models.attention.particle_attention.pairwise_features import enumerate_valid_pairs
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
@@ -187,6 +188,7 @@ def _make_varlen_batch(
     perm, combined_culens = torch_compute_varlen_reorder_perm([culens["jets"], culens["electrons"], culens["muons"]])
     combined_lens = combined_culens[1:] - combined_culens[:-1]
     combined_max_seqlen = int(combined_lens.max().item()) if combined_lens.numel() > 0 else 0
+    combined_num_pairs = int((combined_lens * (combined_lens + 1) // 2).sum().item())
 
     # Mirror what `ak_collate_fn._apply_combine_varlen_objects` emits:
     # per-position modality id (in combined-perm order) and the modality-name
@@ -200,6 +202,7 @@ def _make_varlen_batch(
         "combined_perm": perm,
         "combined_cu_seqlens": combined_culens,
         "combined_max_seqlen": torch.tensor(combined_max_seqlen, dtype=torch.int32),
+        "combined_num_pairs": combined_num_pairs,  # type: ignore[dict-item]  # int, not Tensor
         "combined_modality_ids": combined_modality_ids,
         "combined_modality_names": modality_names,  # type: ignore[dict-item]  # list[str], not Tensor
     }
@@ -457,6 +460,52 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
     assert torch.equal(n_valid_per_event, torch.tensor([3, 4]))
 
 
+def test_varlen_partial_participation_zeroes_nonparticipating_pairs() -> None:
+    """Pairs that touch a non-participating modality carry no bias.
+
+    The pair enumeration walks every token of the pack, so tokens of a modality
+    without a `particle_attention` spec do reach the embedder and have to be
+    zeroed there. The feed-forward stack maps a zeroed feature row to its own
+    bias rather than to zero, and those tokens are real in the pack so attention
+    never masks them - dropping that zeroing would leak a constant into the
+    attention logits of every pair that touches an electron or a muon.
+    """
+    model = _make_model(use_varlen=True, only_modalities=["jets"])
+    assert model.particle_attention is not None
+    batch = _make_varlen_batch(jet_lens=[3, 1, 4, 2], el_lens=[1, 2, 0, 1], mu_lens=[0, 1, 2, 2], seed=3)
+
+    kin = model._extract_kinematics(batch)
+    invalid = kin[4]
+    real_tokens, num_pairs = model._varlen_pair_layout(batch, kin)
+    batch_idx, row_idx, col_idx = enumerate_valid_pairs(real_tokens, num_pairs)
+
+    # the fixture has to exercise the case, otherwise the assertions below are vacuous
+    assert (invalid[batch_idx, row_idx] | invalid[batch_idx, col_idx]).any()
+
+    n = kin[0].shape[1]
+    with torch.no_grad():
+        bias = model._build_pairwise_bias(
+            kin,
+            model._n_pre + n,
+            scatter_index=model._varlen_scatter_index(kin),
+            real_tokens=real_tokens,
+            num_pairs=num_pairs,
+        )
+
+    assert isinstance(bias, torch.Tensor)
+    core = bias[:, :, model._n_pre : model._n_pre + n, model._n_pre : model._n_pre + n]
+    pair_invalid = (invalid.unsqueeze(2) | invalid.unsqueeze(1)).unsqueeze(1)  # (B, 1, N, N)
+    assert torch.all(core.masked_select(pair_invalid.expand_as(core)) == 0.0)
+
+    # a zeroed feature row does not come out of the stack as zero, so the zeros above
+    # can only come from the mask, not from the features
+    with torch.no_grad():
+        embedded_zero = model.pairwise_embedder.head_projs[0](
+            model.pairwise_embedder.shared_lin(torch.zeros(1, model.particle_attention.feature_dim))
+        )
+    assert embedded_zero.abs().max() > 0.0
+
+
 # ---------------------------------------------------------------------------
 # End-to-end forward (CUDA-only)
 # ---------------------------------------------------------------------------
@@ -521,6 +570,68 @@ def _make_cross_pool_model(dim: int = 32, heads: int = 2, dim_head: int = 16) ->
         use_varlen=True,
         pooling_config=PoolingConfig(kind="cross"),
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
+def test_varlen_model_compiles_fullgraph() -> None:
+    """The whole varlen forward compiles as one graph (kernel custom op, static pair enumeration)
+    and matches eager on two batches of different lengths."""
+    device = torch.device("cuda")
+    model = _make_cross_pool_model().to(device).train()
+
+    torch._dynamo.reset()
+    compiled = torch.compile(model, fullgraph=True, dynamic=True)
+
+    for lens, seed in ((([3, 1, 4, 2], [1, 2, 0, 1], [0, 1, 2, 2]), 7), (([2, 5, 1], [0, 1, 2], [1, 0, 0]), 8)):
+        batch = _batch_to_device(_make_varlen_batch(*lens, seed=seed), device)
+        batch["metadata"]["combined_max_seqlen"] = int(batch["metadata"]["combined_max_seqlen"])
+
+        model.zero_grad()
+        logits = next(iter(model(batch).values()))
+        logits.square().sum().backward()
+        grads = {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
+
+        model.zero_grad()
+        logits_compiled = next(iter(compiled(batch).values()))
+        logits_compiled.square().sum().backward()
+
+        torch.testing.assert_close(logits_compiled, logits, atol=1e-4, rtol=1e-4)
+        for name, want in grads.items():
+            got = dict(model.named_parameters())[name].grad
+            assert got is not None, f"no grad for {name} under torch.compile"
+            torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")
+
+    torch._dynamo.reset()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="inductor's Triton scheduling requires CUDA")
+def test_compiled_backward_with_prepended_tokens() -> None:
+    """A `T + B` token stream (packed particles plus one prepended side token per event) compiles
+    through dropout, layer scale and norms in the backward. Stock inductor fails with `CantSplit`."""
+    from seesawml.models.model_builder import _patch_inductor_divisibility
+
+    _patch_inductor_divisibility()
+    device = torch.device("cuda")
+    norms = torch.nn.ModuleList([torch.nn.RMSNorm(32) for _ in range(2)]).to(device)
+    linears = torch.nn.ModuleList([torch.nn.Linear(32, 32) for _ in range(2)]).to(device)
+    scale = torch.nn.Parameter(torch.full((32,), 1e-4, device=device))
+
+    def blocks(main: torch.Tensor, side: torch.Tensor) -> torch.Tensor:
+        x = torch.cat([main, side], dim=0)
+        for norm, linear in zip(norms, linears, strict=True):
+            x = x + scale * torch.nn.functional.dropout(linear(norm(x)), 0.1, training=True)
+        return x.square().mean()
+
+    torch._dynamo.reset()
+    compiled = torch.compile(blocks, dynamic=True, fullgraph=True)
+    for t, b in ((100, 8), (90, 6)):
+        main = torch.randn(t, 32, device=device, requires_grad=True)
+        side = torch.randn(b, 32, device=device, requires_grad=True)
+        compiled(main, side).backward()
+        assert main.grad is not None and torch.isfinite(main.grad).all()
+        assert side.grad is not None and torch.isfinite(side.grad).all()
+
+    torch._dynamo.reset()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")

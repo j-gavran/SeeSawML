@@ -10,23 +10,69 @@ from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
 from seesawml.models.components.ff_blocks import select_ff_block
 
 
-@torch.compiler.disable
 @functools.lru_cache(maxsize=64)
+def _tril_pair_indices_eager(num_tokens: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Eager-mode cache behind `tril_pair_indices`, one entry per `(N, device)`."""
+    i, j = torch.tril_indices(num_tokens, num_tokens, offset=0, device=device)
+    return i, j
+
+
+def _tril_row_col(p: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Row and column of lower-triangle pair `p`, in `torch.tril_indices` order (row-major, diagonal included)."""
+    # pair `p` sits in row `i`, the largest `i` with `i (i + 1) / 2 <= p`: float root, then an exact integer fix-up
+    i = ((torch.sqrt(8.0 * p.to(torch.float32) + 1.0) - 1.0) * 0.5).floor().to(torch.long)
+    i = i - (i * (i + 1) // 2 > p).to(torch.long) + ((i + 1) * (i + 2) // 2 <= p).to(torch.long)
+    j = p - i * (i + 1) // 2
+    return i, j
+
+
+def _tril_pair_indices_traced(num_tokens: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Same indices as `torch.tril_indices`, in closed form so `num_tokens` stays symbolic under `torch.compile`."""
+    # `torch.tril_indices` takes plain `int` sizes and would specialise the graph on `N`
+    # (one recompile per token count). `arange` and integer arithmetic keep it symbolic.
+    num_pairs = num_tokens * (num_tokens + 1) // 2
+    return _tril_row_col(torch.arange(num_pairs, device=device))
+
+
 def tril_pair_indices(num_tokens: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """Row and column indices of the lower triangle, diagonal included.
 
     The pair matrix is symmetric and its diagonal carries the self-interaction
     features, so these `N (N + 1) / 2` positions describe it fully.
     """
-    i, j = torch.tril_indices(num_tokens, num_tokens, offset=0, device=device)
-    return i, j
+    if torch.compiler.is_compiling():
+        return _tril_pair_indices_traced(num_tokens, device)
+
+    return _tril_pair_indices_eager(num_tokens, device)
 
 
-@torch.compiler.disable
-def valid_pair_index(pair_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Batch and pair indices of the `(B, P)` pairs whose two particles are both real."""
-    valid = torch.nonzero(~pair_mask)  # (T, 2)
-    return valid[:, 0], valid[:, 1]
+def count_valid_pairs(valid: torch.Tensor) -> int:
+    """Lower-triangle pairs of real tokens over the batch, `sum_b n_b (n_b + 1) / 2`. Syncs with the device."""
+    lens = valid.sum(dim=1)
+    return int((lens * (lens + 1) // 2).sum().item())
+
+
+def enumerate_valid_pairs(valid: torch.Tensor, num_pairs: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Batch, row and column index of every lower-triangle pair of two real tokens, three `(T,)` tensors."""
+    batch_size, num_tokens = valid.shape
+    device = valid.device
+
+    lens = valid.sum(dim=1)
+    pairs_per_sample = lens * (lens + 1) // 2
+    starts = torch.cumsum(pairs_per_sample, dim=0) - pairs_per_sample  # first pair of each sample
+
+    # rank of each real token among its sample's real tokens, and the inverse map rank -> position
+    # (padding is parked in a spare column, so the scatter never collides with a real rank)
+    rank = torch.cumsum(valid.to(torch.long), dim=1) - 1
+    positions = torch.arange(num_tokens, device=device).expand(batch_size, num_tokens)
+    rank_to_position = torch.zeros(batch_size, num_tokens + 1, dtype=torch.long, device=device)
+    rank_to_position.scatter_(1, torch.where(valid, rank, num_tokens), positions)
+
+    pair = torch.arange(num_pairs, device=device)
+    batch_idx = torch.bucketize(pair, starts, right=True) - 1
+    row_rank, col_rank = _tril_row_col(pair - starts[batch_idx])
+
+    return batch_idx, rank_to_position[batch_idx, row_rank], rank_to_position[batch_idx, col_rank]
 
 
 def derive_energy_from_mass(
@@ -164,14 +210,19 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         return rapidity
 
     @staticmethod
-    def _scatter_pair_rows(pair_features: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Mirror `(B, P, C)` pair rows into the symmetric `(B, N, N, C)` matrix."""
+    def _scatter_pair_rows(
+        pair_features: torch.Tensor,
+        mask: torch.Tensor,
+        batch_idx: torch.Tensor,
+        row_idx: torch.Tensor,
+        col_idx: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mirror `(T, C)` pair rows into the symmetric `(B, N, N, C)` matrix."""
         b, n = mask.shape
-        i, j = tril_pair_indices(n, pair_features.device)
 
         features = pair_features.new_zeros(b, n, n, pair_features.shape[-1])
-        features[:, i, j, :] = pair_features
-        features[:, j, i, :] = pair_features  # mirror to upper triangle
+        features[batch_idx, row_idx, col_idx] = pair_features
+        features[batch_idx, col_idx, row_idx] = pair_features  # mirror to upper triangle
 
         return features, mask.unsqueeze(2) | mask.unsqueeze(1)
 
@@ -199,8 +250,13 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
                     met_features.float() if met_features is not None else None,
                 )
 
-        pair_features, _ = self.pair_forward(pt, eta, phi, energy, mask, flavor, met_features)
-        return self._scatter_pair_rows(pair_features, mask)
+        # eager convenience path: counting the pairs syncs once
+        valid = ~mask
+        batch_idx, row_idx, col_idx = enumerate_valid_pairs(valid, count_valid_pairs(valid))
+        pair_features, _ = self.pair_forward(
+            pt, eta, phi, energy, mask, batch_idx, row_idx, col_idx, flavor, met_features
+        )
+        return self._scatter_pair_rows(pair_features, mask, batch_idx, row_idx, col_idx)
 
     @torch.no_grad()
     def pair_forward(
@@ -210,17 +266,28 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         phi: torch.Tensor,
         energy: torch.Tensor,
         mask: torch.Tensor,
+        batch_idx: torch.Tensor,
+        row_idx: torch.Tensor,
+        col_idx: torch.Tensor,
         flavor: torch.Tensor | None = None,
         met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the `(B, P, C)` lower-triangle pair rows and their `(B, P)` mask."""
+        """Return the `(T, C)` feature rows of the pairs `(batch_idx, row_idx, col_idx)` and their `(T,)` mask.
+
+        `mask` is `(B, N)`, True for padded or otherwise excluded tokens. A pair with
+        such a token is masked and its row zeroed, so the enumeration may cover
+        every real token of a sample (see `enumerate_valid_pairs`).
+        """
         with torch.amp.autocast(device_type=pt.device.type, enabled=False):
-            return self._forward_triangular(
+            return self._forward_pairs(
                 pt.float(),
                 eta.float(),
                 phi.float(),
                 energy.float(),
                 mask,
+                batch_idx,
+                row_idx,
+                col_idx,
                 flavor.float() if flavor is not None else None,
                 met_features.float() if met_features is not None else None,
             )
@@ -242,8 +309,8 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         `t_i` holds the value of the first particle of each pair. `t_j` holds
         the value of the second particle. On the full-matrix path the views
         are `(B, N, 1)` and `(B, 1, N)`, and each formula expands them to the
-        `(B, N, N)` matrix through broadcasting. On the triangular path the
-        views are `(B, P)` rows, with one entry for each lower-triangle pair.
+        `(B, N, N)` matrix through broadcasting. On the pair path the views
+        are `(T,)` rows, one entry for each enumerated pair.
         """
         need_m2_raw = self.use_m2 or (self.ftag is not None and self.ftag.needs_mass)
         need_momenta = need_m2_raw or self._need_fw
@@ -391,31 +458,30 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
 
         return features, pair_mask
 
-    def _forward_triangular(
+    def _forward_pairs(
         self,
         pt: torch.Tensor,
         eta: torch.Tensor,
         phi: torch.Tensor,
         energy: torch.Tensor,
         mask: torch.Tensor,
+        batch_idx: torch.Tensor,
+        row_idx: torch.Tensor,
+        col_idx: torch.Tensor,
         flavor: torch.Tensor | None = None,
         met_features: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Lower triangle + diagonal pair rows `(B, P, C)` and their mask (not ONNX-compatible)."""
-        n = pt.shape[1]
-
-        # lower triangular indices including diagonal (self-interaction features)
-        i, j = tril_pair_indices(n, pt.device)
+        """`(T, C)` rows of the given pairs and their `(T,)` mask, masked rows zeroed (not ONNX-compatible)."""
 
         def pair(t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            return t[:, i], t[:, j]
+            return t[batch_idx, row_idx], t[batch_idx, col_idx]
 
-        # True if either particle is padded (B, num_pairs)
-        pair_mask = mask[:, i] | mask[:, j]
+        # True if either particle is excluded (T,)
+        pair_mask = mask[batch_idx, row_idx] | mask[batch_idx, col_idx]
 
         calculated = self._pair_channels(pt, eta, phi, energy, mask, flavor, met_features, pair)
 
-        pair_features = torch.stack(calculated, dim=-1)  # (B, num_pairs, C)
+        pair_features = torch.stack(calculated, dim=-1)  # (T, C)
         pair_features.masked_fill_(pair_mask.unsqueeze(-1), 0.0)
 
         return pair_features, pair_mask
@@ -525,8 +591,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
     def forward(self, pairwise_features: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
         """Embed pairwise features.
 
-        Training goes through `pair_forward` instead, which takes the compact
-        pair rows and skips the padded ones.
+        Training goes through `pair_forward` instead, which embeds only the
+        enumerated pairs of real particles.
 
         Parameters
         ----------
@@ -551,20 +617,30 @@ class PairwiseFeaturesEmbedder(nn.Module):
         self,
         pair_features: torch.Tensor,
         pair_mask: torch.Tensor,
+        batch_idx: torch.Tensor,
+        row_idx: torch.Tensor,
+        col_idx: torch.Tensor,
+        batch_size: int,
         num_tokens: int,
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Embed compact `(B, P, C)` pair rows into the `(B, output_dim, N, N)` bias.
-
-        Only pairs whose two particles are both real reach the feed-forward stack.
+        """Embed `(T, C)` pair rows into the `(B, output_dim, N, N)` bias.
 
         Parameters
         ----------
         pair_features : torch.Tensor
-            `(B, P, C)` pair rows from `PairwiseFeaturesCalculator.pair_forward`.
+            `(T, C)` rows from `PairwiseFeaturesCalculator.pair_forward`.
         pair_mask : torch.Tensor
-            `(B, P)`, True where either particle of the pair is padded.
+            `(T,)`, True for pairs with an excluded token. Their bias entries stay zero.
+        batch_idx : torch.Tensor
+            `(T,)` sample of each row, from `enumerate_valid_pairs`.
+        row_idx : torch.Tensor
+            `(T,)` first token of each pair, the lower-triangle row.
+        col_idx : torch.Tensor
+            `(T,)` second token of each pair, the lower-triangle column (`col_idx <= row_idx`).
+        batch_size : int
+            `B`, the batch axis of the bias to build.
         num_tokens : int
-            `N`, the token-axis length of the bias to build.
+            `N`, the token axis of the bias to build.
 
         Returns
         -------
@@ -573,26 +649,23 @@ class PairwiseFeaturesEmbedder(nn.Module):
             otherwise a list of `num_layers` of them.
 
         """
-        b = pair_features.shape[0]
         n = num_tokens
-        i, j = tril_pair_indices(n, pair_features.device)
+        h = self.shared_lin(pair_features)  # (T, hidden_dim)
+        keep = (~pair_mask).unsqueeze(-1).to(h.dtype)
 
-        batch_idx, pair_idx = valid_pair_index(pair_mask)
-        h = self.shared_lin(pair_features[batch_idx, pair_idx])  # (T, hidden_dim)
-
-        # flat NxN positions of each kept row and of its mirror image
-        lower = i[pair_idx] * n + j[pair_idx]
-        upper = j[pair_idx] * n + i[pair_idx]
+        # flat NxN positions of each row and of its mirror image
+        lower = row_idx * n + col_idx
+        upper = col_idx * n + row_idx
 
         biases: list[torch.Tensor] = []
         for head in self.head_projs:
-            embedded = head(h)  # (T, output_dim)
+            embedded = head(h) * keep  # (T, output_dim)
 
-            output = embedded.new_zeros(b, n * n, self.output_dim)
+            output = embedded.new_zeros(batch_size, n * n, self.output_dim)
             output[batch_idx, lower] = embedded
             output[batch_idx, upper] = embedded
 
-            biases.append(output.permute(0, 2, 1).reshape(b, self.output_dim, n, n))
+            biases.append(output.permute(0, 2, 1).reshape(batch_size, self.output_dim, n, n))
 
         return biases[0] if self.num_layers == 1 else biases
 

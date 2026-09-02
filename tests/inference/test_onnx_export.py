@@ -265,6 +265,93 @@ def _make_real_flat_only_deep_sets() -> DeepSets:
     return model
 
 
+def _make_real_particle_transformer_prepended_events() -> ParticleTransformer:
+    """ParticleTransformer whose stream carries a prepended event token.
+
+    The pairwise bias then covers fewer tokens than the stream, so it has to be
+    scattered onto the full token axis (`_finalize_bias`). Every other real
+    variant has `stream_fuser=None`, where the bias already spans the stream and
+    the scatter is skipped, so this is the only export that exercises it.
+    """
+    events = EventEmbedder(
+        fields=[FieldSpec(name=c, kind="continuous", transform="none") for c in _FLAT_COLS],
+        dim=_DIM,
+        n_tokens=1,
+        modality_name="events",
+    )
+    composer = Composer(
+        embedders={"jets": _make_jet_embedder(_DIM), "events": events},
+        dim=_DIM,
+        expected_max_tokens={"jets": _MAX_OBJECTS},
+        add_cls=False,  # cross pooling replaces the CLS token
+        n_registers=0,
+        needs_kinematics=False,
+    )
+    fuser = StreamFuser(
+        dim=_DIM,
+        pre_backbone_groups=["events"],
+        class_attn_groups=None,
+        pass_through_groups=(),
+    )
+    block = AttentionBlockConfig(
+        embedding_dim=_DIM,
+        heads=2,
+        dim_head=8,
+        attn_dropout=0.0,
+        ff_hidden_mult=2,
+        ff_dropout=0.0,
+        ff_block_variant="SwiGLU",
+        norm_type="LayerNorm",
+        qk_norm_type=None,
+        talking_heads=False,
+        sdp_backend=None,
+    )
+    particle_attention = ParticleAttentionConfig(
+        specs=[
+            ParticleFeatureSpec(
+                object_name="jets",
+                pt="jet_pt",
+                eta="jet_eta",
+                phi="jet_phi",
+                energy="jet_e",
+                quantities=("delta_r", "kt", "z", "m2"),
+            ),
+        ],
+    )
+    model = ParticleTransformer(
+        attn_config=AttentionEncoderConfig(block=block, depth=1),
+        tasks=_classification_task(),
+        model_config=ParticleTransformerConfig(particle_attention=particle_attention),
+        composer=composer,
+        stream_fuser=fuser,
+        use_varlen=False,
+        source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
+        moe_config=None,
+        pooling_config=PoolingConfig(kind="cross", mode="shared"),
+    )
+    model.eval()
+    return model
+
+
+def _real_flat_plus_jagged_cfg() -> InferenceConfig:
+    return InferenceConfig(
+        source_id=0,
+        source_name="2L_Run2",
+        task=_TASK_NAME,
+        num_classes=_N_CLASSES,
+        flat=[InferenceFlatModality(modality="events", columns=list(_FLAT_COLS))],
+        jagged=[
+            InferenceJaggedModality(
+                modality="jets",
+                columns=["jet_pt", "jet_eta", "jet_phi", "jet_e"],
+                valid_type_field="jet_type",
+                valid_type_values=[2],
+                onnx_input="X_jets",
+            ),
+        ],
+    )
+
+
 def _real_flat_only_cfg() -> InferenceConfig:
     return InferenceConfig(
         source_id=0,
@@ -420,6 +507,38 @@ class TestRealBackboneExport:
         ort_out = sess.run(["probs"], {"X_jets": X_jets})[0]
 
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
+
+
+def test_prepended_event_token_onnx_matches_torch(tmp_path: Path) -> None:
+    """Training and the exported graph agree when the pairwise bias has to be scattered.
+
+    A prepended event token makes the bias narrower than the token stream, so
+    `_finalize_bias` scatters it onto the full axis. That scatter takes a different
+    route under export - the exporter cannot lower an `index_put` with two index
+    tensors - so the two routes have to produce the same logits. Every variant in
+    `_REAL_VARIANTS` has `stream_fuser=None` and skips the scatter entirely.
+    """
+    ort = _onnxruntime_or_skip()
+    backbone = _make_real_particle_transformer_prepended_events()
+
+    exporter = ONNXExporter(
+        backbone=backbone,
+        inference_cfg=_real_flat_plus_jagged_cfg(),
+        output_dir=tmp_path,
+        composer_max_tokens={"jets": _MAX_OBJECTS},
+    )
+    onnx_path = exporter.export("particle_transformer_prepended_events")
+
+    rng = np.random.default_rng(0)
+    torch_args, ort_inputs = _shape_inputs(rng, B=3, flat=True, jagged=True)
+
+    with torch.inference_mode():
+        torch_out = exporter.wrapper(*torch_args).cpu().numpy()
+
+    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    ort_out = sess.run(["probs"], ort_inputs)[0]
+
+    np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
 
 
 # ---------------------------------------------------------------------------

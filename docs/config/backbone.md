@@ -24,7 +24,7 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 !!! tip "Full graph and dynamic settings"
     For a dense `ParticleTransformer`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=true`. For `DeepSets`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=false` to get the best performance.
 
-    On the varlen layout the attention kernel runs outside the compiled graph, so the builder forces `fullgraph=false` and `dynamic=true` (with a warning) whatever the config says.
+    On the varlen layout the builder forces `dynamic=true` (with a warning) whatever the config says. The `triton` attention kernel is a custom op that stays inside the compiled graph, so `fullgraph=true` works with it and the whole step is one graph. The other varlen backends run outside the graph, so the builder forces `fullgraph=false` for them.
 
     For more information on `torch.compile`, see [PyTorch compile](https://docs.pytorch.org/docs/stable/generated/torch.compile.html).
 

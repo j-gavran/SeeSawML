@@ -201,6 +201,7 @@ def _make_varlen_batch_with_met(
     perm, combined_culens = torch_compute_varlen_reorder_perm([culens["jets"], culens["electrons"], culens["muons"]])
     combined_lens = combined_culens[1:] - combined_culens[:-1]
     combined_max_seqlen = int(combined_lens.max().item()) if combined_lens.numel() > 0 else 0
+    combined_num_pairs = int((combined_lens * (combined_lens + 1) // 2).sum().item())
 
     # Mirror what `ak_collate_fn._apply_combine_varlen_objects` now
     # emits: per-position modality id (in combined-perm order) plus
@@ -214,6 +215,7 @@ def _make_varlen_batch_with_met(
         "combined_perm": perm,
         "combined_cu_seqlens": combined_culens,
         "combined_max_seqlen": torch.tensor(combined_max_seqlen, dtype=torch.int32),
+        "combined_num_pairs": combined_num_pairs,  # type: ignore[dict-item]  # int, not Tensor
         "combined_modality_ids": combined_modality_ids,
         "combined_modality_names": modality_names,  # type: ignore[dict-item]  # list[str], not Tensor
     }

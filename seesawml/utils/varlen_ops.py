@@ -14,8 +14,9 @@ def varlen_seq_index(cu_seqlens: torch.Tensor, t_total: int) -> tuple[torch.Tens
     lens = cu_long[1:] - cu_long[:-1]
     n_samples = int(cu_long.shape[0] - 1)
 
-    seq_id = torch.repeat_interleave(torch.arange(n_samples, device=device), lens)
-    local_pos = torch.arange(t_total, device=device) - cu_long[:-1].repeat_interleave(lens)
+    # `output_size` makes the shapes static, so nothing here syncs or breaks a compiled graph
+    seq_id = torch.repeat_interleave(torch.arange(n_samples, device=device), lens, output_size=t_total)
+    local_pos = torch.arange(t_total, device=device) - cu_long[:-1].repeat_interleave(lens, output_size=t_total)
     return seq_id, local_pos
 
 
@@ -52,7 +53,7 @@ def prepend_values_per_sample(
     new_cu = cu_seqlens + (torch.arange(b + 1, device=device, dtype=torch.int32) * n)
 
     # token i of sample s moves to position i + (s + 1) * n
-    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens)
+    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens, output_size=t)
     dst_old = torch.arange(t, device=device) + (seq_id + 1) * n
 
     out = values.new_zeros((t + b * n, *values.shape[1:]))
@@ -87,7 +88,7 @@ def split_prepended_values(
     pre = values[pre_idx.reshape(-1)].reshape(b, n_pre, *values.shape[1:])
 
     t_main = values.shape[0] - b * n_pre
-    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens_main)
+    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens_main, output_size=t_main)
     src_main = torch.arange(t_main, device=device) + (seq_id + 1) * n_pre
     main = values[src_main]
 

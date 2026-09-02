@@ -178,24 +178,23 @@ def build_adjacency_mask(
     return pair_invalid.unsqueeze(1)  # (B, 1, Nq, Nk)
 
 
-def _scatter_pairwise_bias(bias: torch.Tensor, scatter_index: torch.Tensor, n_total: int) -> torch.Tensor:
+def scatter_pairwise_bias(bias: torch.Tensor, scatter_index: torch.Tensor, n_total: int) -> torch.Tensor:
     """Scatter a `(B, H, K, K)` pairwise-bias block into a `(B, H, N_total, N_total)`
     tensor at rows / cols given by `scatter_index` (a `(K,)` long tensor of
     positions in the full dense stream). Off-scatter positions stay at zero.
     """
-    # M[i, p] = 1 iff scatter_index[i] == p, so (M^T @ X)[..., p, j] = X[..., i_p, j]
-    # for p in scatter_index (else 0), a second multiply by M scatters columns
-    one_hot = F.one_hot(scatter_index, num_classes=n_total).to(bias.dtype)  # (K, N_total)
-    return one_hot.transpose(0, 1) @ bias @ one_hot
+    if torch.onnx.is_in_onnx_export():
+        # the exporter cannot lower an `index_put` with two index tensors, so select with a
+        # one-hot matmul instead: `M[i, p] = 1` iff `scatter_index[i] == p`, which makes
+        # `(M^T @ X @ M)[..., p, q]` equal `X[..., i_p, i_q]` on scattered positions and 0 elsewhere
+        one_hot = F.one_hot(scatter_index, num_classes=n_total).to(bias.dtype)  # (K, N_total)
+        return one_hot.transpose(0, 1) @ bias @ one_hot
 
-
-def scatter_pairwise_bias(
-    bias: torch.Tensor, scatter_index: torch.Tensor, n_total: int, is_varlen: bool = False
-) -> torch.Tensor:
-    if is_varlen:
-        return torch.compiler.disable(_scatter_pairwise_bias)(bias, scatter_index, n_total)
-
-    return _scatter_pairwise_bias(bias, scatter_index, n_total)
+    # an index-put is exact in every dtype and keeps `n_total` symbolic under `torch.compile`
+    b, h = bias.shape[:2]
+    out = bias.new_zeros(b, h, n_total, n_total)
+    out[:, :, scatter_index.unsqueeze(1), scatter_index.unsqueeze(0)] = bias
+    return out
 
 
 class Attend(nn.Module):

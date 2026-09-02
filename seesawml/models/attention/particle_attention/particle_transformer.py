@@ -25,8 +25,9 @@ from seesawml.models.attention.particle_attention.met import (
 from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
+    count_valid_pairs,
     derive_energy_from_mass,
-    tril_pair_indices,
+    enumerate_valid_pairs,
 )
 from seesawml.models.attention.pooling import (
     AttentionPooling,
@@ -251,6 +252,9 @@ class ParticleTransformer(Backbone):
             mask_buf = torch.zeros((0, len(all_quantities)), dtype=torch.bool)
 
         self.register_buffer("_quantity_modality_mask", mask_buf, persistent=False)
+
+        # the gate is a no-op when every participating modality enables every channel
+        self._needs_quantity_gate = not bool(mask_buf.all())
 
         emb_cfg = self.particle_attention.pairwise_embedder
         pair_hidden_dim = emb_cfg.embedding_dim if emb_cfg.embedding_dim is not None else embedding_dim
@@ -578,9 +582,12 @@ class ParticleTransformer(Backbone):
             if met_cfg is not None:
                 met_features = self._compute_met_features(batch, kin, met_cfg, self.met_calculator)
 
+            real_tokens: torch.Tensor | None = None
+            num_pairs: int | None = None
             if is_varlen_stream:
                 scatter_index = self._varlen_scatter_index(kin)
                 n_total = self._n_pre + kin[0].shape[1]
+                real_tokens, num_pairs = self._varlen_pair_layout(batch, kin)
             else:
                 scatter_index = None
                 n_total = stream.tokens.shape[1]
@@ -590,6 +597,8 @@ class ParticleTransformer(Backbone):
                 n_total,
                 met_features=met_features,
                 scatter_index=scatter_index,
+                real_tokens=real_tokens,
+                num_pairs=num_pairs,
             )
 
             # 6a. MET token-injection (opt-in via `particle_attention.met_injection`)
@@ -749,7 +758,6 @@ class ParticleTransformer(Backbone):
             torch.cat(flavors, dim=1) if self._has_ftag else None,
         )
 
-    @torch.compiler.disable
     def _extract_kinematics_varlen(self, batch: dict[str, dict[str, torch.Tensor]]) -> Kinematics:
         """Per-modality varlen kinematics to a (B, max_combined) layout."""
         meta = batch.get("metadata", None)
@@ -854,8 +862,8 @@ class ParticleTransformer(Backbone):
         N = max_seqlen
         device = pt_r.device
 
-        seq_id = torch.repeat_interleave(torch.arange(B, device=device), lens)  # [T]
-        local_pos = torch.arange(T, device=device) - cu_long[:-1].repeat_interleave(lens)  # [T]
+        seq_id = torch.repeat_interleave(torch.arange(B, device=device), lens, output_size=T)  # [T]
+        local_pos = torch.arange(T, device=device) - cu_long[:-1].repeat_interleave(lens, output_size=T)  # [T]
 
         pt_d = pt_r.new_zeros(B, N)
         eta_d = torch.zeros_like(pt_d)
@@ -983,18 +991,40 @@ class ParticleTransformer(Backbone):
         n = kin[0].shape[1]
         return torch.arange(self._n_pre, self._n_pre + n, device=kin[0].device, dtype=torch.long)
 
+    def _varlen_pair_layout(
+        self,
+        batch: dict[str, dict[str, torch.Tensor]],
+        kin: Kinematics,
+    ) -> tuple[torch.Tensor, int]:
+        """`(B, N)` mask of every real token and the collate's pair count, so the pair enumeration needs no sync."""
+        meta = batch["metadata"]
+        num_pairs: int | None = meta.get("combined_num_pairs")  # type: ignore[assignment]
+        if num_pairs is None:
+            raise RuntimeError("Varlen particle_attention requires `combined_num_pairs` in `batch['metadata']`.")
+
+        cu_seqlens = meta["combined_cu_seqlens"].to(device=kin[0].device, dtype=torch.long)
+        lens = cu_seqlens[1:] - cu_seqlens[:-1]
+        real_tokens = torch.arange(kin[0].shape[1], device=kin[0].device).unsqueeze(0) < lens.unsqueeze(1)
+
+        return real_tokens, num_pairs
+
     def _build_pairwise_bias(
         self,
         kin: Kinematics,
         n_total: int,
         met_features: torch.Tensor | None = None,
         scatter_index: torch.Tensor | None = None,
+        real_tokens: torch.Tensor | None = None,
+        num_pairs: int | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
         """Build the pairwise bias and scatter it to `(B, H, n_total, n_total)`.
 
         `n_total` is the per-sample local width of the full token stream
         (prepended side tokens + particle slots): the padded token-axis
         length on the dense path, `n_pre + max_combined` on the varlen path.
+        `real_tokens` `(B, N)` and `num_pairs` come from the varlen collate and
+        keep the pair enumeration static. Without them (dense layout) the pairs
+        of unpadded tokens are counted on the device, one sync per step.
         """
         pt, eta, phi, energy, invalid, modality_ids, flavor = kin
 
@@ -1008,20 +1038,35 @@ class ParticleTransformer(Backbone):
                 flavor=flavor,
                 met_features=met_features,
             )
-            pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
+            if self._needs_quantity_gate:
+                pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
+
             bias = self.pairwise_embedder(pair_raw)
         else:
+            if real_tokens is None:
+                real_tokens = ~invalid
+            if num_pairs is None:
+                num_pairs = count_valid_pairs(real_tokens)
+
+            batch_idx, row_idx, col_idx = enumerate_valid_pairs(real_tokens, num_pairs)
             pair_raw, pair_mask = self.pairwise_calculator.pair_forward(
                 pt,
                 eta,
                 phi,
                 energy,
                 invalid,
+                batch_idx,
+                row_idx,
+                col_idx,
                 flavor=flavor,
                 met_features=met_features,
             )
-            pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
-            bias = self.pairwise_embedder.pair_forward(pair_raw, pair_mask, pt.shape[1])
+            if self._needs_quantity_gate:
+                pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids, (batch_idx, row_idx, col_idx))
+
+            bias = self.pairwise_embedder.pair_forward(
+                pair_raw, pair_mask, batch_idx, row_idx, col_idx, pt.shape[0], pt.shape[1]
+            )
 
         if scatter_index is not None:
             idx = scatter_index
@@ -1030,17 +1075,22 @@ class ParticleTransformer(Backbone):
 
         return self._finalize_bias(bias, idx, n_total)
 
-    def _apply_quantity_modality_gate(self, pair_features: torch.Tensor, modality_ids: torch.Tensor) -> torch.Tensor:
+    def _apply_quantity_modality_gate(
+        self,
+        pair_features: torch.Tensor,
+        modality_ids: torch.Tensor,
+        pair_index: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
         """Zero out per-pair channels that neither token's modality enables.
 
-        Takes either layout: `(B, P, C)` pair rows or the `(B, N, N, C)` matrix.
+        Takes `(T, C)` pair rows with their `(batch_idx, row_idx, col_idx)`, or the `(B, N, N, C)` matrix.
         """
         # `_quantity_modality_mask` is a (n_modalities, C) bool buffer
         per_token = self._quantity_modality_mask[modality_ids]  # (B, N, C)
 
-        if pair_features.dim() == 3:
-            i, j = tril_pair_indices(per_token.shape[1], per_token.device)
-            gate = per_token[:, i, :] | per_token[:, j, :]  # (B, P, C)
+        if pair_index is not None:
+            batch_idx, row_idx, col_idx = pair_index
+            gate = per_token[batch_idx, row_idx] | per_token[batch_idx, col_idx]  # (T, C)
         else:
             gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
 
@@ -1070,4 +1120,4 @@ class ParticleTransformer(Backbone):
         if bias.shape[-1] == n_total and not self._partial_participation:
             return bias
 
-        return scatter_pairwise_bias(bias, idx, n_total, is_varlen=self.use_varlen)
+        return scatter_pairwise_bias(bias, idx, n_total)
