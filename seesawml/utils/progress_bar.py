@@ -42,7 +42,11 @@ class CustomRichProgressBar(RichProgressBar):
         duration = time.time() - self.epoch_start_time
         self.epoch_durations.append(duration)
 
-    def estimate_remaining_time(self, current_epoch: int) -> float:
+    def estimate_remaining_time(self, current_epoch: int) -> float | None:
+        # `max_epochs = -1` is an unbounded run, which has no ETA to show
+        if self.max_epochs is None or self.max_epochs < 0:
+            return None
+
         if current_epoch < 0 or not self.epoch_durations:
             return 0.0
 

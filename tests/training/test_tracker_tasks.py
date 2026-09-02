@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 import torch
-from seesawml.analysis.significance import binned_significance, significance
+from sklearn.metrics import roc_auc_score, roc_curve
+from seesawml.analysis.significance import binned_significance, compute_signal_score, significance
 from seesawml.monitoring.tracker_tasks import (
     BackgroundRejectionTrackerTask,
     BinaryConfusionMatrixTrackerTask,
@@ -14,6 +15,7 @@ from seesawml.monitoring.tracker_tasks import (
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
+from seesawml.monitoring.tracker_plotting import plot_binary_bkg_rej_vs_sig_eff, rejection_at_efficiency
 from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask, build_trackers
 from seesawml.registry import TRACKER_REGISTRY, register_tracker
 
@@ -351,6 +353,152 @@ def test_background_rejection_tracker_emits_rej_only() -> None:
     assert not any(k.startswith("integrated_") for k in metrics)
 
 
+def test_background_rejection_fractional_working_point_label() -> None:
+    """`0.995` labels its metric `rej_eff99p5` and no longer collides with `0.99`."""
+    torch.manual_seed(0)
+    t = BackgroundRejectionTrackerTask(
+        signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False, working_points=[0.99, 0.995]
+    )
+    t.reset()
+    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+
+    assert set(t.compute()) == {"rej_eff99_grp", "rej_eff99p5_grp"}
+
+
+def test_multiclass_auroc_ovo_matches_sklearn() -> None:
+    """`multi_class: ovo` reproduces the JetClass papers' sklearn definition."""
+    torch.manual_seed(0)
+    n, k = 2000, 4
+    y = torch.randint(0, k, (n,), dtype=torch.long)
+    logits = torch.randn(n, k)
+    logits[torch.arange(n), y] += 1.0
+
+    t = MulticlassAUROCTrackerTask(n_classes=k, multi_class="ovo")
+    t.reset()
+    t.update(logits, _View(y=y))
+    value = t.compute()["auroc"]
+
+    probs = torch.softmax(logits, dim=-1).numpy()
+    expected = roc_auc_score(y.numpy(), probs, average="macro", multi_class="ovo")
+    assert value.item() == pytest.approx(expected)
+
+    with pytest.raises(ValueError, match="ovr.*ovo|ovo.*ovr"):
+        MulticlassAUROCTrackerTask(n_classes=k, multi_class="macro")
+
+
+def test_multiclass_auroc_ovo_skips_when_classes_missing() -> None:
+    """A short eval that misses a class skips the OvO AUC instead of stopping the run."""
+    torch.manual_seed(0)
+    t = MulticlassAUROCTrackerTask(n_classes=4, multi_class="ovo")
+    t.reset()
+    t.update(torch.randn(64, 4), _View(y=torch.randint(0, 3, (64,), dtype=torch.long)))  # class 3 absent
+
+    assert t.compute() == {}
+
+
+def test_multiclass_accuracy_micro_is_plain_top1() -> None:
+    """`average: micro` equals the plain top-1 accuracy on imbalanced classes, macro does not."""
+    torch.manual_seed(0)
+    y = torch.cat([torch.zeros(900, dtype=torch.long), torch.ones(100, dtype=torch.long)])
+    logits = torch.randn(1000, 3)
+    logits[torch.arange(1000), y] += 1.0
+
+    micro = MulticlassAccuracyTrackerTask(n_classes=3, average="micro")
+    macro = MulticlassAccuracyTrackerTask(n_classes=3)
+    for t in (micro, macro):
+        t.reset()
+        t.update(logits, _View(y=y))
+
+    top1 = (logits.argmax(dim=-1) == y).float().mean().item()
+    assert micro.compute()["accuracy"].item() == pytest.approx(top1)
+    assert macro.compute()["accuracy"].item() != pytest.approx(top1)
+
+    with pytest.raises(ValueError, match="micro.*macro|macro.*micro"):
+        MulticlassAccuracyTrackerTask(n_classes=3, average="weighted")
+
+
+def test_background_rejection_default_working_points() -> None:
+    """Omitting `working_points` keeps the 30/50/70/85 defaults."""
+    torch.manual_seed(0)
+    t = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
+    t.reset()
+    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+
+    assert set(t.compute()) == {"rej_eff30_grp", "rej_eff50_grp", "rej_eff70_grp", "rej_eff85_grp"}
+
+
+@pytest.mark.parametrize(
+    "tracker_cls, suffix",
+    [(BackgroundRejectionTrackerTask, "grp"), (PerSourceBackgroundRejectionTrackerTask, "grp_source_0")],
+)
+def test_background_rejection_custom_working_points(
+    tracker_cls: type[BackgroundRejectionTrackerTask] | type[PerSourceBackgroundRejectionTrackerTask],
+    suffix: str,
+) -> None:
+    """A configured working point reaches the metric key as its percent label."""
+    torch.manual_seed(0)
+    t = tracker_cls(
+        signal_groups=_SIG_GROUPS,
+        classes=_SIG_CLASSES,
+        plot=False,
+        working_points=[0.5, 0.77, 0.99],
+    )
+    t.reset()
+    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+
+    metrics = t.compute()
+    assert set(metrics) == {f"rej_eff50_{suffix}", f"rej_eff77_{suffix}", f"rej_eff99_{suffix}"}
+    assert all(torch.isfinite(v) for v in metrics.values())
+
+
+def test_background_rejection_working_point_matches_manual_rejection() -> None:
+    """The reported value equals `rejection_at_efficiency` on the ParT two-class score.
+
+    The score is `p_S / (p_S + p_B)` from arXiv:2202.03772, not the plain summed
+    signal probability. The two coincide only when signal plus background cover
+    every class - JetClass groups are one signal class against QCD with eight
+    classes outside the group, so the group here leaves a class out as well.
+    """
+    torch.manual_seed(0)
+    groups = {"grp": {"signal": ["sig"], "background": ["bkg0"]}}  # bkg1 stays outside, like JetClass
+    t = BackgroundRejectionTrackerTask(signal_groups=groups, classes=_SIG_CLASSES, plot=False, working_points=[0.77])
+    t.reset()
+    logits = torch.randn(4000, 3)
+    y = torch.randint(0, 3, (4000,), dtype=torch.long)
+    logits[torch.arange(4000), y] += 1.5  # make the classes separable, so rejection is finite
+    t.update(logits, _View(y=y))
+
+    value = t.compute()["rej_eff77_grp"]
+
+    probs = torch.softmax(logits, dim=-1).numpy()
+    in_play = (y.numpy() == 0) | (y.numpy() == 1)
+    is_signal = (y.numpy() == 0)[in_play]
+    p_sig = probs[in_play, 0]
+    p_bkg = probs[in_play, 1]
+
+    fpr, tpr, _ = roc_curve(is_signal.astype(int), p_sig / (p_sig + p_bkg))
+    assert value.item() == pytest.approx(rejection_at_efficiency(fpr, tpr, 0.77))
+
+    # the plain summed signal probability orders events differently, so it must not agree
+    fpr_raw, tpr_raw, _ = roc_curve(is_signal.astype(int), compute_signal_score(probs, [0], [1])[in_play])
+    assert value.item() != pytest.approx(rejection_at_efficiency(fpr_raw, tpr_raw, 0.77))
+
+
+@pytest.mark.parametrize(
+    "working_points, message",
+    [
+        ([], "non-empty"),
+        ([0.5, 1.0], "outside"),
+        ([77.0], "outside"),
+        ([0.0], "outside"),
+        ([0.77, 0.7701], "0.1 percent apart"),
+    ],
+)
+def test_background_rejection_rejects_bad_working_points(working_points: list[float], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, working_points=working_points)
+
+
 def test_per_source_background_rejection_per_source_keys() -> None:
     torch.manual_seed(0)
     t = PerSourceBackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
@@ -545,3 +693,19 @@ def test_auroc_plot_keeps_model_score_for_more_classes(tracker_cls, score_dir_na
 
     assert any((tmp_path / score_dir_name).iterdir())
     assert str(tmp_path / score_dir_name) in tracker.extra_save_dirs(str(save_dir))
+
+
+# --- rejection plot legend formatting --------------------------------------
+
+
+def test_bkg_rej_plot_written_for_fractional_working_points(tmp_path) -> None:
+    """The plot survives 0.995, whose legend label must not truncate to 0.99.
+
+    `handle_plot_exception` swallows plot errors, so a broken legend format
+    string would show up only as a silently missing file - assert the file.
+    """
+    tpr = np.linspace(0.0, 1.0, 200)
+    fpr = np.clip(tpr**4, 1e-6, 1.0)
+    plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, str(tmp_path), "wp", working_points=(0.99, 0.995))
+
+    assert (tmp_path / "bkg_rej_vs_sig_eff_curve_wp.pdf").exists()

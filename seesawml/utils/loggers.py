@@ -52,7 +52,7 @@ class LoggerConfig:
 class CustomReprHighlighter(ReprHighlighter):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self.highlights.pop(1)
+        self.highlights.pop(1)  # type: ignore[attr-defined]
 
 
 def get_logger_config(
@@ -257,10 +257,10 @@ class RemainingTimeColumn(ProgressColumn):
     def __init__(self, style: str | Style) -> None:
         self.style = style
         super().__init__()
-        self.remaining_delta = 0.0
+        self.remaining_delta: float | None = 0.0
         self.current_epoch = 0
 
-    def set_remaining_time(self, remaining_time: float, current_epoch: int) -> None:
+    def set_remaining_time(self, remaining_time: float | None, current_epoch: int) -> None:
         self.remaining_delta = remaining_time
         self.current_epoch = current_epoch
 
@@ -268,7 +268,8 @@ class RemainingTimeColumn(ProgressColumn):
         if task.finished:
             return Text("Done", style=self.style)
 
-        if self.current_epoch == 0:
+        # `None` is an unbounded run, so there is nothing to count down to
+        if self.current_epoch == 0 or self.remaining_delta is None:
             return Text("Remaining: ?")
 
         return Text(f"Remaining: {datetime.timedelta(seconds=int(self.remaining_delta))}", style=self.style)

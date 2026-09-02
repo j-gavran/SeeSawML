@@ -944,10 +944,17 @@ class UnifiedLightningModule(L.LightningModule):
         if scheduler_cfg is None:
             return {"optimizer": optimizer}
 
+        scheduler_params_src = scheduler_cfg.get("scheduler_params", None)
+        scheduler_params: dict[str, Any] | None = None
+        if scheduler_params_src is not None:
+            scheduler_params = OmegaConf.to_container(  # type: ignore[assignment]
+                scheduler_params_src, resolve=True, throw_on_missing=True
+            )
+
         scheduler = select_nn_lr_scheduler(
             scheduler_cfg.scheduler_name,
             optimizer,
-            scheduler_cfg.get("scheduler_params", None),
+            scheduler_params,
         )
 
         interval = scheduler_cfg.get("interval", "step")

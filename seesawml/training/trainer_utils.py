@@ -10,7 +10,7 @@ import lightning.fabric.utilities.distributed as dist
 import mlflow
 import torch
 from f9columnar.ml.callbacks import DataModuleEpochHooks
-from lightning.pytorch.callbacks import EMAWeightAveraging, ModelCheckpoint
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
@@ -20,6 +20,7 @@ from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback
+from seesawml.training.lr_plateau import LRPlateauTrigger
 from seesawml.utils.helpers import log_device_info
 from seesawml.utils.progress_bar import CustomRichProgressBar
 
@@ -69,66 +70,32 @@ def get_callbacks(
     logging.info(f"Monitoring {monitor_mode} {monitor} for early stopping and model checkpointing.")
 
     sanitized_monitor = monitor.replace("/", "_")
-    file_name = run_name + "_epoch={epoch}_" + sanitized_monitor + "={" + monitor + ":.5f}"
+    # `step` is in the name because the manual WSD cooldown run needs the exact global step
+    file_name = run_name + "_epoch={epoch}_step={step}_" + sanitized_monitor + "={" + monitor + ":.5f}"
 
     os.makedirs(model_save_path, exist_ok=True)
 
     extra_callbacks: list[L.Callback] = []
 
     ema_config = training_conf.get("ema", None)
-    lit_ema_config = training_conf.get("lit_ema", None)
-    if ema_config is not None and lit_ema_config is not None:
-        raise ValueError("Set either 'ema' (custom EMACallback) or 'lit_ema' (Lightning EMAWeightAveraging), not both.")
-
     use_ema = ema_config is not None
-    use_lit_ema = lit_ema_config is not None
 
     if use_ema:
-        ema_callback = EMACallback.from_schedule(
-            steps_per_epoch=ema_config.get("steps_per_epoch", None),
-            epochs=ema_config.get("epochs", None),
-            pct_start=ema_config.get("pct_start", None),
-            decay=ema_config.get("decay", None),
-            window_pct=ema_config.get("window_pct", None),
-            warmup_power=ema_config.get("warmup_power", 2.0 / 3.0),
-            min_decay=ema_config.get("min_decay", 0.0),
-            reset_at_step=ema_config.get("reset_at_step", None),
-            decay_after_reset=ema_config.get("decay_after_reset", None),
-        )
-        logging.info("EMA callback enabled.")
-        extra_callbacks.append(ema_callback)
-
-    if use_lit_ema:
-        lit_ema_decay = lit_ema_config.get("decay", 0.999)
-        lit_ema_update_every_n_steps = lit_ema_config.get("update_every_n_steps", 1)
-        lit_ema_update_starting_at_step = lit_ema_config.get("update_starting_at_step", None)
-        lit_ema_update_starting_at_epoch = lit_ema_config.get("update_starting_at_epoch", None)
-        lit_ema_device = lit_ema_config.get("device", None)
-        lit_ema_use_buffers = lit_ema_config.get("use_buffers", True)
         extra_callbacks.append(
-            EMAWeightAveraging(
-                device=lit_ema_device,
-                use_buffers=lit_ema_use_buffers,
-                decay=lit_ema_decay,
-                update_every_n_steps=lit_ema_update_every_n_steps,
-                update_starting_at_step=lit_ema_update_starting_at_step,
-                update_starting_at_epoch=lit_ema_update_starting_at_epoch,
+            EMACallback(
+                average=str(ema_config.get("average", "ema")),
+                decay=ema_config.get("decay", None),
+                window_steps=ema_config.get("window_steps", None),
+                start_at_step=ema_config.get("start_at_step", None),
             )
         )
-        logging.info(
-            f"Lightning EMA callback enabled (decay={lit_ema_decay}, "
-            f"update_every_n_steps={lit_ema_update_every_n_steps}, "
-            f"update_starting_at_step={lit_ema_update_starting_at_step}, "
-            f"update_starting_at_epoch={lit_ema_update_starting_at_epoch}, "
-            f"device={lit_ema_device}, use_buffers={lit_ema_use_buffers})."
-        )
+        logging.info("EMA callback enabled.")
 
     save_weights_only = bool(training_conf.get("save_weights_only", False))
     if save_weights_only and use_ema:
         logging.warning(
-            "save_weights_only=True with EMA enabled: EMACallback state (shadow weights, "
-            "step counter) will NOT be persisted - resumed runs will reinitialize EMA from "
-            "the loaded model parameters."
+            "save_weights_only=True with EMA enabled: the averaged weights are not persisted, "
+            "a resumed run restarts the average from the loaded weights."
         )
 
     write_last = bool(training_conf.get("save_last", False))
@@ -141,18 +108,33 @@ def get_callbacks(
         train_time_interval_minutes=periodic_conf.get("train_time_interval_minutes", None),
     )
 
+    plateau_conf = training_conf.get("lr_plateau", None)
+    if plateau_conf is not None:
+        extra_callbacks.append(
+            LRPlateauTrigger(
+                mode=str(plateau_conf.get("mode", "cooldown")),
+                monitor=str(plateau_conf.get("monitor", "val_metrics/loss")),
+                monitor_mode=str(plateau_conf.get("monitor_mode", "min")),
+                patience=int(plateau_conf.get("patience", 3)),
+                min_delta=float(plateau_conf.get("min_delta", 0.0)),
+                factor=float(plateau_conf.get("factor", 0.3)),
+                min_lr=float(plateau_conf.get("min_lr", 1e-6)),
+            )
+        )
+        logging.info(f"LR plateau trigger enabled (mode={plateau_conf.get('mode', 'cooldown')}).")
+
+    # `null` patience means the run has no fixed length, so nothing should stop it early.
+    early_stop_patience = training_conf.get("early_stop_patience", None)
+    early_stopping: list[L.Callback] = []
+    if early_stop_patience is None:
+        logging.info("`early_stop_patience` is null - EarlyStopping disabled.")
+    else:
+        early_stopping.append(EarlyStopping(monitor=monitor, mode=monitor_mode, patience=int(early_stop_patience)))
+
     callbacks: list[L.Callback] = [
         DataModuleEpochHooks(),  # make sure set epoch hooks run
         LearningRateMonitor(logging_interval="step"),
-        EarlyStopping(
-            monitor=monitor,
-            mode=monitor_mode,
-            patience=(
-                training_conf.max_epochs
-                if training_conf.early_stop_patience is None
-                else training_conf.early_stop_patience
-            ),
-        ),
+        *early_stopping,
         ModelCheckpoint(
             dirpath=model_save_path,
             filename=file_name,
@@ -459,7 +441,6 @@ def get_trainer(
     """Set up the PyTorch Lightning trainer.
 
     See: https://lightning.ai/docs/pytorch/stable/common/trainer.html#trainer-class-api
-
     """
     log_device_info()
 
@@ -502,8 +483,20 @@ def get_trainer(
             logging.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
             plugins.append(AsyncCheckpointIO())
 
+    max_epochs = training_conf.get("max_epochs", None)
+    if max_epochs is None:
+        max_epochs = -1
+        logging.info("max_epochs is null - training is unbounded (stop it with max_steps, max_time or by hand).")
+    else:
+        max_epochs = int(max_epochs)
+
+    max_steps = int(training_conf.get("max_steps", -1))
+    max_time = training_conf.get("max_time", None)
+
     trainer = L.Trainer(
-        max_epochs=training_conf.max_epochs,
+        max_epochs=max_epochs,
+        max_steps=max_steps,
+        max_time=max_time,
         accelerator=experiment_conf.accelerator,
         devices=experiment_conf.devices,
         strategy=_resolve_strategy(experiment_conf),

@@ -4,8 +4,13 @@
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `max_epochs` | (required) | Maximum number of training epochs. |
-| `early_stop_patience` | (required) | Stop training if `monitor` metric does not improve for this many epochs. `null` gives the patience the value of `max_epochs`, which stops the early stopping. The key itself must be present. |
+| `steps_per_epoch` | (required) | Optimizer steps in one epoch. With a streamed dataset there is no natural epoch length, so this defines it: it is the window between validations, and it is also what `experiment_config.limit_train_batches` is set from. |
+| `epochs` | (required) | Total training epochs. `null` means the run has no fixed length. |
+| `max_epochs` | (required) | Maximum number of training epochs. `null` is unbounded, see [Unbounded runs](#unbounded-runs). Normally interpolated from `epochs`. |
+| `max_steps` | `-1` | Absolute global-step budget. `-1` is unbounded. Global steps are restored on resume, so a run that continues from step $N$ needs `max_steps` counted from 0, not from $N$. |
+| `max_time` | `null` | Wall-clock budget as `"DD:HH:MM:SS"`. The run stops and writes a checkpoint instead of being killed mid-write when the job runs out of time. |
+| `early_stop_patience` | (required) | Stop training if `monitor` does not improve for this many validations. `null` disables early stopping entirely, which is what an unbounded run wants. The key itself must be present. |
+| `lr_plateau` | `null` | Watch the monitored metric and lower the learning rate when it stalls. See [`training.lr_plateau`](#traininglr_plateau). |
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
 | `save_top_k` | `3` | Number of best checkpoints to keep. |
@@ -19,7 +24,34 @@
 | `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency, `0.0` = uniform. |
 
 !!! warning "`save_weights_only` removes the EMA state"
-    A checkpoint written with `save_weights_only: true` holds no shadow weights and no step counter of the [EMA](#trainingema). A run that resumes from such a checkpoint starts the EMA again from the weights of the model. The trainer writes a warning when it sees the two settings together.
+    A checkpoint written with `save_weights_only: true` holds no averaged weights of the [EMA](#trainingema). A run that resumes from such a checkpoint starts the EMA again from the weights of the model. The trainer writes a warning when it sees the two settings together.
+
+### Unbounded Runs
+
+This kind of run does not know its own length. It trains until the loss stops improving
+or until the job runs out of wall clock, and only then is the learning rate annealed.
+Set `epochs: null` for that. Three things follow from it:
+
+- `max_epochs: null` becomes Lightning's `-1` (no limit).
+- `early_stop_patience: null` removes the `EarlyStopping` callback. Leaving it on with
+  an unbounded run would stop training at the first validation.
+- `steps_per_epoch` stops meaning "one pass over the data" and becomes purely the
+  validation and checkpoint window. Pick it for how often you want to see a metric, for
+  example 20k steps. The stream is reshuffled every epoch, so short epochs still cover
+  the dataset over time, but no single epoch is a full pass.
+
+Bound the run with `max_steps`, with `max_time`, or by stopping it yourself. Keep
+[`periodic_checkpointing`](#periodic-checkpointing) on so there is always a recent
+`last.ckpt` to continue from:
+
+```yaml
+training:
+  steps_per_epoch: 20000
+  epochs: null
+  max_epochs: ${training_config.training.epochs}
+  early_stop_patience: null
+  max_time: "00:11:30:00"     # stop and checkpoint before a 12h SLURM job is killed
+```
 
 ### Periodic Checkpointing
 
@@ -81,13 +113,15 @@ The whole block is optional. Remove `scheduler` from the config to train at the 
 
 ### Choosing a Scheduler
 
-Most fixed-budget runs use `OneCycleLR` or `OneCycleLRWithTail`. Use `WSD` if you want a long flat-at-peak phase and a sharp cooldown, typically for continual-training setups. The `WarmupFlat*Decay` family is the per-epoch counterpart of WSD.
+Most fixed-budget runs use `OneCycleLR` or `OneCycleLRWithTail`. Use `WSD` when the run has no known length: it warms up, holds at the peak indefinitely, and only anneals once something tells it to. The `WarmupFlat*Decay` family is the fixed-budget, per-epoch counterpart.
 
 | `scheduler_name` | Shape | Use when |
 |---|---|---|
 | `OneCycleLR` | warmup -> cosine decay to `final_lr` | Fixed-budget run. Raises `ValueError` if stepped past `total_steps`. |
 | `OneCycleLRWithTail` | same as `OneCycleLR`, then pinned at `final_lr` | Same shape, but training continues at the floor LR past `total_steps` instead of erroring out. |
-| `WSD` | warmup -> flat at peak -> cosine or `1-sqrt` cooldown to `min_lr_ratio * lr` | Continual training, where a long flat-at-peak phase is desired and the decay boundary is known up front. Pair with [`ema.reset_at_step`](#setting-reset_at_step-and-decay_after_reset). |
+| `WSD` | warmup -> flat at peak -> cooldown to `final_lr`, then held | A run with **no known length**. The cooldown boundary is left open and decided later. See [The WSD scheduler](#the-wsd-scheduler). |
+| `SWALR` | anneal from the optimizer's `lr` to `swa_lr`, then held | The SWA recipe of `torch.optim.swa_utils`: a constant learning rate while the weights are averaged. Pair with [`training.ema`](#trainingema). See the example below. |
+| `CosineSWALR` | cosine -> anneal to `swa_lr` at `swa_start`, then held | The full SWA recipe in one scheduler: the cosine until `swa_start`, then the constant rate of `SWALR`. Pair with [`training.ema`](#trainingema). See the example below. |
 | `WarmupFlatCosineDecay` | warmup -> flat -> cosine decay to `min_lr` (per-epoch) | Same shape as WSD but parameters are in epochs, not steps. |
 | `WarmupFlatLinearDecay` | warmup -> flat -> linear decay to `min_lr` (per-epoch) | As above, with a linear cooldown. |
 | `CosineWarmup` | warmup -> single cosine decay to `min_lr` | Simple warmup + cosine, no flat-at-peak phase. |
@@ -101,7 +135,7 @@ Any scheduler in [PyTorch's `torch.optim.lr_scheduler`](https://docs.pytorch.org
     Stock `OneCycleLR` raises `ValueError` once stepped past `total_steps`. To extend training at the floor LR without rewriting the schedule, switch to `OneCycleLRWithTail`. It is a drop-in subclass with identical parameters that pins LR at `final_lr` after `total_steps`. The cosine shape inside the budget is unchanged.
 
 !!! warning "Interval must match `STEP_UNIT`"
-    Each scheduler declares a per-step or per-epoch step unit via a `STEP_UNIT` class attribute. The `OneCycleLR*`, `WSD`, `LinearWarmup`, `CosineWarmup`, `AttentionWarmup`, and `SqrtExpWarmup` schedulers are per-step. The `FlatDecay` and `WarmupFlat*Decay` schedulers are per-epoch. Set `scheduler.interval` to match, otherwise training raises at startup with a message naming the expected unit.
+    Each scheduler declares a per-step or per-epoch step unit via a `STEP_UNIT` class attribute. The `OneCycleLR*`, `WSD`, `CosineSWALR`, `LinearWarmup`, `CosineWarmup`, `AttentionWarmup`, and `SqrtExpWarmup` schedulers are per-step. The `FlatDecay` and `WarmupFlat*Decay` schedulers are per-epoch. Set `scheduler.interval` to match, otherwise training raises at startup with a message naming the expected unit. Schedulers from PyTorch or pytorch-optimizer, `SWALR` included, declare no unit and follow whatever `interval` says.
 
 !!! example "Cosine annealing with warmup"
     Resolved via `pytorch-optimizer`. Cosine decay from `max_lr` to `min_lr` over `first_cycle_steps` after a linear warmup. `cycle_mult` and `gamma` control multi-cycle behavior (cycle length grows by `cycle_mult` and peak LR multiplies by `gamma` each restart). Set `cycle_mult: 1.0` and let the run end inside the first cycle for a plain single-decay schedule.
@@ -118,181 +152,168 @@ Any scheduler in [PyTorch's `torch.optim.lr_scheduler`](https://docs.pytorch.org
         gamma: 0.8                  # peak LR multiplier per restart (unused when cycle_mult=1)
     ```
 
-## `training.ema`
+!!! example "Constant learning rate with EMA (SWA style)"
+    `SWALR` anneals from `optimizer_params.lr` to `swa_lr` over `anneal_epochs` and then holds there for the rest of the run. With `interval: step` (the default) `anneal_epochs` counts optimizer steps, so the same block gives a warmup when `lr` is below `swa_lr` and an anneal down when it is above. The averaged weights come from the [`ema`](#trainingema) block, which is independent of the scheduler: any scheduler can be paired with it.
 
-Exponential moving average of model weights via `EMACallback`. For the callback of Lightning instead, see [`training.lit_ema`](#traininglit_ema). Set one of the two blocks. Both blocks together stop the run with an error.
+    ```yaml
+    optimizer:
+      optimizer_name: AdamW
+      optimizer_params:
+        lr: 3.0e-4              # SWALR anneals from here...
 
-Shadow weights are a second copy of the model parameters maintained alongside the
-training weights. They are never used during the forward or backward pass - training
-always runs on the original (fast) weights. At validation and test time the shadow
-weights are swapped into the model so that metrics reflect the averaged parameters, then
-swapped back out before the next training step. Checkpoints also save the shadow weights,
-so inference uses the averaged model. The update rule is the one of
-[arxiv:1703.01780](https://arxiv.org/abs/1703.01780), which keeps the
-same kind of averaged copy of the weights.
+    scheduler:
+      scheduler_name: SWALR
+      interval: step
+      scheduler_params:
+        swa_lr: 1.0e-4          # ...to here, then holds
+        anneal_epochs: 2000     # optimizer steps, because interval is step
+        anneal_strategy: linear # linear | cos
 
-Configure the decay warmup the same way as the `OneCycleLR` scheduler block: describe the
-run by steps per epoch and epochs, and the warmup length as a fraction of the run. The
-raw decay parameters are derived from these, so there is nothing to hand-solve.
+    ema:
+      window_steps: 2000
+    ```
+
+!!! example "Cosine, then SWA (the torch recipe)"
+    `CosineSWALR` is the two-phase recipe of the `AveragedModel` docs in one scheduler: a cosine from `optimizer_params.lr` to `min_lr` over `T_max` steps, cut off at `swa_start`, where the rate is annealed to the constant `swa_lr` over `anneal_steps` and held. Set `T_max` equal to `swa_start` to let the cosine finish before the switch. The [`ema`](#trainingema) block averages the weights from the switch on: `average: swa` with `start_at_step` equal to `swa_start` is the textbook uniform average, `window_steps` instead gives an exponential one that needs no start step because the cosine phase fades out of it on its own.
+
+    ```yaml
+    optimizer:
+      optimizer_name: AdamW
+      optimizer_params:
+        lr: 3.0e-4              # peak of the cosine
+
+    scheduler:
+      scheduler_name: CosineSWALR
+      interval: step
+      scheduler_params:
+        T_max: 300000           # cosine horizon, in optimizer steps
+        swa_start: 160000       # switch to the constant rate here
+        swa_lr: 1.0e-4
+        min_lr: 1.0e-6
+        anneal_steps: 2000      # from the cosine's rate at the switch to swa_lr
+        anneal_strategy: cos    # cos | linear
+
+    ema:
+      average: swa            # uniform average of the SWA phase
+      start_at_step: 160000   # = swa_start
+    ```
+
+### The WSD Scheduler
+
+`WSD` (warmup, stable, decay) is the scheduler for a run with no known length. It warms
+up, then holds at `max_lr` for as long as the run lasts, and enters its decay phase only
+once `decay_start_step` becomes known.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `steps_per_epoch` | (required) | Optimizer steps per epoch. Keep equal to the scheduler value. |
-| `epochs` | (required) | Total training epochs. `total_steps = steps_per_epoch * epochs`. |
-| `pct_start` | (required) | Fraction of total steps in (0, 1) at which the warmup ramp reaches the target decay. |
-| `decay` | `null` | Target EMA decay. Set exactly one of `decay` or `window_pct`. |
-| `window_pct` | `null` | Averaging window as a fraction of total steps. Derives `decay`. |
-| `warmup_power` | `0.6667` | Ramp shape exponent (> 0). `2/3` matches Adam's default EMA warmup. |
-| `min_decay` | `0.0` | Minimum decay during warmup. `0.0` lets decay grow from 0. |
-| `reset_at_step` | `null` | One-time shadow weight reset at this global step (WSD cooldown boundary). `null` disables. |
-| `decay_after_reset` | `null` | EMA decay to use after the reset fires. `null` keeps `decay`. |
+| `warmup_steps` | (required) | Linear warmup length in optimizer steps. `0` starts straight at `max_lr`. |
+| `max_lr` | (required) | Stable-phase learning rate. |
+| `decay_steps` | `null` | Length of the decay phase in optimizer steps. Leave it out for a run that never decays, such as [`lr_plateau`](#traininglr_plateau) in `drop` mode. Asking for a decay without it is an error. |
+| `min_lr` | `1e-6` | Learning rate at step 0. |
+| `final_lr` | `1e-6` | Learning rate at the end of the decay phase, held from then on. `null` keeps the default. |
+| `anneal_strategy` | `linear` | Cooldown shape: `linear`, `inv_sqrt` ($1-\sqrt{p}$) or `cos`. `null` keeps the default. |
+| `decay_start_step` | `null` | Global step the decay begins at. `null` stays in the stable phase. |
+
+There are three ways to bring the learning rate down. All three use this same scheduler,
+and the choice is made in the YAML, not in the code.
+
+**1. Manual, two runs.** Leave `decay_start_step: null` and configure no
+[`lr_plateau`](#traininglr_plateau) block. Watch `val_metrics/loss`, stop the run when it
+turns up, then start a second run that resumes the checkpoint and names the step to
+anneal from. The step is in the checkpoint filename (`..._step=<N>_...`):
+
+```bash
+seesawml --config-name your_model train \
+  training_config.training.scheduler.scheduler_params.decay_start_step=<N> \
+  training_config.training.max_steps=<N + decay_steps> \
+  backbone_config.checkpoint.load=<dir>/last.ckpt \
+  backbone_config.checkpoint.continue_training=true
+```
+
+**2. Automatic cooldown.** Set `lr_plateau.mode: cooldown`. One run: when the monitored
+metric stalls, the scheduler enters its decay phase once and the run finishes on its own.
+
+**3. Automatic drops.** Set `lr_plateau.mode: drop`. The decay phase is never entered.
+Instead the stable learning rate is multiplied by `factor` on every stall, which is what
+`ReduceLROnPlateau` does, but keeping the warmup phase.
+
+!!! warning "The schedule comes from the config, not from the checkpoint"
+    `WSDScheduler.load_state_dict` restores only the step counter. Everything else, the
+    learning rates, `decay_steps`, `anneal_strategy`, comes from the YAML of the run
+    being started. Without this, a cooldown run resuming a stable-phase checkpoint would
+    inherit that checkpoint's `decay_start_step: null` and silently never anneal.
+
+    `decay_start_step` is the one exception: when the config leaves it `null`, the value
+    in the checkpoint is used instead, so a cooldown that `lr_plateau` started survives a
+    resubmit.
+
+## `training.lr_plateau`
+
+Optional. Watches a validation metric and lowers the learning rate when it stops
+improving, so an unbounded run can finish without babysitting. It drives the
+[`WSD` scheduler](#the-wsd-scheduler) and raises at startup with any other scheduler.
+Omit the block for the manual two-run flow.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `mode` | `cooldown` | `cooldown` fires once and hands the rest of the run to the decay phase. `drop` stays armed and multiplies the stable learning rate by `factor` on every stall. |
+| `monitor` | `val_metrics/loss` | Metric key to watch. A rising validation loss is the signal WSD cares about, and it moves before accuracy does. |
+| `monitor_mode` | `min` | `min` or `max`. |
+| `patience` | `3` | Validations without improvement before firing. |
+| `min_delta` | `0.0` | How much the metric has to move to count as an improvement. |
+| `factor` | `0.3` | `drop` mode only. Multiplier applied on each stall. |
+| `min_lr` | `1e-6` | `drop` mode only. Floor the drops clamp to. |
+
+```yaml
+lr_plateau:
+  mode: cooldown
+  monitor: val_metrics/loss
+  monitor_mode: min
+  patience: 3
+```
+
+The trigger persists its counters, so `patience` is not reset by a resubmit. In `drop`
+mode it also replays the drops it already made, because the scheduler itself takes
+`max_lr` from the config.
+
+## `training.ema`
+
+Exponential moving average of the model weights via `EMACallback`, built on Lightning's
+[`WeightAveraging`](https://pytorch-lightning.readthedocs.io/en/2.6.1/pytorch/api/lightning.pytorch.callbacks.WeightAveraging.html)
+callback and [`torch.optim.swa_utils.AveragedModel`](https://docs.pytorch.org/docs/stable/optim.html#weight-averaging-swa-and-ema).
+
+The averaged copy is a second set of the model parameters, updated once per optimizer
+step with a constant decay and never used in the forward or backward pass of training.
+For validation the averaged parameters are swapped into the model, so the metrics reflect
+them, and swapped back out before the next training step. The update
+rule is the one of [arxiv:1703.01780](https://arxiv.org/abs/1703.01780).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `average` | `ema` | `ema` for the exponential average, `swa` for the uniform average of `torch.optim.swa_utils`, every update weighted equally. `swa` takes no `decay` or `window_steps`. |
+| `window_steps` | `null` | Averaging window in optimizer steps, `decay = 1 - 1 / window_steps`. Set exactly one of `window_steps` or `decay`. |
+| `decay` | `null` | The decay itself, in (0, 1). Set exactly one of `decay` or `window_steps`. |
+| `start_at_step` | `null` | Global step of the first update. Until then validation, checkpoints and the end of training use the live weights. `null` averages from the first step. A uniform `swa` average needs it, or everything before the SWA phase lands in the average. |
 
 !!! example "EMA config"
     ```yaml
     ema:
-      steps_per_epoch: 4096   # keep equal to the OneCycleLR value
-      epochs: 50
-      pct_start: 0.048        # warmed up after ~4.8% of training
-      window_pct: 0.0049      # ~1000-step averaging window -> decay ~0.999
+      window_steps: 15000       # decay = 1 - 1/15000
     ```
 
-The derived values are logged at startup. With $T$ the total steps,
-$w$ = `window_pct`, $t_w$ = `pct_start` $\cdot\ T$ and $p$ = `warmup_power`,
-the resolver computes
-
-$$
-\alpha = 1 - \frac{1}{w \cdot T}
-\qquad
-\gamma = \frac{t_w}{(1 - \alpha)^{-1/p} - 1}
-$$
-
-so that the raw warmup ramp crosses the target decay exactly at step $t_w$, after which
-the clamp holds it there.
-
-!!! tip "Sizing the schedule"
-    A window of roughly 0.5-2% of the total steps is a practical starting point, so
-    `window_pct` between `0.005` and `0.02`. A larger window produces smoother shadow
-    weights but makes the EMA lag further behind the model as it converges. Set
-    `pct_start` to 5-10% so the EMA is fully warmed up for most of the run. Because both
-    knobs are fractions, a base config can fix them once and channel configs only need to
-    override `steps_per_epoch` and `epochs` to match their scheduler.
-
-!!! warning "Config inheritance"
-    Exactly one of `decay` or `window_pct` must be set. When a channel config inherits a
-    base that sets one of the pair and switches to the other, it must null out the key it
-    replaces. `warmup_gamma` is no longer a config key - it is derived from `pct_start`,
-    so remove it from any old config (a leftover value is ignored, not read).
-
-### Warmup Formula
-
-The config above resolves to a decay $\alpha$ and a scale $\gamma$. The effective decay
-the callback applies at step $t$ is
-
-$$
-d(t) = 1 - \left(1 + \frac{t}{\gamma}\right)^{-p}
-$$
-
-$$
-\alpha_t = \operatorname{clamp}(d(t),\ \alpha_{\min},\ \alpha)
-$$
-
-where $p$ = `warmup_power`, $\alpha_{\min}$ = `min_decay`, and $\alpha$ is the target
-decay. At step 0, $\alpha_0 = \alpha_{\min}$. As $t \to \infty$, $d(t) \to 1$ and the
-clamp holds $\alpha_t$ at $\alpha$.
-
-$\alpha_t$ is the decay used directly in the shadow weight update each step:
-
-$$
-\text{shadow} \leftarrow \alpha_t \cdot \text{shadow} + (1 - \alpha_t) \cdot \theta
-$$
-
-where $\theta$ is the current model parameters. During warmup $\alpha_t$ is small, so
-the shadow tracks the model closely. After the ramp it stabilizes at the target decay
-and the shadow averages over a window of $\approx 1/(1-\alpha)$ steps.
-
-The target decay sets the EMA averaging window - the characteristic number of steps
-over which the shadow weights are averaged, $\text{window} = 1/(1 - \alpha)$:
-
-| `decay` | window | character |
-|---|---|---|
-| 0.990 | 100 steps | very responsive, tracks model closely |
-| 0.999 | 1 000 steps | moderate |
-| 0.9999 | 10 000 steps | slow, lags behind recent updates |
-
-### Setting `reset_at_step` and `decay_after_reset`
-
-These are only relevant for WSD-style schedules (Warmup-Stable-Decay). Leave both
-`null` when using `OneCycleLR` or cosine annealing.
-
-The problem `reset_at_step` solves: during the stable phase the shadow accumulates a
-long-running average of stable-phase weights. When the decay/cooldown phase starts, the
-model weights shift rapidly downward in loss. The shadow lags behind, dominated by the
-stable-phase soup, and the EMA checkpoint at the end of cooldown is contaminated by it.
-
-`reset_at_step` fires a one-time hard copy of the current model parameters into the
-shadow at the start of the decay phase. After the reset the warmup ramp does **not**
-re-engage - the new `decay_after_reset` takes effect immediately and stays constant.
-
-**Setting `reset_at_step`**
-
-Set it to the first step of the decay phase:
-
-```python
-reset_at_step = num_warmup_steps + num_stable_steps
-# e.g. 10853 + 188120 = 198973
-```
-
-**Setting `decay_after_reset`**
-
-The cooldown phase is typically much shorter than the stable phase, so the post-reset
-window should be smaller to avoid the shadow still lagging at the end of training. A
-window of 5-10% of the decay-phase length is a reasonable starting point:
-
-```python
-decay_steps = num_decay_steps  # e.g. 162797
-window_after = decay_steps * 0.05  # 8140 steps
-decay_after_reset = 1 - 1 / window_after  # ≈ 0.9999
-```
-
-If `decay_after_reset` is `null`, it inherits `decay` - the same window as before the
-reset. That is usually too large for a short cooldown phase.
-
-!!! warning "WSD reset and OneCycleLR"
-    `reset_at_step` must be `null` for `OneCycleLR` and cosine schedules. The reset is
-    designed for the sharp stable-to-decay boundary in WSD and has no meaningful
-    analogue in smooth schedules.
-
-### Other Parameters
-
-**`warmup_power`** shapes the curvature of the ramp. The default $\tfrac{2}{3}$ matches
-the EMA warmup exponent used in Adam. Set to `0` to disable the ramp entirely and use
-a constant `decay` from step 0 (equivalent to the standard EMA without warmup).
-
-**`min_decay`** is the floor applied during warmup. The default `0.0` lets the effective
-decay start at 0, making the shadow a pure copy of the model at step 1 and ramping up
-from there. A non-zero value (e.g. `0.5`) forces the shadow to carry at least some
-memory from the very first step, which can reduce early-epoch val metric noise if the
-model changes rapidly at the start of training.
-
-## `training.lit_ema`
-
-The other way to average the weights. This block builds the `EMAWeightAveraging` callback of Lightning in place of the `EMACallback` of SeeSawML. It holds the decay constant, so it has no warmup ramp and no reset. Use [`training.ema`](#trainingema) when you want those two.
-
-Set `ema` or `lit_ema`, not both. Two blocks together stop the run with an error.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `decay` | `0.999` | EMA decay. The averaging window is `1 / (1 - decay)` steps. |
-| `update_every_n_steps` | `1` | Number of steps between two updates of the average. |
-| `update_starting_at_step` | `null` | First step of the averaging. `null` starts at the first step. |
-| `update_starting_at_epoch` | `null` | First epoch of the averaging. `null` starts at the first epoch. |
-| `device` | `null` | Device that holds the averaged weights. `null` keeps them on the device of the model. Use `cpu` to save GPU memory. |
-| `use_buffers` | `true` | Average the buffers of the model as well as the parameters. |
-
-!!! example "Lightning EMA config"
+!!! example "Uniform SWA average"
     ```yaml
-    lit_ema:
-      decay: 0.999
-      update_every_n_steps: 1
-      device: cpu
+    ema:
+      average: swa
+      start_at_step: 160000     # the switch step of a CosineSWALR schedule
     ```
+
+The decay and `start_at_step` are never stored in the checkpoint. A resumed run takes them
+from its own config.
+
+!!! tip "Sizing the window"
+    A window of one to two thousand steps already removes most of the step-to-step noise of
+    the weights, and at a few percent of a WSD `decay_steps` it never lags the cooldown, so
+    the average at the end of the anneal is the annealed model. A longer window gives
+    smoother weights during the stable phase but lags further behind once the learning rate
+    moves.

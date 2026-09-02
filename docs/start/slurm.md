@@ -134,7 +134,7 @@ The chain ends as soon as any one of these happens:
 - All `N` jobs have run.
 
 !!! note "How the resume is wired"
-    The chain pins one run name so every job writes to the same checkpoint folder, and it sets `backbone_config.checkpoint.load` to `last.ckpt` with `continue_training=true` and `resume_if_exists=true`. The first job starts fresh because no `last.ckpt` exists yet, and later jobs resume. To train longer overall, raise `training_config.training.max_epochs`.
+    The chain pins one run name so every job writes to the same checkpoint folder, and it sets `backbone_config.checkpoint.load` to `last.ckpt` with `continue_training=true` and `resume_if_exists=true`. The first job starts fresh because no `last.ckpt` exists yet, and later jobs resume. To train longer overall, raise `training_config.training.epochs`, which `max_epochs` and the schedule are both derived from. Raising `max_epochs` on its own extends the loop but not the learning-rate schedule, which then just sits at its floor. An [unbounded run](../config/training.md#unbounded-runs) sidesteps the question: with `epochs: null` the chain runs until it plateaus or you stop it.
 
 !!! warning "Cancelling a chain"
     `scancel <jobid>` stops one job, but the next one is already queued and will still run. To stop the whole chain, cancel by name with `scancel --name <tag>` (the tag defaults to `seesawml_train`). That cancels the running job and the pending successor together.

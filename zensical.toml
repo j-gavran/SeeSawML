@@ -130,6 +130,7 @@ nav = [
       { "Class Weights" = "api/training/class_weights.md" },
       { EMA = "api/training/ema.md" },
       { Losses = "api/training/losses.md" },
+      { "LR Plateau" = "api/training/lr_plateau.md" },
       { "LR Schedulers" = "api/training/lr_schedulers.md" },
       { "MC Weights" = "api/training/mc_weights.md" },
       { Optimizers = "api/training/optimizers.md" },

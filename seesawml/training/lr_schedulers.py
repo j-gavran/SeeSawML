@@ -3,8 +3,9 @@ import math
 from typing import Any, Type
 
 import torch
-from pytorch_optimizer import get_supported_lr_schedulers, get_wsd_schedule, load_lr_scheduler
+from pytorch_optimizer import get_supported_lr_schedulers, load_lr_scheduler
 from torch.optim.lr_scheduler import LRScheduler
+from torch.optim.swa_utils import SWALR
 
 
 class AttentionWarmupScheduler(LRScheduler):
@@ -422,6 +423,229 @@ class WarmupFlatCosineDecayScheduler(LRScheduler):
             return [self.min_lr + (lr - self.min_lr) * cosine_factor for lr in self.base_lrs]  # type: ignore[misc]
 
 
+class WSDScheduler(LRScheduler):
+    """Warmup, stable, decay (WSD) with the decay start left open.
+
+    Phase 1 (warmup): `min_lr` to `max_lr` linearly over `warmup_steps`.
+    Phase 2 (stable): `max_lr` for as long as the run lasts.
+    Phase 3 (decay):  `max_lr` to `final_lr` over `decay_steps`, then held.
+
+    The decay only starts once `decay_start_step` is known, either from the config
+    (a cooldown run resuming a stable-phase checkpoint) or from `start_decay` (the
+    `LRPlateauTrigger` callback). Until then phase 2 runs forever.
+
+    Parameters
+    ----------
+    warmup_steps : int
+        Linear warmup length in optimizer steps. 0 starts straight at `max_lr`.
+    max_lr : float
+        Stable-phase learning rate. `drop_lr` lowers it in place.
+    decay_steps : int | None
+        Length of the decay phase in optimizer steps. `None` for a run that never decays
+        (`lr_plateau` in `drop` mode), which turns any request for a decay into an error.
+    min_lr : float
+        Learning rate at step 0.
+    final_lr : float | None
+        Learning rate at the end of the decay phase, held from then on. `None` is `1e-6`.
+    anneal_strategy : str | None
+        `linear`, `inv_sqrt` (1 - sqrt, MiniCPM style) or `cos`. `None` is `linear`.
+    decay_start_step : int | None
+        Global step at which the decay begins. `None` stays in the stable phase.
+    """
+
+    STEP_UNIT = "step"
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        warmup_steps: int,
+        max_lr: float,
+        decay_steps: int | None = None,
+        min_lr: float = 1e-6,
+        final_lr: float | None = None,
+        anneal_strategy: str | None = None,
+        decay_start_step: int | None = None,
+        last_epoch: int = -1,
+    ) -> None:
+        if warmup_steps < 0:
+            raise ValueError(f"warmup_steps must be >= 0, got {warmup_steps}.")
+
+        if decay_steps is not None and decay_steps < 1:
+            raise ValueError(f"decay_steps must be >= 1 or None, got {decay_steps}.")
+
+        if anneal_strategy is not None and anneal_strategy not in ("linear", "inv_sqrt", "cos"):
+            raise ValueError(f"anneal_strategy must be linear, inv_sqrt or cos, got {anneal_strategy!r}.")
+
+        if decay_start_step is not None and decay_start_step < 0:
+            raise ValueError(f"decay_start_step must be >= 0 or None, got {decay_start_step}.")
+
+        self.warmup_steps = int(warmup_steps)
+        self.max_lr = float(max_lr)
+        self.decay_steps = None if decay_steps is None else int(decay_steps)
+        self.min_lr = float(min_lr)
+
+        # the three decay settings may all be null when the run never decays
+        self.final_lr = 1e-6 if final_lr is None else float(final_lr)
+        self.anneal_strategy = "linear" if anneal_strategy is None else str(anneal_strategy)
+        self.decay_start_step = None if decay_start_step is None else int(decay_start_step)
+
+        # a config that names the step wins over the checkpoint's, see `load_state_dict`
+        self.decay_start_from_config = decay_start_step is not None
+
+        if self.decay_start_step is not None:
+            self._require_decay_steps()
+
+        super().__init__(optimizer, last_epoch)
+
+    def _require_decay_steps(self) -> None:
+        if self.decay_steps is None:
+            raise ValueError("Set decay_steps to run the decay phase.")
+
+    def _lr_at(self, step: int) -> float:
+        if step < self.warmup_steps:
+            return self.min_lr + (self.max_lr - self.min_lr) * (step / self.warmup_steps)
+
+        # `decay_steps` is set whenever `decay_start_step` is, the two are guarded together
+        if self.decay_steps is None or self.decay_start_step is None or step < self.decay_start_step:
+            return self.max_lr
+
+        progress = min((step - self.decay_start_step) / self.decay_steps, 1.0)
+        if self.anneal_strategy == "linear":
+            factor = 1.0 - progress
+        elif self.anneal_strategy == "inv_sqrt":
+            factor = 1.0 - math.sqrt(progress)
+        else:
+            factor = 0.5 * (1.0 + math.cos(math.pi * progress))
+
+        return self.final_lr + (self.max_lr - self.final_lr) * factor
+
+    def get_lr(self) -> list[float]:  # type: ignore[override]
+        lr = self._lr_at(self.last_epoch)
+        return [lr for _ in self.optimizer.param_groups]
+
+    def start_decay(self, step: int) -> None:
+        """Begin the decay phase at `step`. A second call is ignored."""
+        if self.decay_start_step is not None:
+            logging.info(f"WSD decay already set to start at step {self.decay_start_step}, ignoring start_decay.")
+            return None
+
+        self._require_decay_steps()
+        self.decay_start_step = int(step)
+        logging.info(
+            f"WSD decay starts at step {self.decay_start_step}: {self.max_lr:.3e} -> {self.final_lr:.3e} "
+            f"over {self.decay_steps} steps ({self.anneal_strategy})."
+        )
+
+    def drop_lr(self, factor: float, min_lr: float) -> float:
+        """Multiply the stable learning rate by `factor`, floored at `min_lr`. Returns the new value."""
+        new_lr = max(self.max_lr * factor, min_lr)
+        logging.info(f"WSD stable lr dropped: {self.max_lr:.3e} -> {new_lr:.3e} (factor={factor}).")
+        self.max_lr = new_lr
+
+        # a drop can push max_lr below final_lr, which would make the decay phase ramp up
+        self.final_lr = min(self.final_lr, new_lr)
+        return new_lr
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore the position in the schedule, not the schedule itself."""
+        self.last_epoch = int(state_dict["last_epoch"])
+        self._step_count = int(state_dict.get("_step_count", self.last_epoch + 1))
+
+        if not self.decay_start_from_config:
+            checkpoint_start = state_dict.get("decay_start_step", None)
+            if checkpoint_start is not None:
+                self._require_decay_steps()
+                self.decay_start_step = int(checkpoint_start)
+                logging.info(f"WSD decay start restored from checkpoint: step {self.decay_start_step}.")
+
+
+class CosineSWALRScheduler(LRScheduler):
+    """Cosine annealing, then the SWA constant learning rate: the recipe of `torch.optim.swa_utils`.
+
+    Phase 1 (cosine): the optimizer's learning rate to `min_lr` along a cosine of length `T_max`,
+    until `swa_start`.
+    Phase 2 (SWA): from the rate the cosine left, anneal to `swa_lr` over `anneal_steps` and
+    hold there, which is what `SWALR` does after the switch in the torch example.
+
+    Parameters
+    ----------
+    T_max : int
+        Length of the cosine in optimizer steps. Larger than `swa_start` cuts the cosine off at
+        the switch, as in the torch example. Equal to it lets the cosine reach `min_lr` first.
+    swa_start : int
+        Global step of the switch to the SWA phase.
+    swa_lr : float
+        Constant learning rate of the SWA phase.
+    min_lr : float
+        Floor of the cosine.
+    anneal_steps : int
+        Length of the anneal from the cosine's last rate to `swa_lr`. 0 switches at once.
+    anneal_strategy : str
+        Shape of that anneal, `cos` or `linear`.
+    """
+
+    STEP_UNIT = "step"
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        T_max: int,
+        swa_start: int,
+        swa_lr: float,
+        min_lr: float = 0.0,
+        anneal_steps: int = 10,
+        anneal_strategy: str = "cos",
+        last_epoch: int = -1,
+    ) -> None:
+        if T_max < 1:
+            raise ValueError(f"T_max must be >= 1, got {T_max}.")
+        if swa_start < 1:
+            raise ValueError(f"swa_start must be >= 1, got {swa_start}.")
+        if swa_lr <= 0.0:
+            raise ValueError(f"swa_lr must be > 0, got {swa_lr}.")
+        if min_lr < 0.0:
+            raise ValueError(f"min_lr must be >= 0, got {min_lr}.")
+        if anneal_steps < 0:
+            raise ValueError(f"anneal_steps must be >= 0, got {anneal_steps}.")
+        if anneal_strategy not in ("cos", "linear"):
+            raise ValueError(f"anneal_strategy must be cos or linear, got {anneal_strategy!r}.")
+
+        self.T_max = int(T_max)
+        self.swa_start = int(swa_start)
+        self.swa_lr = float(swa_lr)
+        self.min_lr = float(min_lr)
+        self.anneal_steps = int(anneal_steps)
+        self.anneal_strategy = str(anneal_strategy)
+
+        super().__init__(optimizer, last_epoch)
+
+    def _cosine(self, base_lr: float, step: int) -> float:
+        # clamped, so a `swa_start` past `T_max` holds at `min_lr` instead of climbing back up
+        progress = min(step, self.T_max) / self.T_max
+        return self.min_lr + (base_lr - self.min_lr) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    def _lr_at(self, base_lr: float, step: int) -> float:
+        if step < self.swa_start:
+            return self._cosine(base_lr, step)
+
+        if self.anneal_steps == 0:
+            return self.swa_lr
+
+        progress = min((step - self.swa_start) / self.anneal_steps, 1.0)
+        if self.anneal_strategy == "linear":
+            alpha = progress
+        else:
+            alpha = 0.5 * (1.0 - math.cos(math.pi * progress))
+
+        return self.swa_lr * alpha + self._cosine(base_lr, self.swa_start) * (1.0 - alpha)
+
+    def get_lr(self) -> list[float]:  # type: ignore[override]
+        lrs = []
+        for base_lr in self.base_lrs:
+            lrs.append(self._lr_at(float(base_lr), self.last_epoch))
+        return lrs
+
+
 class OneCycleLRWithTail(torch.optim.lr_scheduler.OneCycleLR):
     """OneCycleLR that holds at final_lr after total_steps instead of raising."""
 
@@ -467,7 +691,13 @@ def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRS
         return OneCycleLRWithTail
 
     if scheduler_name == "WSD":
-        return get_wsd_schedule  # type: ignore[return-value]
+        return WSDScheduler
+
+    if scheduler_name == "SWALR":
+        return SWALR
+
+    if scheduler_name == "CosineSWALR":
+        return CosineSWALRScheduler
 
     try:
         torch_scheduler = getattr(torch.optim.lr_scheduler, scheduler_name)
