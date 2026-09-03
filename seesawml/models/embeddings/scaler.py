@@ -124,13 +124,32 @@ def collect_modality_numer_columns(embedders_cfg: Mapping[str, Any]) -> dict[str
 
 
 def collect_categorical_columns(embedders_cfg: Mapping[str, Any]) -> dict[str, list[str]]:
-    """Return `{modality: [field_name, ...]}` for categorical fields only."""
+    """Return `{modality: [sorted_field_name, ...]}` for categorical fields only."""
     result: dict[str, list[str]] = {}
     for mod_name, emb_cfg in embedders_cfg.items():
         cats = [str(f["name"]) for f in emb_cfg.get("fields", []) if f.get("kind") == "categorical"]
         if cats:
-            result[mod_name] = cats
+            result[mod_name] = sorted(cats)
     return result
+
+
+def collect_field_kinds(embedders_cfg: Mapping[str, Any]) -> dict[str, tuple[list[str], list[str]]]:
+    """Return `{modality: (continuous_fields, categorical_fields)}`, the columns `seesawml scale` fits.
+
+    Collate columns the embedder does not read, like the kinematics of the pairwise features, are left out of the fit.
+    """
+    numer = collect_modality_numer_columns(embedders_cfg)
+    categ = collect_categorical_columns(embedders_cfg)
+
+    modalities = set(numer) | set(categ)
+
+    field_kinds: dict[str, tuple[list[str], list[str]]] = {}
+    for modality in sorted(modalities):
+        numer_fields = numer.get(modality, [])
+        categ_fields = categ.get(modality, [])
+        field_kinds[modality] = (numer_fields, categ_fields)
+
+    return field_kinds
 
 
 def _select_nn_scaler_cls(scaler_type: str) -> type[NNFeatureScaler]:
@@ -226,8 +245,7 @@ def _build_source_per_field_scaler(
     # categorical: one CategoricalFeatureScaler per modality
     categ_modules: dict[str, NNFeatureScaler] = {}
     if categ_scaler_type is not None:
-        for mod_name, cats in categ_columns_per_modality.items():
-            cols = sorted(cats)
+        for mod_name, cols in categ_columns_per_modality.items():
             postfix = _modality_postfix(source.name, mod_name)
             categ_scaler = _load_categ_scaler(categ_scaler_type, cols, save_path, postfix, extra_hash)
             categ_modules[mod_name] = NNCategoricalScaler(categ_scaler, column_names=cols)
@@ -288,8 +306,7 @@ def build_per_source_cardinalities(
         categ_scaler_type = feature_scaling.categ_scaler_type
 
         per_modality: dict[str, dict[str, int]] = {}
-        for mod_name, cats in categ_per_modality.items():
-            cols = sorted(cats)
+        for mod_name, cols in categ_per_modality.items():
             postfix = _modality_postfix(source.name, mod_name)
             try:
                 scaler = _load_categ_scaler(categ_scaler_type, cols, save_path, postfix, extra_hash)

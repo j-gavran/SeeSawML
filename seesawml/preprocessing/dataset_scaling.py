@@ -8,6 +8,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
+from seesawml.models.embeddings.scaler import collect_field_kinds
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import (
     add_merge_source_ids_arg,
@@ -37,11 +38,16 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
+    # fit only the fields the embedders read
+    embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
+    field_kinds = collect_field_kinds(embedders_cfg)  # type: ignore[arg-type]
+
     ensure_processors_registered()
     ms_scaler = MultiSourceDatasetScaler(
         config=sources_conf,
         extra_hash=extra_hash,
         extra_processors=list(PROCESSORS_REGISTRY.values()),
+        field_kinds=field_kinds,
     )
 
     if not resolve_merge_source_ids(args, sources_yaml):
@@ -94,6 +100,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             postfix_prefix=primary.name,
             scaler_kwargs=primary.feature_scaling.scaler_params,
             modalities_metadata=primary.collate_config.modalities_metadata,
+            field_kinds=field_kinds,
         )
         scaler.feature_scale()  # fits + saves under primary.name
 

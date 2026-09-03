@@ -26,6 +26,7 @@ from seesawml.models.embeddings.scaler import (
     PerFieldFeatureScaler,
     _modality_postfix,
     collect_categorical_columns,
+    collect_field_kinds,
     collect_field_scaler_types,
     collect_modality_numer_columns,
     collect_quantile_columns,
@@ -143,6 +144,46 @@ def test_collect_categorical_columns() -> None:
     cfg = _embedders_cfg_simple()
     out = collect_categorical_columns(cfg)
     assert out == {"jets": ["jet_flavor"], "events": ["channel"]}
+
+
+def test_collect_categorical_columns_sorts_like_the_numerical_helper() -> None:
+    """Both collectors return sorted lists, so callers do not have to re-sort."""
+    cfg = {
+        "jets": {
+            "fields": [
+                {"name": "z_flavor", "kind": "categorical"},
+                {"name": "a_charge", "kind": "categorical"},
+                {"name": "m_type", "kind": "categorical"},
+            ]
+        }
+    }
+    assert collect_categorical_columns(cfg) == {"jets": ["a_charge", "m_type", "z_flavor"]}
+
+
+def test_collect_field_kinds_matches_the_loader_lists() -> None:
+    """`seesawml scale` fits exactly the columns `_build_source_per_field_scaler` loads:
+    every continuous field (any transform) and every categorical field, both sorted."""
+    cfg = _embedders_cfg_simple()
+    out = collect_field_kinds(cfg)
+    assert out == {
+        "jets": (sorted(["jet_pt", "jet_eta", "jet_btag", "jet_pt_q", "jet_extra"]), ["jet_flavor"]),
+        "events": (["njets"], ["channel"]),
+    }
+    assert collect_field_kinds({}) == {}
+
+
+def test_collect_field_kinds_sorts_both_sides() -> None:
+    cfg = {
+        "jets": {
+            "fields": [
+                {"name": "z_pt", "kind": "continuous"},
+                {"name": "a_eta", "kind": "continuous"},
+                {"name": "z_flavor", "kind": "categorical"},
+                {"name": "a_charge", "kind": "categorical"},
+            ]
+        }
+    }
+    assert collect_field_kinds(cfg) == {"jets": (["a_eta", "z_pt"], ["a_charge", "z_flavor"])}
 
 
 def test_collect_quantile_columns_only_quantile_transforms() -> None:
