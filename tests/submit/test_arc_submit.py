@@ -258,3 +258,21 @@ def test_queue_follows_the_gpu_count():
 def test_slot_defaults_follow_the_gpu_count():
     assert arc_submit._SLOTS_ONE_GPU == 32
     assert arc_submit._SLOTS_WHOLE_NODE == 64
+
+
+def test_payload_forwards_the_allocator_config_when_set(monkeypatch):
+    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+    lines = payload.splitlines()
+
+    export = "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
+    assert export in lines
+    # torch reads it at import, so it has to precede the launcher
+    assert lines.index(export) < lines.index("python -m seesawml.utils.setup.run_setup")
+
+
+def test_payload_leaves_the_allocator_alone_when_unset(monkeypatch):
+    monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
+    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+
+    assert "PYTORCH_CUDA_ALLOC_CONF" not in payload

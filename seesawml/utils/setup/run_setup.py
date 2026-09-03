@@ -1,5 +1,6 @@
 import os
 import platform
+import shlex
 from pathlib import Path
 
 from rich import box
@@ -39,6 +40,21 @@ CREATED = {
     "ANALYSIS_ML_LOGS_DIR",
 }
 
+FORWARDED = {
+    "PYTORCH_CUDA_ALLOC_CONF": "CUDA caching allocator options",
+}
+
+
+def forwarded_exports() -> list[str]:
+    """`export NAME=value` lines for every `FORWARDED` variable set in this shell."""
+    lines = []
+    for name in sorted(FORWARDED):
+        value = os.environ.get(name)
+        if value:
+            lines.append(f"export {name}={shlex.quote(value)}")
+
+    return lines
+
 
 def print_motd() -> None:
     current_file_path = Path(__file__).resolve()
@@ -77,6 +93,11 @@ def check_exported_paths() -> None:
         if value is None:
             table.add_row(variable, desc, "[red]Not set[/red]" if not opt else "[yellow]Not set (optional)[/yellow]")
         else:
+            table.add_row(variable, desc, f"[green]{value}[/green]")
+
+    for variable, desc in sorted(FORWARDED.items()):
+        value = os.environ.get(variable)
+        if value:
             table.add_row(variable, desc, f"[green]{value}[/green]")
 
     console.print(table)

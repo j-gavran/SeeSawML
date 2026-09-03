@@ -6,7 +6,7 @@ from pathlib import Path
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
-from seesawml.utils.setup.run_setup import EXPORTED
+from seesawml.utils.setup.run_setup import EXPORTED, FORWARDED, forwarded_exports
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
     cli_arguments,
@@ -230,6 +230,9 @@ def _build_job_body(
         if key.startswith("ANALYSIS_"):
             body += f'export {key}="{os.environ[key]}"\n'
 
+    for line in forwarded_exports():
+        body += f"{line}\n"
+
     body += f'export TMPDIR="{tmpdir}"\nexport SRUN_CPUS_PER_TASK="${{SLURM_CPUS_PER_TASK}}"\n\n'
 
     gpu_flags = "--gpu --nccl-cu13 " if use_gpu else ""
@@ -238,6 +241,9 @@ def _build_job_body(
     env_fwd = "-e TMPDIR -e OMP_NUM_THREADS -e COLUMNS -e PYTHONFAULTHANDLER"
     if use_gpu:
         env_fwd += " -e NCCL_DEBUG -e MASTER_ADDR -e MASTER_PORT -e SLURM_NODEID"
+
+    for name in sorted(FORWARDED):
+        env_fwd += f" -e {name}"
 
     inner = f'mkdir -p "$TMPDIR" && source "{setup_script}" && {cli_invocation}'
     body += (

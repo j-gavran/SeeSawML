@@ -10,6 +10,7 @@ from pathlib import Path
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.setup.run_setup import forwarded_exports
 from seesawml.utils.submit.arc_handler import IMAGE_NAME, PREPARED_DIRS, PREPARED_NAME, ArcDriver, ArcHandler
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
@@ -369,6 +370,10 @@ def _build_payload(subcommand: str, tag: str, wheel_name: str, runtime_overrides
         "fi\n"
     )
     command += f"export PYTHONPATH={site_packages}:${{PYTHONPATH:-}}\n"
+
+    for line in forwarded_exports():
+        command += f"{line}\n"
+
     command += "python -m seesawml.utils.setup.run_setup\n\n"
 
     command += 'if [ "${SEESAWML_NPROC}" -gt 1 ]; then\n'

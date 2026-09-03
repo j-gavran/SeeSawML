@@ -36,6 +36,15 @@ These five variables must be set. The setup script does not stop when one of the
 !!! tip "File staging on EOS"
     On lxplus or any system where data lives on EOS, set `ANALYSIS_ML_USE_TMP="1"`. The `TmpStager` will copy files to local `/tmp` before each job, which avoids repeated network round-trips and can cut I/O time significantly.
 
+!!! tip "Variable-length batches and the CUDA allocator"
+    The packed (`varlen`) layout gives every batch a different token and pair count, so the allocator keeps asking for blocks of new sizes. The cached memory then fills with holes, `nvidia-smi` climbs, and a large request near the limit forces a synchronizing `cudaFree` of the whole cache (the run logs `memory allocation failed with OOM ... ` and continues). Set
+
+    ```shell
+    export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
+    ```
+
+    to let the allocator remap freed pages for new block sizes instead.
+
 !!! note "The setup script makes four directories"
     The script makes `ANALYSIS_ML_DATA_DIR`, `ANALYSIS_ML_RESULTS_DIR`, `ANALYSIS_ML_MODELS_DIR`, and `ANALYSIS_ML_LOGS_DIR` when they do not exist. The other variables must point at something that exists.
 

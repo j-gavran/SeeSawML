@@ -6,7 +6,7 @@ from pathlib import Path
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
-from seesawml.utils.setup.run_setup import EXPORTED
+from seesawml.utils.setup.run_setup import EXPORTED, forwarded_exports
 from seesawml.utils.submit.condor_handler import CondorHandler
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
@@ -121,6 +121,9 @@ def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: 
         value = os.environ.get(export_name)
         if value is not None:
             command += f"\nexport {export_name}={value}"
+
+    for line in forwarded_exports():
+        command += f"\n{line}"
 
     seesawml_dir = Path(os.path.dirname(os.path.abspath(__file__))).parents[2]
     site_packages = "${TMPDIR}/site-packages"
