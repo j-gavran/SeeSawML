@@ -19,6 +19,8 @@ def _written(handler, gpus=1):
     """Write the job files for a small job and return (worker, payload, xrsl) text."""
     handler.gpus = gpus
     handler.add_runtime_environment("ENV/SINGULARITY", "NULL")
+    if gpus > 0:
+        handler.add_runtime_environment("ENV/GPU", str(gpus))
     if gpus > 1:
         handler.add_runtime_environment("ENV/MULTIGPU")
 
@@ -67,6 +69,22 @@ def test_site_container_is_always_switched_off(handler):
     _, _, xrsl = _written(handler)
 
     assert '(runtimeenvironment="ENV/SINGULARITY" "NULL")' in xrsl
+
+
+def test_gpu_runtime_environment_carries_the_card_count(tmp_path):
+    # the gpu partition rejects a job whose script has no --gres, and the site no
+    # longer adds one for us
+    for gpus in (0, 1, 4):
+        expected = f'(runtimeenvironment="ENV/GPU" "{gpus}")' if gpus else None
+        batch_path = tmp_path / f"gres{gpus}"
+        batch_path.mkdir()
+        handler = ArcHandler(batch_path=str(batch_path), log_path=str(tmp_path), base_dir=str(tmp_path))
+        _, _, xrsl = _written(handler, gpus=gpus)
+
+        if expected is None:
+            assert "ENV/GPU" not in xrsl
+        else:
+            assert expected in xrsl
 
 
 def test_multigpu_runtime_environment_only_above_one_gpu(tmp_path):

@@ -515,6 +515,10 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     # NULL switches off the site container, which is a read-only CVMFS image the
     # job cannot start on a GPU node
     handler.add_runtime_environment("ENV/SINGULARITY", "NULL")
+
+    if args.gpus > 0:
+        handler.add_runtime_environment("ENV/GPU", str(args.gpus))
+
     if args.gpus > 1:
         handler.add_runtime_environment("ENV/MULTIGPU")
 
