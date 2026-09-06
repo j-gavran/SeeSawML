@@ -71,8 +71,11 @@ test:
         # training tests
         - tests/training/test_composed_tracker.py
         - tests/training/test_ema.py
+        - tests/training/test_finetune.py
+        - tests/training/test_finetune_pipeline.py
         - tests/training/test_lr_plateau.py
         - tests/training/test_lr_schedulers.py
+        - tests/training/test_pretrained.py
         - tests/training/test_topk_model_average.py
         - tests/training/test_tracker_tasks.py
         - tests/training/test_weight_regression_trackers.py

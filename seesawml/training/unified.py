@@ -2,12 +2,12 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, cast
 
 import lightning as L
 import torch
 from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
-from lightning.pytorch.utilities.types import OptimizerLRScheduler
+from lightning.pytorch.utilities.types import LRSchedulerTypeUnion, OptimizerLRScheduler
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
 
@@ -18,6 +18,7 @@ from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
 from seesawml.monitoring.trackers import TrackerTask, build_trackers
 from seesawml.training.class_weights import add_class_weights
+from seesawml.training.finetune import FinetuneSchedule
 from seesawml.training.lr_schedulers import select_nn_lr_scheduler
 from seesawml.training.mc_weights import add_mc_weight_normalization
 from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_param_groups
@@ -210,9 +211,16 @@ class UnifiedLightningModule(L.LightningModule):
             model_conf, self.sources_conf, self._tasks, dataset_conf, composer_aux=composer_aux
         )
 
-        # `detach_features` head's spiky loss (e.g. the MDN's 1/sigma^2 NLL) would
-        # dominate one global norm clip and rescale everything else, stealing the
-        # classifier's step - clip each such head as its own group: param id -> task name
+        # per-block learning-rate scales of a finetune run
+        finetune_cfg = self.training_conf.get("finetune", None) if hasattr(self.training_conf, "get") else None
+        self._finetune_schedule: FinetuneSchedule | None = None
+        if finetune_cfg is not None:
+            if OmegaConf.is_config(finetune_cfg):
+                finetune_cfg = OmegaConf.to_container(finetune_cfg, resolve=True)
+
+            self._finetune_schedule = FinetuneSchedule.from_yaml(cast(Mapping[str, Any], finetune_cfg), self.model)
+
+        # `detach_features` to prevent head's spiky loss
         heads = getattr(self.model, "heads", {})
         self._probe_param_ids: dict[int, str] = {}
         for task in self._tasks:
@@ -223,11 +231,7 @@ class UnifiedLightningModule(L.LightningModule):
                 self._probe_param_ids[id(p)] = task.name
 
             if task.embedding_residual and not task.detach_embedding_residual:
-                logging.warning(
-                    f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`. "
-                    "Its gradient still reaches the embedders through the residual, so probe-group "
-                    "clipping no longer contains a spike from this head."
-                )
+                logging.warning(f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`.")
 
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
@@ -928,9 +932,15 @@ class UnifiedLightningModule(L.LightningModule):
             no_decay_1d = bool(optimizer_params.pop("no_decay_1d")) or no_decay_1d
 
         params_or_groups: Any
-        if no_decay_1d:
+        if no_decay_1d or self._finetune_schedule is not None:
             wd = float(optimizer_params.get("weight_decay", 0.0)) if optimizer_params else 0.0
-            params_or_groups = split_no_decay_param_groups(self, weight_decay=wd)
+            prefix_of = self._finetune_prefix_of if self._finetune_schedule is not None else None
+            params_or_groups = split_no_decay_param_groups(
+                self,
+                weight_decay=wd,
+                no_decay_1d=no_decay_1d,
+                prefix_of=prefix_of,
+            )
         else:
             params_or_groups = self.parameters()
 
@@ -942,6 +952,9 @@ class UnifiedLightningModule(L.LightningModule):
 
         scheduler_cfg = self.training_conf.get("scheduler", None)
         if scheduler_cfg is None:
+            if self._finetune_schedule is not None:
+                raise ValueError("training.finetune needs `training.scheduler` with `interval: step`.")
+
             return {"optimizer": optimizer}
 
         scheduler_params_src = scheduler_cfg.get("scheduler_params", None)
@@ -967,6 +980,12 @@ class UnifiedLightningModule(L.LightningModule):
                 f"`scheduler.interval: {required_unit}` in the training YAML."
             )
 
+        if self._finetune_schedule is not None:
+            if interval != "step":
+                raise ValueError(f"training.finetune needs `training.scheduler.interval: step`, got {interval!r}.")
+
+            self._scale_learning_rates(scheduler, step=0)
+
         return {
             "optimizer": optimizer,
             "lr_scheduler": {
@@ -975,6 +994,36 @@ class UnifiedLightningModule(L.LightningModule):
                 "interval": interval,
             },
         }
+
+    def _finetune_prefix_of(self, name: str) -> str:
+        """Finetune block of one of this module's parameters, empty outside the backbone."""
+        if self._finetune_schedule is None or not name.startswith("model."):
+            return ""
+
+        return self._finetune_schedule.prefix_of(name.removeprefix("model."))
+
+    def _scale_learning_rates(self, scheduler: LRSchedulerTypeUnion, step: int) -> None:
+        """Multiply every group's scheduled learning rate by its finetune scale after `step` optimizer steps."""
+        if self._finetune_schedule is None:
+            raise RuntimeError("_scale_learning_rates needs a finetune schedule.")
+
+        for group, base_lr in zip(scheduler.optimizer.param_groups, scheduler.get_last_lr(), strict=True):
+            group["lr"] = base_lr * self._finetune_schedule.scale_at(group.get("prefix", ""), step)
+
+        if step == self._finetune_schedule.unfreeze_after_steps:
+            logging.info(f"Finetune: {list(self._finetune_schedule.freeze)} unfrozen after {step} optimizer steps.")
+
+    def lr_scheduler_step(self, scheduler: LRSchedulerTypeUnion, metric: Any | None) -> None:
+        if self._finetune_schedule is None:
+            super().lr_scheduler_step(scheduler, metric)
+            return None
+
+        # a recursive torch scheduler reads the current lr, so hand it the unscaled one back first
+        for group, base_lr in zip(scheduler.optimizer.param_groups, scheduler.get_last_lr(), strict=True):
+            group["lr"] = base_lr
+
+        super().lr_scheduler_step(scheduler, metric)
+        self._scale_learning_rates(scheduler, self.trainer.global_step)
 
 
 def build_unified_module(

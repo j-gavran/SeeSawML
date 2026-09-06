@@ -48,6 +48,9 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
 | `field_fuser` | `null` | Optional per-modality feed-forward net applied after the fields are combined, plus a `sum`/`cat` combine mode. See [The field fuser net](#the-field-fuser-net). |
 | `skip_embedder` | `false` | Drop the per-field encoders: concatenate the transformed values at their own widths and project once to `dim`. Required by the `onehot` transform. See [Skipping the per-field embedder](#skipping-the-per-field-embedder). |
 
+!!! note "Mapped embedders take the pretrained settings"
+    An embedder reused from a pretrained checkpoint through [`backbone_config.pretrained.embedder_map`](backbone.md#pretrained) takes the pretrained `per_field_norm`, `per_field_weight`, `fuse_norm_type`, `field_fuser` and `skip_embedder` before the model is built, because those decide the fuser tensors it copies. Its `fields` are never inferred: `seesawml prepare` reads them to fit the scalers, so declare them like the pretrained ones.
+
 !!! note "Why two embedder kinds"
     `particle` produces `(B, N, dim)` (dense padded) or `(T, dim)` (varlen) tokens that join the main self-attention sequence. `event` always produces `(B, n_tokens, dim)` side tokens that bypass the varlen pack and feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
 

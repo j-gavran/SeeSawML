@@ -273,6 +273,7 @@ class ParticleTransformer(Backbone):
             norm_type=emb_cfg.norm_type,
             residual=emb_cfg.residual,
             input_affine=emb_cfg.input_affine,
+            zero_init_head=emb_cfg.zero_init_head,
         )
 
         # MET token-injection path (opt-in via `particle_attention.met_injection`)

@@ -103,6 +103,9 @@ Checkpoint behaviour is controlled by `backbone_config.checkpoint`:
 | `checkpoint` not set | Fresh training run. |
 | `checkpoint.load` set, `continue_training: false` | Load weights only, start a fresh run. |
 | `checkpoint.load` set, `continue_training: true` | Resume from checkpoint (restores optimizer, scheduler, and step count). |
+| `pretrained.path` set, `checkpoint.load` unset | Read the architecture from the pretrained checkpoint into the config (every change logged), build the model, copy the `transfer` blocks and `embedder_map` embedders from the pretrained checkpoint, start a fresh run. See [`backbone_config.pretrained`](../config/backbone.md#pretrained). |
+| `pretrained.path` set, `checkpoint.load` set, `continue_training: true` | Resume the finetune run, the architecture still follows the pretrained checkpoint, the transfer is not applied again. |
+| `pretrained.path` set, `checkpoint.load` set, `continue_training: false` | Error, drop one of the two. |
 
 Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`.
 

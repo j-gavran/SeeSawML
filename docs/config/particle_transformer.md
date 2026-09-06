@@ -54,6 +54,7 @@ The shared trunk is an optional learnable per-channel affine on the raw channels
 | `pairwise_embedder.residual` | `true` | Residual connection around each stacked block. |
 | `pairwise_embedder.input_affine` | `false` | Prepend a mask-safe learnable per-channel affine (scale and bias, no running statistics) to the raw pairwise channels. |
 | `pairwise_embedder.per_layer_bias` | `false` | One head projection per attention layer instead of a single shared bias. More expressive, more memory. |
+| `pairwise_embedder.zero_init_head` | `false` | Start the head projections at zero, so the pair bias is exactly zero until the embedder has learned one. For a trunk seeded by [`backbone_config.pretrained`](backbone.md#pretrained) that never saw these pair channels. |
 
 !!! note "When to use `input_affine`"
     The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the embedder a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.

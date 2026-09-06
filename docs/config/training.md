@@ -100,6 +100,35 @@ All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `moment
         no_decay_1d: true
     ```
 
+## `training.finetune`
+
+Per-block learning rates for a run started by [`backbone_config.pretrained`](backbone.md#pretrained). A block is the start of a parameter name, as PyTorch names the parameters of the backbone: `main_encoder` covers every parameter under the encoder, such as `main_encoder.layers.0.attn.to_q.weight`, and `composer.embedders.jet` covers the jet embedder only. When two blocks cover the same parameter, the longer, more specific one wins.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `freeze` | `[]` | Blocks that train at learning rate zero during the first stage. |
+| `unfreeze_after_steps` | `null` | Optimizer steps of the first stage. After that many steps the frozen blocks train at their `lr_scales` value. `null` keeps them frozen for the whole run. |
+| `lr_scales` | `{}` | Multiplier of the scheduled learning rate per block, `1.0` for blocks not listed. |
+
+A frozen block keeps its parameters in the optimizer and its gradients flowing, only its learning rate is zero (AdamW then changes nothing, weight decay included). The scale is applied after every scheduler step, so the block needs a `training.scheduler` with `interval: step`.
+
+!!! example "Finetune recipe"
+    Stage 1 (the warmup epoch): the pretrained body sits still while the fresh embedders, the pair bias, and the head learn to speak to it. Stage 2: everything trains, the body at a tenth of the peak rate, the reused embedder at a third.
+    ```yaml
+    training:
+      optimizer:
+        optimizer_name: AdamW
+        optimizer_params: {lr: 5.0e-4, weight_decay: 0.01, no_decay_1d: true}
+      scheduler:
+        scheduler_name: OneCycleLRWithTail
+        interval: step
+        scheduler_params: {steps_per_epoch: 4096, epochs: 20, max_lr: 5.0e-4, pct_start: 0.05}
+      finetune:
+        freeze: [main_encoder, pool, query_combiner]
+        unfreeze_after_steps: 4096
+        lr_scales: {main_encoder: 0.1, pool: 0.1, query_combiner: 0.1, composer.embedders.jet: 0.3}
+    ```
+
 ## `training.scheduler`
 
 The whole block is optional. Remove `scheduler` from the config to train at the constant learning rate of `optimizer_params.lr`. Do not write `scheduler_name: null` for this, because the run then stops with a `TypeError`.

@@ -513,6 +513,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         norm_type: str | None = None,
         residual: bool = True,
         input_affine: bool = False,
+        zero_init_head: bool = False,
     ) -> None:
         """Feed-forward shared linear -> per-layer Linear embedding for pairwise features.
 
@@ -546,6 +547,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
         input_affine : bool, optional
             Prepend a mask-safe learnable per-channel affine over the raw features.
             Default `False`.
+        zero_init_head : bool, optional
+            Zero the head projections, so the bias is exactly zero until the
+            embedder has learned one. A pretrained encoder then starts without
+            a pair bias it was not trained with. Default `False`.
 
         Note
         ----
@@ -580,7 +585,13 @@ class PairwiseFeaturesEmbedder(nn.Module):
         )
         self.shared_lin = nn.Sequential(*shared_lin)
 
-        self.head_projs = nn.ModuleList([nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)])
+        heads = [nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)]
+        if zero_init_head:
+            for head in heads:
+                nn.init.zeros_(head.weight)
+                nn.init.zeros_(head.bias)
+
+        self.head_projs = nn.ModuleList(heads)
 
         self._force_is_in_onnx_export = False
 

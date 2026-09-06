@@ -10,9 +10,10 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
+from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
-from seesawml.inference.topk_model_average import CheckpointEnsemble
+from seesawml.training.pretrained import PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from seesawml.utils.helpers import write_resolved_config
@@ -187,7 +188,26 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     ckpt = _should_load_checkpoint(config.resolve_load_path(), resume_if_exists)
     continue_training = bool(config.backbone_config.checkpoint.get("continue_training", False))
 
+    pretrained_cfg = config.backbone_config.get("pretrained", None)
+    if ckpt and pretrained_cfg is not None and not continue_training:
+        raise ValueError(
+            f"backbone_config.pretrained.path and checkpoint.load={ckpt!r} are both set. Drop one of them, or set "
+            "checkpoint.continue_training: true to resume a finetune run (the transfer is not applied again)."
+        )
+
+    pretrained: PretrainedCheckpoint | None = None
+    if pretrained_cfg is not None:
+        pretrained_config = PretrainedConfig.from_yaml(OmegaConf.to_container(pretrained_cfg, resolve=True))
+        pretrained = PretrainedCheckpoint.load(pretrained_config)
+        pretrained.apply_architecture(config)
+
     if ckpt:
+        if pretrained is not None:
+            logging.info(
+                "Resuming a finetune run: the architecture follows the pretrained checkpoint, "
+                "the transfer is not applied again."
+            )
+
         model = load_checkpoint(
             ckpt,
             plot_dir=config.experiment_config.get("tracker_path", None),
@@ -196,6 +216,8 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         dm = _build_dm(config)
     else:
         model, dm = _build_module_and_dm(config)
+        if pretrained is not None:
+            pretrained.load_weights(model)
 
     trainer = _build_trainer(config)
 
@@ -258,6 +280,13 @@ train = Command(
         "  - continue_training=false  load weights only, start a fresh training run.\n"
         "  - load unset               fresh training run, no checkpoint loaded.\n"
         "  - resume_if_exists=true    if `load` is missing on disk, start fresh instead of erroring\n"
+        "\n"
+        "Finetuning (requires `backbone_config.pretrained`):\n"
+        "  - pretrained.path set      read the architecture from that checkpoint into the config (every change\n"
+        "                             logged), build the model, copy the `transfer` blocks and `embedder_map`\n"
+        "                             embedders, start a fresh run.\n"
+        "  - with checkpoint.load     only together with continue_training=true (resume, the architecture still\n"
+        "                             follows the pretrained checkpoint, no transfer).\n"
     ),
     run=_train_run,
 )

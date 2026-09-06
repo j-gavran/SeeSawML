@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import torch
@@ -43,6 +43,7 @@ def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> type[torch.
     if prefer_torch and torch_optimizer is not None:
         logging.info(f"Using PyTorch optimizer: {optimizer_name}")
         return torch_optimizer
+
     if lib_optimizer is not None:
         logging.info(f"Using pytorch-optimizer optimizer: {optimizer_name}")
         return lib_optimizer
@@ -54,15 +55,26 @@ def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> type[torch.
     )
 
 
-def split_no_decay_param_groups(model: torch.nn.Module, weight_decay: float) -> list[dict[str, Any]]:
-    """Build two AdamW-style parameter groups: `decay` and `no_decay`.
+def split_no_decay_param_groups(
+    model: torch.nn.Module,
+    weight_decay: float,
+    no_decay_1d: bool = True,
+    prefix_of: Callable[[str], str] | None = None,
+) -> list[dict[str, Any]]:
+    """Build the AdamW-style parameter groups: `decay` and `no_decay`, split further by block.
 
     No-decay covers:
 
     * any parameter with `dim() < 2`
     * any parameter owned by an `nn.Embedding` module
 
-    Frozen params (`requires_grad=False`) are excluded from both groups.
+    `prefix_of` maps a parameter name to its block (the finetune schedule), an
+    empty string for the rest. Each block then gets its own pair of groups,
+    labelled `prefix` and `name` (`main_encoder.decay`, `rest.no_decay`), the
+    name being what the learning-rate monitor logs. Parameters with
+    `requires_grad=False` are excluded from every group. A block frozen by
+    `training.finetune` keeps its parameters here and trains at learning rate
+    zero instead, so neither its update nor its weight decay moves anything.
     """
     embedding_param_ids: set[int] = set()
     for module in model.modules():
@@ -70,25 +82,32 @@ def split_no_decay_param_groups(model: torch.nn.Module, weight_decay: float) -> 
             for param in module.parameters(recurse=False):
                 embedding_param_ids.add(id(param))
 
-    decay: list[Parameter] = []
-    no_decay: list[Parameter] = []
-
-    for _, param in model.named_parameters():
+    # (block, no_decay) -> params, in first-seen order
+    grouped: dict[tuple[str, bool], list[Parameter]] = {}
+    for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
-        if param.dim() < 2 or id(param) in embedding_param_ids:
-            no_decay.append(param)
-        else:
-            decay.append(param)
 
-    logging.info(f"Optimizer no_decay split: decay={len(decay)} params, no_decay={len(no_decay)} params.")
+        prefix = prefix_of(name) if prefix_of is not None else ""
+        no_decay = no_decay_1d and (param.dim() < 2 or id(param) in embedding_param_ids)
+        grouped.setdefault((prefix, no_decay), []).append(param)
 
     groups: list[dict[str, Any]] = []
-    if decay:
-        groups.append({"params": decay, "weight_decay": weight_decay})
+    for (prefix, no_decay), params in grouped.items():
+        group: dict[str, Any] = {"params": params, "weight_decay": 0.0 if no_decay else weight_decay}
+        if prefix_of is not None:
+            block = prefix if prefix else "rest"
+            group["prefix"] = prefix
+            group["name"] = f"{block}.no_decay" if no_decay else f"{block}.decay"
 
-    if no_decay:
-        groups.append({"params": no_decay, "weight_decay": 0.0})
+        groups.append(group)
+
+    counts: list[str] = []
+    for group in groups:
+        label = group.get("name", "no_decay" if group["weight_decay"] == 0.0 else "decay")
+        counts.append(f"{label}={len(group['params'])}")
+
+    logging.info(f"Optimizer parameter groups: {', '.join(counts)}.")
 
     return groups
 

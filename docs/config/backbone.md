@@ -11,6 +11,30 @@ Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
 | `continue_training` | `false` | `true` resumes optimizer, scheduler, and step count. `false` loads weights only and starts a fresh run. |
 | `resume_if_exists` | `false` | `true` starts fresh instead of erroring when `load` is missing on disk (idempotent resume). Set automatically by [`seesawml slurm --n-resubmit`](../start/slurm.md#self-resubmitting-chains) so the first chain link starts fresh and later links resume. |
 
+## `pretrained`
+
+Start a new run with the weights of another run's checkpoint. The model is built from the current config, the listed parts are copied from the pretrained checkpoint, and a new run starts (fresh optimizer, scheduler, and step count). Use it to finetune: a transformer trained on one dataset keeps its attention encoder and pooling while the input embedders and the heads of the new dataset start from scratch. Use it with [`training.finetune`](training.md#trainingfinetune) to hold the copied parts still at first. The architecture of the copied parts is read from the checkpoint.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `path` | (required) | Absolute path of the pretrained `.ckpt`. |
+| `transfer` | `[]` | Top-level blocks of the model to copy: `main_encoder`, `pool`, `query_combiner`, `pairwise_embedder`, `token_conditioning`, `heads`, `composer`. Every tensor of a listed block must exist with the same shape on both sides. Everything not listed keeps its fresh initialisation. |
+| `embedder_map` | `{}` | Reuse a pretrained embedder for a modality of this run: e.g. `jet: {from: events, fields: {jet_e: jet_energy}}` gives the `jet` embedder the weights of the pretrained `events` embedder. Fields are matched by name, `fields` renames the ones that differ (`jet_e` takes `jet_energy`), and a field the pretrained embedder does not have starts fresh. The fuser settings (`per_field_norm`, `per_field_weight`, `fuse_norm_type`, `field_fuser`, `skip_embedder`) come from the checkpoint too, the field list stays yours. The short form `jet: events` renames nothing. |
+
+!!! warning "Two blocks change their meaning with the data"
+    `token_conditioning` can only be transferred when the current run declares exactly the pretrained embedders in the same order: its rows are the modality ids, which are the declaration order. `pairwise_embedder` can only be transferred when the pairwise channels are the same. For a new dataset leave both out of `transfer`: copy the rows you want through `embedder_map`, and let the pair bias start from zero with [`pairwise_embedder.zero_init_head`](particle_transformer.md#pairwise-embedder).
+
+!!! example "A jet tagger encoder on an event classifier"
+    The JetClass model embeds constituents (`part`) and one jet-level token (`events`). The event-level run embeds jets, leptons, and MET. The jet-level embedder of the pretrained model is what an event-level jet needs, the constituent one is not.
+    ```yaml
+    pretrained:
+      path: /path/to/jetclass.ckpt
+      transfer: [main_encoder, pool, query_combiner]
+      embedder_map:
+        jet: {from: events, fields: {jet_e: jet_energy}}
+    ```
+
+`pretrained` and `checkpoint.load` together stop the run, unless `continue_training: true` resumes a finetune run (the transfer is then not applied again, which is what a [self-resubmitting chain](../start/slurm.md#self-resubmitting-chains) needs).
 ## `backbone`
 
 | Key | Default | Description |

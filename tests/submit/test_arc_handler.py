@@ -1,7 +1,6 @@
 import subprocess
 
 import pytest
-
 from seesawml.utils.submit.arc_handler import APPTAINER, PREPARED_NAME, ArcHandler
 
 
