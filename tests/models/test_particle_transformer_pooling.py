@@ -18,8 +18,9 @@ from seesawml.models.attention.particle_attention.config import (
 )
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
+from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
-from seesawml.models.embeddings.config import FieldSpec
+from seesawml.models.embeddings.config import DenseTokenStream, FieldSpec, VarlenTokenStream
 from seesawml.models.embeddings.embedders import ParticleEmbedder
 from seesawml.models.tasks.base import Task
 from seesawml.models.tasks.classification import ClassificationTask
@@ -178,3 +179,108 @@ def test_per_task_still_works() -> None:
         out = model(_make_batch(B))
     assert out["t_a"].shape == (B, 3)
     assert out["t_b"].shape == (B, 1)
+
+
+# ---------------------------------------------------------------------------
+# The global-token readout: `pooling.kind='class'` reading a prepended group
+# ---------------------------------------------------------------------------
+
+
+def _build_global_token_pt(group: str = "cls") -> ParticleTransformer:
+    """A ParT whose CLS token is prepended onto the main stream and read out directly.
+
+    `pre_backbone_groups=["cls"]` with no class-attention tail is the L-GATr
+    readout: the token attends with the particles in every encoder layer, and
+    `pooling.kind='class'` reads it afterwards instead of building a pool.
+    """
+    composer = Composer(
+        embedders={"jets": _emb()},
+        dim=DIM,
+        add_cls=True,
+        n_registers=1,  # a second side group, to prove `group` selects one
+        expected_max_tokens={"jets": N_JETS},
+    )
+    specs = [
+        ParticleFeatureSpec(
+            object_name="jets",
+            pt="jet_pt",
+            eta="jet_eta",
+            phi="jet_phi",
+            energy="jet_e",
+            quantities=("delta_r", "kt", "z", "m2"),
+        )
+    ]
+    model_config = ParticleTransformerConfig(particle_attention=ParticleAttentionConfig(specs=specs))
+    block = AttentionBlockConfig(embedding_dim=DIM, heads=HEADS, dim_head=DIM_HEAD, attn_dropout=0.0, ff_dropout=0.0)
+    model = ParticleTransformer(
+        attn_config=AttentionEncoderConfig(block=block, depth=DEPTH),
+        tasks=ClassificationTask(n_classes=3, task_name="cls_task"),
+        model_config=model_config,
+        composer=composer,
+        pooling_config=PoolingConfig(kind="class", mode="shared", group=group),
+        stream_fuser=StreamFuser(dim=DIM, pre_backbone_groups=["cls"], class_attn_groups=[]),
+        use_varlen=False,
+    )
+    model.eval()
+    return model
+
+
+def _capture_readout(
+    model: ParticleTransformer, batch: dict[str, dict[str, torch.Tensor]]
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, DenseTokenStream | VarlenTokenStream]:
+    """One forward, returning the logits, the vector `_pool_cls` produced and the stream it read."""
+    captured: list[tuple[torch.Tensor, DenseTokenStream | VarlenTokenStream]] = []
+    original = model._pool_cls
+
+    def spy(stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
+        pooled = original(stream)
+        captured.append((pooled, stream))
+        return pooled
+
+    model._pool_cls = spy  # type: ignore[method-assign]
+    with torch.no_grad():
+        logits = model(batch)
+    model._pool_cls = original  # type: ignore[method-assign]
+
+    pooled, stream = captured[0]
+    return logits, pooled, stream
+
+
+def test_global_token_readout_reads_the_prepended_group() -> None:
+    """The pooled vector is the CLS side token after the encoder, and no pool module is built."""
+    model = _build_global_token_pt()
+    assert model.pool is None
+    assert model._n_pre == 1  # the CLS token joins the main stream
+
+    logits, pooled, stream = _capture_readout(model, _make_batch(batch=3))
+
+    assert logits["cls_task"].shape == (3, 3)
+    assert stream.side is not None
+    start, stop = stream.side.slices["cls"]
+    torch.testing.assert_close(pooled, stream.side.tokens[:, start:stop].mean(dim=1))
+
+    # the token came back changed, so it really travelled through the encoder
+    composer = model.composer
+    assert composer is not None
+    cls_param = composer.cls
+    assert cls_param is not None
+    assert not torch.allclose(pooled[0], cls_param[0, 0])
+
+
+def test_the_group_selects_which_side_tokens_are_read() -> None:
+    """Reading the registers group gives a different vector than reading CLS."""
+    batch = _make_batch(batch=2)
+    cls_model = _build_global_token_pt(group="cls")
+    reg_model = _build_global_token_pt(group="registers")
+    reg_model.load_state_dict(cls_model.state_dict())
+
+    _, pooled_cls, _ = _capture_readout(cls_model, batch)
+    _, pooled_reg, _ = _capture_readout(reg_model, batch)
+
+    assert not torch.allclose(pooled_cls, pooled_reg)
+
+
+def test_a_missing_group_names_what_is_available() -> None:
+    model = _build_global_token_pt(group="events")
+    with pytest.raises(RuntimeError, match=r"pooling.group='events' is not a side-token group"):
+        model(_make_batch(batch=2))

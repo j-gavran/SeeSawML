@@ -20,10 +20,19 @@ class PoolingConfig:
 
     `kind`:
 
-      - `"class"` - read the CLS side token (one shared vector for
-        every task).
+      - `"class"` - read a side-token group after the backbone (one
+        shared vector for every task): by default the CLS token of the
+        class-attention tail, or with `group` any group the StreamFuser
+        prepended onto the main stream, which then travelled through
+        every encoder layer as a global token.
       - `"cross"` - cross-attention pool (`AttentionPooling` /
         `VarlenAttentionPooling`) over the post-backbone stream.
+
+    `group`:
+
+      Name of the side-token group `kind="class"` reads (default
+      `"cls"`). The group's tokens are averaged, so a one-token group
+      such as a prepended `events` token is read as is.
 
     `mode`:
 
@@ -62,6 +71,7 @@ class PoolingConfig:
 
     kind: str = "class"
     mode: str = "shared"
+    group: str = "cls"
     n_queries: int = 4
     combine: str = "concat"
     query_dropout: float = 0.0
@@ -69,6 +79,15 @@ class PoolingConfig:
     def __post_init__(self) -> None:
         if self.kind not in ("class", "cross"):
             raise ValueError(f"PoolingConfig.kind must be 'class' or 'cross', got {self.kind!r}.")
+
+        if not self.group:
+            raise ValueError("PoolingConfig.group must name a side-token group, got an empty string.")
+
+        if self.group != "cls" and self.kind != "class":
+            raise ValueError(
+                f"PoolingConfig(group={self.group!r}) requires kind='class', got kind={self.kind!r}. "
+                "Only the class readout picks a side-token group."
+            )
 
         if self.mode not in ("shared", "per_task", "multi_query"):
             raise ValueError(f"PoolingConfig.mode must be 'shared', 'per_task' or 'multi_query', got {self.mode!r}.")
@@ -112,14 +131,16 @@ class PoolingConfig:
 
         mode = str(cfg.get("mode", "shared"))
         if mode != "multi_query":
-            stray = sorted(k for k in ("n_queries", "combine", "query_dropout") if k in cfg)
+            stray = sorted(k for k in ("n_queries", "combine", "query_dropout") if cfg.get(k) is not None)
             if stray:
                 raise ValueError(f"PoolingConfig: {stray} are only valid with mode='multi_query', got mode={mode!r}.")
-            return cls(kind=str(cfg.get("kind", "class")), mode=mode)
+
+            return cls(kind=str(cfg.get("kind", "class")), mode=mode, group=str(cfg.get("group", "cls")))
 
         return cls(
             kind=str(cfg.get("kind", "class")),
             mode=mode,
+            group=str(cfg.get("group", "cls")),
             n_queries=int(cfg.get("n_queries", 4)),
             combine=str(cfg.get("combine", "concat")),
             query_dropout=float(cfg.get("query_dropout", 0.0)),

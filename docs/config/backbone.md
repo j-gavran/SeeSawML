@@ -56,7 +56,8 @@ Start a new run with the weights of another run's checkpoint. The model is built
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `kind` | `class` | `class` uses a CLS token with class-attention tail (from [arxiv:2103.17239](https://arxiv.org/abs/2103.17239)). `cross` uses learnable cross-attention queries. |
+| `kind` | `class` | `class` reads one side-token group after the backbone and builds no pooling module. By default that is a CLS token with a class-attention tail (from [arxiv:2103.17239](https://arxiv.org/abs/2103.17239)); with `group` it is any group the [stream fuser](features.md#stream_fuser) prepended onto the main stream, which is the global-token readout described below. `cross` uses learnable cross-attention queries. |
+| `group` | `cls` | Which side-token group `kind: class` reads. The group's tokens are averaged, so a one-token group is read as is. Only `kind: class` may set it. |
 | `mode` | `shared` | How the cross-attention queries feed the task heads. `shared` produces one pooled vector for all heads. `per_task` gives each head its own single query. `multi_query` gives each head its own block of `n_queries` queries, combined into one richer vector. `per_task` and `multi_query` require `kind: cross`. |
 | `n_queries` | `4` | The number of pooling queries for each task. The minimum value is `1`. Use this key only with `mode: multi_query`. |
 | `combine` | `concat` | How the model merges the `n_queries` views of a task into one vector. `concat` puts the views in one row, then projects them with a learned linear layer. `mean` calculates the average of the views and adds no parameters. Use this key only with `mode: multi_query`. |
@@ -71,8 +72,29 @@ Start a new run with the weights of another run's checkpoint. The model is built
 !!! warning "Cross pooling replaces the CLS token"
     `kind: cross` and a CLS token are not compatible. Set `add_cls: false` in the [composer](features.md#composer) when you use `kind: cross`. If the composer makes a CLS token, the run stops with an error.
 
-!!! warning "Class pooling is dense-only"
-    The class-attention tail is not supported on the varlen layout - a varlen source with `kind: class` and configured class-attention groups raises at the first forward. Use `kind: cross` for varlen models.
+!!! warning "The class-attention tail is dense-only"
+    The class-attention tail is not supported on the varlen layout - a varlen source with `kind: class` and configured class-attention groups raises at the first forward. The global-token readout below has no tail, so it runs on both layouts.
+
+!!! note "The global-token readout"
+    Give the [stream fuser](features.md#stream_fuser) a `pre_backbone_groups` entry and point `group` at it. That token is placed at the front of the main stream, so it attends with every particle in every encoder layer, and `kind: class` then reads it straight out with no pooling module and no class-attention tail. The global token gathers the event during the backbone rather than in one pooling step afterwards, so it costs no extra parameters.
+
+    ```yaml
+    # features config
+    composer:
+      add_cls: true
+    stream_fuser:
+      pre_backbone_groups: [events, cls]
+      class_attn_groups: []
+
+    # backbone config
+    backbone:
+      pooling:
+        kind: class
+        mode: shared
+        group: cls
+    ```
+
+    A config deriving from one that pools with `mode: multi_query` has to unset the cross-pool keys, since they are only valid with that mode. Set `n_queries`, `combine` and `query_dropout` to `null` and they count as absent.
 
 !!! note "Choosing a pooling mode"
     `shared` is the simplest readout and a good default (used with CLS token). `multi_query` keeps one combined vector per head but lets the pool attend with several queries, so it can gather more of the event before the head sees it. With a single task it is one richer shared readout. With several tasks each head gets its own `n_queries` queries, so the pool allocates `n_tasks * n_queries` queries in total. Use `per_task` when the tasks are very different and each needs its own single-query view.

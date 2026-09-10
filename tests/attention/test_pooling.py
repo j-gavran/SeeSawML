@@ -293,3 +293,53 @@ class TestPoolingConfigMultiQuery:
     def test_from_yaml_rejects_stray_query_dropout(self) -> None:
         with pytest.raises(ValueError):
             PoolingConfig.from_yaml({"kind": "cross", "mode": "shared", "query_dropout": 0.2})
+
+
+class TestPoolingConfigGroup:
+    """`group` picks which side-token group the class readout reads.
+
+    With the group prepended onto the main stream by the StreamFuser this is
+    the global-token readout: the token attends with the particles in every
+    encoder layer and is read out directly, with no pooling module.
+    """
+
+    def test_group_defaults_to_cls(self) -> None:
+        assert PoolingConfig().group == "cls"
+        assert PoolingConfig.from_yaml(None).group == "cls"
+        assert PoolingConfig.from_yaml("class").group == "cls"
+
+    def test_empty_group_rejected(self) -> None:
+        with pytest.raises(ValueError, match="must name a side-token group"):
+            PoolingConfig(group="")
+
+    def test_non_cls_group_requires_the_class_readout(self) -> None:
+        with pytest.raises(ValueError, match="requires kind='class'"):
+            PoolingConfig(kind="cross", group="events")
+
+    def test_from_yaml_reads_the_group(self) -> None:
+        assert PoolingConfig.from_yaml({"kind": "class", "mode": "shared", "group": "events"}).group == "events"
+        # the multi_query branch parses the key too, and defaults it
+        assert PoolingConfig.from_yaml({"kind": "cross", "mode": "multi_query", "n_queries": 2}).group == "cls"
+
+    def test_a_group_cannot_be_combined_with_multi_query(self) -> None:
+        """A non-CLS group needs the class readout and `multi_query` needs the cross pool."""
+        with pytest.raises(ValueError, match="requires kind='cross'"):
+            PoolingConfig.from_yaml({"kind": "class", "mode": "multi_query", "group": "events"})
+
+    def test_explicit_nulls_count_as_absent_multi_query_keys(self) -> None:
+        """A config deriving from a `multi_query` base switches to the class readout by
+        setting the cross-pool keys to `null`, which must not read as stray keys."""
+        cfg = PoolingConfig.from_yaml(
+            {
+                "kind": "class",
+                "mode": "shared",
+                "group": "cls",
+                "n_queries": None,
+                "combine": None,
+                "query_dropout": None,
+            }
+        )
+        assert (cfg.kind, cfg.mode, cfg.group) == ("class", "shared", "cls")
+
+        with pytest.raises(ValueError, match="only valid with mode='multi_query'"):
+            PoolingConfig.from_yaml({"kind": "class", "mode": "shared", "n_queries": 4})

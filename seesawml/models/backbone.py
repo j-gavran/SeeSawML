@@ -213,7 +213,7 @@ class Backbone(ABC, nn.Module):
 
     def _pre_main_encoder_hook(
         self,
-        kin: tuple[torch.Tensor, ...] | None,
+        kin: tuple[torch.Tensor | None, ...] | None,
         dense_stream: DenseTokenStream,
     ) -> None:
         """Hook called between pairwise-bias build and the main encoder.

@@ -667,14 +667,14 @@ class ParticleTransformer(Backbone):
         return per_task_logits
 
     def _pool_cls(self, stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
-        """Return per-event pooled features from the CLS side token."""
-        if stream.side is None or "cls" not in stream.side.slices:
-            raise RuntimeError("ParticleTransformer expects the composer to have a CLS side token!")
+        """Return per-event pooled features from the `pooling.group` side tokens, averaged over the group."""
+        group = self.pooling_config.group
+        if stream.side is None or group not in stream.side.slices:
+            have = sorted(stream.side.slices) if stream.side is not None else []
+            raise RuntimeError(f"pooling.group={group!r} is not a side-token group. Have {have}.")
 
-        start, stop = stream.side.slices["cls"]
-        cls_tokens = stream.side.tokens[:, start:stop]  # [B, n_cls, D]
-
-        return cls_tokens[:, 0]  # [B, D]
+        start, stop = stream.side.slices[group]
+        return stream.side.tokens[:, start:stop].mean(dim=1)  # [B, D]
 
     def _pool_cross(self, stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
         """Return the full `(B, num_queries, D)` cross-attention output.
