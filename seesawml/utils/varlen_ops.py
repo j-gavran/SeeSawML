@@ -7,7 +7,8 @@ def varlen_seq_index(cu_seqlens: torch.Tensor, t_total: int) -> tuple[torch.Tens
     """Return `(seq_id, local_pos)` long tensors of shape `(t_total,)`.
 
     `seq_id[i]` is the sample index of packed token `i`, `local_pos[i]` its
-    position within that sample.
+    position within that sample. Use clamp for compile stability, so idle
+    threads get the last sample and position.
     """
     device = cu_seqlens.device
     cu_long = cu_seqlens.to(torch.long)
@@ -17,7 +18,8 @@ def varlen_seq_index(cu_seqlens: torch.Tensor, t_total: int) -> tuple[torch.Tens
     # `output_size` makes the shapes static, so nothing here syncs or breaks a compiled graph
     seq_id = torch.repeat_interleave(torch.arange(n_samples, device=device), lens, output_size=t_total)
     local_pos = torch.arange(t_total, device=device) - cu_long[:-1].repeat_interleave(lens, output_size=t_total)
-    return seq_id, local_pos
+    # in range on every real token, clamped for the idle threads
+    return seq_id.clamp(min=0, max=n_samples - 1), local_pos.clamp(min=0)
 
 
 def prepend_values_per_sample(
@@ -52,18 +54,20 @@ def prepend_values_per_sample(
 
     new_cu = cu_seqlens + (torch.arange(b + 1, device=device, dtype=torch.int32) * n)
 
-    # token i of sample s moves to position i + (s + 1) * n
-    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens, output_size=t)
-    dst_old = torch.arange(t, device=device) + (seq_id + 1) * n
+    t_out = t + b * n
 
-    out = values.new_zeros((t + b * n, *values.shape[1:]))
+    # token i of sample s moves to position i + (s + 1) * n, clamped for the idle threads
+    seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens, output_size=t)
+    dst_old = (torch.arange(t, device=device) + (seq_id + 1) * n).clamp(min=0, max=t_out - 1)
+
+    out = values.new_zeros((t_out, *values.shape[1:]))
     out[dst_old] = values
 
     # slot j of sample s goes to new_cu[s] + j
     dst_pre = (cu_long[:-1] + torch.arange(b, device=device) * n).unsqueeze(1) + torch.arange(
         n, device=device
     ).unsqueeze(0)
-    out[dst_pre.reshape(-1)] = pre.reshape(b * n, *pre.shape[2:])
+    out[dst_pre.reshape(-1).clamp(min=0, max=t_out - 1)] = pre.reshape(b * n, *pre.shape[2:])
 
     return out, new_cu
 
@@ -84,12 +88,16 @@ def split_prepended_values(
     cu_long = cu_seqlens.to(torch.long)
     lens_main = cu_long[1:] - cu_long[:-1] - n_pre
 
-    pre_idx = cu_long[:-1].unsqueeze(1) + torch.arange(n_pre, device=device).unsqueeze(0)  # (B, n_pre)
+    t_all = values.shape[0]
+
+    # the n_pre slots of sample s start at cu[s], clamped for the idle threads (see `varlen_seq_index`)
+    pre_idx = (cu_long[:-1].unsqueeze(1) + torch.arange(n_pre, device=device).unsqueeze(0)).clamp(min=0, max=t_all - 1)
     pre = values[pre_idx.reshape(-1)].reshape(b, n_pre, *values.shape[1:])
 
-    t_main = values.shape[0] - b * n_pre
+    # token i of sample s sits at i + (s + 1) * n_pre, the inverse of the prepend, clamped likewise
+    t_main = t_all - b * n_pre
     seq_id = torch.repeat_interleave(torch.arange(b, device=device), lens_main, output_size=t_main)
-    src_main = torch.arange(t_main, device=device) + (seq_id + 1) * n_pre
+    src_main = (torch.arange(t_main, device=device) + (seq_id + 1) * n_pre).clamp(min=0, max=t_all - 1)
     main = values[src_main]
 
     cu_main = cu_seqlens - (torch.arange(b + 1, device=device, dtype=torch.int32) * n_pre)
@@ -144,8 +152,7 @@ def split_prepended_stream(
 ) -> tuple[torch.Tensor, VarlenTokenStream]:
     """Inverse of `prepend_stream_per_sample`.
 
-    Returns the dense `(B, n_pre, D)` prepended tokens and the main stream
-    without them.
+    Returns the dense `(B, n_pre, D)` prepended tokens and the main stream without them.
     """
     pre_tokens, main_tokens, cu_main = split_prepended_values(stream.tokens, stream.cu_seqlens, n_pre)
     _, main_mids, _ = split_prepended_values(stream.modality_ids, stream.cu_seqlens, n_pre)
@@ -184,6 +191,7 @@ def pad_stream_to_dense(stream: VarlenTokenStream) -> DenseTokenStream:
     B = stream.cu_seqlens.shape[0] - 1
     N = stream.max_seqlen
     seq_id, local_pos = varlen_seq_index(stream.cu_seqlens, T)
+    local_pos = local_pos.clamp(max=N - 1)  # idle threads again (see `varlen_seq_index`)
 
     tokens_d = torch.zeros(B, N, D, device=device, dtype=tokens.dtype)
     tokens_d[seq_id, local_pos] = tokens
