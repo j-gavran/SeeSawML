@@ -447,7 +447,7 @@ def test_embedder_ff_block_family(activation: str) -> None:
         dropout=0.1,
         norm_type="RMSNorm",
         residual=True,
-        input_affine=True,
+        input_norm=True,
     ).eval()
 
     out = embedder(torch.randn(B, N, N, 5))
@@ -474,11 +474,12 @@ def test_pairwise_embedder_config_parsed() -> None:
                 "dropout": 0.1,
                 "norm_type": "RMSNorm",
                 "residual": False,
-                "input_affine": True,
+                "input_norm": True,
                 "per_layer_bias": True,
             }
         }
     )
+    assert cfg is not None
     assert cfg.embedding_dim == 64
     assert cfg.depth == 3
     assert cfg.activation == "GeGLU"
@@ -486,7 +487,7 @@ def test_pairwise_embedder_config_parsed() -> None:
     assert cfg.dropout == 0.1
     assert cfg.norm_type == "RMSNorm"
     assert cfg.residual is False
-    assert cfg.input_affine is True
+    assert cfg.input_norm is True
     assert cfg.per_layer_bias is True
 
 
@@ -494,6 +495,7 @@ def test_pairwise_embedder_config_defaults() -> None:
     from seesawml.models.attention.particle_attention.config import _build_pairwise_embedder_config
 
     cfg = _build_pairwise_embedder_config({})
+    assert cfg is not None
     assert cfg.embedding_dim is None
     assert cfg.depth == 2
     assert cfg.activation == "SwiGLU"
@@ -501,7 +503,7 @@ def test_pairwise_embedder_config_defaults() -> None:
     assert cfg.dropout == 0.0
     assert cfg.norm_type is None
     assert cfg.residual is True
-    assert cfg.input_affine is False
+    assert cfg.input_norm is True
     assert cfg.per_layer_bias is False
 
 
@@ -779,7 +781,7 @@ def _pair_embedder(input_dim: int, num_heads: int = 4, num_layers: int = 1) -> P
         num_heads=num_heads,
         num_layers=num_layers,
         dropout=0.0,
-        input_affine=True,
+        input_norm=True,
     )
     # Random non-zero parameters, so a dropped channel cannot pass by accident.
     for parameter in embedder.parameters():
@@ -1174,3 +1176,129 @@ def test_tril_pair_indices_compiles_once_for_any_token_count() -> None:
             torch.testing.assert_close(compiled(x), gather_pairs(x))
 
     torch._dynamo.reset()
+
+
+# ===================================================================
+# Input norm: masked batch norm over the valid pairs
+# ===================================================================
+def _mev_pair_rows(n_pairs: int, seed: int) -> torch.Tensor:
+    """`(T, 5)` rows shaped like JetClass `log` channels in MeV: offsets up to 15, spreads 1 to 5."""
+    g = torch.Generator().manual_seed(seed)
+    offsets = torch.tensor([-2.4, 6.3, -2.2, 15.3, 14.7])
+    spreads = torch.tensor([1.7, 2.6, 1.0, 4.4, 5.3])
+    return offsets + spreads * torch.randn(n_pairs, 5, generator=g)
+
+
+def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
+    """In training the trunk sees each channel z-scored over the valid pairs, and only
+    over the pairs whose modalities enable the channel: masked rows and gated entries
+    stay at zero and never enter the statistics."""
+    n = 4096
+    rows = _mev_pair_rows(n, seed=0)
+    pair_mask = torch.zeros(n, dtype=torch.bool)
+    pair_mask[:256] = True  # pairs with a padded token: zeroed rows
+    rows[pair_mask] = 0.0
+    gate = torch.ones(n, 5, dtype=torch.bool)
+    gate[1024:2048, 4] = False  # a channel one modality pair does not enable
+    rows[~gate] = 0.0
+
+    embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=True).train()
+    keep = ~pair_mask.unsqueeze(-1) & gate
+    out = embedder._normalise(rows, keep)
+
+    for c in range(5):
+        live = out[keep[:, c], c]
+        torch.testing.assert_close(live.mean(), torch.tensor(0.0), atol=1e-4, rtol=0)
+        torch.testing.assert_close(live.std(unbiased=False), torch.tensor(1.0), atol=1e-3, rtol=0)
+        expected = (rows[keep[:, c], c] - rows[keep[:, c], c].mean()) / rows[keep[:, c], c].std(unbiased=False)
+        torch.testing.assert_close(live, expected, atol=1e-3, rtol=1e-3)
+    assert torch.equal(out[~keep], torch.zeros(int((~keep).sum())))
+    assert int(embedder.input_norm.num_batches_tracked) == 1
+
+    # the bias at init is O(1) instead of O(3) with the raw MeV logs
+    plain = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=False).eval()
+    plain.load_state_dict(embedder.state_dict(), strict=False)
+    with torch.no_grad():
+        raw = plain.shared_lin(rows[~pair_mask])
+        normed = embedder.shared_lin(out[~pair_mask])
+    assert normed.pow(2).mean().sqrt() < raw.pow(2).mean().sqrt() / 2
+
+
+def test_input_norm_eval_paths_agree_with_running_statistics() -> None:
+    """After training forwards the eval norm applies the running statistics, and the pair-row
+    path, the triangular path and the full-matrix (ONNX) path give the same bias on every
+    real pair, gated channels included."""
+    torch.manual_seed(7)
+    n = 6
+    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=n)
+    mask[0, 4:] = True
+    mask[2, 5] = True
+    calc = _pair_calculator()
+    embedder = _pair_embedder(len(calc.active_quantities)).train()
+
+    # a per-token modality gate: tokens 0 and 1 of every event do not enable the last channel
+    per_token = torch.ones(3, n, 5, dtype=torch.bool)
+    per_token[:, :2, 4] = False
+    gate_dense = per_token.unsqueeze(2) | per_token.unsqueeze(1)
+
+    pairs = _pairs(mask)
+    gate_rows = per_token[pairs[0], pairs[1]] | per_token[pairs[0], pairs[2]]
+    for _ in range(20):
+        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        embedder.pair_forward(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+    norm = embedder.input_norm
+    assert int(norm.num_batches_tracked) == 20
+    assert norm.running_mean.abs().max() > 0.5  # the statistics moved off their init
+
+    embedder.eval()
+    dense, dense_mask = calc(pt, eta, phi, energy, mask)
+    dense = dense * gate_dense
+    with torch.no_grad():
+        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        rows = embedder.pair_forward(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+        triangular = embedder(dense, channel_gate=gate_dense)
+        embedder._force_is_in_onnx_export = True
+        full = embedder(dense, channel_gate=gate_dense)
+        embedder._force_is_in_onnx_export = False
+    assert int(norm.num_batches_tracked) == 20  # eval does not touch the statistics
+
+    valid = (~dense_mask).unsqueeze(1)
+    torch.testing.assert_close(rows * valid, triangular * valid, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(rows * valid, full * valid, atol=1e-6, rtol=1e-5)
+
+
+def test_input_norm_survives_the_ema_callback() -> None:
+    """The running statistics are buffers: `AveragedModel(use_buffers=False)` copies them from
+    the live model at every update, so the checkpointed average carries the current ones, and
+    the callback's parameter-only validation swap leaves the live model's statistics in place."""
+    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+
+    from seesawml.training.ema import EMACallback
+
+    torch.manual_seed(3)
+    pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
+    calc = _pair_calculator()
+    embedder = _pair_embedder(len(calc.active_quantities)).train()
+    callback = EMACallback(window_steps=10)
+    callback._average_model = AveragedModel(embedder, use_buffers=False, multi_avg_fn=get_ema_multi_avg_fn(0.9))
+    norm = embedder.input_norm
+    head = embedder.head_projs[0].weight
+
+    for _ in range(3):
+        _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
+        with torch.no_grad():
+            head.add_(0.1)  # a fake optimizer step so the average differs from the live weights
+        callback._average_model.update_parameters(embedder)
+
+    averaged_norm = callback._average_model.module.input_norm
+    torch.testing.assert_close(averaged_norm.running_mean, norm.running_mean)
+    torch.testing.assert_close(averaged_norm.running_var, norm.running_var)
+    assert int(averaged_norm.num_batches_tracked) == int(norm.num_batches_tracked) == 3
+
+    live_mean, live_var, live_head = norm.running_mean.clone(), norm.running_var.clone(), head.clone()
+    callback._swap_models(embedder)  # validation with the averaged parameters
+    assert not torch.equal(head, live_head)
+    torch.testing.assert_close(norm.running_mean, live_mean)
+    torch.testing.assert_close(norm.running_var, live_var)
+    callback._swap_models(embedder)  # and back
+    torch.testing.assert_close(head, live_head)

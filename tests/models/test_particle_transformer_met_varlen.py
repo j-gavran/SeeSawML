@@ -289,8 +289,8 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
          and combines with kinematic ``(pt, phi)``.
       3. ``pairwise_calculator`` appends the static MET pair channels
          after the kinematic ones.
-      4. ``_apply_quantity_modality_gate`` zeros channels per pair by
-         modality membership.
+      4. ``_quantity_modality_gate`` flags the channels each pair's
+         modalities enable, and the rest are zeroed.
     """
     model = _make_model(use_varlen=True, with_met=True)
     batch = _make_varlen_batch_with_met(
@@ -319,9 +319,9 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
     # masked pairs contribute zero MET channels
     assert (pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0) == pair_features).all()
 
-    gated = model._apply_quantity_modality_gate(pair_features, modality_ids)
-    assert gated.shape == pair_features.shape
-    assert torch.isfinite(gated).all()
+    gate = model._quantity_modality_gate(modality_ids)
+    assert gate.shape == pair_features.shape and gate.dtype == torch.bool
+    assert torch.isfinite(pair_features * gate.to(pair_features.dtype)).all()
 
 
 def test_partial_participation_varlen_constructs() -> None:

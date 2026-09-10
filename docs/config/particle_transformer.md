@@ -41,7 +41,7 @@ Channel gating is per pair and OR-style: a channel is active for the pair $(i, j
 
 ### Pairwise Embedder
 
-The shared trunk is an optional learnable per-channel affine on the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head.
+The shared trunk is a masked batch norm over the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -52,12 +52,9 @@ The shared trunk is an optional learnable per-channel affine on the raw channels
 | `pairwise_embedder.dropout` | `0.0` | Dropout inside the feed-forward blocks. |
 | `pairwise_embedder.norm_type` | `null` | Pre-normalization inside each block (`RMSNorm` or `LayerNorm`). `null` adds no norm. |
 | `pairwise_embedder.residual` | `true` | Residual connection around each stacked block. |
-| `pairwise_embedder.input_affine` | `false` | Prepend a mask-safe learnable per-channel affine (scale and bias, no running statistics) to the raw pairwise channels. |
+| `pairwise_embedder.input_norm` | `true` | Standardise the raw pairwise channels with a masked batch norm. |
 | `pairwise_embedder.per_layer_bias` | `false` | One head projection per attention layer instead of a single shared bias. More expressive, more memory. |
 | `pairwise_embedder.zero_init_head` | `false` | Start the head projections at zero, so the pair bias is exactly zero until the embedder has learned one. For a trunk seeded by [`backbone_config.pretrained`](backbone.md#pretrained) that never saw these pair channels. |
-
-!!! note "When to use `input_affine`"
-    The pairwise observables sit on very different scales, for example `m2` is large while `z` is near zero. `input_affine` gives the embedder a learnable per-channel rescale of those features as a starting point. It carries no running statistics, so unlike batch norm it is safe with padded pairs and per-modality channel gating. It starts as the identity, so turning it on does not change the model at initialization.
 
 ### MET Pairwise Channels
 
@@ -117,7 +114,7 @@ The `met_injection` block enables the separate token-injection path: per-particl
           dropout: 0.0
           norm_type: RMSNorm
           residual: true
-          input_affine: true
+          input_norm: true
           per_layer_bias: false
 
         modalities:

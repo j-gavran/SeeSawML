@@ -272,7 +272,7 @@ class ParticleTransformer(Backbone):
             dropout=emb_cfg.dropout,
             norm_type=emb_cfg.norm_type,
             residual=emb_cfg.residual,
-            input_affine=emb_cfg.input_affine,
+            input_norm=emb_cfg.input_norm,
             zero_init_head=emb_cfg.zero_init_head,
         )
 
@@ -1009,6 +1009,24 @@ class ParticleTransformer(Backbone):
 
         return real_tokens, num_pairs
 
+    def _quantity_modality_gate(
+        self,
+        modality_ids: torch.Tensor,
+        pair_index: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    ) -> torch.Tensor:
+        """Bool gate of the per-pair channels that either token's modality enables.
+
+        `(T, C)` for pair rows given their `(batch_idx, row_idx, col_idx)`, else the `(B, N, N, C)` matrix.
+        """
+        # `_quantity_modality_mask` is a (n_modalities, C) bool buffer
+        per_token = self._quantity_modality_mask[modality_ids]  # (B, N, C)
+
+        if pair_index is not None:
+            batch_idx, row_idx, col_idx = pair_index
+            return per_token[batch_idx, row_idx] | per_token[batch_idx, col_idx]  # (T, C)
+
+        return per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
+
     def _build_pairwise_bias(
         self,
         kin: Kinematics,
@@ -1029,6 +1047,8 @@ class ParticleTransformer(Backbone):
         """
         pt, eta, phi, energy, invalid, modality_ids, flavor = kin
 
+        gate: torch.Tensor | None = None
+
         if self.pairwise_calculator.is_in_onnx_export():
             pair_raw, _ = self.pairwise_calculator(
                 pt,
@@ -1040,9 +1060,10 @@ class ParticleTransformer(Backbone):
                 met_features=met_features,
             )
             if self._needs_quantity_gate:
-                pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids)
+                gate = self._quantity_modality_gate(modality_ids)
+                pair_raw = pair_raw * gate.to(pair_raw.dtype)
 
-            bias = self.pairwise_embedder(pair_raw)
+            bias = self.pairwise_embedder(pair_raw, channel_gate=gate)
         else:
             if real_tokens is None:
                 real_tokens = ~invalid
@@ -1062,11 +1083,20 @@ class ParticleTransformer(Backbone):
                 flavor=flavor,
                 met_features=met_features,
             )
+
             if self._needs_quantity_gate:
-                pair_raw = self._apply_quantity_modality_gate(pair_raw, modality_ids, (batch_idx, row_idx, col_idx))
+                gate = self._quantity_modality_gate(modality_ids, (batch_idx, row_idx, col_idx))
+                pair_raw = pair_raw * gate.to(pair_raw.dtype)
 
             bias = self.pairwise_embedder.pair_forward(
-                pair_raw, pair_mask, batch_idx, row_idx, col_idx, pt.shape[0], pt.shape[1]
+                pair_raw,
+                pair_mask,
+                batch_idx,
+                row_idx,
+                col_idx,
+                pt.shape[0],
+                pt.shape[1],
+                channel_gate=gate,
             )
 
         if scatter_index is not None:
@@ -1075,27 +1105,6 @@ class ParticleTransformer(Backbone):
             idx = self._scatter_index
 
         return self._finalize_bias(bias, idx, n_total)
-
-    def _apply_quantity_modality_gate(
-        self,
-        pair_features: torch.Tensor,
-        modality_ids: torch.Tensor,
-        pair_index: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
-    ) -> torch.Tensor:
-        """Zero out per-pair channels that neither token's modality enables.
-
-        Takes `(T, C)` pair rows with their `(batch_idx, row_idx, col_idx)`, or the `(B, N, N, C)` matrix.
-        """
-        # `_quantity_modality_mask` is a (n_modalities, C) bool buffer
-        per_token = self._quantity_modality_mask[modality_ids]  # (B, N, C)
-
-        if pair_index is not None:
-            batch_idx, row_idx, col_idx = pair_index
-            gate = per_token[batch_idx, row_idx] | per_token[batch_idx, col_idx]  # (T, C)
-        else:
-            gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)  # (B, N, N, C)
-
-        return pair_features * gate.to(pair_features.dtype)
 
     def _finalize_bias(
         self,

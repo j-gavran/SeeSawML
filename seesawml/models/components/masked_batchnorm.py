@@ -78,7 +78,9 @@ class _MaskedBatchNorm(_BatchNorm):
 
         if self.training and self.track_running_stats:
             if self.num_batches_tracked is not None:  # type: ignore
-                self.num_batches_tracked = self.num_batches_tracked + 1  # type: ignore
+                # In place, like `nn.BatchNorm`: DDP broadcasts the buffer tensors it cached at
+                # construction, a rebound attribute would leave that copy behind
+                self.num_batches_tracked.add_(1)  # type: ignore
                 if self.momentum is None:  # use cumulative moving average
                     exponential_average_factor = 1.0 / float(self.num_batches_tracked)
                 else:  # use exponential moving average

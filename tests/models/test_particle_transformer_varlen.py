@@ -388,8 +388,8 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
     # `pair_forward` and stay at zero, where the dense reference path instead
     # leaves the feed-forward stack's bias applied to zeroed features.
     pair_raw, pair_mask = model.pairwise_calculator(*kin[:5])
-    pair_raw = model._apply_quantity_modality_gate(pair_raw, kin[5])
-    expected_core = model.pairwise_embedder(pair_raw)
+    gate = model._quantity_modality_gate(kin[5])
+    expected_core = model.pairwise_embedder(pair_raw * gate.to(pair_raw.dtype), channel_gate=gate)
 
     core = bias[:, :, n_pre : n_pre + max_combined, n_pre : n_pre + max_combined]
     valid = (~pair_mask).unsqueeze(1)  # (B, 1, N, N)

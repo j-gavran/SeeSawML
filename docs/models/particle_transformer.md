@@ -67,20 +67,22 @@ Because the model calculates all the pairwise channels without gradients, only t
 
 The body of the embedder has these parts:
 
-1. An optional per-channel affine layer on the raw channels. For the channel $c$ of the pair $(i, j)$ it calculates
+1. A masked batch norm over the raw channels (`input_norm`, on by default). For the channel $c$ of the pair $(i, j)$ it calculates
 
     $$
-    y_{ijc} = \gamma_c\, x_{ijc} + \beta_c
+    y_{ijc} = \gamma_c\, \frac{x_{ijc} - \mu_c}{\sqrt{\sigma^2_c + \epsilon}} + \beta_c
     $$
 
-    The layer learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel. The initial values are $\gamma_c = 1$ and $\beta_c = 0$. The layer therefore starts as an identity.
+    The mean $\mu_c$ and the variance $\sigma^2_c$ run over the pairs that count for that channel: a padded pair never enters them, and neither does a pair whose modalities leave the channel inactive (see the gating note below). Training uses the statistics of the batch, evaluation the running ones. The norm then learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel, as any batch norm with an affine does.
+
+    The channels need this because they sit on very different scales.
 
 2. A `Linear` layer. This layer projects the channels to the width of the body.
 3. A stack of feed-forward blocks. The blocks use the same `ReLU`, `GELU`, `GeGLU`, and `SwiGLU` variants as the encoder FFN. The pre-norm, the dropout, and the residual connections are optional.
 
 A `Linear` projection then makes the bias values for the attention heads. The embedder has one projection for each attention layer, or one shared projection for all the layers.
 
-Each channel is gated per pair by modality membership. A channel is active for the pair $(i, j)$ when at least one of the two token modalities declares it, and inactive channels are zeroed before the embedder. This is how, for example, flavor-tag channels apply only to pairs that involve a jet.
+Each channel is gated per pair by modality membership. A channel is active for the pair $(i, j)$ when at least one of the two token modalities declares it. Inactive channels are zeroed before the embedder, and the gate also goes to the input norm, so an inactive channel stays out of that channel's statistics and stays exactly zero rather than being shifted off zero by the norm's offset. This is how, for example, flavor-tag channels apply only to pairs that involve a jet.
 
 ## MET Features
 

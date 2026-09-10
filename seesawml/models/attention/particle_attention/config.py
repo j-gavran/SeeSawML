@@ -250,8 +250,8 @@ class PairwiseEmbedderConfig:
         `RMSNorm`, ...). `None` (default) adds no norm.
     residual
         Residual connection around each stacked block (default true).
-    input_affine
-        Learnable per-channel affine on the raw pair channels (default false).
+    input_norm
+        Standardise the raw pair channels with a masked batch norm (default true).
     per_layer_bias
         One head projection per encoder layer instead of a single shared bias
         (default false).
@@ -267,7 +267,7 @@ class PairwiseEmbedderConfig:
     dropout: float = 0.0
     norm_type: str | None = None
     residual: bool = True
-    input_affine: bool = False
+    input_norm: bool = True
     per_layer_bias: bool = False
     zero_init_head: bool = False
 
@@ -510,7 +510,7 @@ def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -
             dropout: 0.1
             norm_type: RMSNorm            # null = no norm
             residual: true
-            input_affine: true
+            input_norm: true
             per_layer_bias: false
             zero_init_head: false
     """
@@ -532,7 +532,7 @@ def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -
         dropout=float(block.get("dropout", 0.0)),
         norm_type=norm_type,
         residual=bool(block.get("residual", True)),
-        input_affine=bool(block.get("input_affine", False)),
+        input_norm=bool(block.get("input_norm", True)),
         per_layer_bias=bool(block.get("per_layer_bias", False)),
         zero_init_head=bool(block.get("zero_init_head", False)),
     )

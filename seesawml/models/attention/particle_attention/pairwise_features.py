@@ -8,6 +8,7 @@ from seesawml.models.attention.particle_attention.calculator_base import Particl
 from seesawml.models.attention.particle_attention.ftag import FTagPairwiseFeatures
 from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
 from seesawml.models.components.ff_blocks import select_ff_block
+from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
 
 
 @functools.lru_cache(maxsize=64)
@@ -487,18 +488,6 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         return pair_features, pair_mask
 
 
-class PerChannelAffine(nn.Module):
-    """Learnable per-channel affine `y = x * weight + bias` over the last (feature) dim."""
-
-    def __init__(self, num_channels: int) -> None:
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(num_channels))
-        self.bias = nn.Parameter(torch.zeros(num_channels))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x * self.weight + self.bias
-
-
 class PairwiseFeaturesEmbedder(nn.Module):
     def __init__(
         self,
@@ -512,7 +501,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         dropout: float = 0.0,
         norm_type: str | None = None,
         residual: bool = True,
-        input_affine: bool = False,
+        input_norm: bool = True,
         zero_init_head: bool = False,
     ) -> None:
         """Feed-forward shared linear -> per-layer Linear embedding for pairwise features.
@@ -542,11 +531,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Pre-normalization applied inside each feed-forward block.
             `None` (default) adds no norm.
         residual : bool, optional
-            Residual connection around each stacked feed-forward block.
-            Default `True`.
-        input_affine : bool, optional
-            Prepend a mask-safe learnable per-channel affine over the raw features.
-            Default `False`.
+            Residual connection around each stacked feed-forward block. Default `True`.
+        input_norm : bool, optional
+            Standardise the raw pair channels with a masked batch norm.
         zero_init_head : bool, optional
             Zero the head projections, so the bias is exactly zero until the
             embedder has learned one. A pretrained encoder then starts without
@@ -567,12 +554,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
         self.output_dim = num_heads
         self.num_layers = num_layers
 
-        shared_lin: list[nn.Module] = []
-        if input_affine:
-            shared_lin.append(PerChannelAffine(input_dim))
+        self.input_norm = MaskedBatchNorm1d(input_dim) if input_norm else None
 
-        shared_lin.append(nn.Linear(input_dim, hidden_dim))
-        shared_lin.append(
+        self.shared_lin = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
             select_ff_block(
                 activation,
                 dim=hidden_dim,
@@ -581,9 +566,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
                 norm_type=norm_type,
                 depth=depth,
                 residual=residual,
-            )
+            ),
         )
-        self.shared_lin = nn.Sequential(*shared_lin)
 
         heads = [nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)]
         if zero_init_head:
@@ -599,7 +583,21 @@ class PairwiseFeaturesEmbedder(nn.Module):
         """True when the bias must be built from the full matrix instead of pair rows."""
         return torch.onnx.is_in_onnx_export() or self._force_is_in_onnx_export
 
-    def forward(self, pairwise_features: torch.Tensor) -> torch.Tensor | list[torch.Tensor]:
+    def _normalise(self, x: torch.Tensor, keep: torch.Tensor | None) -> torch.Tensor:
+        """Masked batch norm of the `(..., C)` channels over the entries with `keep: (..., C)` set, same shape back."""
+        if self.input_norm is None:
+            return x
+
+        channels = x.shape[-1]
+        # the norm wants (N, C, L) with the mask (N, C, L): one "sample" holding every pair
+        flat = x.reshape(-1, channels).transpose(0, 1).unsqueeze(0)
+        flat_keep = keep.reshape(-1, channels).transpose(0, 1).unsqueeze(0).to(x.dtype) if keep is not None else None
+        out = self.input_norm(flat, flat_keep)
+        return out.squeeze(0).transpose(0, 1).reshape(x.shape)
+
+    def forward(
+        self, pairwise_features: torch.Tensor, channel_gate: torch.Tensor | None = None
+    ) -> torch.Tensor | list[torch.Tensor]:
         """Embed pairwise features.
 
         Training goes through `pair_forward` instead, which embeds only the
@@ -609,6 +607,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
         ----------
         pairwise_features : torch.Tensor
             Pairwise features of shape (B, N, N, C).
+        channel_gate : torch.Tensor or None
+            `(B, N, N, C)` bool, True where a pair's modalities enable the
+            channel. Only the input norm reads it, to keep gated zeros out of
+            its statistics and at zero.
 
         Returns
         -------
@@ -618,9 +620,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         """
         if self.is_in_onnx_export():
-            biases = self._forward_full_matrix(pairwise_features)
+            biases = self._forward_full_matrix(pairwise_features, channel_gate)
         else:
-            biases = self._forward_triangular(pairwise_features)
+            biases = self._forward_triangular(pairwise_features, channel_gate)
 
         return biases[0] if self.num_layers == 1 else biases
 
@@ -633,6 +635,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         col_idx: torch.Tensor,
         batch_size: int,
         num_tokens: int,
+        channel_gate: torch.Tensor | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
         """Embed `(T, C)` pair rows into the `(B, output_dim, N, N)` bias.
 
@@ -652,6 +655,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
             `B`, the batch axis of the bias to build.
         num_tokens : int
             `N`, the token axis of the bias to build.
+        channel_gate : torch.Tensor or None
+            `(T, C)` bool, True where the pair's modalities enable the channel.
 
         Returns
         -------
@@ -661,6 +666,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         """
         n = num_tokens
+        if self.input_norm is not None:
+            live = (~pair_mask).unsqueeze(-1).expand_as(pair_features)  # (T, C)
+            pair_features = self._normalise(pair_features, live if channel_gate is None else live & channel_gate)
+
         h = self.shared_lin(pair_features)  # (T, hidden_dim)
         keep = (~pair_mask).unsqueeze(-1).to(h.dtype)
 
@@ -680,12 +689,14 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         return biases[0] if self.num_layers == 1 else biases
 
-    def _forward_full_matrix(self, pairwise_features: torch.Tensor) -> list[torch.Tensor]:
+    def _forward_full_matrix(
+        self, pairwise_features: torch.Tensor, channel_gate: torch.Tensor | None
+    ) -> list[torch.Tensor]:
         """Full NxN matrix processing (ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
         # shared shared linear: (B, N, N, C) -> (B, N, N, hidden_dim)
-        h = self.shared_lin(pairwise_features)
+        h = self.shared_lin(self._normalise(pairwise_features, channel_gate))
 
         # per-head projections: each (B, N, N, output_dim) -> (B, output_dim, N, N)
         outputs: list[torch.Tensor] = []
@@ -695,7 +706,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         return outputs
 
-    def _forward_triangular(self, pairwise_features: torch.Tensor) -> list[torch.Tensor]:
+    def _forward_triangular(
+        self, pairwise_features: torch.Tensor, channel_gate: torch.Tensor | None
+    ) -> list[torch.Tensor]:
         """Lower triangle + diagonal processing with mirroring (faster, not ONNX-compatible)."""
         b, n, _, _ = pairwise_features.shape
 
@@ -703,7 +716,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
         i, j = tril_pair_indices(n, pairwise_features.device)
 
         # shared shared linear on lower triangle: (B, num_pairs, C) -> (B, num_pairs, hidden_dim)
-        h = self.shared_lin(pairwise_features[:, i, j, :])
+        gate = channel_gate[:, i, j, :] if channel_gate is not None else None
+        h = self.shared_lin(self._normalise(pairwise_features[:, i, j, :], gate))
 
         outputs: list[torch.Tensor] = []
         for head in self.head_projs:
