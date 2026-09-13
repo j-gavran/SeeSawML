@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 import re
 from pathlib import Path
@@ -7,6 +6,7 @@ from pathlib import Path
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 
 # the pile reader takes the index off the basename, so a pile can only ever be
 # called p<index>.hdf5
@@ -104,27 +104,29 @@ def _renumber_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     renames, ranges = plan_renumbering(args.directories, args.start)
 
     for directory, index_range in ranges.items():
-        logging.info(f"{directory}: p{index_range.start} to p{index_range.stop - 1} ({len(index_range)} piles)")
+        logger.info(f"{directory}: p{index_range.start} to p{index_range.stop - 1} ({len(index_range)} piles)")
 
     stage_split = ", ".join(f"{directory.name}: {len(index_range)}" for directory, index_range in ranges.items())
-    logging.info(f"Matching stage_split_piles: {{{stage_split}}}")
+    logger.info(f"Matching stage_split_piles: {{{stage_split}}}")
 
     if not renames:
-        logging.info("Every pile is already numbered this way, nothing to do.")
+        logger.info("Every pile is already numbered this way, nothing to do.")
         return
 
     if args.dry_run:
+        width = max((len(source.name) for source, _ in renames[:10]), default=0)
+        lines = [f"Nothing was renamed. Drop --dry-run to rename {len(renames)} file(s):"]
         for source, destination in renames[:10]:
-            logging.info(f"  {source.name} -> {destination.name}  (in {source.parent})")
+            lines.append(f"  {source.name:<{width}} -> {destination.name}  (in {source.parent})")
 
         if len(renames) > 10:
-            logging.info(f"  ... and {len(renames) - 10} more")
+            lines.append(f"  ... and {len(renames) - 10} more")
 
-        logging.info(f"Nothing was renamed. Drop --dry-run to rename {len(renames)} file(s).")
+        logger.info("\n".join(lines))
         return
 
     apply_renumbering(renames)
-    logging.info(f"Renamed {len(renames)} file(s).")
+    logger.info(f"Renamed {len(renames)} file(s).")
 
 
 renumber_piles = Command(

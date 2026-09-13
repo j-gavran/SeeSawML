@@ -8,7 +8,6 @@ is the MDN's asinh scale. Both are read from the per-source MC-weight pickles at
 config, so a checkpoint reloads without the pickles.
 """
 
-import logging
 import math
 import os
 from typing import Any, NoReturn
@@ -17,6 +16,7 @@ from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 _WEIGHT_HEAD_KINDS = {"mean_weight_regression", "mdn_weight_regression"}
 
@@ -158,7 +158,7 @@ def resolve_z_per_class(
         z_per_class.append(z_k)
 
     cells = ", ".join(f"{labels[k]}: Z={z_per_class[k]:.6g} (N={pooled_counts[k]})" for k in range(n_classes))
-    logging.info(f"z_per_class (pooled E[W|K=k] over {len(source_names)} sources): {cells}")
+    logger.info(f"z_per_class (pooled E[W|K=k] over {len(source_names)} sources): {cells}")
 
     return z_per_class
 
@@ -212,7 +212,7 @@ def resolve_z_per_source_class(
         cells = ", ".join(
             f"{labels[k]}: Z={z_row[k]:.6g}" if valid_row[k] else f"{labels[k]}: absent" for k in range(n_classes)
         )
-        logging.info(f"z_per_source_class[{source_name!r}]: {cells}")
+        logger.info(f"z_per_source_class[{source_name!r}]: {cells}")
 
     if missing:
         _raise_missing_pickles("z_per_source_class", missing, hash_key)
@@ -368,7 +368,7 @@ def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
         if kind == "mean_weight_regression" and not bool(task_cfg.get("standardize_by_z", True)):
             # raw-W regression consumes no Z during training; composition can still be
             # given an explicit `z_per_class` when needed
-            logging.info(f"Task {_task_label(task_cfg)!r}: standardize_by_z is disabled, skipping Z resolution.")
+            logger.info(f"Task {_task_label(task_cfg)!r}: standardize_by_z is disabled, skipping Z resolution.")
             continue
 
         if kind == "mdn_weight_regression":
@@ -384,7 +384,7 @@ def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
 
         # A legacy pinned pooled vector alone does not suppress resolving the source rows.
         if pooled_z_is_concrete and source_z_is_concrete:
-            logging.info(f"Task {_task_label(task_cfg)!r}: pooled and per-source Z already set, skipping resolution.")
+            logger.info(f"Task {_task_label(task_cfg)!r}: pooled and per-source Z already set, skipping resolution.")
             continue
 
         class_names, n_classes = _task_class_names(task_cfg, classes_global, kind=kind)
@@ -409,7 +409,7 @@ def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
         _set_task_field(task_cfg, "z_per_source_class", z_per_source_class)
         _set_task_field(task_cfg, "z_per_source_class_valid", z_per_source_class_valid)
 
-        logging.info(
+        logger.info(
             f"Task {_task_label(task_cfg)!r}: added pooled z_per_class plus per-source Z "
             f"({len(z_source_names)} sources x {n_classes} classes)."
         )
@@ -515,7 +515,7 @@ def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None
         _set_task_field(task_cfg, "lambda_from_weights", "resolved")
 
         flat = [value for row in lam for value in row]
-        logging.info(
+        logger.info(
             f"Task {task_cfg.get('task_name', 'mdn_weight_regression')!r}: resolved lambda and head_mu_init for "
             f"{source_names} (lambda range [{min(flat):.4g}, {max(flat):.4g}])."
         )

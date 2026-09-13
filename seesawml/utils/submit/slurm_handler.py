@@ -1,6 +1,7 @@
-import logging
 from pathlib import Path
 from typing import Any
+
+from seesawml.utils.logging import logger
 
 
 class SlurmHandler:
@@ -74,7 +75,7 @@ echo "Job done"
 """
             )
         batch_file.chmod(0o755)
-        logging.info(f"Created batch file {batch_file}")
+        logger.info(f"Created batch file {batch_file}")
 
         return batch_file
 
@@ -83,5 +84,5 @@ echo "Job done"
 
         batch_file = self._make_batch_file(command)
 
-        logging.info("Generated job file successfully.")
-        logging.info(f"Submit from a login node: [bold]sbatch {batch_file}")
+        logger.info("Generated job file successfully.")
+        logger.opt(colors=True).info(f"Submit from a login node: <bold>sbatch {batch_file}</bold>")

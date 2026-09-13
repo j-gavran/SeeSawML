@@ -1,4 +1,3 @@
-import logging
 import os
 from typing import Any
 
@@ -7,6 +6,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.preprocessing.weights import calculate_class_weights
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 
 def _sources_with_ids(dataset_conf: DictConfig | dict[str, Any]) -> list[tuple[int, str]]:
@@ -100,7 +100,7 @@ def _resolve_per_source_weights(
                 inverse_labels[label] = str(label)
 
         total = sum(counts.values())
-        logging.info(f"Per-name class weights for {source_name!r} (idx={idx}, n_events={total}):")
+        logger.info(f"Per-name class weights for {source_name!r} (idx={idx}, n_events={total}):")
         weights_dict = calculate_class_weights(
             counts=counts,
             inverse_labels=inverse_labels,
@@ -328,6 +328,6 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
         with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else _nullcontext():
             task_cfg["class_weights"] = "resolved"
 
-        logging.info(f"Task {task_cfg.get('name', '?')!r}: added weights to {target_field} (mode={mode!r})")
+        logger.info(f"Task {task_cfg.get('name', '?')!r}: added weights to {target_field} (mode={mode!r})")
 
     return None

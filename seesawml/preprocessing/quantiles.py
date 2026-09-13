@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 
 import numpy as np
@@ -20,7 +19,8 @@ from seesawml.preprocessing.source_groups import (
 )
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import get_hash_key
-from seesawml.utils.loggers import get_batch_progress
+from seesawml.utils.logging import logger
+from seesawml.utils.logging.columns import get_batch_progress
 
 
 def _quantile_fields_per_modality(embedders_cfg: dict[str, dict]) -> dict[str, list[str]]:
@@ -66,7 +66,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     targets = _quantile_fields_per_modality(embedders_cfg)  # type: ignore[arg-type]
     if not targets:
-        logging.info("No `quantile_piecewise` fields configured — nothing to fit.")
+        logger.info("No `quantile_piecewise` fields configured — nothing to fit.")
         return None
 
     # group sources for the optional `--merge-source-ids` pooling - without the flag,
@@ -80,7 +80,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
         if fs is None or fs.quantile_bins is None:
             for src in group:
-                logging.warning(
+                logger.warning(
                     f"Source {src.name!r}: skipping quantile fit "
                     "(`feature_scaling.quantile_bins` not set on the group's primary source)."
                 )
@@ -95,7 +95,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             raise ValueError(f"Source {primary.name!r}: missing `collate` block — cannot fit quantiles.")
 
         member_names = [s.name for s in group]
-        logging.info(
+        logger.info(
             f"Fitting quantiles for group source_id={primary.source_id}, "
             f"members={member_names} (n_bins={quantile_bins}, modalities={sorted(targets)})."
         )
@@ -150,7 +150,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         qc_lo, qc_hi = fs.quantile_clip
         bins_range = np.linspace(qc_lo, qc_hi, quantile_bins + 1)
         if (qc_lo, qc_hi) != (0.0, 1.0):
-            logging.info(
+            logger.info(
                 f"Group source_id={primary.source_id}: clipping quantile-bin edges to [{qc_lo}, {qc_hi}] "
                 "before fitting (`feature_scaling.quantile_clip`)."
             )
@@ -162,17 +162,33 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 bins = digest.inverse_cdf(bins_range).astype(np.float32)
                 quantile_bins_dct[modality][field] = np.sort(bins)
 
+        modality_width = max((len(repr(modality)) for modality in quantile_bins_dct), default=0)
+        field_width = max((len(field) for fields in quantile_bins_dct.values() for field in fields), default=0)
+
+        lines = [f"[{primary.source_id}] quantile bin edges:"]
+        full_lines = [f"[{primary.source_id}] quantile bin edges in full:"]
+
         for modality, field_bins in quantile_bins_dct.items():
-            log_str = f"[{primary.source_id}] {modality!r}:\n"
             for field, bins in field_bins.items():
-                round_bins = [float(f"{b:.2e}") for b in bins]
-                log_str += f"  {field}: {round_bins} (n_edges={len(bins)})\n"
-            logging.info(log_str.rstrip())
+                edges = [float(f"{b:.3g}") for b in bins]
+                if len(edges) <= 5:
+                    shown = ", ".join(str(edge) for edge in edges)
+                else:
+                    head = ", ".join(str(edge) for edge in edges[:3])
+                    shown = f"{head}, ..., {edges[-2]}, {edges[-1]}"
+
+                lines.append(
+                    f"  {modality!r:<{modality_width}}  {field:<{field_width}}  n_edges={len(bins):>4}  [{shown}]"
+                )
+                full_lines.append(f"  {modality!r} {field}: {edges}")
+
+        logger.info("\n".join(lines))
+        logger.debug("\n".join(full_lines))
 
         os.makedirs(save_path, exist_ok=True)
         for src in group:
             out_path = get_quantile_bins_path(save_path, src.name, extra_hash, quantile_bins)
-            logging.info(f"Saving quantile bins for source {src.name!r} to {out_path}.")
+            logger.info(f"Saving quantile bins for source {src.name!r} to {out_path}.")
             dump_pickle(out_path, quantile_bins_dct)
 
 

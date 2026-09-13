@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from seesawml.training.pretrained import PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from seesawml.utils.helpers import write_resolved_config
+from seesawml.utils.logging import logger
 
 
 def _build_dm(config: Configuration) -> LightningCombinedSourcesDataModule:
@@ -83,7 +83,7 @@ def load_checkpoint(
     if not Path(ckpt_path).exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
-    logging.info(f"Loading checkpoint: {ckpt_path}")
+    logger.info(f"Loading checkpoint: {ckpt_path}")
     blob = torch.load(ckpt_path, map_location="cpu", weights_only=False)
 
     hparams = blob.get("hyper_parameters")
@@ -101,12 +101,12 @@ def load_checkpoint(
         raise RuntimeError(f"Checkpoint {ckpt_path} has no `composer_aux` payload.")
 
     if disable_compile and OmegaConf.select(model_conf, "backbone.compile"):
-        logging.info("Disabling `backbone.compile` for the rebuilt module.")
+        logger.info("Disabling `backbone.compile` for the rebuilt module.")
         with open_dict(model_conf):
             model_conf.backbone.compile = False
 
     if disable_trackers and model_conf.get("trackers"):
-        logging.info("Disabling training trackers for the inference-only checkpoint load.")
+        logger.info("Disabling training trackers for the inference-only checkpoint load.")
         if OmegaConf.is_config(model_conf):
             with open_dict(model_conf):
                 model_conf.trackers = {}
@@ -147,7 +147,8 @@ def _build_trainer(config: Configuration) -> L.Trainer:
         run_name=exp.run_name,
         monitor=training.get("monitor", "val_metrics/loss"),
         monitor_mode=training.get("monitor_mode", "min"),
-        refresh_rate=int(exp.get("refresh_rate", 100)),
+        refresh_rate=int(exp.get("refresh_rate", 10)),
+        epoch_progress_bar=bool(exp.get("epoch_progress_bar", False)),
     )
 
     experiment_name = exp.get("experiment_name", "seesawml")
@@ -155,7 +156,7 @@ def _build_trainer(config: Configuration) -> L.Trainer:
     if not save_dir:
         raise ValueError("save_dir must be specified in the experiment config or ANALYSIS_ML_LOGS_DIR")
 
-    logger = get_logger(
+    experiment_logger = get_logger(
         experiment_name=experiment_name,
         run_name=exp.run_name,
         save_dir=save_dir,
@@ -167,7 +168,7 @@ def _build_trainer(config: Configuration) -> L.Trainer:
     return get_trainer(
         experiment_conf=exp,
         training_conf=training,
-        logger=logger,
+        experiment_logger=experiment_logger,
         callbacks=callbacks,
     )
 
@@ -175,7 +176,7 @@ def _build_trainer(config: Configuration) -> L.Trainer:
 def _should_load_checkpoint(ckpt: str | None, resume_if_exists: bool) -> str | None:
     """Resolve which checkpoint to load, or `None` to start fresh."""
     if ckpt and resume_if_exists and not Path(ckpt).exists():
-        logging.warning(f"resume_if_exists: checkpoint {ckpt} not found. Starting fresh training.")
+        logger.warning(f"resume_if_exists: checkpoint {ckpt} not found. Starting fresh training.")
         return None
     return ckpt
 
@@ -203,7 +204,7 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     if ckpt:
         if pretrained is not None:
-            logging.info(
+            logger.info(
                 "Resuming a finetune run: the architecture follows the pretrained checkpoint, "
                 "the transfer is not applied again."
             )
@@ -225,17 +226,17 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     save_path = config.backbone_config.checkpoint.get("save_path", None)
     if save_path:
         written = write_resolved_config(cfg, Path(save_path) / "config.yaml")
-        logging.info(f"Wrote resolved training config to {written}.")
+        logger.info(f"Wrote resolved training config to {written}.")
 
     # training must run in train mode when resuming
     model.train()
 
     if ckpt and continue_training:
-        logging.info(f"Resuming from checkpoint {ckpt}")
+        logger.info(f"Resuming from checkpoint {ckpt}")
         trainer.fit(model, dm, ckpt_path=ckpt, weights_only=False)
     else:
         if ckpt:
-            logging.info(f"Loading weights from {ckpt} (no resume)")
+            logger.info(f"Loading weights from {ckpt} (no resume)")
         trainer.fit(model, dm)
 
 

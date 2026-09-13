@@ -1,4 +1,3 @@
-import logging
 import os
 from typing import Any, Mapping, Sequence
 
@@ -40,6 +39,7 @@ from seesawml.monitoring.tracker_plotting import (
 )
 from seesawml.monitoring.trackers import TrackerTask
 from seesawml.registry import register_tracker
+from seesawml.utils.logging import logger
 
 
 def _state_is_empty(state: Any) -> bool:
@@ -499,7 +499,7 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         if present < self.n_classes:
             # a short eval (e.g. the sanity check) can miss classes, and sklearn
             # then cannot form every class pair - skip instead of stopping the run
-            logging.warning(f"{self.task_name}: only {present} of {self.n_classes} classes are present, skipping.")
+            logger.warning(f"{self.task_name}: only {present} of {self.n_classes} classes are present, skipping.")
             return {}
 
         value = roc_auc_score(y_true, y_pred, average="macro", multi_class="ovo")

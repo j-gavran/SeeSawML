@@ -1,11 +1,11 @@
 import argparse
-import logging
 import os
 from pathlib import Path
 
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 from seesawml.utils.setup.run_setup import EXPORTED, forwarded_exports
 from seesawml.utils.submit.condor_handler import CondorHandler
 from seesawml.utils.submit.freeze import (
@@ -221,7 +221,7 @@ def _condor_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         in_memory=args.in_memory,
     )
 
-    logging.info(f"[condor] submitting `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
+    logger.info(f"[condor] submitting `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     handler.send_job(command, tag)
 
 

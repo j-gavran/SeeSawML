@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
@@ -15,6 +14,7 @@ from seesawml.models.components.stream_fuser import StreamFuser, build_model_str
 from seesawml.models.embeddings.composer import Composer, ComposerAux, build_model_composer
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
 from seesawml.registry import BACKBONE_REGISTRY, ensure_backbones_registered
+from seesawml.utils.logging import logger
 
 if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
@@ -148,12 +148,12 @@ def build_backbone(
     if attn_config is not None:
         block_cfg = attn_config.block
         if getattr(backbone, "use_varlen", False):
-            logging.info(f"Attention backend: packed varlen path with the {block_cfg.varlen_backend!r} kernel.")
+            logger.info(f"Attention backend: packed varlen path with the {block_cfg.varlen_backend!r} kernel.")
         elif block_cfg.sdp_backend and any(block_cfg.sdp_backend.values()):
             enabled = sorted(k for k, v in block_cfg.sdp_backend.items() if v)
-            logging.info(f"Attention backend: dense SDPA with enabled kernels {enabled}.")
+            logger.info(f"Attention backend: dense SDPA with enabled kernels {enabled}.")
         else:
-            logging.info("Attention backend: dense manual (einsum) attention, no sdp_backend set.")
+            logger.info("Attention backend: dense manual (einsum) attention, no sdp_backend set.")
 
     if backbone_cfg.get("compile", False):
         compile_kwargs = cast(
@@ -168,14 +168,14 @@ def build_backbone(
 
             varlen_backend = attn_config.block.varlen_backend if attn_config is not None else None
             if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
-                logging.warning(
+                logger.warning(
                     f"compile_kwargs.fullgraph=true is incompatible with varlen_backend={varlen_backend!r} "
                     "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
                 )
                 compile_kwargs["fullgraph"] = False
 
             if compile_kwargs.get("dynamic") is False:
-                logging.warning(
+                logger.warning(
                     "compile_kwargs.dynamic=false recompiles on every new packed length on the "
                     "varlen path and will exhaust the recompile limit. Forcing dynamic=true."
                 )
@@ -184,12 +184,12 @@ def build_backbone(
         if compile_kwargs.get("fullgraph", False):
             # the dense layout counts its particle pairs on the device (`.item()`)
             torch._dynamo.config.capture_scalar_outputs = True
-            logging.info("compile_kwargs.fullgraph=true: data-dependent scalars (`.item()`) are kept in the graph.")
+            logger.info("compile_kwargs.fullgraph=true: data-dependent scalars (`.item()`) are kept in the graph.")
 
         recompile_limit = int(backbone_cfg.get("recompile_limit", 8))
         torch._dynamo.config.recompile_limit = recompile_limit
 
-        logging.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
+        logger.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
         backbone.compile(**compile_kwargs)  # type: ignore[arg-type]
 
     return backbone, composer, composer_aux

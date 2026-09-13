@@ -1,4 +1,3 @@
-import logging
 import math
 from typing import Any, Mapping
 
@@ -14,6 +13,7 @@ from seesawml.models.tasks.weight_head import (
     unwrap_omegaconf,
 )
 from seesawml.registry import register_task
+from seesawml.utils.logging import logger
 
 _MDN_EXP_CLAMP = 80.0  # exp() overflow guard; float32 exp overflows at ~88.7
 _MDN_TINY = 1e-30  # floor for log(1 - exp(-2|mu|)) as mu -> 0
@@ -559,7 +559,7 @@ class MDNWeightRegressionTask(Task):
         if stale:
             for key in stale:
                 cfg.pop(key, None)
-            logging.warning(
+            logger.warning(
                 f"MDNWeightRegressionTask: ignoring direct-mean-head config keys {sorted(stale)}. The MDN "
                 "parameterises the full conditional density and derives its own scale from "
                 "`lambda_from_weights`, so it does not standardize by Z_k. Drop these keys to silence this."

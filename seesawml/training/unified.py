@@ -1,4 +1,3 @@
-import logging
 import os
 import re
 from dataclasses import dataclass
@@ -25,6 +24,7 @@ from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_par
 from seesawml.training.source_weights import add_source_weights
 from seesawml.training.z_per_class import add_weight_head_statistics
 from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
+from seesawml.utils.logging import logger
 
 
 @dataclass(slots=True)
@@ -231,7 +231,7 @@ class UnifiedLightningModule(L.LightningModule):
                 self._probe_param_ids[id(p)] = task.name
 
             if task.embedding_residual and not task.detach_embedding_residual:
-                logging.warning(f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`.")
+                logger.warning(f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`.")
 
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
@@ -653,7 +653,7 @@ class UnifiedLightningModule(L.LightningModule):
                         continue
 
                 except Exception as exc:
-                    logging.warning(f"Tracker {tracker.task_name!r}: failed to upload {path} ({exc})")
+                    logger.warning(f"Tracker {tracker.task_name!r}: failed to upload {path} ({exc})")
 
     def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # type: ignore[override]
         return self._step(batch, "train")
@@ -1011,7 +1011,7 @@ class UnifiedLightningModule(L.LightningModule):
             group["lr"] = base_lr * self._finetune_schedule.scale_at(group.get("prefix", ""), step)
 
         if step == self._finetune_schedule.unfreeze_after_steps:
-            logging.info(f"Finetune: {list(self._finetune_schedule.freeze)} unfrozen after {step} optimizer steps.")
+            logger.info(f"Finetune: {list(self._finetune_schedule.freeze)} unfrozen after {step} optimizer steps.")
 
     def lr_scheduler_step(self, scheduler: LRSchedulerTypeUnion, metric: Any | None) -> None:
         if self._finetune_schedule is None:

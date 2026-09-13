@@ -1,6 +1,5 @@
 import argparse
 import glob
-import logging
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -16,6 +15,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 
 hep.style.use(hep.style.ATLAS)
 
@@ -281,27 +281,27 @@ def run_hdf5_content(piles_path: str, nbins: int, logy: bool, num_workers: int) 
         num_workers = multiprocessing.cpu_count()
     num_workers = max(1, num_workers)
 
-    logging.info(f"[hdf5-content] Discovering columns from {pile_files[0]}.")
+    logger.info(f"[hdf5-content] Discovering columns from {pile_files[0]}.")
     layout = _discover_columns(pile_files[0])
     if not layout:
         raise RuntimeError(f"No structured datasets discovered under {piles_path!r}.")
 
     counts = {m: len(c) for m, c in layout.items()}
     n_cols = sum(counts.values())
-    logging.info(f"[hdf5-content] Found {n_cols} columns across {len(layout)} modalities: {counts}.")
+    logger.info(f"[hdf5-content] Found {n_cols} columns across {len(layout)} modalities: {counts}.")
 
-    logging.info(f"[hdf5-content] Scanning {len(pile_files)} piles for per-column ranges ({num_workers} worker(s)).")
+    logger.info(f"[hdf5-content] Scanning {len(pile_files)} piles for per-column ranges ({num_workers} worker(s)).")
     ranges = _scan_ranges(pile_files, layout, num_workers=num_workers)
 
     hs = _build_hists(layout, ranges, nbins)
 
-    logging.info(f"[hdf5-content] Filling histograms ({num_workers} worker(s)).")
+    logger.info(f"[hdf5-content] Filling histograms ({num_workers} worker(s)).")
     _fill_hists(pile_files, layout, hs, num_workers=num_workers)
 
     out_dir = os.path.join(piles_path, "content_plots")
     written = _save_pdfs(hs, out_dir, logy=logy)
     for path in written:
-        logging.info(f"[hdf5-content] Wrote {path}.")
+        logger.info(f"[hdf5-content] Wrote {path}.")
 
 
 def _hdf5_content_add_args(parser: argparse.ArgumentParser) -> None:

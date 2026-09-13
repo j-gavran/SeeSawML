@@ -1,7 +1,6 @@
 import argparse
 import copy
 import glob
-import logging
 import multiprocessing
 import os
 import re
@@ -26,6 +25,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from seesawml.commands import Command
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import TmpStager, stage_source_paths
+from seesawml.utils.logging import logger
 
 
 def _filter_files(paths: list[str], filter_file_name: str | None) -> list[str]:
@@ -97,7 +97,7 @@ def _group_files_by_partition(
             grouped[matched].append(path)
 
     if unmatched:
-        logging.info(f"Skipping {len(unmatched)} file(s) that match no partition: {sorted(unmatched)}.")
+        logger.info(f"Skipping {len(unmatched)} file(s) that match no partition: {sorted(unmatched)}.")
 
     # drop empty partitions so the event loop doesn't see datasets with zero files
     return {name: files for name, files in grouped.items() if files}
@@ -370,7 +370,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
     for source in sources_cfg.sources:
         source_paths = _filter_files(source.data.paths, filter_file_name)
         if not source_paths:
-            logging.warning(f"Source {source.name!r}: no files matched after filter, skipping.")
+            logger.warning(f"Source {source.name!r}: no files matched after filter, skipping.")
             continue
 
         source_output = os.path.join(output_root, outputs[source.name])
@@ -383,7 +383,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
                 os.remove(f)
 
             if existing:
-                logging.warning(f"Removed {len(existing)} existing HDF5 files in {source_output}.")
+                logger.warning(f"Removed {len(existing)} existing HDF5 files in {source_output}.")
 
         writer_kwargs = _writer_kwargs(
             contents_config,
@@ -425,7 +425,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
                     mc_datasets.append(ds)
 
         writers.append(graph.processors[_writer_node_name(graph)])
-        logging.info(
+        logger.info(
             f"Source {source.name!r}: {source_output} "
             f"({len(source_paths)} files, {len(partition_groups)} partition(s))."
         )
@@ -448,7 +448,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
 
     if shuffle_piles:
         for source_output in source_outputs:
-            logging.info(f"Shuffling the piles in {source_output} with seed {shuffle_seed}.")
+            logger.info(f"Shuffling the piles in {source_output} with seed {shuffle_seed}.")
             PileShuffler(
                 source_output, seed=shuffle_seed, n_workers=_shuffle_workers(num_workers), overwrite=True
             ).run()
@@ -472,9 +472,9 @@ def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 "convert needs an output directory: set `hdf5_config.convert_config.output_dir` "
                 "in the config or export ANALYSIS_ML_DATA_DIR."
             )
-        logging.info(f"Using environment output dir: {output_dir}.")
+        logger.info(f"Using environment output dir: {output_dir}.")
     else:
-        logging.info(f"Using output dir from config: {output_dir}.")
+        logger.info(f"Using output dir from config: {output_dir}.")
 
     with open_dict(hdf5_cfg):
         stage_source_paths(hdf5_cfg.sources, fallback_dir=os.environ.get("ANALYSIS_ML_NTUPLES_DIR"))

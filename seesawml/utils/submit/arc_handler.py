@@ -1,10 +1,11 @@
-import logging
 import os
 import shutil
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+from seesawml.utils.logging import logger
 
 # rootless build with `always use nv = no` and `use nvidia-container-cli = no`.
 APPTAINER = "/cvmfs/oasis.opensciencegrid.org/mis/apptainer/current/bin/apptainer"
@@ -136,7 +137,7 @@ class ArcHandler:
         if not wheels:
             raise RuntimeError(f"`uv build --wheel` reported success but left no wheel in {self.batch_path}.")
 
-        logging.info(f"Built wheel {wheels[-1]}")
+        logger.info(f"Built wheel {wheels[-1]}")
 
         return wheels[-1]
 
@@ -159,7 +160,7 @@ class ArcHandler:
         if result.returncode != 0:
             raise RuntimeError(f"Could not pack {present} from {results_dir}:\n{result.stderr}")
 
-        logging.info(f"Packed {', '.join(present)} from {results_dir} into {archive}")
+        logger.info(f"Packed {', '.join(present)} from {results_dir} into {archive}")
 
         return archive
 
@@ -303,7 +304,7 @@ exit ${{RC}}
 """
             )
         worker_file.chmod(0o755)
-        logging.info(f"Created worker file {worker_file}")
+        logger.info(f"Created worker file {worker_file}")
 
         return worker_file
 
@@ -346,7 +347,7 @@ set -uo pipefail
 """
             )
         payload_file.chmod(0o755)
-        logging.info(f"Created payload file {payload_file}")
+        logger.info(f"Created payload file {payload_file}")
 
         return payload_file
 
@@ -370,7 +371,7 @@ set -uo pipefail
         lines.append('(gmlog="arc")')
 
         xrsl_file.write_text("\n".join(lines) + "\n")
-        logging.info(f"Created job description {xrsl_file}")
+        logger.info(f"Created job description {xrsl_file}")
 
         return xrsl_file
 
@@ -386,7 +387,7 @@ set -uo pipefail
 
         xrsl_file = self._make_xrsl(worker_file)
 
-        logging.info("Generated job files successfully.")
+        logger.info("Generated job files successfully.")
 
         return xrsl_file
 
@@ -427,7 +428,7 @@ class ArcDriver:
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = ":".join(kept)
 
-        logging.info(f"Arc commands from `lsetup rucio` cannot run in this environment, using {system_dir} instead.")
+        logger.info(f"Arc commands from `lsetup rucio` cannot run in this environment, using {system_dir} instead.")
 
         return system_dir, env
 
@@ -525,23 +526,23 @@ class ArcDriver:
     def run(self, xrsl_path: Path) -> Path:
         """Submit, follow, and download. Returns the downloaded job directory."""
         job_ids = [self.submit(xrsl_path)]
-        logging.info(f"Submitted {job_ids[0]}")
+        logger.info(f"Submitted {job_ids[0]}")
         self.log_follow_commands(job_ids[0])
 
         resubmits = 0
         while True:
-            logging.info(self.status_text(job_ids))
+            logger.info(self.status_text(job_ids))
 
             finished = self.select(job_ids, "Finished")
             if finished:
                 downloaded = self.collect(finished)
-                logging.info(f"Results in {downloaded[0]}")
+                logger.info(f"Results in {downloaded[0]}")
 
                 return downloaded[0]
 
             failed = self.select(job_ids, "Failed") + self.select(job_ids, "Killed")
             if failed:
-                logging.info(f"Last lines of {failed[0]}:\n{self.tail(failed[0])}")
+                logger.info(f"Last lines of {failed[0]}:\n{self.tail(failed[0])}")
 
                 if resubmits >= self.max_resubmit:
                     raise RuntimeError(
@@ -552,14 +553,16 @@ class ArcDriver:
                 self.clean(failed)
                 job_ids = [self.submit(xrsl_path)]
                 resubmits += 1
-                logging.info(f"Resubmitted as {job_ids[0]} ({resubmits}/{self.max_resubmit})")
+                logger.info(f"Resubmitted as {job_ids[0]} ({resubmits}/{self.max_resubmit})")
                 continue
 
             time.sleep(self.poll_interval)
 
     def log_follow_commands(self, job_id: str) -> None:
         """Print the commands that follow the job by hand."""
-        logging.info(f"Follow it with:  [bold]arcstat -j {self.joblist} {job_id}")
-        logging.info(f"Read it with:    [bold]arccat -j {self.joblist} {job_id}")
-        logging.info(f"Download it:     [bold]arcget -j {self.joblist} -D {self.out_dir} {job_id}")
-        logging.info(f"Stop it with:    [bold]arckill -j {self.joblist} {job_id}")
+        logger.opt(colors=True).info(f"Follow it with:  <bold>arcstat -j {self.joblist} {job_id}</bold>")
+        logger.opt(colors=True).info(f"Read it with:    <bold>arccat -j {self.joblist} {job_id}</bold>")
+        logger.opt(colors=True).info(
+            f"Download it:     <bold>arcget -j {self.joblist} -D {self.out_dir} {job_id}</bold>"
+        )
+        logger.opt(colors=True).info(f"Stop it with:    <bold>arckill -j {self.joblist} {job_id}</bold>")

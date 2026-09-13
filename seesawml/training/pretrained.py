@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from seesawml.models.attention.particle_attention.config import ParticleAttentio
 from seesawml.models.backbone import Backbone
 from seesawml.models.embeddings.composer import Composer
 from seesawml.training.unified import UnifiedLightningModule
+from seesawml.utils.logging import logger
 
 # `backbone` keys the pretrained checkpoint does not decide
 _FREE_BACKBONE_KEYS = (
@@ -61,7 +61,7 @@ def _log_changes(what: str, changes: list[str]) -> None:
         return None
 
     lines = "\n  ".join(changes)
-    logging.info(f"Pretrained architecture: {what}, {len(changes)} key(s) changed:\n  {lines}")
+    logger.info(f"Pretrained architecture: {what}, {len(changes)} key(s) changed:\n  {lines}")
 
 
 @dataclass(frozen=True)
@@ -414,7 +414,7 @@ class BlockTransfer:
         written: set[str] = set()
         for key in source_keys:
             if key == _SOURCE_TABLE_KEY and key not in target.state:
-                logging.info(f"The pretrained checkpoint's {key!r} is dropped, the current run has no source table.")
+                logger.info(f"The pretrained checkpoint's {key!r} is dropped, the current run has no source table.")
                 continue
 
             n_params += target.copy_tensor(source, key, key, self.hint)
@@ -431,7 +431,7 @@ class BlockTransfer:
                 "Match the pretrained architecture keys or drop the block from `transfer`."
             )
 
-        logging.info(f"Pretrained transfer: block {self.prefix!r}, {len(written)} tensors, {n_params} parameters.")
+        logger.info(f"Pretrained transfer: block {self.prefix!r}, {len(written)} tensors, {n_params} parameters.")
         return n_params
 
 
@@ -568,7 +568,7 @@ class EmbedderTransfer:
         n_tensors += 1
         n_params += target.state[_MODALITY_TABLE_KEY][target_row].numel()
 
-        logging.info(
+        logger.info(
             f"Pretrained transfer: {self.hint}, fields reused {reused}, fresh {fresh}, pretrained fields dropped "
             f"{dropped}, modality row {target_row} <- {pretrained_row}, {n_tensors} tensors, {n_params} parameters."
         )
@@ -602,7 +602,7 @@ class PretrainedCheckpoint:
 
     @classmethod
     def load(cls, config: PretrainedConfig) -> PretrainedCheckpoint:
-        logging.info(f"Reading the pretrained checkpoint {config.path}.")
+        logger.info(f"Reading the pretrained checkpoint {config.path}.")
         torch_blob = torch.load(config.path, map_location="cpu", weights_only=False)
 
         if "ensemble" in torch_blob:
@@ -711,7 +711,7 @@ class PretrainedCheckpoint:
         Everything else keeps its fresh initialisation. Every copied tensor must
         exist with the same shape on both sides, so nothing is silently left fresh.
         """
-        logging.info(f"Loading pretrained weights from {self.config.path}.")
+        logger.info(f"Loading pretrained weights from {self.config.path}.")
         target = TargetModel(module)
         ConfigBlock(target.model_conf["backbone"], _FREE_BACKBONE_KEYS).require_same_as(
             ConfigBlock(self.model_conf["backbone"], _FREE_BACKBONE_KEYS), "backbone architecture"
@@ -728,5 +728,5 @@ class PretrainedCheckpoint:
             copied[f"composer.embedders.{emap.target}"] = transfer.copy(self.state_dict, target)
 
         fresh = sorted(name for name in target.blocks if name not in self.config.transfer)
-        logging.info(f"Pretrained transfer done: {sum(copied.values())} parameters copied, fresh blocks {fresh}.")
+        logger.info(f"Pretrained transfer done: {sum(copied.values())} parameters copied, fresh blocks {fresh}.")
         return copied

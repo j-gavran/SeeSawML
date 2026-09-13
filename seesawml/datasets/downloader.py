@@ -1,5 +1,4 @@
 import argparse
-import logging
 import re
 import tarfile
 import threading
@@ -23,6 +22,7 @@ from rich.progress import (
 from seesawml.commands import Command
 from seesawml.datasets.collection import COLLECTION, Dataset, get_dataset
 from seesawml.datasets.sources import RemoteFile, open_url
+from seesawml.utils.logging import logger
 
 # HTTP status codes worth another attempt, every other 4xx or 5xx answer is final
 TRANSIENT_HTTP_STATUS = (408, 425, 429, 500, 502, 503, 504)
@@ -40,7 +40,7 @@ def list_dataset_files(dataset: Dataset, include: str | None = None) -> list[Rem
 
     files = []
     for source in dataset.sources:
-        logging.info(f"Listing {source.describe()}")
+        logger.info(f"Listing {source.describe()}")
         for remote_file in source.list_files():
             if pattern is not None and pattern.search(remote_file.relative_path) is None:
                 continue
@@ -160,7 +160,7 @@ class Downloader:
                     raise DownloadError(f"{error} ({remote_file.url})") from error
 
                 delay = min(2**attempt, 60)
-                logging.warning(f"{remote_file.relative_path}: {error}, retry {attempt}/{self.retries} in {delay} s")
+                logger.warning(f"{remote_file.relative_path}: {error}, retry {attempt}/{self.retries} in {delay} s")
                 time.sleep(delay)
 
         progress.remove_task(task)
@@ -181,7 +181,7 @@ class Downloader:
 
         if remote_file.size is not None and offset > remote_file.size:
             # a partial file longer than the listed size cannot be resumed
-            logging.warning(f"{remote_file.relative_path}: partial file is longer than the listed size, starting over")
+            logger.warning(f"{remote_file.relative_path}: partial file is longer than the listed size, starting over")
             progress.update(overall, advance=-offset)
             part_path.unlink()
             offset = 0
@@ -197,7 +197,7 @@ class Downloader:
         with open_url(remote_file.url, headers=headers, timeout=self.timeout) as response:
             if offset and response.status != 206:
                 # the host ignored the range request and sends the file from the start
-                logging.warning(
+                logger.warning(
                     f"{remote_file.relative_path}: host answered {response.status} instead of 206, starting over"
                 )
                 progress.update(overall, advance=-offset)
@@ -236,7 +236,7 @@ def _extract_archive(path: Path) -> None:
     if marker.exists():
         return
 
-    logging.info(f"Extracting {path}")
+    logger.info(f"Extracting {path}")
     with tarfile.open(path) as archive:
         archive.extractall(path.parent, filter="data")
 
@@ -250,6 +250,7 @@ def _download_progress() -> Progress:
         DownloadColumn(),
         TransferSpeedColumn(),
         TimeRemainingColumn(),
+        transient=True,
     )
 
 
@@ -271,8 +272,8 @@ def _print_collection() -> None:
     for name in sorted(COLLECTION):
         dataset = COLLECTION[name]
         sources = ", ".join(source.describe() for source in dataset.sources)
-        logging.info(
-            f"[bold]{name}[/bold]: {dataset.description}\n    sources: {sources}\n    reference: {dataset.reference}"
+        logger.opt(colors=True).info(
+            f"<bold>{name}</bold>: {dataset.description}\n    sources: {sources}\n    reference: {dataset.reference}"
         )
 
 
@@ -281,10 +282,10 @@ def _print_files(name: str, include: str | None) -> None:
 
     total = 0
     for remote_file in files:
-        logging.info(f"{remote_file.relative_path}  {_human_size(remote_file.size)}")
+        logger.info(f"{remote_file.relative_path}  {_human_size(remote_file.size)}")
         total += remote_file.size or 0
 
-    logging.info(f"{name}: {len(files)} files, {_human_size(total)}")
+    logger.info(f"{name}: {len(files)} files, {_human_size(total)}")
 
 
 def _download_dataset_add_args(parser: argparse.ArgumentParser) -> None:
@@ -349,7 +350,7 @@ def _download_dataset_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     downloader = Downloader(root=args.output_dir, workers=args.workers)
     for name in args.dataset:
         paths = downloader.download(get_dataset(name), include=args.include)
-        logging.info(f"{name}: {len(paths)} files in {downloader.root / name}")
+        logger.info(f"{name}: {len(paths)} files in {downloader.root / name}")
 
 
 download_dataset = Command(

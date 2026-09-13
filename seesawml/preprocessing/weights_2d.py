@@ -1,6 +1,5 @@
 import argparse
 import glob
-import logging
 import math
 import os
 from dataclasses import dataclass, field
@@ -28,7 +27,8 @@ from seesawml.preprocessing.source_groups import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
-from seesawml.utils.loggers import get_batch_progress
+from seesawml.utils.logging import logger
+from seesawml.utils.logging.columns import get_batch_progress
 
 SPACINGS = ("linear", "log")
 
@@ -248,7 +248,7 @@ def fit_weight_map(
             n_suppressed = float(class_counts[suppressed].sum())
             if n_suppressed > 0.0:
                 share = n_suppressed / total
-                logging.warning(f"Class {label} suppresses {share:.1%} in target-empty bins.")
+                logger.warning(f"Class {label} suppresses {share:.1%} in target-empty bins.")
 
         # the clip comes from the per-event weight distribution of the fit sample
         per_event = np.repeat(table[occupied], class_counts[occupied].astype(np.int64))
@@ -359,10 +359,12 @@ def _accumulate_per_group(
     n_members_with_data = 0
 
     for source in group:
-        logging.info(f"[green]Starting source {source.name!r} (group source_id={source.source_id}).[/green]")
+        logger.opt(colors=True).info(
+            f"<green>Starting source {source.name!r} (group source_id={source.source_id}).</green>"
+        )
         counts = _accumulate_per_source(source, builder, config)
         if not counts:
-            logging.warning(f"Source {source.name!r}: empty dataloader; skipping in group accumulation.")
+            logger.warning(f"Source {source.name!r}: empty dataloader; skipping in group accumulation.")
             continue
 
         n_members_with_data += 1
@@ -594,10 +596,16 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
         weight_map, ess = fit_weight_map(counts, weighting, target_label=target_label)
 
+        width = max((len(_class_name(labels_list, label)) for label in ess), default=0)
+        lines = [f"Effective sample size per class (group source_id={group[0].source_id}):"]
         for label in sorted(ess):
             n_events = float(counts[label].sum())
             name = _class_name(labels_list, label)
-            logging.info(f"  class {name}: {n_events:.0f} events, ESS {ess[label]:.0f} ({ess[label] / n_events:.1%})")
+            lines.append(
+                f"  {name:<{width}}  {n_events:>12,.0f} events  ESS {ess[label]:>12,.0f}  ({ess[label] / n_events:>6.1%})"
+            )
+
+        logger.info("\n".join(lines))
 
         payload = {
             "weight_map": weight_map,
@@ -609,17 +617,17 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
         for source in group:
             out_path = _save_path(weighting, source.name, extra_hash)
-            logging.info(f"Saving the 2D weight map of source {source.name!r} to {out_path}.")
+            logger.info(f"Saving the 2D weight map of source {source.name!r} to {out_path}.")
             dump_pickle(out_path, payload)
 
             plot_path = f"{os.path.splitext(out_path)[0]}.pdf"
-            logging.info(f"Plotting the 2D weight map of source {source.name!r} to {plot_path}.")
+            logger.info(f"Plotting the 2D weight map of source {source.name!r} to {plot_path}.")
             plot_weight_map(weight_map, weighting, labels_list, plot_path, ess=ess, counts=counts)
 
             wrote_any = True
 
     if not wrote_any:
-        logging.warning("No source produced any events, nothing to write.")
+        logger.warning("No source produced any events, nothing to write.")
 
 
 def _add_weights_2d_args(parser: argparse.ArgumentParser) -> None:

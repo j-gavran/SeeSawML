@@ -1,5 +1,4 @@
 import json
-import logging
 import os
 from datetime import timedelta
 from pathlib import Path
@@ -21,8 +20,10 @@ from omegaconf import DictConfig
 
 from seesawml.training.ema import EMACallback
 from seesawml.training.lr_plateau import LRPlateauTrigger
+from seesawml.training.model_summary import FilteredModelSummary
 from seesawml.utils.helpers import log_device_info
-from seesawml.utils.progress_bar import CustomRichProgressBar
+from seesawml.utils.logging import logger
+from seesawml.utils.logging.progress_bar import CustomRichProgressBar
 
 
 def _build_periodic_checkpoint(
@@ -47,7 +48,7 @@ def _build_periodic_checkpoint(
         if every_n_train_steps is not None
         else f"every {train_time_interval_minutes} min"
     )
-    logging.info(f"Periodic checkpoint enabled: refreshing last.ckpt {ref} (full state).")
+    logger.info(f"Periodic checkpoint enabled: refreshing last.ckpt {ref} (full state).")
 
     return ModelCheckpoint(
         dirpath=model_save_path,
@@ -65,9 +66,10 @@ def get_callbacks(
     run_name: str,
     monitor: str = "val_metrics/loss",
     monitor_mode: str = "min",
-    refresh_rate: int = 100,
+    refresh_rate: int = 10,
+    epoch_progress_bar: bool = False,
 ) -> list[L.Callback]:
-    logging.info(f"Monitoring {monitor_mode} {monitor} for early stopping and model checkpointing.")
+    logger.info(f"Monitoring {monitor_mode} {monitor} for early stopping and model checkpointing.")
 
     sanitized_monitor = monitor.replace("/", "_")
     # `step` is in the name because the manual WSD cooldown run needs the exact global step
@@ -81,6 +83,7 @@ def get_callbacks(
     use_ema = ema_config is not None
 
     if use_ema:
+        logger.info("EMA callback enabled.")
         extra_callbacks.append(
             EMACallback(
                 average=str(ema_config.get("average", "ema")),
@@ -89,11 +92,10 @@ def get_callbacks(
                 start_at_step=ema_config.get("start_at_step", None),
             )
         )
-        logging.info("EMA callback enabled.")
 
     save_weights_only = bool(training_conf.get("save_weights_only", False))
     if save_weights_only and use_ema:
-        logging.warning(
+        logger.warning(
             "save_weights_only=True with EMA enabled: the averaged weights are not persisted, "
             "a resumed run restarts the average from the loaded weights."
         )
@@ -121,13 +123,13 @@ def get_callbacks(
                 min_lr=float(plateau_conf.get("min_lr", 1e-6)),
             )
         )
-        logging.info(f"LR plateau trigger enabled (mode={plateau_conf.get('mode', 'cooldown')}).")
+        logger.info(f"LR plateau trigger enabled (mode={plateau_conf.get('mode', 'cooldown')}).")
 
     # `null` patience means the run has no fixed length, so nothing should stop it early.
     early_stop_patience = training_conf.get("early_stop_patience", None)
     early_stopping: list[L.Callback] = []
     if early_stop_patience is None:
-        logging.info("`early_stop_patience` is null - EarlyStopping disabled.")
+        logger.info("`early_stop_patience` is null - EarlyStopping disabled.")
     else:
         early_stopping.append(EarlyStopping(monitor=monitor, mode=monitor_mode, patience=int(early_stop_patience)))
 
@@ -145,7 +147,8 @@ def get_callbacks(
             save_top_k=training_conf.get("save_top_k", 3),
             save_last=write_last and periodic_checkpoint is None,
         ),
-        CustomRichProgressBar(refresh_rate=refresh_rate),
+        CustomRichProgressBar(refresh_rate=refresh_rate, epoch_progress_bar=epoch_progress_bar),
+        FilteredModelSummary(max_depth=3),
         *extra_callbacks,
     ]
 
@@ -172,7 +175,7 @@ def start_mlflow_system_metrics_monitor(
     _ = mlf_logger.experiment  # force lazy run creation so run_id is populated
     run_id = mlf_logger.run_id
     if run_id is None:
-        logging.warning("MLflow run_id is None after experiment access. System metrics not started.")
+        logger.warning("MLflow run_id is None after experiment access. System metrics not started.")
         return None
 
     monitor = SystemMetricsMonitor(
@@ -208,7 +211,7 @@ def _save_logger_state(path: Path | None, updates: dict[str, str]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state, indent=2))
     except OSError as exc:
-        logging.warning(f"Could not persist logger state to {path}: {exc}")
+        logger.warning(f"Could not persist logger state to {path}: {exc}")
 
 
 def get_logger(
@@ -223,7 +226,7 @@ def get_logger(
     state = _load_logger_state(resume_state_path)
 
     if comet_api_key is not None:
-        logging.info("[green]Using Comet logger!")
+        logger.opt(colors=True).info("<green>Using Comet logger!</green>")
         experiment_key = state.get("comet_experiment_key", None)
         comet_logger = CometLogger(
             api_key=comet_api_key,
@@ -237,19 +240,13 @@ def get_logger(
 
         return comet_logger
     else:
-        logging.info("[green]Using MLflow logger!")
+        logger.opt(colors=True).info("<green>Using MLflow logger!</green>")
         disable_mlflow_tracking()
 
         os.makedirs(save_dir, exist_ok=True)
 
         if mlflow_tracking_uri is None:
             mlflow_tracking_uri = f"sqlite:///{save_dir}/mlflow.sqlite"
-
-        root_logger = logging.getLogger()
-        saved_handlers = root_logger.handlers.copy()
-        saved_level = root_logger.level
-
-        logging.disable(logging.INFO)
 
         mlf_logger = MLFlowLogger(
             experiment_name=experiment_name,
@@ -259,11 +256,6 @@ def get_logger(
             log_model=False,
             run_id=state.get("mlflow_run_id"),
         )
-
-        logging.disable(logging.NOTSET)
-
-        root_logger.handlers = saved_handlers
-        root_logger.setLevel(saved_level)
 
         _ = mlf_logger.experiment  # force the run to start so run_id is populated
         _save_logger_state(resume_state_path, {"mlflow_run_id": mlf_logger.run_id})
@@ -294,7 +286,7 @@ def _patch_ddp_integer_avg() -> None:
 
     dist._sync_ddp = _sync_ddp_int_safe
     _int_avg_patch_applied = True
-    logging.info("Patched lightning._sync_ddp to handle integer mean/avg all-reduce under NCCL.")
+    logger.info("Patched lightning._sync_ddp to handle integer mean/avg all-reduce under NCCL.")
 
 
 def _resolve_strategy(experiment_conf: Any) -> Any:
@@ -313,7 +305,7 @@ def _resolve_strategy(experiment_conf: Any) -> Any:
 
     _patch_ddp_integer_avg()
 
-    logging.info("Using DDPStrategy with process_group_backend='cuda:nccl,cpu:gloo'.")
+    logger.info("Using DDPStrategy with process_group_backend='cuda:nccl,cpu:gloo'.")
     return DDPStrategy(
         process_group_backend="cuda:nccl,cpu:gloo",
         find_unused_parameters=bool(experiment_conf.get("find_unused_parameters", False)),
@@ -377,7 +369,7 @@ def resolve_device_list(experiment_conf: Any) -> list[str]:
 
     count = torch.cuda.device_count()
     if count == 0:
-        logging.warning("Accelerator requests a GPU but torch.cuda.device_count() is 0, falling back to cuda:0.")
+        logger.warning("Accelerator requests a GPU but torch.cuda.device_count() is 0, falling back to cuda:0.")
         return ["cuda:0"]
 
     indices = _parse_device_indices(experiment_conf.get("devices", "auto"), count)
@@ -386,10 +378,10 @@ def resolve_device_list(experiment_conf: Any) -> list[str]:
     # 2-GPU box surfaces a warning instead of a cryptic CUDA index error
     valid = [i for i in indices if 0 <= i < count]
     if len(valid) != len(indices):
-        logging.warning(f"Ignoring out-of-range device indices in {indices} (only {count} GPU(s) visible).")
+        logger.warning(f"Ignoring out-of-range device indices in {indices} (only {count} GPU(s) visible).")
 
     if not valid:
-        logging.warning(f"No usable device indices resolved from devices={indices}, falling back to cuda:0.")
+        logger.warning(f"No usable device indices resolved from devices={indices}, falling back to cuda:0.")
         return ["cuda:0"]
 
     return [f"cuda:{i}" for i in valid]
@@ -434,7 +426,7 @@ def _is_distributed_run(experiment_conf: Any) -> bool:
 def get_trainer(
     experiment_conf: DictConfig,
     training_conf: DictConfig,
-    logger: Logger,
+    experiment_logger: Logger,
     callbacks: list[L.Callback],
     val_check_interval: int | float | None = None,
 ) -> L.Trainer:
@@ -457,14 +449,8 @@ def get_trainer(
     if val_check_interval is None:
         check_val_every_n_epoch = experiment_conf.check_eval_n_epoch
     else:
-        logging.info(f"Setting val_check_interval to {val_check_interval}.")
+        logger.info(f"Setting val_check_interval to {val_check_interval}.")
         check_val_every_n_epoch = None
-
-    root_logger = logging.getLogger()
-    saved_handlers = root_logger.handlers.copy()
-    saved_level = root_logger.level
-
-    logging.getLogger("lightning.pytorch.accelerators.cuda").setLevel(logging.WARNING)
 
     # `experiment_config.profiler` (optional) selects a Lightning profiler:
     #   - "simple"   per-action wallclock summary (recommended for first cut)
@@ -478,15 +464,15 @@ def get_trainer(
     plugins: list = []
     if bool(experiment_conf.get("async_checkpointing", True)):
         if _is_distributed_run(experiment_conf):
-            logging.info("Distributed run detected - disabling AsyncCheckpointIO (unsafe under DDP).")
+            logger.info("Distributed run detected - disabling AsyncCheckpointIO (unsafe under DDP).")
         else:
-            logging.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
+            logger.info("Enabling AsyncCheckpointIO (checkpoint writes happen on a background thread).")
             plugins.append(AsyncCheckpointIO())
 
     max_epochs = training_conf.get("max_epochs", None)
     if max_epochs is None:
         max_epochs = -1
-        logging.info("max_epochs is null - training is unbounded (stop it with max_steps, max_time or by hand).")
+        logger.info("max_epochs is null - training is unbounded (stop it with max_steps, max_time or by hand).")
     else:
         max_epochs = int(max_epochs)
 
@@ -507,7 +493,7 @@ def get_trainer(
         log_every_n_steps=experiment_conf.log_every_n_steps,
         num_sanity_val_steps=experiment_conf.num_sanity_val_steps,
         val_check_interval=val_check_interval,
-        logger=logger,
+        logger=experiment_logger,
         callbacks=callbacks,
         plugins=plugins or None,
         precision=precision,
@@ -517,8 +503,5 @@ def get_trainer(
         limit_val_batches=experiment_conf.get("limit_val_batches", None),
         profiler=profiler,
     )
-
-    root_logger.handlers = saved_handlers
-    root_logger.setLevel(saved_level)
 
     return trainer

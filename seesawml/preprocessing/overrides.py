@@ -1,7 +1,8 @@
-import logging
 from typing import Any
 
 from f9columnar.ml.sources import SourcesConfig
+
+from seesawml.utils.logging import logger
 
 # fields that live on `SourceData` itself
 _DATA_FIELDS: tuple[str, ...] = ("num_workers", "prefetch_factor", "step_size")
@@ -53,7 +54,7 @@ def apply_preprocessing_overrides(
             if key in overrides:
                 setattr(source.sampling, key, overrides[key])
 
-    logging.info(
-        f"[yellow]Applied preprocessing_overrides to {len(sources_config.sources)} source(s): {overrides}.[/yellow]"
+    logger.opt(colors=True).info(
+        f"<yellow>Applied preprocessing_overrides to {len(sources_config.sources)} source(s): {overrides}.</yellow>"
     )
     return overrides

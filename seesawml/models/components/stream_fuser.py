@@ -1,4 +1,3 @@
-import logging
 from dataclasses import dataclass, field
 from typing import Any, Sequence, overload
 
@@ -13,6 +12,7 @@ from seesawml.models.embeddings.config import (
     VarlenTokenStream,
     register_dataclass_pytree,
 )
+from seesawml.utils.logging import logger
 from seesawml.utils.varlen_ops import prepend_stream_per_sample, split_prepended_stream
 
 
@@ -491,7 +491,7 @@ def build_model_stream_fuser(model_conf: DictConfig) -> StreamFuser | None:
     if raw_ca is not None:
         kwargs["class_attention"] = _build_class_attention_config(raw_ca)
 
-    logging.info(
+    logger.info(
         "Building StreamFuser ("
         f"pre_backbone={kwargs.get('pre_backbone_groups', [])}, "
         f"class_attn={kwargs.get('class_attn_groups', [])}, "

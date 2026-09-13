@@ -1,6 +1,5 @@
 import argparse
 import json
-import logging
 import subprocess
 from pathlib import Path
 
@@ -8,13 +7,14 @@ import atlasopenmagic as atom
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 
 
 def download_atlas_open_data(download_dir: Path, release: str, skim: str) -> None:
     atom.set_release(release)
 
     for dataset in atom.available_datasets():
-        logging.info(f"Downloading dataset {dataset}")
+        logger.info(f"Downloading dataset {dataset}")
 
         # save the dataset metadata
         with (download_dir / f"{dataset}.metadata.json").open("w") as f:
@@ -22,7 +22,7 @@ def download_atlas_open_data(download_dir: Path, release: str, skim: str) -> Non
 
         # download the files for the dataset
         for file in atom.get_urls(dataset, skim=skim, protocol="root"):
-            logging.info(file)
+            logger.info(file)
             subprocess.run(["xrdcp", file, download_dir], check=True)
 
 
@@ -53,7 +53,7 @@ def _download_atlas_open_data_add_args(parser: argparse.ArgumentParser) -> None:
 def _download_atlas_open_data_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     download_dir: Path = args.download_dir
     if not download_dir.exists():
-        logging.info(f"Creating download directory {download_dir}")
+        logger.info(f"Creating download directory {download_dir}")
         download_dir.mkdir(parents=True)
 
     download_atlas_open_data(download_dir=download_dir, release=args.release, skim=args.skim)

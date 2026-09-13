@@ -1,6 +1,7 @@
 import argparse
-import logging
 from typing import TYPE_CHECKING, Any
+
+from seesawml.utils.logging import logger
 
 if TYPE_CHECKING:
     from f9columnar.ml.sources import SourceConfig
@@ -30,10 +31,12 @@ def log_group_summary(groups: list[list["SourceConfig"]], action: str) -> None:
     if not has_merge:
         return None
 
-    logging.info(f"{action}: --merge-source-ids active, {len(groups)} group(s):")
+    lines = [f"{action}: --merge-source-ids active, {len(groups)} group(s):"]
     for g in groups:
         names = [s.name for s in g]
-        logging.info(f"  source_id={g[0].source_id}: {names} (primary={g[0].name!r})")
+        lines.append(f"  source_id={g[0].source_id}: {names} (primary={g[0].name!r})")
+
+    logger.info("\n".join(lines))
 
     return None
 

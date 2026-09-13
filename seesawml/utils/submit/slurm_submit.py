@@ -1,11 +1,11 @@
 import argparse
-import logging
 import os
 from pathlib import Path
 
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 from seesawml.utils.setup.run_setup import EXPORTED, FORWARDED, forwarded_exports
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
@@ -356,9 +356,9 @@ def _slurm_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         in_memory=args.in_memory,
     )
 
-    logging.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
+    logger.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     if n_resubmit >= 2:
-        logging.info(f"Self-resubmitting chain: up to {n_resubmit} jobs of {args.time} each.")
+        logger.info(f"Self-resubmitting chain: up to {n_resubmit} jobs of {args.time} each.")
 
     handler.send_job(body, tag)
 

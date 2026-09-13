@@ -24,7 +24,7 @@ defaults:
   - inference_config: closure
   - override hydra/hydra_logging: disabled
 
-min_logging_level: info
+min_logging_level: info  # debug, info, warning, error or critical - overrides --log-level
 
 experiment_config:
   experiment_name: my_analysis
@@ -89,7 +89,7 @@ seesawml train +experiment_config.run_name=my_run
 | `check_eval_n_epoch` | `1` | Run validation every N epochs. |
 | `val_check_interval` | `null` | Step-based validation interval. When set, overrides `check_eval_n_epoch`. |
 | `num_sanity_val_steps` | `0` | Number of sanity validation steps before training starts. |
-| `refresh_rate` | `100` | Number of steps between two updates of the progress bar. |
+| `refresh_rate` | `10` | How many times a second the progress panel is redrawn. |
 | `log_every_n_steps` | `null` | Log metrics to MLflow / Comet every N steps. When `null`, Lightning's default applies. |
 | `limit_train_batches` | `null` | Cap training batches per epoch - useful for quick iteration. |
 | `limit_val_batches` | `null` | Cap validation batches per epoch. |

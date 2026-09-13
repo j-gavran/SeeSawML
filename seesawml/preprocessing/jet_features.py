@@ -5,6 +5,7 @@ import numpy as np
 from f9columnar.pipeline.processors import Processor
 
 from seesawml.registry import register_processor
+from seesawml.utils.logging import logger
 
 # Sigma-, Xi- and Omega- are negative
 HADRON_CHARGES = {211: 1, 321: 1, 2212: 1, 3222: 1, 3112: -1, 3312: -1, 3334: -1}
@@ -183,6 +184,14 @@ class JetFeaturesProcessor(Processor):
 
         self._track_stems = tuple(track_stems)
         self._pid_stems = self.PID_STEMS if self.pid else ()
+
+        modalities = "'pf' and 'trk'" if self.split_modalities else "'part'"
+        jet_source = "the dataset's jet branches" if self.jet is not None else "the summed constituents"
+        logger.info(
+            f"[JetFeaturesProcessor] Building {modalities} from "
+            f"{'cartesian' if self.cartesian else 'cylindrical'} constituents, jet four-vector from "
+            f"{jet_source} (track={sorted(self._track_stems)}, pid={'yes' if self.pid else 'no'})."
+        )
         self._particle_stems_order = (*self.KINEMATIC_STEMS, *self._track_stems, *self._pid_stems)
 
         self.layouts = self._make_layouts()

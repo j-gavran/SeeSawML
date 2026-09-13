@@ -1,5 +1,4 @@
 import argparse
-import logging
 
 from omegaconf import DictConfig
 
@@ -7,6 +6,7 @@ from seesawml.commands import Command
 from seesawml.preprocessing.dataset_scaling import _scale_run
 from seesawml.preprocessing.quantiles import _quantiles_run
 from seesawml.preprocessing.weights import _add_weights_args, _weights_run
+from seesawml.utils.logging import logger
 
 
 def _prepare_run(cfg: DictConfig, args: argparse.Namespace) -> None:
@@ -19,17 +19,17 @@ def _prepare_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     failed: list[str] = []
     for i, (name, desc, run) in enumerate(steps, start=1):
-        logging.info(f"[bold cyan]Step {i}/{len(steps)} - {desc} ({name}).[/bold cyan]")
+        logger.opt(colors=True).info(f"<bold><cyan>Step {i}/{len(steps)} - {desc} ({name}).</cyan></bold>")
         try:
             run(cfg, args)
         except Exception:
             failed.append(name)
-            logging.exception(f"[red]Step {name!r} failed - continuing with the next step.[/red]")
+            logger.opt(colors=True).exception(f"<red>Step {name!r} failed - continuing with the next step.</red>")
 
     if failed:
         raise RuntimeError(f"prepare: {len(failed)}/{len(steps)} step(s) failed: {failed}.")
 
-    logging.info("[green]Prepare: done.[/green]")
+    logger.opt(colors=True).info("<green>Prepare: done.</green>")
 
 
 def _add_prepare_args(parser: argparse.ArgumentParser) -> None:

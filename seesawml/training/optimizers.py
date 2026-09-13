@@ -1,10 +1,11 @@
-import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import torch
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
+
+from seesawml.utils.logging import logger
 
 _BNB_OPTIMIZERS: dict[str, str] = {
     "Adam8bit": "Adam8bit",
@@ -26,7 +27,7 @@ def _load_bnb_optimizer(optimizer_name: str) -> type[torch.optim.Optimizer] | No
 def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> type[torch.optim.Optimizer]:
     bnb_optimizer = _load_bnb_optimizer(optimizer_name)
     if bnb_optimizer is not None:
-        logging.info(f"Using bitsandbytes 8-bit optimizer: {optimizer_name}")
+        logger.info(f"Using bitsandbytes 8-bit optimizer: {optimizer_name}")
         return bnb_optimizer
 
     try:
@@ -41,11 +42,11 @@ def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> type[torch.
         lib_optimizer = None
 
     if prefer_torch and torch_optimizer is not None:
-        logging.info(f"Using PyTorch optimizer: {optimizer_name}")
+        logger.info(f"Using PyTorch optimizer: {optimizer_name}")
         return torch_optimizer
 
     if lib_optimizer is not None:
-        logging.info(f"Using pytorch-optimizer optimizer: {optimizer_name}")
+        logger.info(f"Using pytorch-optimizer optimizer: {optimizer_name}")
         return lib_optimizer
 
     raise ValueError(
@@ -107,7 +108,7 @@ def split_no_decay_param_groups(
         label = group.get("name", "no_decay" if group["weight_decay"] == 0.0 else "decay")
         counts.append(f"{label}={len(group['params'])}")
 
-    logging.info(f"Optimizer parameter groups: {', '.join(counts)}.")
+    logger.info(f"Optimizer parameter groups: {', '.join(counts)}.")
 
     return groups
 

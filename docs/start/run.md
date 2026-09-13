@@ -12,7 +12,7 @@ seesawml [global flags] <command> [command flags] [overrides ...]
 |---|---|---|
 | `--config-dir DIR` | `$ANALYSIS_ML_CONFIG_DIR` | Directory containing the entry-point YAML. |
 | `--config-name NAME` | `config` | Stem of the entry-point YAML to load. |
-| `--log-level LEVEL` | `info` | One of `debug`, `info`, `warning`, `error`. |
+| `--log-level LEVEL` | `info` | One of `debug`, `info`, `warning`, `error`, `critical`. |
 
 ## Hydra Overrides
 
@@ -30,8 +30,6 @@ Positional `key=value` arguments after the command override any config field wit
     seesawml train +experiment_config.run_name=my_run
     seesawml train ~experiment_config.comet_api_key
     ```
-
----
 
 ## Preprocessing
 
@@ -108,6 +106,25 @@ Checkpoint behaviour is controlled by `backbone_config.checkpoint`:
 | `pretrained.path` set, `checkpoint.load` set, `continue_training: false` | Error, drop one of the two. |
 
 Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`.
+
+#### Reading the progress panel
+
+The display is one panel, redrawn in place. Three of the entries are rates, and they measure different things:
+
+| Column | Counts | Read it for |
+|---|---|---|
+| `Speed` | Optimizer steps per second (`it/s`). | Nothing on its own. One step is one batch, so this number changes when you change `batch_size` even though the machine is doing exactly the same work. |
+| `Objects/s` | Samples per second: one per event. | Epoch time. An epoch is a fixed number of objects, so this is the number that tells you how long it will take. |
+| `Tokens/s` | Real tokens per second: the particles, jets, leptons the attention actually runs over. | Throughput. This is the only one that stays comparable across batch sizes, across datasets whose multiplicity differs, and across a padded and a packed run of the same data. |
+
+They convert into each other through the mean number of tokens per object, which is a property of the
+dataset rather than of the run:
+
+$$
+\text{Objects/s} = \frac{\text{Tokens/s}}{\langle\text{tokens per object}\rangle},
+\qquad
+\text{Speed} = \frac{\text{Objects/s}}{\texttt{batch\_size}}
+$$
 
 ### `seesawml validate`
 

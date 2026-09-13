@@ -1,4 +1,3 @@
-import logging
 import math
 import os
 from typing import Any
@@ -7,6 +6,7 @@ from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 
 def _get_source_names(dataset_conf: DictConfig | dict[str, Any]) -> list[str]:
@@ -133,7 +133,7 @@ def _resolve_mc_normalization(
         cells = ", ".join(
             f"{labels[c]}: clip={clip[idx][c]:.4g} mean={mean_clipped[idx][c]:.4g}" for c in range(n_classes)
         )
-        logging.info(f"MC weight normalization {name!r}: {cells}")
+        logger.info(f"MC weight normalization {name!r}: {cells}")
 
     return clip, mean_clipped
 
@@ -192,7 +192,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
             weight_yields = _extract_source_weight_yields(dataset_conf)
             if weight_yields is not None:
                 _set_task_field(task_cfg, "per_source_mc_weight_yields", weight_yields)
-                logging.info(
+                logger.info(
                     f"Task {task_cfg.get('name', '?')!r}: extracted MC event yields for sources "
                     f"{list(weight_yields.keys())}."
                 )
@@ -201,7 +201,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
             continue
 
         if not bool(task_cfg.get("use_mc_weights", False)):
-            logging.warning(
+            logger.warning(
                 f"Task {task_cfg.get('name', '?')!r}: mc_weight_normalization=true but "
                 f"use_mc_weights=false, skipping (set use_mc_weights=true to apply normalization)."
             )
@@ -227,7 +227,7 @@ def add_mc_weight_normalization(model_conf: DictConfig, dataset_conf: DictConfig
 
         _set_task_field(task_cfg, "mc_weight_normalization", False)
 
-        logging.info(
+        logger.info(
             f"Task {task_cfg.get('name', '?')!r}: added mc_norm_clip / mc_norm_mean "
             f"({len(clip)} source names x {len(task_classes)} classes)"
         )

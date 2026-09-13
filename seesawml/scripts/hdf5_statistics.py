@@ -1,6 +1,5 @@
 import argparse
 import glob
-import logging
 import os
 import re
 
@@ -13,7 +12,8 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
-from seesawml.utils.loggers import get_batch_progress
+from seesawml.utils.logging.columns import get_batch_progress
+from seesawml.utils.logging import logger
 
 hep.style.use(hep.style.ATLAS)
 
@@ -29,7 +29,7 @@ def get_detailed_statistics(
     if labels is None:
         raise RuntimeError(f"No `labels` block in HDF5 metadata under {piles_path!r}.")
 
-    logging.info("[green]Initializing dataloaders...[/green]")
+    logger.opt(colors=True).info("<green>Initializing dataloaders...</green>")
     ds = PilePhysicsDataset(
         name="hdf5_statistics",
         hdf5_files=piles_path_wildcard,
@@ -71,7 +71,7 @@ def get_detailed_statistics(
         progress.update(bar, advance=1)
 
     progress.stop()
-    logging.info(f"Processed a total of {total_events} events.")
+    logger.info(f"Processed a total of {total_events} events.")
 
     inv_labels = {v: k for k, v in labels.items()}
 
@@ -270,7 +270,7 @@ def run_get_stats(piles_path: str, detail: bool, num_workers: int) -> None:
     with open(out_path, "w") as f:
         f.write(file_stats_str)
 
-    logging.info(f"Wrote statistics to {out_path}.")
+    logger.info(f"Wrote statistics to {out_path}.")
 
     plots_dir = os.path.join(piles_path, "piles_plots")
     os.makedirs(plots_dir, exist_ok=True)
@@ -282,7 +282,7 @@ def run_get_stats(piles_path: str, detail: bool, num_workers: int) -> None:
         _plot_class_heatmap(detailed_stats_dct, os.path.join(plots_dir, "class_counts_per_pile.pdf"))
         _plot_class_fraction_box(detailed_stats_dct, os.path.join(plots_dir, "class_fraction_box.pdf"))
 
-    logging.info(f"Wrote plots to {plots_dir}/.")
+    logger.info(f"Wrote plots to {plots_dir}/.")
 
 
 def _hdf5_statistics_add_args(parser: argparse.ArgumentParser) -> None:

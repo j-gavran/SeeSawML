@@ -1,6 +1,6 @@
 import hashlib
+import io
 import json
-import logging
 import multiprocessing
 import os
 import shutil
@@ -17,6 +17,8 @@ from omegaconf import DictConfig, OmegaConf
 from rich import box
 from rich.console import Console
 from rich.table import Table
+
+from seesawml.utils.logging import logger
 
 # custom OmegaConf resolvers available in every config
 if not OmegaConf.has_resolver("len"):
@@ -98,7 +100,7 @@ def get_commit_hash() -> str | None:
             check=True,
         )
     except Exception as e:
-        logging.warning(f"Could not resolve SeeSawML git commit hash ({e}).")
+        logger.warning(f"Could not resolve SeeSawML git commit hash ({e}).")
         return None
 
     return out.stdout.strip() or None
@@ -172,7 +174,7 @@ def _copy_with_retry(src: str, dst: str, retries: int = 3, delay: float = 5.0) -
 
         except OSError as e:
             if attempt < retries - 1:
-                logging.warning(f"Copy failed ({e}), retrying in {delay}s... (attempt {attempt + 1}/{retries})")
+                logger.warning(f"Copy failed ({e}), retrying in {delay}s... (attempt {attempt + 1}/{retries})")
                 time.sleep(delay)
             else:
                 raise RuntimeError(f"Failed to copy {src} to {dst} after {retries} attempts: {e}") from e
@@ -215,7 +217,7 @@ class TmpStager:
                 self.input_dir = self._stage_input(input_dir)
             if output_dir is not None:
                 self.output_dir = self._make_tmp_output_dir()
-                logging.info(
+                logger.info(
                     f"Writing output to tmp dir: {self.output_dir}, will copy to {self._final_output_dir} on finalize."
                 )
         else:
@@ -246,10 +248,10 @@ class TmpStager:
         to_copy = [f for f in files if f not in existing]
 
         if not to_copy:
-            logging.info(f"All {len(files)} files already staged in {tmp_dir}, skipping.")
+            logger.info(f"All {len(files)} files already staged in {tmp_dir}, skipping.")
             return tmp_dir
 
-        logging.info(f"Staging {len(to_copy)} files from {source_dir} to {tmp_dir} ({len(existing)} already staged)...")
+        logger.info(f"Staging {len(to_copy)} files from {source_dir} to {tmp_dir} ({len(existing)} already staged)...")
 
         from f9columnar.utils.loggers import get_progress  # deferred: keeps the CLI import free of f9columnar
 
@@ -263,7 +265,7 @@ class TmpStager:
 
                 progress.update(task, advance=1)
 
-        logging.info(f"Staging complete. {len(to_copy)} files copied to {tmp_dir}.")
+        logger.info(f"Staging complete. {len(to_copy)} files copied to {tmp_dir}.")
 
         return tmp_dir
 
@@ -271,12 +273,12 @@ class TmpStager:
         if self.tag is not None:
             tmp_dir = os.path.join(tempfile.gettempdir(), f"seesawml_output_{self.tag}")
             if os.path.isdir(tmp_dir):
-                logging.info(f"Found existing tmp output dir: {tmp_dir}.")
+                logger.info(f"Found existing tmp output dir: {tmp_dir}.")
                 return tmp_dir
 
         tmp_dir = self._make_dir("seesawml_output_")
 
-        logging.info(f"Created tmp output dir: {tmp_dir}")
+        logger.info(f"Created tmp output dir: {tmp_dir}")
         return tmp_dir
 
     def finalize(self, remove_output: bool = False) -> None:
@@ -287,7 +289,7 @@ class TmpStager:
         os.makedirs(self._final_output_dir, exist_ok=True)
         files = os.listdir(self.output_dir)
 
-        logging.info(f"Copying {len(files)} files from {self.output_dir} to {self._final_output_dir}...")
+        logger.info(f"Copying {len(files)} files from {self.output_dir} to {self._final_output_dir}...")
 
         from f9columnar.utils.loggers import get_progress  # deferred: keeps the CLI import free of f9columnar
 
@@ -301,10 +303,10 @@ class TmpStager:
 
                 progress.update(task, advance=1)
 
-        logging.info(f"Copy complete. {len(files)} files copied to {self._final_output_dir}.")
+        logger.info(f"Copy complete. {len(files)} files copied to {self._final_output_dir}.")
 
         if remove_output and self.use_tmp:
-            logging.info("Removing tmp output dir...")
+            logger.info("Removing tmp output dir...")
             shutil.rmtree(self.output_dir)
 
 
@@ -381,19 +383,14 @@ def log_device_info() -> None:
     import torch  # deferred: keeps `seesawml.utils.helpers` (and the CLI) torch-free until training
 
     try:
-        console = Console()
-
         if not torch.cuda.is_available():
-            console.print(
-                f"[bold]PyTorch[/bold] [green]{torch.__version__}[/green]  |  "
-                "[yellow]CUDA not available, training will run on CPU.[/yellow]"
-            )
+            logger.info(f"PyTorch {torch.__version__}: CUDA not available, training will run on CPU.")
             return None
 
         device_count = torch.cuda.device_count()
 
         table = Table(
-            title=f"Device info ({device_count} GPU{'s' if device_count > 1 else ''} available)",
+            title=f"Device info ({device_count} GPU{'s' if device_count > 1 else ''} available):",
             box=box.SIMPLE_HEAVY,
             header_style="bold cyan",
             title_style="bold",
@@ -420,17 +417,14 @@ def log_device_info() -> None:
         else:
             cudnn = "n/a"
 
-        bf16 = "[green]on[/green]" if torch.cuda.is_bf16_supported() else "[red]off[/red]"
+        bf16 = "on" if torch.cuda.is_bf16_supported() else "off"
 
-        table.caption = (
-            f"[dim]PyTorch:[/dim] [cyan]{torch.__version__}[/cyan]\n"
-            f"[dim]CUDA:[/dim] [cyan]{torch.version.cuda}[/cyan]\n"
-            f"[dim]cuDNN:[/dim] [cyan]{cudnn}[/cyan]\n"
-            f"[dim]bf16:[/dim] {bf16}"
-        )
-        table.caption_style = "none"
-        table.caption_justify = "left"
-
+        buffer = io.StringIO()
+        console = Console(file=buffer, width=120, no_color=True)
         console.print(table)
+
+        versions = f"\nPyTorch: {torch.__version__} | CUDA: {torch.version.cuda} | cuDNN: {cudnn} | bf16: {bf16}"
+
+        logger.info(f"{buffer.getvalue().strip()}\n{versions}")
     except Exception as e:
-        logging.warning(f"Could not query GPU/device info: {e}")
+        logger.warning(f"Could not query GPU/device info: {e}")

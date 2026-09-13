@@ -1,4 +1,3 @@
-import logging
 import math
 from typing import Any, Type
 
@@ -6,6 +5,8 @@ import torch
 from pytorch_optimizer import get_supported_lr_schedulers, load_lr_scheduler
 from torch.optim.lr_scheduler import LRScheduler
 from torch.optim.swa_utils import SWALR
+
+from seesawml.utils.logging import logger
 
 
 class AttentionWarmupScheduler(LRScheduler):
@@ -526,12 +527,12 @@ class WSDScheduler(LRScheduler):
     def start_decay(self, step: int) -> None:
         """Begin the decay phase at `step`. A second call is ignored."""
         if self.decay_start_step is not None:
-            logging.info(f"WSD decay already set to start at step {self.decay_start_step}, ignoring start_decay.")
+            logger.info(f"WSD decay already set to start at step {self.decay_start_step}, ignoring start_decay.")
             return None
 
         self._require_decay_steps()
         self.decay_start_step = int(step)
-        logging.info(
+        logger.info(
             f"WSD decay starts at step {self.decay_start_step}: {self.max_lr:.3e} -> {self.final_lr:.3e} "
             f"over {self.decay_steps} steps ({self.anneal_strategy})."
         )
@@ -539,7 +540,7 @@ class WSDScheduler(LRScheduler):
     def drop_lr(self, factor: float, min_lr: float) -> float:
         """Multiply the stable learning rate by `factor`, floored at `min_lr`. Returns the new value."""
         new_lr = max(self.max_lr * factor, min_lr)
-        logging.info(f"WSD stable lr dropped: {self.max_lr:.3e} -> {new_lr:.3e} (factor={factor}).")
+        logger.info(f"WSD stable lr dropped: {self.max_lr:.3e} -> {new_lr:.3e} (factor={factor}).")
         self.max_lr = new_lr
 
         # a drop can push max_lr below final_lr, which would make the decay phase ramp up
@@ -556,7 +557,7 @@ class WSDScheduler(LRScheduler):
             if checkpoint_start is not None:
                 self._require_decay_steps()
                 self.decay_start_step = int(checkpoint_start)
-                logging.info(f"WSD decay start restored from checkpoint: step {self.decay_start_step}.")
+                logger.info(f"WSD decay start restored from checkpoint: step {self.decay_start_step}.")
 
 
 class CosineSWALRScheduler(LRScheduler):
@@ -715,7 +716,7 @@ def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRS
     elif lib_scheduler is not None:
         return lib_scheduler
     else:
-        logging.info(f"Supported pytorch-optimizer lr_schedulers: {get_supported_lr_schedulers()}")
+        logger.info(f"Supported pytorch-optimizer lr_schedulers: {get_supported_lr_schedulers()}")
         raise ValueError(f"Scheduler {scheduler_name} not found in either PyTorch or pytorch_optimizer!")
 
 

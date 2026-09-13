@@ -1,4 +1,3 @@
-import logging
 import os
 import re
 
@@ -10,6 +9,7 @@ from f9columnar.utils.regex_helpers import extract_dataset_from_job
 
 from seesawml.preprocessing.weights_2d import resolve_weights_path
 from seesawml.registry import register_processor
+from seesawml.utils.logging import logger
 
 _DEFAULT_STRIP_SUFFIXES: tuple[str, ...] = (
     ".Nominal.root",
@@ -105,12 +105,12 @@ class LabelProcessor(Processor):
         self.offset = 1 if other_label else 0
 
         label_dct = {label: i + self.offset for i, label in enumerate(self.labels)}
-        logging.info(f"[LabelProcessor] Selecting labels: {label_dct}.")
+        logger.info(f"[LabelProcessor] Selecting labels: {label_dct}.")
 
         if self.other_label:
-            logging.info("[LabelProcessor] Label 0 will be assigned to files that do not match any label.")
+            logger.info("[LabelProcessor] Label 0 will be assigned to files that do not match any label.")
         elif self.skip_unmatched:
-            logging.info("[LabelProcessor] Files that do not match any label will yield zero events.")
+            logger.info("[LabelProcessor] Files that do not match any label will yield zero events.")
 
     @staticmethod
     def _matches(label: str, dataset: str) -> bool:
@@ -178,6 +178,8 @@ class WeightsProcessor(Processor):
         self.weights_field = weights_field
         self.drop_source = drop_source
 
+        logger.info(f"[WeightsProcessor] Reading the event weight from {self.weights_field!r} into 'w'.")
+
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.weights_field not in arrays.fields:
             raise RuntimeError(
@@ -232,6 +234,13 @@ class ConstantBranchesProcessor(Processor):
                 "ConstantBranchesProcessor: `jagged` branches need `like`, the branch whose structure they copy."
             )
 
+        added = f"flat={self.flat}" if self.flat else ""
+        if self.jagged:
+            added = f"{added}, " if added else ""
+            added += f"jagged={self.jagged} shaped like {self.like!r}"
+
+        logger.info(f"[ConstantBranchesProcessor] Adding constant branches: {added}.")
+
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         for branch, value in self.flat.items():
             arrays[branch] = np.full(len(arrays), value, dtype=np.float32)
@@ -268,6 +277,11 @@ class ScaleBranchProcessor(Processor):
         super().__init__(name=name)
 
         self.scale_dct: dict[str, float] | None = dict(scale_dct) if scale_dct else None
+
+        if self.scale_dct is None:
+            logger.info("[ScaleBranchProcessor] No `scale_dct` given, every branch passes through unscaled.")
+        else:
+            logger.info(f"[ScaleBranchProcessor] Scaling branches: {self.scale_dct}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.scale_dct is None:
@@ -311,7 +325,7 @@ class SafeCastProcessor(Processor):
         self.dtype_dct: dict[str, str] | None = dict(dtype_dct) if dtype_dct else None
         self.sanitize = sanitize
 
-        logging.info(f"[SafeCastProcessor] Enforcing dtypes: {self.dtype_dct} (sanitize={self.sanitize}).")
+        logger.info(f"[SafeCastProcessor] Enforcing dtypes: {self.dtype_dct} (sanitize={self.sanitize}).")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         if self.dtype_dct is None:
@@ -345,6 +359,8 @@ class SourceIdProcessor(Processor):
         super().__init__(name=name)
 
         self.source_id = int(source_id)
+
+        logger.info(f"[SourceIdProcessor] Tagging every event with source_id={self.source_id}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         arrays["source_id"] = np.int64(self.source_id)
@@ -447,7 +463,7 @@ class StageSplitProcessor(Processor):
         self._residue_lookup = np.zeros(self.divisor, dtype=bool)
         self._residue_lookup[self.stage_residues] = True
 
-        logging.info(
+        logger.info(
             f"[StageSplitProcessor] Keeping events for {stage} where {branch} % {divisor} "
             f"in {self.stage_residues.tolist()}."
         )
@@ -532,7 +548,7 @@ class RemoveInvalidParticlesProcessor(Processor):
             if applicable:
                 self.modality_applicable[modality] = applicable
 
-        logging.info(
+        logger.info(
             f"[RemoveInvalidParticlesProcessor] Filtering particles based on {self.valid_filter_fields} "
             f"for applicable: {self.modality_applicable}."
         )
@@ -623,6 +639,16 @@ class ColumnLabelProcessor(Processor):
         if self.one_hot_fields is not None and len(self.one_hot_fields) < 2:
             raise ValueError("ColumnLabelProcessor: `one_hot_fields` needs at least two columns.")
 
+        if self.field is not None:
+            source = f"column {self.field!r}"
+        else:
+            source = f"the argmax over {self.one_hot_fields}"
+
+        logger.info(
+            f"[ColumnLabelProcessor] Reading the label 'y' from {source} "
+            f"(value_map={self.value_map}, offset={self.offset})."
+        )
+
     def _source_columns(self) -> list[str]:
         if self.field is not None:
             return [self.field]
@@ -695,6 +721,8 @@ class EventIndexProcessor(Processor):
     def __init__(self, field: str = "event_index", name: str = "eventIndexProcessor") -> None:
         super().__init__(name=name)
         self.field = str(field)
+
+        logger.info(f"[EventIndexProcessor] Numbering the events of every file into {self.field!r}.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         start = self.reports.get("start")
@@ -787,7 +815,7 @@ class Weights2DProcessor(Processor):
                 raise ValueError(f"Weights2DProcessor: the map was fitted with {key}={fitted!r}, not {given!r}.")
 
         name_of_map = os.path.basename(self.weights_path)
-        logging.info(f"[Weights2DProcessor] Applying the '{fit_config.target}' map {name_of_map} ({self.mode}).")
+        logger.info(f"[Weights2DProcessor] Applying the '{fit_config.target}' map {name_of_map} ({self.mode}).")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         for branch in (self.x_field, self.y_field, self.label_field):

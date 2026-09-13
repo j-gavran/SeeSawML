@@ -1,6 +1,5 @@
 import argparse
 import json
-import logging
 import os
 import shutil
 import time
@@ -29,6 +28,7 @@ from seesawml.inference.wrapper import (
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
+from seesawml.utils.logging import logger
 
 _DEFAULT_OPSET: int = 17
 
@@ -219,7 +219,7 @@ def _force_math_sdp_backend(model: nn.Module) -> int:
             swapped += 1
 
     if swapped > 0:
-        logging.info(f"Forced MATH-only SDP backend on {swapped} Attend module(s).")
+        logger.info(f"Forced MATH-only SDP backend on {swapped} Attend module(s).")
 
     return swapped
 
@@ -272,7 +272,7 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
         raise RuntimeError(f"Dense rebuild missing {len(missing)} weight(s) from the varlen state_dict.")
 
     if unexpected:
-        logging.info(f"Dense rebuild discarded {len(unexpected)} varlen-only keys: {unexpected}.")
+        logger.info(f"Dense rebuild discarded {len(unexpected)} varlen-only keys: {unexpected}.")
 
     dense.eval()
     return dense
@@ -294,7 +294,7 @@ def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
     if not _is_varlen_backbone(wrapper.backbone):
         return False
 
-    logging.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
+    logger.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
     wrapper.backbone = _rebuild_dense_for_export(wrapper.backbone)
     return True
 
@@ -434,12 +434,12 @@ class ONNXExporter:
             return
 
         if not self.config_yaml.exists():
-            logging.warning(f"No resolved config at {self.config_yaml}, skipping the config copy.")
+            logger.warning(f"No resolved config at {self.config_yaml}, skipping the config copy.")
             return
 
         dst = bundle_dir / f"{name}.yaml"
         shutil.copyfile(self.config_yaml, dst)
-        logging.info(f"Wrote config: {dst}")
+        logger.info(f"Wrote config: {dst}")
         return
 
     def export(self, name: str) -> Path:
@@ -472,7 +472,7 @@ class ONNXExporter:
             if ml_mass is None:
                 raise RuntimeError("`_ml_mass_idx` resolved but `inference_cfg.ml_mass` is None.")
 
-            logging.info(f"Setting mlmass column (idx={self._ml_mass_idx}) to {ml_mass} GeV.")
+            logger.info(f"Setting mlmass column (idx={self._ml_mass_idx}) to {ml_mass} GeV.")
             traced_module = FixedMlMassInferenceWrapper(
                 inner=self.wrapper,
                 ml_mass_feature_idx=self._ml_mass_idx,
@@ -509,8 +509,8 @@ class ONNXExporter:
         with metadata_path.open("w") as f:
             json.dump(metadata.to_dict(), f, indent=2, sort_keys=True)
 
-        logging.info(f"Wrote model: {onnx_path}")
-        logging.info(f"Wrote metadata: {metadata_path}")
+        logger.info(f"Wrote model: {onnx_path}")
+        logger.info(f"Wrote metadata: {metadata_path}")
 
         self._copy_config_yaml(bundle_dir, name)
 
@@ -547,15 +547,15 @@ class ONNXExporter:
 
         ort_inputs = {name: t.detach().cpu().numpy() for name, t in zip(input_names, dummy_inputs, strict=True)}
 
-        logging.info(f"Running ONNX export check with dummy batch (atol={atol}, rtol={rtol}).")
+        logger.info(f"Running ONNX export check with dummy batch (atol={atol}, rtol={rtol}).")
         inputs_summary = ", ".join(f"{name}: shape={arr.shape}" for name, arr in ort_inputs.items())
-        logging.info(f"ONNX export checking inputs for {inputs_summary}")
+        logger.info(f"ONNX export checking inputs for {inputs_summary}")
 
         ort_out = sess.run([output_name], ort_inputs)[0]
 
         np.testing.assert_allclose(torch_out_np, ort_out, atol=atol, rtol=rtol)
         max_abs = float(np.max(np.abs(torch_out_np - ort_out)))
-        logging.info(f"Torch/ONNX check passed on dummy batch (max abs diff = {max_abs:.3e}).")
+        logger.info(f"Torch/ONNX check passed on dummy batch (max abs diff = {max_abs:.3e}).")
 
 
 def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
@@ -726,14 +726,14 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     class_labels = _resolve_class_labels(model_conf, label_task)
     if not class_labels and inference_cfg.num_classes is not None:
-        logging.warning(
+        logger.warning(
             f"ONNX export: no `classes` list found for task {label_task!r} in "
             "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
         )
 
     training_yields = resolve_source_training_yields(backbone, inference_cfg.task, inference_cfg.source_name)
     if training_yields is not None:
-        logging.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
+        logger.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
 
     config_yaml = Path(ckpt_path).parent / "config.yaml"
 

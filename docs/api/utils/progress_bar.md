@@ -1,5 +1,9 @@
 # Progress Bar
 
-::: seesawml.utils.progress_bar
+::: seesawml.utils.logging.progress_bar
+    options:
+        show_root_heading: true
+
+::: seesawml.utils.logging.progress_panel
     options:
         show_root_heading: true

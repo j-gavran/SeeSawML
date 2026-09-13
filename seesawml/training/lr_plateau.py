@@ -1,9 +1,9 @@
-import logging
 from typing import Any
 
 import lightning as L
 
 from seesawml.training.lr_schedulers import WSDScheduler
+from seesawml.utils.logging import logger
 
 
 class LRPlateauTrigger(L.Callback):
@@ -104,7 +104,7 @@ class LRPlateauTrigger(L.Callback):
         if self._n_drops == 0 or self._scheduler is None:
             return None
 
-        logging.info(f"lr_plateau: replaying {self._n_drops} learning-rate drop(s) from the checkpoint.")
+        logger.info(f"lr_plateau: replaying {self._n_drops} learning-rate drop(s) from the checkpoint.")
         for _ in range(self._n_drops):
             self._scheduler.drop_lr(self.factor, self.min_lr)
 
@@ -124,7 +124,7 @@ class LRPlateauTrigger(L.Callback):
         # under DDP every rank runs this
         current = trainer.callback_metrics.get(self.monitor, None)
         if current is None:
-            logging.warning(f"lr_plateau: {self.monitor!r} is not in callback_metrics, skipping this validation.")
+            logger.warning(f"lr_plateau: {self.monitor!r} is not in callback_metrics, skipping this validation.")
             return None
 
         value = float(current)

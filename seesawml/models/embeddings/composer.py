@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,6 +26,7 @@ from seesawml.models.embeddings.scaler import (
     build_per_source_quantile_bins,
     transpose_per_source_to_per_field,
 )
+from seesawml.utils.logging import logger
 
 
 @dataclass
@@ -692,14 +692,14 @@ def build_model_composer(
             per_source_bins=per_source_bins,
         )
     else:
-        logging.info("Reusing checkpointed composer_aux (skipping per-source disk reads).")
+        logger.info("Reusing checkpointed composer_aux (skipping per-source disk reads).")
 
     cardinalities_per_source = _transpose_per_source_cardinalities(composer_aux.per_source_cards)
     bins_per_modality = (
         transpose_per_source_to_per_field(composer_aux.per_source_bins) if composer_aux.per_source_bins else None
     )
 
-    logging.info(
+    logger.info(
         f"Building Composer (embedders={list(embedders_cfg.keys())}, "
         f"per_source_nn_scalers={'on' if composer_aux.nn_scalers else 'off'}, "
         f"per_source_quantile_bins={'on' if bins_per_modality else 'off'}, "

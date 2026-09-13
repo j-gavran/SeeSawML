@@ -1,10 +1,10 @@
-import logging
 from dataclasses import dataclass
 from typing import Sequence
 
 from omegaconf import DictConfig
 
 from seesawml.models.attention.attend import VARLEN_BACKENDS
+from seesawml.utils.logging import logger
 
 
 @dataclass
@@ -30,30 +30,21 @@ class AttentionBlockConfig:
         inner_dim = self.dim_head * self.heads
 
         if inner_dim == self.embedding_dim:
-            logging.info(
-                "Attention inner dim equals embedding dim: %d (%d heads x %d dim_head) = %d embedding_dim.",
-                inner_dim,
-                self.heads,
-                self.dim_head,
-                self.embedding_dim,
+            logger.info(
+                f"Attention inner dim equals embedding dim: {inner_dim} ({self.heads} heads x "
+                f"{self.dim_head} dim_head) = {self.embedding_dim} embedding_dim."
             )
         elif inner_dim > self.embedding_dim:
-            logging.info(
-                "Attention inner dim > embedding dim: %d (%d heads x %d dim_head) > %d embedding_dim — "
-                "wider attention bottleneck, more parameters per layer.",
-                inner_dim,
-                self.heads,
-                self.dim_head,
-                self.embedding_dim,
+            logger.info(
+                f"Attention inner dim > embedding dim: {inner_dim} ({self.heads} heads x "
+                f"{self.dim_head} dim_head) > {self.embedding_dim} embedding_dim — "
+                "wider attention bottleneck, more parameters per layer."
             )
         else:
-            logging.info(
-                "Attention inner dim < embedding dim: %d (%d heads x %d dim_head) < %d embedding_dim — "
-                "narrower attention bottleneck, acts as regularization.",
-                inner_dim,
-                self.heads,
-                self.dim_head,
-                self.embedding_dim,
+            logger.info(
+                f"Attention inner dim < embedding dim: {inner_dim} ({self.heads} heads x "
+                f"{self.dim_head} dim_head) < {self.embedding_dim} embedding_dim — "
+                "narrower attention bottleneck, acts as regularization."
             )
 
         if not (0.0 <= self.attn_dropout <= 1.0):
@@ -93,10 +84,8 @@ class AttentionEncoderConfig:
             )
 
         if not all(r == 0.0 for r in self.drop_path_rates):
-            logging.info(
-                "Using drop path regularization with rates: %s per layer",
-                ", ".join(f"{r:.4f}" for r in self.drop_path_rates),
-            )
+            rates = ", ".join(f"{r:.4f}" for r in self.drop_path_rates)
+            logger.info(f"Using drop path regularization with rates: {rates} per layer")
 
 
 def build_attention_config(backbone: DictConfig, depth: int | None = None) -> AttentionEncoderConfig:

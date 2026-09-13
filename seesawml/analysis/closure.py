@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import logging
 import os
 import shutil
 import tempfile
@@ -49,6 +48,7 @@ from seesawml.inference.wrapper import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
 from seesawml.training.trainer_utils import resolve_device_list
+from seesawml.utils.logging import logger
 
 
 class InputBranchesHandler(Processor):
@@ -268,7 +268,7 @@ class ClosureModel:
             if ml_mass_idx is None:
                 raise ValueError("inference_config.ml_mass is set but no flat column named `mlmass` was found.")
 
-            logging.info(f"Setting mlmass column (idx={ml_mass_idx}) to {inference_cfg.ml_mass} GeV.")
+            logger.info(f"Setting mlmass column (idx={ml_mass_idx}) to {inference_cfg.ml_mass} GeV.")
             model_module = FixedMlMassInferenceWrapper(
                 inner=wrapped,
                 ml_mass_feature_idx=ml_mass_idx,
@@ -573,7 +573,7 @@ class ClosureSettings:
             if multi_source:
                 raise ValueError(f"Add source_labels.{key}.com.")
 
-            logging.warning(f"source_labels.{key}: no `com`, plots use the global com={default_com!r}.")
+            logger.warning(f"source_labels.{key}: no `com`, plots use the global com={default_com!r}.")
 
     def _source_plot_overrides(self, key: str) -> dict[str, Any]:
         """Per-source plot label overrides from `inference_config.source_labels.<key>` (title, com)."""
@@ -722,7 +722,7 @@ class ClosureJob:
                 )
 
             z_scale = float(divisor) / float(len(residues))
-            logging.info(
+            logger.info(
                 f"Auto-derived z_scale={z_scale:.3f} from StageSplitProcessor "
                 f"(stage={stage!r}, divisor={divisor}, residues={list(residues)})."
             )
@@ -780,7 +780,7 @@ class ClosureJob:
         if "multiprocessing_context" in overrides:
             resolved["multiprocessing_context"] = str(overrides["multiprocessing_context"])
 
-        logging.info(f"Applied dataloader_overrides for source {self.source.name!r}: {overrides}.")
+        logger.info(f"Applied dataloader_overrides for source {self.source.name!r}: {overrides}.")
         return resolved
 
     @staticmethod
@@ -917,7 +917,7 @@ class ClosureJob:
         for label, members in sample_datasets.items():
             missing = [m for m in members if m not in discovered]
             if missing:
-                logging.warning(f"sample_datasets[{label!r}]: members {missing} not discovered!")
+                logger.warning(f"sample_datasets[{label!r}]: members {missing} not discovered!")
 
     def run_inference(self, model: ClosureModel, config: Configuration) -> str:
         """Run one full inference event loop and merge the hists. Returns the merged-store path."""
@@ -929,9 +929,9 @@ class ClosureJob:
         # per-class MC-weight sums for prior-corrected discriminants (frozen training yields)
         mc_class_weights = model.mc_class_weights(inference_cfg.task, self.source.name)
         if mc_class_weights is not None:
-            logging.info(f"Using MC training yields read from the model for source {self.source.name!r}.")
+            logger.info(f"Using MC training yields read from the model for source {self.source.name!r}.")
         else:
-            logging.warning(f"No MC training yields found for source {self.source.name!r}.")
+            logger.warning(f"No MC training yields found for source {self.source.name!r}.")
 
         # run the analysis, then clean up in finally: shut the GPU server down first, then remove
         # the temp YAML - whether the event loop succeeds or raises

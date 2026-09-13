@@ -1,6 +1,7 @@
-import logging
 from pathlib import Path
 from typing import Any
+
+from seesawml.utils.logging import logger
 
 
 class CondorHandler:
@@ -70,7 +71,7 @@ ls -l
 """
             )
         run_file.chmod(0o755)
-        logging.info(f"Created run file {run_file}")
+        logger.info(f"Created run file {run_file}")
 
         return run_file
 
@@ -100,7 +101,7 @@ queue
 """
             )
 
-        logging.info(f"Created job file {batch_file}")
+        logger.info(f"Created job file {batch_file}")
 
         return batch_file
 
@@ -110,5 +111,5 @@ queue
         bash_file = self._make_bash_file(command)
         job_file = self._make_job_file(bash_file)
 
-        logging.info("Generated job files successfully.")
-        logging.info(f"Use outside of container: [bold]condor_submit {job_file}")
+        logger.info("Generated job files successfully.")
+        logger.opt(colors=True).info(f"Use outside of container: <bold>condor_submit {job_file}</bold>")

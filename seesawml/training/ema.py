@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import lightning as L
 from lightning.pytorch.callbacks import WeightAveraging
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+
+from seesawml.utils.logging import logger
 
 
 class EMACallback(WeightAveraging):
@@ -51,7 +52,7 @@ class EMACallback(WeightAveraging):
                 raise ValueError("swa averages every update equally, drop decay and window_steps.")
 
             super().__init__(use_buffers=False)
-            logging.info(f"SWA: uniform average from step {start_at_step or 1}.")
+            logger.info(f"SWA: uniform average from step {start_at_step or 1}.")
         else:
             if window_steps is not None:
                 if decay is not None:
@@ -69,7 +70,7 @@ class EMACallback(WeightAveraging):
                 raise ValueError(f"EMA decay must be in (0, 1), got {decay}")
 
             super().__init__(use_buffers=False, multi_avg_fn=get_ema_multi_avg_fn(decay))
-            logging.info(f"EMA: decay={decay:.6f} (window ~{1.0 / (1.0 - decay):.0f} steps).")
+            logger.info(f"EMA: decay={decay:.6f} (window ~{1.0 / (1.0 - decay):.0f} steps).")
 
         self.average = str(average)
         self.decay = None if decay is None else float(decay)

@@ -1,4 +1,3 @@
-import logging
 import os
 from typing import Any
 
@@ -6,6 +5,7 @@ from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 
 def _sources(dataset_conf: DictConfig | dict[str, Any]) -> list[tuple[int, str]]:
@@ -38,7 +38,7 @@ def _per_source_total_count(source_name: str, hash_key: str) -> int | None:
     try:
         return int(sum(int(v) for v in counts.values()))
     except Exception as e:
-        logging.warning(f"Error occurred while calculating total count for source {source_name}: {e}")
+        logger.warning(f"Error occurred while calculating total count for source {source_name}: {e}")
         return None
 
 
@@ -106,9 +106,14 @@ def resolve_source_weights(dataset_conf: DictConfig | dict[str, Any], power: flo
         else:
             weights[i] = 0.0
 
-    logging.info(f"source_weights=auto: derived per-name weights from per-source counts (power={power}).")
+    width = max((len(repr(source_names[i])) for i in weights), default=0)
+    lines = [f"source_weights=auto: derived per-name weights from per-source counts (power={power})."]
     for i, w in sorted(weights.items()):
-        logging.info(f"  name_idx={i} ({source_names[i]!r}): weight={w:.4f} (n_events={counts_per_name[i]})")
+        lines.append(
+            f"  name_idx={i}  {source_names[i]!r:<{width}}  weight={w:.4f}  n_events={counts_per_name[i]:>12,}"
+        )
+
+    logger.info("\n".join(lines))
 
     return weights
 
@@ -172,6 +177,6 @@ def add_source_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None
     weights = resolve_source_weights(dataset_conf=dataset_conf, power=power)
     _set_field(training_cfg, "source_weights", {int(k): float(v) for k, v in weights.items()})
 
-    logging.info(f"training.source_weights resolved (auto -> {len(weights)} sources, power={power}).")
+    logger.info(f"training.source_weights resolved (auto -> {len(weights)} sources, power={power}).")
 
     return None

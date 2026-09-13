@@ -1,5 +1,4 @@
 import argparse
-import logging
 from dataclasses import replace
 
 from f9columnar.ml.dataset_scaling import DatasetScaler, MultiSourceDatasetScaler
@@ -18,6 +17,7 @@ from seesawml.preprocessing.source_groups import (
 )
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 
 def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
@@ -52,14 +52,14 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     if not resolve_merge_source_ids(args, sources_yaml):
         # default per-source path: one DatasetScaler per source name.
-        logging.info("Fitting per-source scalers.")
+        logger.info("Fitting per-source scalers.")
         ms_scaler.feature_scale()
         return None
 
     # `--merge-source-ids`: pool sources sharing a `source_id`, fit one
     # `DatasetScaler` per group against the union of member paths, then re-save the
     # same fit state under each member's name
-    logging.info("Fitting per-source scalers with --merge-source-ids: pooling sources by `source_id`.")
+    logger.info("Fitting per-source scalers with --merge-source-ids: pooling sources by `source_id`.")
     groups = group_sources_by_id(ms_scaler.sources_config.sources, merge=True)
     log_group_summary(groups, action="scale")
 
@@ -83,9 +83,9 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         merged_source = replace(primary, data=replace(primary.data, paths=merged_paths))
 
         member_names = [s.name for s in group]
-        logging.info(
-            f"[green]MultiSourceDatasetScaler: fitting group source_id={primary.source_id}, "
-            f"members={member_names}, primary={primary.name!r}.[/green]"
+        logger.opt(colors=True).info(
+            f"<green>MultiSourceDatasetScaler: fitting group source_id={primary.source_id}, "
+            f"members={member_names}, primary={primary.name!r}.</green>"
         )
 
         dl = ms_scaler.build_source_dataloader(merged_source)
@@ -110,10 +110,10 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                     categ.inverse_categories = []
 
             scaler.postfix_prefix = member.name
-            logging.info(f"Replicating fitted scalers under member name {member.name!r}.")
+            logger.info(f"Replicating fitted scalers under member name {member.name!r}.")
             scaler._save_all()
 
-    logging.info("[green]MultiSourceDatasetScaler: done.[/green]")
+    logger.opt(colors=True).info("<green>MultiSourceDatasetScaler: done.</green>")
 
     return None
 

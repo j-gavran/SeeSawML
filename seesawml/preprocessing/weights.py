@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 from typing import Any
 
@@ -21,7 +20,8 @@ from seesawml.preprocessing.source_groups import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
-from seesawml.utils.loggers import get_batch_progress
+from seesawml.utils.logging import logger
+from seesawml.utils.logging.columns import get_batch_progress
 
 
 def _accumulate_per_source(
@@ -125,14 +125,14 @@ def _accumulate_per_group(
     n_members_with_data = 0
 
     for src in group:
-        logging.info(f"[green]Starting source {src.name!r} (group source_id={src.source_id}).[/green]")
+        logger.opt(colors=True).info(f"<green>Starting source {src.name!r} (group source_id={src.source_id}).</green>")
         counts, sum_w, sum_w2, sum_abs_w, max_abs_w, digests = _accumulate_per_source(
             src,
             builder,
             track_median_abs_w=track_median_abs_w,
         )
         if not counts:
-            logging.warning(f"Source {src.name!r}: empty dataloader; skipping in group accumulation.")
+            logger.warning(f"Source {src.name!r}: empty dataloader; skipping in group accumulation.")
             continue
 
         n_members_with_data += 1
@@ -183,11 +183,14 @@ def calculate_class_weights(
     total = sum(counts.values())
     num_classes = len(counts)
 
-    logging.info("Counts per class:")
+    width = max((len(inverse_labels[label]) for label in counts), default=0)
+    lines = ["Counts per class:"]
     for label, raw in counts.items():
-        logging.info(f"  {inverse_labels[label]}: {raw}, {raw / total:.2%} of total events")
+        lines.append(f"  {inverse_labels[label]:<{width}}  {raw:>12,}  {raw / total:>7.2%} of total events")
 
-    logging.info(f"Total number of classes: {num_classes}. Class-weight power: {power}.")
+    logger.info("\n".join(lines))
+
+    logger.info(f"Total number of classes: {num_classes}. Class-weight power: {power}.")
 
     # raw_c = counts[c]^(-power), zero counts get zero weight
     raw_w: dict[int, float] = {}
@@ -217,7 +220,7 @@ def calculate_class_weights(
             total_weight += class_weights[label] * counts[label]
 
         if not abs(total_weight - 1.0) < 1e-6:
-            logging.warning(f"Normalized class weights do not sum to 1.0, got {total_weight:.6f} instead.")
+            logger.warning(f"Normalized class weights do not sum to 1.0, got {total_weight:.6f} instead.")
     else:
         # mean-per-event = 1.0: `sum(w_c * counts[c]) / total = 1`
         for label in counts:
@@ -231,18 +234,19 @@ def calculate_class_weights(
         max_allowed = min_weight * max_class_weight_ratio
         for label in class_weights:
             if class_weights[label] > max_allowed:
-                logging.info(
+                logger.info(
                     f"  Clipping {inverse_labels[label]} from {class_weights[label]:.3f} to {max_allowed:.3f} "
                     f"(max ratio: {max_class_weight_ratio}x)"
                 )
                 class_weights[label] = max_allowed
 
-    logging.info("Class weights:")
+    width = max((len(inverse_labels[label]) for label in class_weights), default=0)
+    lines = ["Class weights:"]
     for label, weight in class_weights.items():
-        if norm:
-            logging.info(f"  {inverse_labels[label]}: {weight:.3e}")
-        else:
-            logging.info(f"  {inverse_labels[label]}: {weight:.3f}")
+        shown = f"{weight:.3e}" if norm else f"{weight:.3f}"
+        lines.append(f"  {inverse_labels[label]:<{width}}  {shown}")
+
+    logger.info("\n".join(lines))
 
     return class_weights
 
@@ -260,15 +264,15 @@ def calculate_mc_normalization(
     `min(|w|, clip)` by the per-class `mean(|w|)`, so the average normalized weight is ~1.0.
     """
     out: dict[int, dict[str, float]] = {}
+    rows: list[tuple[str, float, float, float, int]] = []
 
-    logging.info(f"MC weight normalization stats (per-class, clip_factor={clip_factor}):")
     for label, n in counts.items():
         if n <= 0:
             continue
 
         mean_val = sum_abs_w.get(label, 0.0) / n
         if mean_val <= 0.0:
-            logging.warning(
+            logger.warning(
                 f"  {inverse_labels[label]}: mean(|w|) <= 0 ({mean_val:.3e}) - falling back to 1.0 (no normalization)."
             )
             mean_val = 1.0
@@ -276,10 +280,16 @@ def calculate_mc_normalization(
         clip_val = min(clip_factor * mean_val, max_abs_w.get(label, clip_factor * mean_val))
 
         out[label] = {"clip": float(clip_val), "mean_clipped": float(mean_val)}
-        logging.info(
-            f"  {inverse_labels[label]}: clip={clip_val:.3e}, mean(|w|)={mean_val:.3e}, "
-            f"max(|w|)={max_abs_w.get(label, 0.0):.3e}, n={n}"
+        rows.append((inverse_labels[label], clip_val, mean_val, max_abs_w.get(label, 0.0), n))
+
+    width = max((len(name) for name, *_ in rows), default=0)
+    lines = [f"MC weight normalization stats (per-class, clip_factor={clip_factor}):"]
+    for name, clip_val, mean_val, max_val, count in rows:
+        lines.append(
+            f"  {name:<{width}}  clip={clip_val:.3e}  mean(|w|)={mean_val:.3e}  max(|w|)={max_val:.3e}  n={count:>12,}"
         )
+
+    logger.info("\n".join(lines))
 
     return out
 
@@ -287,11 +297,19 @@ def calculate_mc_normalization(
 def calculate_median_abs_w(digests: dict[int, TDigest], inverse_labels: dict[int, str]) -> dict[int, float]:
     """Per-class median of `|w|` from the streamed t-digests."""
     out: dict[int, float] = {}
-    logging.info("Per-class median |w|:")
+    rows: list[tuple[str, float]] = []
     for label, digest in digests.items():
         median = float(digest.inverse_cdf(0.5))
         out[label] = median
-        logging.info(f"  {inverse_labels.get(label, str(label))}: median(|w|)={median:.3e}")
+        rows.append((inverse_labels.get(label, str(label)), median))
+
+    width = max((len(name) for name, _ in rows), default=0)
+    lines = ["Per-class median |w|:"]
+    for name, median in rows:
+        lines.append(f"  {name:<{width}}  median(|w|)={median:.3e}")
+
+    logger.info("\n".join(lines))
+
     return out
 
 
@@ -345,7 +363,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         do_mc = bool(weights_calc.get("mc", True))
 
     if not (do_class or do_mc):
-        logging.warning("Both class and MC weight computations are disabled — nothing to do.")
+        logger.warning("Both class and MC weight computations are disabled — nothing to do.")
         return
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
@@ -380,14 +398,14 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         pooled = _accumulate_per_group(group, builder, track_median_abs_w=do_mc)
         if pooled is None:
             for src in group:
-                logging.warning(f"Source {src.name!r}: empty dataloader, skipping.")
+                logger.warning(f"Source {src.name!r}: empty dataloader, skipping.")
             continue
 
         for src in group:
             stats_by_source[src.name] = pooled
 
     if not stats_by_source:
-        logging.warning("No source produced any events; nothing to write.")
+        logger.warning("No source produced any events; nothing to write.")
         return None
 
     # pass 2a: write one class-weights pickle per source (just the raw counts)
@@ -397,22 +415,25 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             inverse_labels_out = _resolve_inverse_labels(labels_list, set(counts))
 
             total = sum(counts.values())
-            logging.info(f"Class counts for source {source_name!r} (n_events={total}):")
+            width = max((len(inverse_labels_out[label]) for label in counts), default=0)
+            lines = [f"Class counts for source {source_name!r} (n_events={total:,}):"]
             for label, raw in counts.items():
-                logging.info(f"  {inverse_labels_out[label]}: {raw}, {raw / total:.3%} of total events")
+                lines.append(f"  {inverse_labels_out[label]:<{width}}  {raw:>12,}  {raw / total:>7.3%} of total events")
+
+            logger.info("\n".join(lines))
 
             class_weights_dct: dict[str, Any] = {
                 "counts": counts,
                 "inverse_labels": inverse_labels_out,
             }
             out_path = os.path.join(class_weights_dir, f"{source_name}_{extra_hash}.p")
-            logging.info(f"Saving class-weight counts for source {source_name!r} to {out_path}.")
+            logger.info(f"Saving class-weight counts for source {source_name!r} to {out_path}.")
             dump_pickle(out_path, class_weights_dct)
 
     # pass 2b: write one mc-weights pickle per source
     if do_mc:
         for source_name, stats in stats_by_source.items():
-            logging.info(f"Calculating MC weights for source {source_name!r}.")
+            logger.info(f"Calculating MC weights for source {source_name!r}.")
             counts = stats["counts"]
             per_source_inverse_labels = _resolve_inverse_labels(labels_list, set(counts))
             normalization = calculate_mc_normalization(
@@ -432,7 +453,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 median_abs_w=calculate_median_abs_w(stats["digests"], per_source_inverse_labels),
             )
             out_path = os.path.join(mc_weights_dir, f"{source_name}_{extra_hash}.p")
-            logging.info(f"Saving MC weights for source {source_name!r} to {out_path}.")
+            logger.info(f"Saving MC weights for source {source_name!r} to {out_path}.")
             dump_pickle(out_path, mc_weights_dct)
 
 

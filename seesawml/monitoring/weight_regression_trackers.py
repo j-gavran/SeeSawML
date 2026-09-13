@@ -1,4 +1,3 @@
-import logging
 import math
 from typing import Any, Mapping
 
@@ -25,6 +24,7 @@ from seesawml.monitoring.weight_regression_plotting import (
     plot_weight_head_closure_summary_stats,
 )
 from seesawml.registry import register_tracker
+from seesawml.utils.logging import logger
 
 
 class _SanitizedRowView:
@@ -441,7 +441,7 @@ class PredictedWeightTrackerTask(TrackerTask):
                 # monitoring stays valid for realized cells, so omit just this aggregate
                 variance_all = None
                 if not self._variance_validity_warned:
-                    logging.warning(
+                    logger.warning(
                         f"{type(self).__name__}: modeled variance omitted for an incomplete source row ({error})."
                     )
                     self._variance_validity_warned = True
@@ -816,7 +816,7 @@ class _ComposedPosteriorMixin(TrackerTask):
 
         reasons = detect_weighted_classifier(cls_task)
         if reasons:
-            logging.warning(
+            logger.warning(
                 f"{type(self).__name__}: classifier task {cls_name!r} is incompatible with the "
                 f"composed-posterior estimand ({', '.join(reasons)})."
             )

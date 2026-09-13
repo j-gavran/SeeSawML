@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
@@ -15,6 +14,7 @@ from seesawml.models.tasks.weight_head import (
     resolve_label_shift_for,
     resolve_weight_head,
 )
+from seesawml.utils.logging import logger
 
 
 @dataclass
@@ -560,7 +560,7 @@ class InferenceWrapper(nn.Module):
         # rest rather than compose a silently-wrong posterior.
         reasons = detect_weighted_classifier(cls_task)
         if reasons:
-            logging.warning(
+            logger.warning(
                 f"InferenceWrapper: classifier task {cfg.task!r} looks trained WEIGHTED "
                 f"({', '.join(reasons)}). The composed posterior pi ~ q * w_bar assumes q is the raw "
                 "unweighted count posterior, otherwise W is double-counted. Verify "

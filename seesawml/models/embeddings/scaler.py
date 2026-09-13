@@ -1,5 +1,4 @@
 import hashlib
-import logging
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -22,6 +21,7 @@ from omegaconf import DictConfig
 
 from seesawml.models.embeddings.config import NN_SCALER_TRANSFORMS
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.logging import logger
 
 NUMER_NN_SCALERS: dict[str, type[NNFeatureScaler]] = {
     "standard": NNStandardScaler,
@@ -276,7 +276,7 @@ def build_per_source_field_feature_scalers(
         out[source.name] = scaler
 
     if out:
-        logging.info(f"Loaded per-source PerFieldFeatureScaler for {sorted(out)}.")
+        logger.info(f"Loaded per-source PerFieldFeatureScaler for {sorted(out)}.")
 
     return out
 
@@ -311,7 +311,7 @@ def build_per_source_cardinalities(
             try:
                 scaler = _load_categ_scaler(categ_scaler_type, cols, save_path, postfix, extra_hash)
             except RuntimeError as exc:
-                logging.warning(f"Source {source.name}: cardinalities unavailable for modality {mod_name}: {exc}")
+                logger.warning(f"Source {source.name}: cardinalities unavailable for modality {mod_name}: {exc}")
                 continue
             uniq = scaler.get_unique_categories()
             per_modality[mod_name] = {col: int(len(uniq[i])) for i, col in enumerate(cols) if i in uniq}
@@ -326,7 +326,7 @@ def build_per_source_cardinalities(
                 fields = out[source_name][mod_name]
                 pairs = ", ".join(f"{f}={c}" for f, c in sorted(fields.items()))
                 lines.append(f"  {source_name}.{mod_name}: {pairs}")
-        logging.info("\n".join(lines))
+        logger.info("\n".join(lines))
 
     return out
 
@@ -397,7 +397,7 @@ def build_per_source_quantile_bins(
             out[source.name] = per_modality
 
     if out:
-        logging.info(f"Loaded per-source quantile bins for {sorted(out)}.")
+        logger.info(f"Loaded per-source quantile bins for {sorted(out)}.")
 
     return out
 

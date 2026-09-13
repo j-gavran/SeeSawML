@@ -1,5 +1,4 @@
 import argparse
-import logging
 import os
 import sys
 from functools import cache
@@ -24,7 +23,7 @@ from seesawml.registry import (
     loaded_plugin_names,
 )
 from seesawml.utils.helpers import load_config, write_resolved_config
-from seesawml.utils.loggers import LOGGING_LEVEL, setup_logger
+from seesawml.utils.logging import logger, setup_logger
 
 
 @cache
@@ -67,26 +66,14 @@ def _info_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     load_registered()
     plugins = loaded_plugin_names()
 
-    logging.info(
-        "\n[bold][red]Populated registries:[/bold][/red]\n"
-        "  backbones      (%3d): %s\n"
-        "  tasks          (%3d): %s\n"
-        "  trackers       (%3d): %s\n"
-        "  processors     (%3d): %s\n"
-        "  commands       (%3d): %s\n"
-        "  plugins        (%3d): %s",
-        len(BACKBONE_REGISTRY),
-        sorted(BACKBONE_REGISTRY),
-        len(TASK_REGISTRY),
-        sorted(TASK_REGISTRY),
-        len(TRACKER_REGISTRY),
-        sorted(TRACKER_REGISTRY),
-        len(PROCESSORS_REGISTRY),
-        sorted(PROCESSORS_REGISTRY),
-        len(list_commands()),
-        list_commands(),
-        len(plugins),
-        sorted(plugins),
+    logger.opt(colors=True).info(
+        f"\n<bold><red>Populated registries:</red></bold>\n"
+        f"  backbones      ({len(BACKBONE_REGISTRY):3d}): {sorted(BACKBONE_REGISTRY)}\n"
+        f"  tasks          ({len(TASK_REGISTRY):3d}): {sorted(TASK_REGISTRY)}\n"
+        f"  trackers       ({len(TRACKER_REGISTRY):3d}): {sorted(TRACKER_REGISTRY)}\n"
+        f"  processors     ({len(PROCESSORS_REGISTRY):3d}): {sorted(PROCESSORS_REGISTRY)}\n"
+        f"  commands       ({len(list_commands()):3d}): {list_commands()}\n"
+        f"  plugins        ({len(plugins):3d}): {sorted(plugins)}"
     )
 
 
@@ -114,7 +101,7 @@ def _yaml_config_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         save_path = save_path / "config.yaml"
 
     written = write_resolved_config(cfg, save_path)
-    logging.info(f"Wrote resolved config to {written}.")
+    logger.info(f"Wrote resolved config to {written}.")
 
 
 yaml_config = register_command(
@@ -156,7 +143,7 @@ def _print_top_level_help() -> None:
     flags.add_column(style="dim")
     flags.add_row("--config-dir DIR", "directory holding the entry-point YAML\n(falls back to $ANALYSIS_ML_CONFIG_DIR)")
     flags.add_row("--config-name NAME", "entry-point YAML stem (default: config)")
-    flags.add_row("--log-level LEVEL", "debug/info/warning/error (default: info)")
+    flags.add_row("--log-level LEVEL", "debug/info/warning/error/critical (default: info)")
     console.print(flags)
     console.print()
 
@@ -326,9 +313,9 @@ def main(argv: list[str] | None = None) -> int:
             err.print(Text("no *.yaml files found at the top level of the config dir.", style="dim"))
         return 2
 
-    yaml_level = cfg.get("min_logging_level", None) if isinstance(cfg, DictConfig) else None
-    if yaml_level and yaml_level.lower() != pre_args.log_level.lower():
-        logging.getLogger().setLevel(LOGGING_LEVEL[yaml_level.lower()])
+    # the config's level wins when it sets one, and `--log-level` stands when it does not
+    yaml_level = cfg.get("min_logging_level", pre_args.log_level) if isinstance(cfg, DictConfig) else pre_args.log_level
+    setup_logger(yaml_level)
 
     # expose the resolved config source so submit commands (condor/slurm) can
     # re-compose and freeze the exact config seen here at submit time

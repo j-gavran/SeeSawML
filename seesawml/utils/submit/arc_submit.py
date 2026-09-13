@@ -1,6 +1,5 @@
 import argparse
 import fnmatch
-import logging
 import os
 import re
 import shutil
@@ -10,6 +9,7 @@ from pathlib import Path
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 from seesawml.utils.setup.run_setup import forwarded_exports
 from seesawml.utils.submit.arc_handler import IMAGE_NAME, PREPARED_DIRS, PREPARED_NAME, ArcDriver, ArcHandler
 from seesawml.utils.submit.freeze import (
@@ -460,7 +460,7 @@ def _stage_dataset(handler: ArcHandler, args: argparse.Namespace) -> list[str]:
     for name in names:
         handler.add_input(name, f"{_RUCIO_REPLICAS_URL}/{scope}/{name}", cache=args.cache)
 
-    logging.info(f"Staging {len(names)} file(s) from {args.did}")
+    logger.info(f"Staging {len(names)} file(s) from {args.did}")
 
     return names
 
@@ -572,7 +572,7 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     overrides_on_worker = _runtime_overrides(args, number_of_sources, glob)
     payload = _build_payload(args.subcommand, tag, wheel_path.name, overrides_on_worker)
 
-    logging.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
+    logger.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     xrsl_path = handler.send_job(payload, tag)
 
     joblist = batch_path / f"{tag}.joblist"
@@ -586,15 +586,15 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     )
 
     if args.dry_run:
-        logging.info("Nothing was submitted.")
+        logger.info("Nothing was submitted.")
         cluster_flags = " ".join(f"-C {cluster}" for cluster in clusters)
-        logging.info(f"Check it with:   [bold]arcsub -x {cluster_flags} {xrsl_path}")
-        logging.info(f"Submit it with:  [bold]arcsub {cluster_flags} -j {joblist} {xrsl_path}")
+        logger.opt(colors=True).info(f"Check it with:   <bold>arcsub -x {cluster_flags} {xrsl_path}</bold>")
+        logger.opt(colors=True).info(f"Submit it with:  <bold>arcsub {cluster_flags} -j {joblist} {xrsl_path}</bold>")
         return
 
     if args.no_wait:
         job_id = driver.submit(xrsl_path)
-        logging.info(f"Submitted {job_id}")
+        logger.info(f"Submitted {job_id}")
         driver.log_follow_commands(job_id)
         return
 

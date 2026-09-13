@@ -1,9 +1,13 @@
+import logging
 import os
 import tarfile
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from seesawml.utils.logging import logger
 
 # set environment variables needed by seesawml at import time
 _tests_dir = Path(__file__).parent
@@ -99,3 +103,22 @@ def tthcc_2l() -> ttHcc2L:
     ds = ttHcc2L()
     ds.download()
     return ds
+
+
+class PropagateHandler(logging.Handler):
+    """Hand a loguru record back to the standard library, which is where `caplog` reads from."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        logging.getLogger(record.name).handle(record)
+
+
+@pytest.fixture
+def caplog(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+    """`caplog` sees what seesawml logs, which goes through loguru rather than the standard library.
+
+    Nothing loops back: a test never calls `setup_logger`, so the `InterceptHandler` that carries
+    standard library records into loguru is not installed while this sink is.
+    """
+    handler_id = logger.add(PropagateHandler(), format="{message}", level=0)
+    yield caplog
+    logger.remove(handler_id)

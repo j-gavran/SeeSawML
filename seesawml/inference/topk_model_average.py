@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -12,6 +11,7 @@ import torch.nn.functional as F
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
+from seesawml.utils.logging import logger
 
 # trailing `=<value>.ckpt` written by the ModelCheckpoint filename template
 _METRIC_RE = re.compile(r"=(-?\d+(?:\.\d+)?)\.ckpt$")
@@ -101,7 +101,7 @@ class CheckpointEnsemble(nn.Module):
         ensemble.load_state_dict(blob["state_dict"], strict=False)
         ensemble.eval()
 
-        logging.info(f"Loaded {len(models)}-member {meta['mode']} ensemble from {ckpt_path}.")
+        logger.info(f"Loaded {len(models)}-member {meta['mode']} ensemble from {ckpt_path}.")
         return ensemble
 
     def train(self, training: bool = True) -> CheckpointEnsemble:
@@ -186,10 +186,10 @@ def _select_topk_paths(checkpoint_dir: Path, output_name: str, top_k: int | None
 
     if top_k is not None:
         if top_k > len(ranked):
-            logging.warning(f"topk-model-average: top_k={top_k} but only {len(ranked)} checkpoints found, using all.")
+            logger.warning(f"topk-model-average: top_k={top_k} but only {len(ranked)} checkpoints found, using all.")
 
         ranked = ranked[:top_k]
-        logging.info(f"Selected {len(ranked)} of {len(monitor_values)} checkpoints ({top_k_mode} monitor).")
+        logger.info(f"Selected {len(ranked)} of {len(monitor_values)} checkpoints ({top_k_mode} monitor).")
 
     return ranked
 
@@ -246,7 +246,7 @@ def build_topk_ensemble(
     out_path = checkpoint_dir / output_name
     torch.save(blob, out_path)
 
-    logging.info(f"Built {len(ckpt_paths)}-member {mode} ensemble (metadata from {base_path.name}) -> {out_path}.")
+    logger.info(f"Built {len(ckpt_paths)}-member {mode} ensemble (metadata from {base_path.name}) -> {out_path}.")
     return out_path
 
 
@@ -286,7 +286,7 @@ def average_topk_checkpoints(
     ckpt_paths = _select_topk_paths(checkpoint_dir, output_name, top_k, top_k_mode)
 
     if len(ckpt_paths) == 1:
-        logging.warning("topk-model-average: only one top-k checkpoint found, output equals its weights.")
+        logger.warning("topk-model-average: only one top-k checkpoint found, output equals its weights.")
 
     base_path = ckpt_paths[0]
 
@@ -295,7 +295,7 @@ def average_topk_checkpoints(
     reference_keys: set[str] | None = None
 
     for path in ckpt_paths:
-        logging.info(f"Loading {path.name} (monitor={_parse_monitor_value(path)}).")
+        logger.info(f"Loading {path.name} (monitor={_parse_monitor_value(path)}).")
 
         blob = torch.load(path, map_location="cpu", weights_only=False)
         state_dict = blob.get("state_dict", None)
@@ -332,7 +332,7 @@ def average_topk_checkpoints(
     out_path = checkpoint_dir / output_name
     torch.save(base_blob, out_path)
 
-    logging.info(
+    logger.info(
         f"Averaged {len(ckpt_paths)} checkpoints ({len(sums)} float tensors, "
         f"base metadata from {base_path.name}) -> {out_path}."
     )

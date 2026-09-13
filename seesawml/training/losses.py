@@ -1,10 +1,10 @@
-import logging
-
 import torch
 import torch.nn.functional as F
 from pytorch_optimizer import get_supported_loss_functions
 from pytorch_optimizer.loss import LOSS_FUNCTIONS
 from torch import nn
+
+from seesawml.utils.logging import logger
 
 
 def sigmoid_focal_loss(
@@ -278,5 +278,5 @@ def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
         return MulticlassFocalLoss(reduction=reduction, **kwargs)
     if loss_name.lower() in get_supported_loss_functions():
         return load_loss_function(loss_name)(reduction=reduction, **kwargs)
-    logging.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
+    logger.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")
     raise ValueError(f"Loss function {loss_name} not supported!")

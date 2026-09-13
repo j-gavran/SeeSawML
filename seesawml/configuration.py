@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import os
 import time
 from dataclasses import dataclass
@@ -9,6 +8,7 @@ from typing import Any
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import stage_source_paths
+from seesawml.utils.logging import logger
 
 
 @dataclass
@@ -112,7 +112,7 @@ class Configuration:
         """
         run_name_existing = self.experiment_config.get("run_name", None)
         if run_name_existing is not None and not run_name_existing.startswith("+"):
-            logging.info(f"[bold green]Run name: {run_name_existing}.")
+            logger.opt(colors=True).info(f"<bold><green>Run name: {run_name_existing}.</green></bold>")
             return run_name_existing
 
         model_type = self.backbone_config.backbone.model
@@ -126,7 +126,7 @@ class Configuration:
                 run_name = f"{run_name}_{run_name_existing[1:]}"
             self.experiment_config.run_name = run_name
 
-        logging.info(f"[bold green]Run name: {run_name}.")
+        logger.opt(colors=True).info(f"<bold><green>Run name: {run_name}.</green></bold>")
         return run_name
 
     def setup_dirs(self, verbose: bool = True) -> None:
@@ -164,17 +164,17 @@ class Configuration:
             stage_source_paths(self.dataset_config.sources, fallback_dir=os.environ.get("ANALYSIS_ML_DATA_DIR"))
 
         if verbose:
-            logging.info(f"Saving mlflow logs in {self.experiment_config.save_dir}.")
-            logging.info(f"Saving tracker metrics in {self.experiment_config.tracker_path}.")
-            logging.info(f"Checkpointing models in {self.backbone_config.checkpoint.save_path}.")
+            logger.info(f"Saving mlflow logs in {self.experiment_config.save_dir}.")
+            logger.info(f"Saving tracker metrics in {self.experiment_config.tracker_path}.")
+            logger.info(f"Checkpointing models in {self.backbone_config.checkpoint.save_path}.")
             for source in self.dataset_config.sources:
                 paths = source.data.get("paths", None)
                 if paths is None:
                     # a source that splits its stages by path holds one list per stage
                     stage_paths = dict(source.data.get("stage_paths", {}) or {})
-                    logging.info(f"Source {source.name!r}: stage paths {stage_paths}.")
+                    logger.info(f"Source {source.name!r}: stage paths {stage_paths}.")
                 else:
-                    logging.info(f"Source {source.name!r}: data paths {list(paths)}.")
+                    logger.info(f"Source {source.name!r}: data paths {list(paths)}.")
 
     def resolve_load_path(self) -> str | None:
         """Return the full path to the checkpoint or `None` when `checkpoint.load` is unset."""

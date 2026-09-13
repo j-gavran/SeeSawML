@@ -1,4 +1,3 @@
-import logging
 import math
 import os
 import pickle
@@ -16,6 +15,8 @@ from f9columnar.submit.act_merger import ActMerger
 from f9columnar.utils.helpers import load_pickle
 from matplotlib import pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
+
+from seesawml.utils.logging import logger
 
 
 def merge_hists(save_path: Path) -> str:
@@ -151,7 +152,7 @@ def _plot_merged_hists(
     scale_z = 1.0 / math.sqrt(z_scale) if z_scale is not None else None
 
     # render the PDF and capture the yields table
-    logging.info(f"Using Z mode: {z_mode}, z_scale: {z_scale}, stage: {stage}.")
+    logger.info(f"Using Z mode: {z_mode}, z_scale: {z_scale}, stage: {stage}.")
     multi_plot_kwargs: dict[str, Any] = dict(
         plot_configs=multi_plot_configs,
         save_path=str(plot_pdf),
@@ -192,7 +193,7 @@ def _plot_merged_hists(
     with open(yields_file, "w") as f:
         f.write(yields_str)
 
-    logging.info(f"Saved closure plots to {final_pdf}.")
+    logger.info(f"Saved closure plots to {final_pdf}.")
     return str(final_pdf)
 
 
