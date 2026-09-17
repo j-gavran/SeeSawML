@@ -505,6 +505,19 @@ def test_pairwise_embedder_config_defaults() -> None:
     assert cfg.residual is True
     assert cfg.input_norm is True
     assert cfg.per_layer_bias is False
+    assert cfg.per_layer_affine is False
+
+
+def test_pairwise_embedder_config_per_layer_affine() -> None:
+    """`per_layer_affine` parses, and combining it with `per_layer_bias` is rejected."""
+    from seesawml.models.attention.particle_attention.config import _build_pairwise_embedder_config
+
+    cfg = _build_pairwise_embedder_config({"pairwise_embedder": {"per_layer_affine": True}})
+    assert cfg.per_layer_affine is True
+    assert cfg.per_layer_bias is False
+
+    with pytest.raises(ValueError, match="per_layer_affine"):
+        _build_pairwise_embedder_config({"pairwise_embedder": {"per_layer_affine": True, "per_layer_bias": True}})
 
 
 # ===================================================================
@@ -628,7 +641,8 @@ def test_m2_diagonal_self_interaction() -> None:
     assert abs(m2_diag) < 1e-6, f"Massless self-interaction m^2 should be ~0, got {m2_diag}"
 
 
-def test_onnx_embedder_matches_triangular() -> None:
+@pytest.mark.parametrize(("num_layers", "per_layer_affine"), [(1, False), (3, True)])
+def test_onnx_embedder_matches_triangular(num_layers: int, per_layer_affine: bool) -> None:
     """PairwiseFeaturesEmbedder: onnx_compatible matches triangular mode."""
     torch.manual_seed(42)
     input_dim = 4
@@ -636,9 +650,16 @@ def test_onnx_embedder_matches_triangular() -> None:
     num_heads = 8
 
     # Use shared weights
-    embedder_tri = PairwiseFeaturesEmbedder(input_dim, hidden_dim, num_heads)
-    embedder_onnx = PairwiseFeaturesEmbedder(input_dim, hidden_dim, num_heads)
+    embedder_tri = PairwiseFeaturesEmbedder(
+        input_dim, hidden_dim, num_heads, num_layers=num_layers, per_layer_affine=per_layer_affine
+    )
+    embedder_onnx = PairwiseFeaturesEmbedder(
+        input_dim, hidden_dim, num_heads, num_layers=num_layers, per_layer_affine=per_layer_affine
+    )
     embedder_onnx._force_is_in_onnx_export = True
+    # move the scalars off their identity start, so both paths must actually apply them
+    for parameter in [*embedder_tri.layer_scales, *embedder_tri.layer_shifts]:
+        nn.init.normal_(parameter, std=0.3)
     # Copy weights from tri to onnx
     embedder_onnx.load_state_dict(embedder_tri.state_dict())
     embedder_tri.eval()
@@ -774,7 +795,9 @@ def test_pair_forward_requires_met_and_ftag_inputs() -> None:
 # ===================================================================
 # Compact pair-row path: embedder
 # ===================================================================
-def _pair_embedder(input_dim: int, num_heads: int = 4, num_layers: int = 1) -> PairwiseFeaturesEmbedder:
+def _pair_embedder(
+    input_dim: int, num_heads: int = 4, num_layers: int = 1, per_layer_affine: bool = False
+) -> PairwiseFeaturesEmbedder:
     embedder = PairwiseFeaturesEmbedder(
         input_dim=input_dim,
         hidden_dim=16,
@@ -782,6 +805,7 @@ def _pair_embedder(input_dim: int, num_heads: int = 4, num_layers: int = 1) -> P
         num_layers=num_layers,
         dropout=0.0,
         input_norm=True,
+        per_layer_affine=per_layer_affine,
     )
     # Random non-zero parameters, so a dropped channel cannot pass by accident.
     for parameter in embedder.parameters():
@@ -809,8 +833,8 @@ def _compact_bias(
     return embedder.pair_forward(pair_features, pair_mask, *pairs, mask.shape[0], mask.shape[1])
 
 
-@pytest.mark.parametrize("num_layers", [1, 3])
-def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int) -> None:
+@pytest.mark.parametrize(("num_layers", "per_layer_affine"), [(1, False), (3, False), (3, True)])
+def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int, per_layer_affine: bool) -> None:
     """pair_forward equals the dense path on every pair of two real particles."""
     torch.manual_seed(42)
     n = 6
@@ -819,7 +843,7 @@ def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int) -> 
     mask[1, 5] = True
 
     calc = _pair_calculator()
-    embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers)
+    embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers, per_layer_affine=per_layer_affine)
 
     dense, dense_mask = calc(pt, eta, phi, energy, mask)
 
@@ -861,7 +885,8 @@ def test_embedder_pair_forward_is_symmetric() -> None:
     assert bias.diagonal(dim1=-2, dim2=-1)[0].abs().max() > 0.0
 
 
-def test_embedder_pair_forward_gradients_match_dense() -> None:
+@pytest.mark.parametrize("per_layer_affine", [False, True])
+def test_embedder_pair_forward_gradients_match_dense(per_layer_affine: bool) -> None:
     """Parameter gradients agree with the dense path under a valid-pair-only loss.
 
     Guards the diagonal in particular: the self-interaction rows are written
@@ -877,8 +902,8 @@ def test_embedder_pair_forward_gradients_match_dense() -> None:
     dense, dense_mask = calc(pt, eta, phi, energy, mask)
     weight = (~dense_mask).unsqueeze(1).float()
 
-    embedder = _pair_embedder(len(calc.active_quantities), num_layers=2)
-    reference = _pair_embedder(len(calc.active_quantities), num_layers=2)
+    embedder = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
+    reference = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
     reference.load_state_dict(embedder.state_dict())
 
     # One backward per path: the per-layer biases share the feed-forward stack,
@@ -892,6 +917,91 @@ def test_embedder_pair_forward_gradients_match_dense() -> None:
         assert expected.grad is not None and got.grad is not None
         torch.testing.assert_close(got.grad, expected.grad, atol=1e-5, rtol=1e-4, msg=f"gradient mismatch for {name}")
         assert expected.grad.abs().max() > 0.0, f"{name} received no gradient, the test proves nothing"
+
+
+def test_per_layer_affine_rescales_one_shared_head() -> None:
+    """Layer `l` gets `scale[l] * U + shift[l]` of the shared head's bias `U`, on real pairs only."""
+    torch.manual_seed(42)
+    n = 6
+    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=n)
+    mask[0, 3:] = True
+
+    calc = _pair_calculator()
+    affine = _pair_embedder(len(calc.active_quantities), num_layers=3, per_layer_affine=True)
+    shared = _pair_embedder(len(calc.active_quantities))
+    # same trunk and head, without the per-layer scalars
+    shared.load_state_dict(affine.state_dict(), strict=False)
+
+    with torch.no_grad():
+        head_bias = _compact_bias(shared, calc, pt, eta, phi, energy, mask)
+        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+
+    assert isinstance(head_bias, torch.Tensor)
+    assert len(affine.head_projs) == 1
+    assert len(biases) == 3
+    real_pairs = ~(mask.unsqueeze(2) | mask.unsqueeze(1)).unsqueeze(1)  # (B, 1, N, N)
+
+    for bias, scale, shift in zip(biases, affine.layer_scales, affine.layer_shifts, strict=True):
+        expected = (head_bias * scale.view(1, -1, 1, 1) + shift.view(1, -1, 1, 1)) * real_pairs
+        torch.testing.assert_close(bias, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_per_layer_affine_starts_as_the_shared_bias() -> None:
+    """At initialisation every layer reproduces the shared bias, for two extra scalars per head and layer."""
+    torch.manual_seed(42)
+    pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
+    calc = _pair_calculator()
+    input_dim = len(calc.active_quantities)
+
+    shared = PairwiseFeaturesEmbedder(input_dim, hidden_dim=16, num_heads=8).eval()
+    affine = PairwiseFeaturesEmbedder(input_dim, hidden_dim=16, num_heads=8, num_layers=8, per_layer_affine=True)
+    affine.load_state_dict(shared.state_dict(), strict=False)
+    affine.eval()
+
+    shared_count = sum(p.numel() for p in shared.parameters())
+    affine_count = sum(p.numel() for p in affine.parameters())
+    assert affine_count - shared_count == 128
+
+    with torch.no_grad():
+        expected = _compact_bias(shared, calc, pt, eta, phi, energy, mask)
+        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+
+    assert len(biases) == 8
+    for bias in biases:
+        torch.testing.assert_close(bias, expected, atol=0.0, rtol=0.0)
+
+
+def test_per_layer_affine_keeps_the_autocast_dtype() -> None:
+    """Under bf16 autocast the biases stay bf16. The fp32 scalars must not promote them, which doubles their memory."""
+    torch.manual_seed(42)
+    pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
+    calc = _pair_calculator()
+    affine = _pair_embedder(len(calc.active_quantities), num_layers=3, per_layer_affine=True)
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+
+    for bias in biases:
+        assert bias.dtype == torch.bfloat16
+
+
+def test_per_layer_affine_scalars_skip_weight_decay() -> None:
+    """Weight decay would pull the scales to zero instead of one, so they must land in the no-decay group."""
+    from seesawml.training.optimizers import split_no_decay_param_groups
+
+    embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=4, num_layers=3, per_layer_affine=True)
+    groups = split_no_decay_param_groups(embedder, weight_decay=0.01)
+
+    no_decay_ids: set[int] = set()
+    for group in groups:
+        if group["weight_decay"] == 0.0:
+            for parameter in group["params"]:
+                no_decay_ids.add(id(parameter))
+
+    affine_parameters = [*embedder.layer_scales, *embedder.layer_shifts]
+    assert len(affine_parameters) == 6
+    for parameter in affine_parameters:
+        assert id(parameter) in no_decay_ids
 
 
 @pytest.mark.parametrize(

@@ -255,6 +255,9 @@ class PairwiseEmbedderConfig:
     per_layer_bias
         One head projection per encoder layer instead of a single shared bias
         (default false).
+    per_layer_affine
+        One shared head projection, rescaled and shifted per encoder layer and
+        attention head (default false). Exclusive with `per_layer_bias`.
     zero_init_head
         Zero the head projections so the bias starts at exactly zero (default
         false). For a pretrained encoder that never saw these pair channels.
@@ -269,7 +272,12 @@ class PairwiseEmbedderConfig:
     residual: bool = True
     input_norm: bool = True
     per_layer_bias: bool = False
+    per_layer_affine: bool = False
     zero_init_head: bool = False
+
+    def __post_init__(self) -> None:
+        if self.per_layer_bias and self.per_layer_affine:
+            raise ValueError("`per_layer_bias` and `per_layer_affine` are both true.")
 
 
 @dataclass
@@ -512,6 +520,7 @@ def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -
             residual: true
             input_norm: true
             per_layer_bias: false
+            per_layer_affine: false
             zero_init_head: false
     """
     block = particle_attention_cfg.get("pairwise_embedder", None)
@@ -534,6 +543,7 @@ def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -
         residual=bool(block.get("residual", True)),
         input_norm=bool(block.get("input_norm", True)),
         per_layer_bias=bool(block.get("per_layer_bias", False)),
+        per_layer_affine=bool(block.get("per_layer_affine", False)),
         zero_init_head=bool(block.get("zero_init_head", False)),
     )
 

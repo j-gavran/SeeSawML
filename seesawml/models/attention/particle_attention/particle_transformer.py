@@ -258,7 +258,7 @@ class ParticleTransformer(Backbone):
 
         emb_cfg = self.particle_attention.pairwise_embedder
         pair_hidden_dim = emb_cfg.embedding_dim if emb_cfg.embedding_dim is not None else embedding_dim
-        pair_num_layers = depth if emb_cfg.per_layer_bias else 1
+        pair_num_layers = depth if emb_cfg.per_layer_bias or emb_cfg.per_layer_affine else 1
 
         # one shared embedder over the full channel stack (kinematic + MET + ftag)
         self.pairwise_embedder = PairwiseFeaturesEmbedder(
@@ -274,6 +274,7 @@ class ParticleTransformer(Backbone):
             residual=emb_cfg.residual,
             input_norm=emb_cfg.input_norm,
             zero_init_head=emb_cfg.zero_init_head,
+            per_layer_affine=emb_cfg.per_layer_affine,
         )
 
         # MET token-injection path (opt-in via `particle_attention.met_injection`)

@@ -41,11 +41,11 @@ Channel gating is per pair and OR-style: a channel is active for the pair $(i, j
 
 ### Pairwise Embedder
 
-The shared trunk is a masked batch norm over the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head.
+The shared network is a masked batch norm over the raw channels, a `Linear` projection to `embedding_dim`, and a stack of feed-forward blocks (the same family as the encoder FFN), followed by one `Linear` head per encoder layer (with `per_layer_bias`) or a single shared head (optionally rescaled per layer with `per_layer_affine`).
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `pairwise_embedder.embedding_dim` | `null` | Trunk width. `null` matches the backbone `embedding_dim`. |
+| `pairwise_embedder.embedding_dim` | `null` | Network width. `null` matches the backbone `embedding_dim`. |
 | `pairwise_embedder.depth` | `2` | Number of stacked feed-forward blocks. Distinct from `backbone.depth`, which is the encoder layer count. |
 | `pairwise_embedder.activation` | `SwiGLU` | Feed-forward block variant: `ReLU`, `GELU`, `GeGLU`, or `SwiGLU`. |
 | `pairwise_embedder.mult` | `2.0` | Hidden multiplier inside each feed-forward block. |
@@ -54,7 +54,8 @@ The shared trunk is a masked batch norm over the raw channels, a `Linear` projec
 | `pairwise_embedder.residual` | `true` | Residual connection around each stacked block. |
 | `pairwise_embedder.input_norm` | `true` | Standardise the raw pairwise channels with a masked batch norm. |
 | `pairwise_embedder.per_layer_bias` | `false` | One head projection per attention layer instead of a single shared bias. More expressive, more memory. |
-| `pairwise_embedder.zero_init_head` | `false` | Start the head projections at zero, so the pair bias is exactly zero until the embedder has learned one. For a trunk seeded by [`backbone_config.pretrained`](backbone.md#pretrained) that never saw these pair channels. |
+| `pairwise_embedder.per_layer_affine` | `false` | Keep the single shared head but give every attention layer its own per-head scale and shift (`scale[l] * bias + shift[l]`, starting at 1 and 0), so each layer can re-weight the shared pair bias for only `2 * depth * heads` extra numbers. |
+| `pairwise_embedder.zero_init_head` | `false` | Start the head projections at zero, so the pair bias is exactly zero until the embedder has learned one. For a network seeded by [`backbone_config.pretrained`](backbone.md#pretrained) that never saw these pair channels. |
 
 ### MET Pairwise Channels
 

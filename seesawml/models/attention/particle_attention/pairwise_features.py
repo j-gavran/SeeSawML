@@ -503,6 +503,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         residual: bool = True,
         input_norm: bool = True,
         zero_init_head: bool = False,
+        per_layer_affine: bool = False,
     ) -> None:
         """Feed-forward shared linear -> per-layer Linear embedding for pairwise features.
 
@@ -516,8 +517,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Output width — must match the encoder's number of attention heads
             so the result is consumable as a per-head additive bias.
         num_layers : int, optional
-            Number of distinct head projections (one per encoder layer when
-            `> 1`). Default `1` (a single shared bias).
+            Number of biases returned (one per encoder layer when `> 1`). Each
+            has its own head projection unless `per_layer_affine`. Default `1`
+            (a single shared bias).
         depth : int, optional
             Number of stacked feed-forward blocks in the shared shared linear. Default `2`.
         activation : str, optional
@@ -538,6 +540,10 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Zero the head projections, so the bias is exactly zero until the
             embedder has learned one. A pretrained encoder then starts without
             a pair bias it was not trained with. Default `False`.
+        per_layer_affine : bool, optional
+            Build every layer's bias from one shared head `U` as
+            `scale[layer, head] * U + shift[layer, head]`, starting at the shared
+            bias. Adds `2 * num_layers * num_heads` parameters. Default `False`.
 
         Note
         ----
@@ -569,7 +575,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
             ),
         )
 
-        heads = [nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)]
+        heads = [nn.Linear(hidden_dim, num_heads) for _ in range(1 if per_layer_affine else num_layers)]
         if zero_init_head:
             for head in heads:
                 nn.init.zeros_(head.weight)
@@ -577,7 +583,29 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         self.head_projs = nn.ModuleList(heads)
 
+        # one 1-D (num_heads,) vector per layer, so the optimizer keeps them out of weight decay
+        self.per_layer_affine = per_layer_affine
+        self.layer_scales = nn.ParameterList()
+        self.layer_shifts = nn.ParameterList()
+        if per_layer_affine:
+            for _ in range(num_layers):
+                self.layer_scales.append(nn.Parameter(torch.ones(num_heads)))
+                self.layer_shifts.append(nn.Parameter(torch.zeros(num_heads)))
+
         self._force_is_in_onnx_export = False
+
+    def _layer_projections(self, h: torch.Tensor) -> list[torch.Tensor]:
+        """Project the trunk output `(..., hidden_dim)` to one `(..., output_dim)` tensor per layer."""
+        if not self.per_layer_affine:
+            return [head(h) for head in self.head_projs]
+
+        shared = self.head_projs[0](h)
+
+        projections: list[torch.Tensor] = []
+        for scale, shift in zip(self.layer_scales, self.layer_shifts, strict=True):
+            projections.append(shared * scale.to(shared.dtype) + shift.to(shared.dtype))
+
+        return projections
 
     def is_in_onnx_export(self) -> bool:
         """True when the bias must be built from the full matrix instead of pair rows."""
@@ -678,8 +706,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
         upper = col_idx * n + row_idx
 
         biases: list[torch.Tensor] = []
-        for head in self.head_projs:
-            embedded = head(h) * keep  # (T, output_dim)
+        for projected in self._layer_projections(h):
+            embedded = projected * keep  # (T, output_dim)
 
             output = embedded.new_zeros(batch_size, n * n, self.output_dim)
             output[batch_idx, lower] = embedded
@@ -700,8 +728,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         # per-head projections: each (B, N, N, output_dim) -> (B, output_dim, N, N)
         outputs: list[torch.Tensor] = []
-        for head in self.head_projs:
-            out = head(h).permute(0, 3, 1, 2).reshape(b, self.output_dim, n, n)
+        for projected in self._layer_projections(h):
+            out = projected.permute(0, 3, 1, 2).reshape(b, self.output_dim, n, n)
             outputs.append(out)
 
         return outputs
@@ -720,9 +748,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
         h = self.shared_lin(self._normalise(pairwise_features[:, i, j, :], gate))
 
         outputs: list[torch.Tensor] = []
-        for head in self.head_projs:
+        for projected in self._layer_projections(h):
             # (B, num_pairs, output_dim) -> (B, output_dim, num_pairs)
-            embedded = head(h).permute(0, 2, 1)
+            embedded = projected.permute(0, 2, 1)
             output = embedded.new_zeros(b, self.output_dim, n, n)
             output[:, :, i, j] = embedded
             output[:, :, j, i] = embedded

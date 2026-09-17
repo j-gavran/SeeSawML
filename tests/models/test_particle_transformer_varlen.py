@@ -29,6 +29,7 @@ import torch
 from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
+    PairwiseEmbedderConfig,
     ParticleAttentionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
@@ -534,7 +535,13 @@ def test_varlen_forward_end_to_end() -> None:
     assert torch.isfinite(logits).all()
 
 
-def _make_cross_pool_model(dim: int = 32, heads: int = 2, dim_head: int = 16) -> ParticleTransformer:
+def _make_cross_pool_model(
+    dim: int = 32,
+    heads: int = 2,
+    dim_head: int = 16,
+    only_modalities: list[str] | None = None,
+    per_layer_affine: bool = False,
+) -> ParticleTransformer:
     """Cross-attention-pooled variant: logits read the encoder output, so
     gradient-flow tests can see the pairwise bias (the CLS variant above has
     no class-attention tail and its readout never touches main tokens)."""
@@ -562,10 +569,12 @@ def _make_cross_pool_model(dim: int = 32, heads: int = 2, dim_head: int = 16) ->
         talking_heads=False,
         sdp_backend={"enable_math": True},
     )
+    particle_attention = _make_specs(only_modalities)
+    particle_attention.pairwise_embedder = PairwiseEmbedderConfig(per_layer_affine=per_layer_affine)
     return ParticleTransformer(
         attn_config=AttentionEncoderConfig(block=attn_block, depth=2),
         tasks=ClassificationTask(n_classes=3),
-        model_config=ParticleTransformerConfig(particle_attention=_make_specs(None)),
+        model_config=ParticleTransformerConfig(particle_attention=particle_attention),
         composer=composer,
         use_varlen=True,
         pooling_config=PoolingConfig(kind="cross"),
@@ -652,3 +661,43 @@ def test_varlen_backward_reaches_pairwise_embedder() -> None:
 
     for name, p in model.main_encoder.named_parameters():
         assert p.grad is not None and torch.isfinite(p.grad).all(), f"bad grad for main_encoder.{name}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
+def test_varlen_per_layer_affine_compiles_and_trains_every_scalar() -> None:
+    """With `per_layer_affine` the compiled varlen model matches eager and every scale and shift gets a gradient.
+
+    Muons carry no pair bias here. A shift then moves attention between the biased pairs
+    and the muons, instead of adding the same constant to a whole softmax row.
+    """
+    device = torch.device("cuda")
+    model = _make_cross_pool_model(only_modalities=["jets", "electrons"], per_layer_affine=True).to(device).train()
+    embedder = model.pairwise_embedder
+    assert len(embedder.head_projs) == 1
+    assert len(embedder.layer_scales) == len(embedder.layer_shifts) == 2
+
+    batch = _batch_to_device(_make_varlen_batch([3, 1, 4, 2], [1, 2, 0, 1], [0, 1, 2, 2], seed=7), device)
+    batch["metadata"]["combined_max_seqlen"] = int(batch["metadata"]["combined_max_seqlen"])
+
+    model.zero_grad()
+    logits = next(iter(model(batch).values()))
+    logits.square().sum().backward()
+    grads = {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
+
+    torch._dynamo.reset()
+    compiled = torch.compile(model, fullgraph=True, dynamic=True)
+    model.zero_grad()
+    logits_compiled = next(iter(compiled(batch).values()))
+    logits_compiled.square().sum().backward()
+
+    torch.testing.assert_close(logits_compiled, logits, atol=1e-4, rtol=1e-4)
+    for name, want in grads.items():
+        got = dict(model.named_parameters())[name].grad
+        assert got is not None, f"no grad for {name} under torch.compile"
+        torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")
+
+    for parameter in [*embedder.layer_scales, *embedder.layer_shifts]:
+        assert parameter.grad is not None and torch.isfinite(parameter.grad).all()
+        assert parameter.grad.abs().min() > 0.0
+
+    torch._dynamo.reset()
