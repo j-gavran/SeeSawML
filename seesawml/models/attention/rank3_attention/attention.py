@@ -731,7 +731,7 @@ class Rank3AttentionBlock(nn.Module):
     embedding_dim, heads, dim_head, mlp_dim
         Standard block dimensions, named to match ``_AttentionBlockBase``.
     rank3_config
-        Rank-3 hyperparameters (scoring, mixing, score_clamp, …).
+        Rank-3 hyperparameters (scoring, mixing, score_clamp, ...).
     backbone_ref
         Parent backbone exposing ``_current_triplet_payload``.
         Stored via ``object.__setattr__`` so it does not register as a
@@ -906,7 +906,7 @@ class Rank3ClassAttend(nn.Module):
     Score shape ``(B, H, N, N)`` — O(N²) per event, compared to O(N³)
     for full rank-3.  Physically motivated: the readout explicitly
     learns which particle pairs matter for classification (resonance
-    pairs, b-jet pairs from H→bb, top decay products, …).
+    pairs, b-jet pairs from H→bb, top decay products, ...).
 
     Parameters
     ----------

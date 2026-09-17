@@ -58,7 +58,7 @@ Use `--` to separate the Slurm-side flags from the Hydra config overrides that a
 | `-g` / `--gpus-per-node` | `1` | GPUs per node (maps to Lightning `devices`; `torchrun` forks one rank per GPU). Set `0` for a CPU-only job. |
 | `-c` / `--cpus-per-task` | `32 × GPUs` (or `128` for CPU) | Logical CPUs for the per-node container. |
 | `--time` | `01:00:00` | Walltime limit, `HH:MM:SS`. |
-| `--image` | `…/seesawml:latest` | `podman-hpc` image to run (pull it first). |
+| `--image` | `.../seesawml:latest` | `podman-hpc` image to run (pull it first). |
 | `-b` / `--bind` | _(auto)_ | Extra path to bind into the container (repeatable). The `ANALYSIS_ML_*_DIR` directories are bound automatically. |
 | `--in-memory` | off | Put `TMPDIR` on `/dev/shm` (node RAM) instead of scratch. Use when the dataset fits in node memory. |
 | `-n` / `--n-resubmit` | `0` | Stitch `N` short jobs into one training run (train only). See [Self-resubmitting chains](#self-resubmitting-chains). |

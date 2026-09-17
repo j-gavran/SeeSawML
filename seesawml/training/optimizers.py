@@ -5,6 +5,7 @@ import torch
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
 
+from seesawml.models.tasks.base import Head
 from seesawml.utils.logging import logger
 
 _BNB_OPTIMIZERS: dict[str, str] = {
@@ -24,7 +25,91 @@ def _load_bnb_optimizer(optimizer_name: str) -> type[torch.optim.Optimizer] | No
     return getattr(bnb.optim, bnb_class_name)
 
 
+class MuonAdamW(torch.optim.Optimizer):
+    """Run `torch.optim.Muon` on the hidden matrices and `torch.optim.AdamW` on every other parameter.
+
+    `adjust_lr_fn` defaults to `match_rms_adamw`, which scales the Muon update to the size
+    of an AdamW update, so both can share `lr` and `weight_decay`.
+    """
+
+    def __init__(
+        self,
+        params: list[dict[str, Any]],
+        lr: float,
+        weight_decay: float = 0.0,
+        muon: dict[str, Any] | None = None,
+        adamw: dict[str, Any] | None = None,
+    ) -> None:
+        muon_kwargs = dict(muon) if muon is not None else {}
+        adamw_kwargs = dict(adamw) if adamw is not None else {}
+
+        for name, kwargs in (("muon", muon_kwargs), ("adamw", adamw_kwargs)):
+            for key in ("lr", "weight_decay"):
+                if key in kwargs:
+                    raise ValueError(f"optimizer_params.{name}.{key} is set, Muon and AdamW share one {key}.")
+
+        muon_groups: list[dict[str, Any]] = []
+        adamw_groups: list[dict[str, Any]] = []
+        for group in params:
+            if "use_muon" not in group:
+                raise ValueError("Parameter group has no `use_muon` flag, split it with muon=True.")
+
+            if group["use_muon"]:
+                muon_groups.append(group)
+            else:
+                adamw_groups.append(group)
+
+        if not muon_groups or not adamw_groups:
+            raise ValueError(f"Muon needs hidden matrices and other parameters, got {len(muon_groups)} groups.")
+
+        muon_kwargs.setdefault("adjust_lr_fn", "match_rms_adamw")
+
+        self.muon = torch.optim.Muon(
+            muon_groups,
+            lr=float(lr),
+            weight_decay=float(weight_decay),
+            **muon_kwargs,
+        )
+        self.adamw = torch.optim.AdamW(
+            adamw_groups,
+            lr=float(lr),
+            weight_decay=float(weight_decay),
+            **adamw_kwargs,
+        )
+
+        super().__init__(self.muon.param_groups + self.adamw.param_groups, defaults={})
+        self._share_groups_and_state()
+
+    def _share_groups_and_state(self) -> None:
+        """Point both inner optimizers at the groups and the state of this optimizer."""
+        n_muon_groups = len(self.muon.param_groups)
+        self.muon.param_groups = self.param_groups[:n_muon_groups]
+        self.adamw.param_groups = self.param_groups[n_muon_groups:]
+        self.muon.state = self.state
+        self.adamw.state = self.state
+
+    @torch.no_grad()
+    def step(self, closure: Callable[[], Any] | None = None) -> Any:
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        self.muon.step()
+        self.adamw.step()
+
+        return loss
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        super().load_state_dict(state_dict)
+        self._share_groups_and_state()
+
+
 def get_optimizer(optimizer_name: str, prefer_torch: bool = True) -> type[torch.optim.Optimizer]:
+    if optimizer_name.lower() == "muon":
+        logger.info("Using Muon for hidden matrices and AdamW for all other parameters.")
+        return MuonAdamW
+
     bnb_optimizer = _load_bnb_optimizer(optimizer_name)
     if bnb_optimizer is not None:
         logger.info(f"Using bitsandbytes 8-bit optimizer: {optimizer_name}")
@@ -61,6 +146,7 @@ def split_no_decay_param_groups(
     weight_decay: float,
     no_decay_1d: bool = True,
     prefix_of: Callable[[str], str] | None = None,
+    muon: bool = False,
 ) -> list[dict[str, Any]]:
     """Build the AdamW-style parameter groups: `decay` and `no_decay`, split further by block.
 
@@ -76,6 +162,13 @@ def split_no_decay_param_groups(
     `requires_grad=False` are excluded from every group. A block frozen by
     `training.finetune` keeps its parameters here and trains at learning rate
     zero instead, so neither its update nor its weight decay moves anything.
+
+    `muon` adds a third kind of group next to `decay` and `no_decay`, holding the
+    hidden matrices that `MuonAdamW` trains with Muon: the weight of every
+    `nn.Linear` with more than one input and more than one output, except the
+    `fc_out` output layer of a task head. The groups are then labelled `muon`,
+    `decay` and `no_decay`, and each one carries a `use_muon` flag saying which of
+    the two optimizers trains it.
     """
     embedding_param_ids: set[int] = set()
     for module in model.modules():
@@ -83,30 +176,53 @@ def split_no_decay_param_groups(
             for param in module.parameters(recurse=False):
                 embedding_param_ids.add(id(param))
 
-    # (block, no_decay) -> params, in first-seen order
-    grouped: dict[tuple[str, bool], list[Parameter]] = {}
+    muon_param_ids: set[int] = set()
+    if muon:
+        for module in model.modules():
+            if isinstance(module, torch.nn.Linear) and min(module.weight.shape) > 1:
+                muon_param_ids.add(id(module.weight))
+
+        # Muon is for hidden layers, the layer that writes the logits stays on AdamW
+        for module in model.modules():
+            if isinstance(module, Head):
+                muon_param_ids.discard(id(module.fc_out.weight))
+
+    # (block, kind) -> params, in first-seen order
+    grouped: dict[tuple[str, str], list[Parameter]] = {}
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
 
         prefix = prefix_of(name) if prefix_of is not None else ""
-        no_decay = no_decay_1d and (param.dim() < 2 or id(param) in embedding_param_ids)
-        grouped.setdefault((prefix, no_decay), []).append(param)
+        if id(param) in muon_param_ids:
+            kind = "muon"
+        elif no_decay_1d and (param.dim() < 2 or id(param) in embedding_param_ids):
+            kind = "no_decay"
+        else:
+            kind = "decay"
+
+        key = (prefix, kind)
+        if key not in grouped:
+            grouped[key] = []
+
+        grouped[key].append(param)
 
     groups: list[dict[str, Any]] = []
-    for (prefix, no_decay), params in grouped.items():
-        group: dict[str, Any] = {"params": params, "weight_decay": 0.0 if no_decay else weight_decay}
+    counts: list[str] = []
+    for (prefix, kind), params in grouped.items():
+        group: dict[str, Any] = {"params": params, "weight_decay": 0.0 if kind == "no_decay" else weight_decay}
+        if muon:
+            group["use_muon"] = kind == "muon"
+
+        label = kind
         if prefix_of is not None:
             block = prefix if prefix else "rest"
+            label = f"{block}.{kind}"
             group["prefix"] = prefix
-            group["name"] = f"{block}.no_decay" if no_decay else f"{block}.decay"
+            group["name"] = label
 
         groups.append(group)
-
-    counts: list[str] = []
-    for group in groups:
-        label = group.get("name", "no_decay" if group["weight_decay"] == 0.0 else "decay")
-        counts.append(f"{label}={len(group['params'])}")
+        counts.append(f"{label}={len(params)}")
 
     logger.info(f"Optimizer parameter groups: {', '.join(counts)}.")
 

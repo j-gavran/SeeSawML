@@ -697,7 +697,7 @@ class ModalityMoEFFNAdapter(nn.Module):
     The first attention layer drops modality_ids inside the dense path
     of the encoder, but the parent backbone has them from step 4 of
     forward; we always read the **post-conditioning** layout (CLS,
-    registers, modalities, …) from there.
+    registers, modalities, ...) from there.
     """
 
     def __init__(self, modality_moe: nn.Module, backbone: nn.Module) -> None:

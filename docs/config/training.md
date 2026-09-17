@@ -75,11 +75,13 @@ This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmittin
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `optimizer_name` | (required) | Optimizer class. PyTorch optimizer or any optimizer from [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/). |
+| `optimizer_name` | (required) | Optimizer class. PyTorch optimizer or any optimizer from [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/). `Muon` trains the hidden layers with Muon and everything else with AdamW. |
 | `optimizer_params.lr` | (required) | Peak learning rate. Must equal `scheduler_params.max_lr` if provided. |
 | `optimizer_params.no_decay_1d` | `false` | When `true`, 1D parameters (biases, norm scales, embeddings) are placed in a separate param group with `weight_decay=0`. The key also works one level up, directly under `optimizer`. |
+| `optimizer_params.muon` | `null` | `Muon` only. Settings passed to [`torch.optim.Muon`](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html), such as `momentum`, `nesterov`, `ns_steps` or `adjust_lr_fn`. `adjust_lr_fn` defaults to `match_rms_adamw`. |
+| `optimizer_params.adamw` | `null` | `Muon` only. Settings passed to [`torch.optim.AdamW`](https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html) for the parameters Muon does not train, such as `betas`, `eps` or `fused`. |
 
-All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `momentum`, etc.) are forwarded straight to the optimizer's constructor. Defaults and accepted keys depend on which optimizer you picked - check [torch.optim](https://docs.pytorch.org/docs/stable/optim.html#algorithms) or the [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) reference for the specific class.
+All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `momentum`, etc.) are forwarded straight to the optimizer's constructor. Defaults and accepted keys depend on which optimizer you picked - check [torch.optim](https://docs.pytorch.org/docs/stable/optim.html#algorithms) or the [pytorch-optimizer](https://pytorch-optimizers.readthedocs.io/en/latest/) reference for the specific class. `Muon` is the exception: it takes `lr` and `weight_decay` only, and every other key goes under `muon` or `adamw`, so a `betas` at the top level raises a `TypeError`.
 
 !!! example "AdamW vs Lion"
     ```yaml
@@ -98,6 +100,20 @@ All other keys under `optimizer_params` (`weight_decay`, `betas`, `eps`, `moment
         weight_decay: 0.5     # and ~10x larger weight decay
         betas: [0.95, 0.98]
         no_decay_1d: true
+    ```
+
+!!! example "Muon with the AdamW settings shared"
+    ```yaml
+    optimizer:
+      optimizer_name: Muon
+      optimizer_params:
+        lr: 3.0e-4
+        weight_decay: 0.01
+        no_decay_1d: true
+        muon:
+          momentum: 0.95
+        adamw:
+          betas: [0.9, 0.95]
     ```
 
 ## `training.finetune`

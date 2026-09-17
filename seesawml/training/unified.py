@@ -931,8 +931,9 @@ class UnifiedLightningModule(L.LightningModule):
         if optimizer_params is not None and "no_decay_1d" in optimizer_params:
             no_decay_1d = bool(optimizer_params.pop("no_decay_1d")) or no_decay_1d
 
-        params_or_groups: Any
-        if no_decay_1d or self._finetune_schedule is not None:
+        is_muon = str(opt_cfg.optimizer_name).lower() == "muon"
+
+        if no_decay_1d or is_muon or self._finetune_schedule is not None:
             wd = float(optimizer_params.get("weight_decay", 0.0)) if optimizer_params else 0.0
             prefix_of = self._finetune_prefix_of if self._finetune_schedule is not None else None
             params_or_groups = split_no_decay_param_groups(
@@ -940,6 +941,7 @@ class UnifiedLightningModule(L.LightningModule):
                 weight_decay=wd,
                 no_decay_1d=no_decay_1d,
                 prefix_of=prefix_of,
+                muon=is_muon,
             )
         else:
             params_or_groups = self.parameters()
