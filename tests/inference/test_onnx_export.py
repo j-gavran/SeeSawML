@@ -450,6 +450,49 @@ class TestRealBackboneExport:
         assert md["task_name"] == _TASK_NAME
         assert md["training_yields"] == all_yields["2L_Run2"]
 
+    def test_export_writes_the_fold_it_was_trained_on(self, tmp_path: Path) -> None:
+        """A fold model is only valid on its held-out fold, and the graph alone cannot say which."""
+        backbone = _make_real_particle_transformer()
+        cfg = _real_jagged_only_cfg()
+
+        exporter = ONNXExporter(
+            backbone=backbone,
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+            fold=2,
+            n_folds=5,
+        )
+
+        name = "fold_export"
+        onnx_path = exporter.export(name)
+        with (onnx_path.parent / f"{name}_metadata.json").open() as f:
+            md = json.load(f)
+
+        assert md["fold"] == 2
+        assert md["n_folds"] == 5
+
+    def test_export_without_folds_writes_no_fold_keys(self, tmp_path: Path) -> None:
+        backbone = _make_real_particle_transformer()
+        cfg = _real_jagged_only_cfg()
+
+        exporter = ONNXExporter(
+            backbone=backbone,
+            inference_cfg=cfg,
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+        )
+
+        name = "plain_export"
+        onnx_path = exporter.export(name)
+        with (onnx_path.parent / f"{name}_metadata.json").open() as f:
+            md = json.load(f)
+
+        assert "fold" not in md
+        assert "n_folds" not in md
+
     def test_resolve_source_training_yields_unknown_source_raises(self) -> None:
         backbone = _make_real_particle_transformer()
         backbone.tasks[0]._per_source_mc_weight_yields = {"2L_Run2": {"c0": 1.0}}

@@ -114,3 +114,21 @@ def test_duplicate_source_names_raise(dataset_conf, monkeypatch):
 
     with pytest.raises(ValueError, match="Duplicate source name"):
         _hash(other, "/data/ml_data", monkeypatch)
+
+
+def test_hash_separates_the_folds(dataset_conf, monkeypatch):
+    """Two folds train on different events, so they cannot share a scaler or a weights file."""
+    first = OmegaConf.create(OmegaConf.to_container(dataset_conf))
+    first.k_folding = {"current_fold": 0, "n_folds": 10}
+
+    other = OmegaConf.create(OmegaConf.to_container(first))
+    other.k_folding.current_fold = 1
+
+    assert _hash(other, "/data/ml_data", monkeypatch) != _hash(first, "/data/ml_data", monkeypatch)
+
+
+def test_a_config_without_folds_keeps_the_hash_it_always_had(dataset_conf, monkeypatch):
+    """Adding the key unconditionally would invalidate every scaler and weights file on disk."""
+    plain = _hash(dataset_conf, "/data/ml_data", monkeypatch)
+
+    assert "k_folding" not in plain

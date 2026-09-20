@@ -8,6 +8,7 @@ from typing import Any
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import stage_source_paths
+from seesawml.utils.k_folding import KFolding, KFoldingManager
 from seesawml.utils.logging import logger
 
 
@@ -40,6 +41,7 @@ class Configuration:
     hdf5_config: DictConfig | None = None
     inference_config: DictConfig | None = None
     analysis_config: DictConfig | None = None
+    k_folding: KFolding | None = None
 
     @classmethod
     def from_omegaconf(cls, cfg: DictConfig) -> Configuration:
@@ -160,6 +162,10 @@ class Configuration:
                 fs = source.get("feature_scaling", None)
                 if fs is not None and fs.get("save_path", None) is None:
                     fs.save_path = default_scaler_dir
+
+            manager = KFoldingManager.from_config(self.dataset_config)
+            if manager is not None:
+                self.k_folding = manager.apply(self.dataset_config, self.experiment_config)
 
             stage_source_paths(self.dataset_config.sources, fallback_dir=os.environ.get("ANALYSIS_ML_DATA_DIR"))
 

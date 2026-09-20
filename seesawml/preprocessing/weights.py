@@ -20,6 +20,7 @@ from seesawml.preprocessing.source_groups import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.k_folding import add_folds_arg, per_fold
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import get_batch_progress
 
@@ -333,6 +334,7 @@ def calculate_mc_weights(
     }
 
 
+@per_fold
 def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     config.setup_dirs(verbose=False)
@@ -390,7 +392,10 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # pass 1: accumulate per-source stats - with `--merge-source-ids`, sources sharing a
     # `source_id` are pooled into one accumulator
-    groups = group_sources_by_id(sources_conf.sources, merge=resolve_merge_source_ids(args, sources_yaml))
+    groups = group_sources_by_id(
+        sources_conf.sources,
+        merge=resolve_merge_source_ids(args, sources_yaml),  # type: ignore[arg-type]
+    )
     log_group_summary(groups, action="weights")
 
     stats_by_source: dict[str, dict[str, Any]] = {}
@@ -458,6 +463,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
 
 def _add_weights_args(parser: argparse.ArgumentParser) -> None:
+    add_folds_arg(parser)
     parser.add_argument(
         "--class",
         dest="class_weights",

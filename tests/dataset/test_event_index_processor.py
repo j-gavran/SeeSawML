@@ -2,7 +2,9 @@ import awkward as ak
 import numpy as np
 import pytest
 
-from seesawml.preprocessing.source_processors import EventIndexProcessor, StageSplitProcessor
+from f9columnar.ml.stage_split import StageSplitProcessor
+
+from seesawml.preprocessing.source_processors import EventIndexProcessor
 
 
 def _run(processor: EventIndexProcessor, start: int, n_events: int) -> ak.Array:

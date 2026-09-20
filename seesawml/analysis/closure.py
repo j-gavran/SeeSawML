@@ -29,14 +29,14 @@ from f9columnar.ml.ml_score import (
 from f9columnar.pipeline.processors import CheckpointProcessor, Processor, ProcessorsGraph
 from omegaconf import DictConfig, OmegaConf, open_dict
 
-from seesawml.commands import Command
-from seesawml.configuration import Configuration
 from seesawml.analysis.closure_plotting import (
     combine_merged_hists,
     keep_dataset_names,
     merge_hists,
     render_plots,
 )
+from seesawml.commands import Command
+from seesawml.configuration import Configuration
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
 from seesawml.inference.onnx_export import resolve_training_yields, swap_varlen_to_dense_sdp
 from seesawml.inference.wrapper import (
@@ -48,6 +48,7 @@ from seesawml.inference.wrapper import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
 from seesawml.training.trainer_utils import resolve_device_list
+from seesawml.utils.k_folding import KFoldingManager
 from seesawml.utils.logging import logger
 
 
@@ -1187,6 +1188,24 @@ def _closure_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _apply_k_folding_to_inference(cfg: DictConfig, config: Configuration) -> None:
+    """Point closure at the held-out fold when `dataset_config.k_folding` asks for one."""
+    folding = config.k_folding
+    if folding is None:
+        return None
+
+    manager = KFoldingManager(folding)
+    manager.patch_stage_split(cfg.inference_config.get("processors", None), "inference_config")
+
+    if cfg.inference_config.get("stage", None) is None:
+        with open_dict(cfg.inference_config):
+            cfg.inference_config.stage = ["test"]
+
+        logger.info(f"k_folding is set, closure runs the test stage of {folding.describe()}.")
+
+    return None
+
+
 def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     run_name_override = getattr(args, "run_name", None)
     if run_name_override is not None:
@@ -1196,6 +1215,8 @@ def _closure_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     config.set_run_name()
     config.setup_dirs(verbose=False)
+
+    _apply_k_folding_to_inference(cfg, config)
 
     settings = ClosureSettings.from_cfg(cfg, config)
     runner = ClosureRunner(cfg, config, settings)

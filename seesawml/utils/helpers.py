@@ -47,15 +47,24 @@ def get_hash_key(
     extra_str: str = "",
 ) -> str:
     if isinstance(dataset_conf, DictConfig):
-        dataset_dct = OmegaConf.to_container(dataset_conf, resolve=True)
+        container = OmegaConf.to_container(dataset_conf, resolve=True)
     else:
-        dataset_dct = OmegaConf.to_container(OmegaConf.create(dataset_conf), resolve=True)
+        container = OmegaConf.to_container(OmegaConf.create(dataset_conf), resolve=True)
+
+    if not isinstance(container, dict):
+        raise TypeError(f"dataset_conf must resolve to a mapping, got {type(container).__name__}.")
+
+    dataset_dct = container
 
     # deliberately no file paths, no ANALYSIS_ML_DATA_DIR and no scaler save_path
     hash_dct: dict[str, Any] = {
         "name": dataset_dct.get("name", ""),
         "extra_str": extra_str,
     }
+
+    k_folding = dataset_dct.get("k_folding", None)
+    if k_folding is not None:
+        hash_dct["k_folding"] = k_folding
 
     sources = dataset_dct.get("sources", None)
     if sources is not None:
@@ -323,22 +332,44 @@ def _stager_input(stager: "TmpStager") -> str:
     return stager.input_dir
 
 
+def _stage_path_list(
+    paths: Any,
+    fallback_dir: str | None,
+    stagers: dict[str, "TmpStager"],
+) -> list[str]:
+    """The staged form of one list of source paths."""
+    resolved: list[str] = []
+
+    for p in paths:
+        if os.path.isabs(p):
+            src_dir = os.path.dirname(p)
+            basename = os.path.basename(p)
+            staged = os.path.join(_stager_input(_get_stager(src_dir, stagers)), basename)
+        else:
+            if fallback_dir is None:
+                raise RuntimeError(
+                    f"Relative source path {p!r} requires a fallback directory, but none was provided "
+                    "(set ANALYSIS_ML_NTUPLES_DIR or ANALYSIS_ML_DATA_DIR depending on the command)."
+                )
+            staged = os.path.join(_stager_input(_get_stager(fallback_dir, stagers)), p)
+
+        resolved.append(staged)
+
+    return resolved
+
+
 def stage_source_paths(
     sources: Any,
     fallback_dir: str | None = None,
 ) -> dict[str, "TmpStager"]:
-    """Rewrite each source's `data.paths` in-place so that, when
+    """Rewrite each source's `data.paths` or `data.stage_paths` in-place so that, when
     `ANALYSIS_ML_USE_TMP=1`, the paths point at the staged /tmp copies.
-
-    Absolute paths are staged per parent directory (one stager per dirname).
-    Relative paths are resolved against `fallback_dir`. When `USE_TMP=0` the
-    rewrite is a no-op for absolute paths and a plain `os.path.join` for
-    relative ones.
 
     Parameters
     ----------
     sources : Any
-        Iterable of source DictConfig entries (each exposing `data.paths`).
+        Iterable of source DictConfig entries (each exposing `data.paths` or
+        `data.stage_paths`).
     fallback_dir : str, optional
         Base directory used to resolve relative paths. Required only when at
         least one source path is relative.
@@ -352,35 +383,27 @@ def stage_source_paths(
     stagers: dict[str, TmpStager] = {}
 
     for source in sources:
-        paths = source.get("data", {}).get("paths", None)
-        if paths is None:
+        data = source.get("data", None)
+        if data is None:
             continue
 
-        resolved: list[str] = []
-        for p in paths:
-            if os.path.isabs(p):
-                src_dir = os.path.dirname(p)
-                basename = os.path.basename(p)
-                staged = os.path.join(_stager_input(_get_stager(src_dir, stagers)), basename)
-            else:
-                if fallback_dir is None:
-                    raise RuntimeError(
-                        f"Relative source path {p!r} requires a fallback directory, "
-                        "but none was provided (set ANALYSIS_ML_NTUPLES_DIR or "
-                        "ANALYSIS_ML_DATA_DIR depending on the command)."
-                    )
-                staged = os.path.join(_stager_input(_get_stager(fallback_dir, stagers)), p)
+        paths = data.get("paths", None)
+        if paths is not None:
+            source.data.paths = _stage_path_list(paths, fallback_dir, stagers)
 
-            resolved.append(staged)
+        stage_paths = data.get("stage_paths", None)
+        if stage_paths is None:
+            continue
 
-        source.data.paths = resolved
+        for stage in list(stage_paths):
+            source.data.stage_paths[stage] = _stage_path_list(stage_paths[stage], fallback_dir, stagers)
 
     return stagers
 
 
 def log_device_info() -> None:
     """Log PyTorch and (if available) GPU information at training startup as a Rich table."""
-    import torch  # deferred: keeps `seesawml.utils.helpers` (and the CLI) torch-free until training
+    import torch
 
     try:
         if not torch.cuda.is_available():

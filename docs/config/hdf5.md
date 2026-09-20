@@ -220,6 +220,8 @@ The last processor of the chain writes the piles. Put it at the end of
 | `sort_by_variable` | `null` | Map of modality name to the field that orders its objects, from large to small, before the truncation. For example `{jets: jet_pt}`. A modality that the map does not name keeps the order of the input. |
 | `full_metadata` | `true` | `true` writes the full metadata into the piles. `false` writes a short form. |
 | `append` | `false` | `true` adds the events to the datasets of an existing file. `false` writes over them. |
+| `kfolds_modulo` | `null` | Number of folds to divide the piles into, 2 or more. Each fold goes into a `fold_{k}` subdirectory of the output, holding a full set of `n_piles` piles of its own. Give it with `kfolds_field`, and read the result with `data.folds_path` (see [k-folding](dataset.md#k-folding)). |
+| `kfolds_field` | `null` | Flat integer field that decides the fold of an event, normally the event number: the event goes into fold `field % kfolds_modulo`. Give it with `kfolds_modulo`. |
 
 !!! note "`SourceIdProcessor` goes in by itself"
     The converter adds `SourceIdProcessor` to the chain, in front of `PileWriterProcessor`,

@@ -8,7 +8,7 @@ from seesawml.configuration import Configuration
 from seesawml.utils.helpers import load_config, write_resolved_config
 
 # subcommands whose Trainer reads `experiment_config` and resolves a run_name
-TRAINING_SUBCOMMANDS = frozenset({"train", "validate", "test"})
+TRAINING_SUBCOMMANDS = frozenset({"train", "train-kfold", "validate", "test"})
 
 
 def resolve_run_name(cfg: DictConfig) -> str:

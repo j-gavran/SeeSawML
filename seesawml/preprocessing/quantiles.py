@@ -19,6 +19,7 @@ from seesawml.preprocessing.source_groups import (
 )
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.k_folding import add_folds_arg, per_fold
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import get_batch_progress
 
@@ -40,6 +41,7 @@ def _quantile_fields_per_modality(embedders_cfg: dict[str, dict]) -> dict[str, l
     return out
 
 
+@per_fold
 def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     config.setup_dirs(verbose=False)
@@ -71,7 +73,10 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # group sources for the optional `--merge-source-ids` pooling - without the flag,
     # each source is its own group
-    groups = group_sources_by_id(sources_conf.sources, merge=resolve_merge_source_ids(args, sources_yaml))
+    groups = group_sources_by_id(
+        sources_conf.sources,
+        merge=resolve_merge_source_ids(args, sources_yaml),  # type: ignore[arg-type]
+    )
     log_group_summary(groups, action="quantiles")
 
     for group in groups:
@@ -193,6 +198,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
 
 def _add_quantiles_args(parser: argparse.ArgumentParser) -> None:
+    add_folds_arg(parser)
     add_merge_source_ids_arg(parser)
 
 

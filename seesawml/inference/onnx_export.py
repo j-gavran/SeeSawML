@@ -28,6 +28,7 @@ from seesawml.inference.wrapper import (
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
+from seesawml.utils.k_folding import KFolding
 from seesawml.utils.logging import logger
 
 _DEFAULT_OPSET: int = 17
@@ -55,10 +56,8 @@ class ONNXMetadata:
     source_name: str | None = None
     source_id: int | None = None
     task_name: str | None = None
-    # Provenance for the factorized MC-weight composition. Without it a composed export
-    # and a plain-classifier export are byte-identical in the sidecar, so there is no way
-    # to tell -- from the artifact alone -- whether the graph multiplies in w_bar. The C++
-    # consumer does not read this block; it exists so the deployed artifact is auditable.
+    fold: int | None = None
+    n_folds: int | None = None
     weight_correction: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -81,6 +80,12 @@ class ONNXMetadata:
 
         if self.task_name is not None:
             out["task_name"] = self.task_name
+
+        if self.fold is not None:
+            out["fold"] = self.fold
+
+        if self.n_folds is not None:
+            out["n_folds"] = self.n_folds
 
         if self.max_objects is not None:
             out["max_objects"] = self.max_objects
@@ -105,6 +110,8 @@ def _build_metadata(
     class_labels: dict[str, int] | None,
     training_yields: dict[str, float] | None = None,
     source_id: int | None = None,
+    fold: int | None = None,
+    n_folds: int | None = None,
 ) -> ONNXMetadata:
     output: Literal["probabilities", "logits", "physical_posterior"]
     if cfg.num_classes is None:
@@ -158,6 +165,8 @@ def _build_metadata(
         source_name=cfg.source_name,
         source_id=source_id,
         task_name=cfg.task,
+        fold=fold,
+        n_folds=n_folds,
         weight_correction=weight_correction,
     )
 
@@ -324,6 +333,10 @@ class ONNXExporter:
     training_yields : dict[str, dict[str, float]]
         Optional per-source `{class_name: sum_w}` MC training yields, written
         into the metadata under `training_yields` when present.
+    fold : int
+        Optional held-out fold of a cross validation.
+    n_folds : int
+        Optional number of folds `fold` was one of.
     config_yaml : str or pathlib.Path
         Optional path to the run's resolved `config.yaml` (written next to the
         checkpoint at train time). When it exists it is copied into each export
@@ -343,6 +356,8 @@ class ONNXExporter:
         composer_max_tokens: Mapping[str, int],
         class_labels: dict[str, int] | None = None,
         training_yields: dict[str, float] | None = None,
+        fold: int | None = None,
+        n_folds: int | None = None,
         config_yaml: str | Path | None = None,
         opset: int = _DEFAULT_OPSET,
         dummy_batch_size: int = 2,
@@ -357,6 +372,8 @@ class ONNXExporter:
         self.max_objects: dict[str, int] = _resolve_max_objects(inference_cfg, composer_max_tokens)
         self.class_labels = dict(class_labels or {})
         self.training_yields = training_yields
+        self.fold = fold
+        self.n_folds = n_folds
 
         # a composed graph with `num_classes: null` exports cleanly and is then
         # rejected by the C++ loader, which is a slow way to find out
@@ -504,6 +521,8 @@ class ONNXExporter:
             class_labels=self.class_labels,
             training_yields=self.training_yields,
             source_id=int(self.wrapper._source_id_buffer),
+            fold=self.fold,
+            n_folds=self.n_folds,
         )
 
         with metadata_path.open("w") as f:
@@ -651,6 +670,17 @@ def resolve_source_training_yields(backbone: nn.Module, task_name: str, source_n
     return {str(k): float(v) for k, v in all_yields[source_name].items()}
 
 
+def resolve_checkpoint_k_folding(hparams: Any) -> KFolding | None:
+    """The fold the checkpoint was trained on, from the `dataset_conf` it saved."""
+    dataset_conf = hparams.get("dataset_conf", None)
+    if dataset_conf is None:
+        return None
+
+    folding = KFolding.from_config(dataset_conf)
+
+    return folding
+
+
 def _resolve_checkpoint_path(cfg: DictConfig) -> str:
     backbone_cfg = cfg.backbone_config
     if "checkpoint" not in backbone_cfg:
@@ -735,6 +765,10 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if training_yields is not None:
         logger.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
 
+    folding = resolve_checkpoint_k_folding(model.hparams)
+    if folding is not None:
+        logger.info(f"ONNX export: the checkpoint holds {folding.describe()}, writing it into the metadata.")
+
     config_yaml = Path(ckpt_path).parent / "config.yaml"
 
     exporter = ONNXExporter(
@@ -744,6 +778,8 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         composer_max_tokens=composer_max_tokens,
         class_labels=class_labels,
         training_yields=training_yields,
+        fold=folding.current_fold if folding is not None else None,
+        n_folds=folding.n_folds if folding is not None else None,
         config_yaml=config_yaml,
         opset=args.opset,
     )

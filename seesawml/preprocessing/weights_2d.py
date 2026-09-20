@@ -27,6 +27,7 @@ from seesawml.preprocessing.source_groups import (
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.helpers import get_hash_key
+from seesawml.utils.k_folding import add_folds_arg, per_fold
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import get_batch_progress
 
@@ -554,6 +555,7 @@ def resolve_weights_path(
     return matches[0]
 
 
+@per_fold
 def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     config.setup_dirs(verbose=False)
@@ -631,6 +633,7 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
 
 def _add_weights_2d_args(parser: argparse.ArgumentParser) -> None:
+    add_folds_arg(parser)
     add_merge_source_ids_arg(parser)
 
 

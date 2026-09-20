@@ -19,6 +19,7 @@ F9Columnar reads almost every key on this page. `weights_calc`, `preprocessing_o
 | `mixing` | (required) | How batches are assembled across sources (see [Mixing](#mixing)). |
 | `weights_calc` | `null` | Settings for `seesawml weights` (see [Weights calculation](#weights)). |
 | `preprocessing_overrides` | `null` | Optional dataloader overrides used only by `scale`, `quantiles`, and `weights` (see [Preprocessing overrides](#preprocessing-overrides)). |
+| `k_folding` | `null` | Train one model for each fold of a cross validation, instead of on one fixed split (see [k-folding](#k-folding)). |
 | `merge_source_ids` | `false` | Pool sources that share an `id` during preprocessing (`scale`, `quantiles`, `weights`, `prepare`). Same effect as passing `--merge-source-ids` on the command line. Ignored by training. |
 
 !!! note "How `merge_source_ids` pools sources"
@@ -77,6 +78,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `id` | (required) | Integer source ID. Sources sharing the same `id` are treated as the same physics process for source conditioning. |
 | `data.paths` | (required) | List of glob patterns pointing to the input files (ROOT files, HDF5 piles, or the raw formats listed under `data.reader`). Give either this or `data.stage_paths`. |
 | `data.stage_paths` | (required) | The files of every stage, `{train: [...], val: [...], test: [...]}`, one glob list per stage, for a dataset whose splits live in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Replaces `data.paths` and makes the `StageSplitProcessor` unnecessary, see [Stage splitting](#stage-splitting). |
+| `data.folds_path` | `null` | HDF5 piles only, and only with [`k_folding`](#k-folding): the directory the folds were converted into, holding one `fold_{k}` subdirectory for each fold. It replaces `data.paths`, and the rotation writes `data.stage_paths` from it. |
 | `data.stage_split_piles` | `null` | HDF5 piles only: the piles of every stage, `{train: [0, 1], val: [2]}`, or how many piles each stage gets, `{train: 800, val: 100, test: 124}`. Also makes the `StageSplitProcessor` unnecessary. |
 | `data.key` | (required for `root`, `hdfstore`) | TTree key inside the ROOT file, e.g. `NOSYS/physics`, or the table key of a pandas HDFStore. Optional group path for `hdf5`, not allowed for `parquet` and `npz`. |
 | `data.reader` | (required) | `piles` for pre-converted HDF5 piles, `root` for direct ROOT loading, or one of `parquet`, `hdf5`, `hdfstore` and `npz` to read that format directly (see [Input formats](hdf5.md#input-formats)). Every reader works for both `seesawml convert` and training. |
@@ -172,6 +174,90 @@ The last two make the `StageSplitProcessor` unnecessary, and the data module tel
         val:   ["${oc.env:OPEN_DATA_DIR}/jetclass/val_5M/*.root"]
         test:  ["${oc.env:OPEN_DATA_DIR}/jetclass/test_20M/*.root"]
     ```
+
+### k-folding
+
+A cross validation trains one model for each fold of the data: every model holds out a different
+fold, and is only ever evaluated on the fold it held out. Without this block you would hand-edit the
+split for each of those runs, and nothing would record which fold a finished model belongs to.
+
+<figure markdown="span">
+  ![One model for each fold of a five-fold cross validation](../images/folds.png){ width="700" }
+  <figcaption>Five folds, five models. Each model scores the one fold it did not see. Every event is
+  scored exactly once, by the only model that held it out. The picture is the <code>skip_val: true</code>
+  layout: with validation on, one of the training folds of each row validates instead.</figcaption>
+</figure>
+
+The `k_folding` block names one fold, and everything else follows from it:
+
+```yaml
+dataset_config:
+  k_folding:
+    current_fold: 0   # the held-out fold, the one this model is evaluated on
+    n_folds: 10
+    skip_val: false   # default
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `current_fold` | (required) | The held-out fold. A value outside `0` to `n_folds - 1` stops the run. |
+| `n_folds` | (required) | How many folds the events are divided into, 2 or more. |
+| `skip_val` | `false` | `true` trains on the validation fold as well and switches validation off, for a run that needs no early stopping or model selection. |
+
+The three stages then get these folds:
+
+| Stage | Folds |
+|---|---|
+| `test` | `current_fold` alone. This is the held-out fold, and the one the ONNX metadata names. |
+| `val` | the fold after it, `(current_fold + 1) % n_folds`. None of them with `skip_val`. |
+| `train` | every other fold, so `n_folds - 2` of them, or `n_folds - 1` with `skip_val`. |
+
+Because one fold validates and one is held out, `n_folds: 2` leaves nothing to train on unless
+`skip_val: true` is set.
+
+The fold reaches the data in whichever way the source already splits its stages, so nothing else in
+the config changes:
+
+- A source with a [`StageSplitProcessor`](#stagesplitprocessor) in its chain has its `divisor` and
+  `splits` written from the rotation. Its `branch` is left alone, so the folds follow the event
+  number as before. This works for every reader, and needs no reconversion.
+- A source that reads HDF5 piles converted with
+  [`kfolds_modulo`](hdf5.md#pilewriterprocessor) names the output directory with `data.folds_path`,
+  and the rotation writes its `data.stage_paths` from the `fold_{k}` subdirectories.
+
+!!! example "The same rotation, either way"
+    ```yaml
+    # by event number, over ROOT ntuples or a single set of piles
+    sources:
+      - name: 2L
+        data: {reader: root, key: NOSYS/physics, paths: [".../*.root"]}
+        processors:
+          start_graph:
+            chain: [CheckpointProcessor, StageSplitProcessor, LabelProcessor]
+            StageSplitProcessor: {branch: eventNumber}   # divisor and splits come from k_folding
+
+    # by directory, over piles converted with kfolds_modulo: 10
+    sources:
+      - name: 2L
+        data: {reader: piles, folds_path: "${oc.env:ANALYSIS_ML_DATA_DIR}/folds"}
+    ```
+
+!!! note "What the fold changes in each command"
+    A full cross validation is two commands:
+
+    ```bash
+    seesawml prepare        # scalers, quantile bins and weights, for every fold
+    seesawml train-kfold    # one model for every fold
+    ```
+
+    Each fold trains on different events, so it needs scalers, quantile bins and weights of its own.
+    `scale`, `quantiles`, `weights`, `weights-2d` and `prepare` therefore run once for each fold and
+    write one set of files per fold, keyed by a hash that holds the fold.
+
+    [`train-kfold`](../start/run.md#seesawml-train-kfold) trains every fold under its own run name.
+    `closure` evaluates the held-out fold unless `inference_config.stage` says otherwise, and
+    `onnx-export` writes `fold` and `n_folds` beside the graph, read from the checkpoint rather than
+    from this config.
 
 #### `StageSplitProcessor`
 

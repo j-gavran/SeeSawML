@@ -38,6 +38,8 @@ Positional `key=value` arguments after the command override any config field wit
 !!! note "Setting the merge in YAML instead"
     Instead of passing the flag on every command, set `merge_source_ids: true` at the top level of `dataset_config`. All preprocessing commands then pick it up automatically. Setting either the flag or the YAML key enables the merge. See the [dataset config reference](../config/dataset.md#top-level).
 
+They also all accept `--folds`, which only matters with a [`k_folding`](../config/dataset.md#k-folding) block. Each fold trains on different events, so each needs scalers, quantile bins and weights of its own, and these commands therefore run once for every fold and write one set of files per fold. The files are keyed by a hash that holds the fold, so nothing has to be named. `--folds` runs only the folds listed, for repeating one that failed.
+
 ### `seesawml convert`
 
 Convert ROOT, parquet, HDF5, HDFStore or npz inputs to HDF5 piles via a per-source processors graph.
@@ -81,7 +83,7 @@ fit, and how to pick `target`, are in the [dataset config reference](../config/d
 
 Run the full preprocessing pipeline in one shot: `scale`, then `weights`, then `quantiles`.
 
-Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to the weights step) plus `--merge-source-ids`, which applies to all three steps. Equivalent to running the three commands by hand, so it needs the same config as each individual step.
+Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to the weights step) plus `--merge-source-ids`, which applies to all three steps. Equivalent to running the three commands by hand, so it needs the same config as each individual step. With a [`k_folding`](../config/dataset.md#k-folding) block every step runs once per fold, so one `prepare` fills the whole rotation before [`train-kfold`](#seesawml-train-kfold).
 
 !!! note "A failing step does not stop the pipeline"
     If one step fails, the remaining steps still run. The command exits with an error at the end listing which steps failed.
@@ -125,6 +127,69 @@ $$
 \qquad
 \text{Speed} = \frac{\text{Objects/s}}{\texttt{batch\_size}}
 $$
+
+### `seesawml train-kfold`
+
+Train one model for each fold of [`dataset_config.k_folding`](../config/dataset.md#k-folding), a
+cross validation in one command.
+
+Every fold is trained in turn, in one process, under the run name `<run_name>_fold<k>`. Each fold
+therefore keeps its own checkpoint directory, logs and scalers. A fold that fails does not stop the
+ones after it: the command finishes the rest, then exits with an error naming the folds that did not
+train, so `--folds` can repeat them.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--folds FOLDS` | every fold | Comma-separated folds to train instead of all of them, for example `--folds 0,3`. Use it to repeat a fold that failed. |
+
+```bash
+seesawml train-kfold                    # every fold of the rotation
+seesawml train-kfold --folds 2          # just fold 2, after it failed
+```
+
+`current_fold` in the config is ignored, since the command sets it for each fold in turn. Use
+`seesawml train` for a single fold.
+
+!!! note "Submitted, it is one job"
+    `seesawml arc|slurm|condor train-kfold` sends one job that trains the folds one after the
+    other, so give it the walltime of all of them together.
+
+    To spread the folds over jobs instead, submit `seesawml train` once per fold and name the fold
+    with a Hydra override. The `run_name` keeps the folds apart, since the checkpoints and the job
+    files are named after it.
+
+    `arc` submits by itself, and `--no-wait` stops it following each job to the end:
+
+    ```bash
+    for k in $(seq 0 9); do
+        seesawml arc train --no-wait --did user.<nickname>:<dataset> -- \
+            dataset_config.k_folding.current_fold=$k \
+            experiment_config.run_name=cv_2L_fold$k
+    done
+    ```
+
+    `slurm` writes `sbatch_<run_name>.sh` and prints the `sbatch` line rather than running it, so
+    submit the file the loop just wrote:
+
+    ```bash
+    for k in $(seq 0 9); do
+        seesawml slurm train -- \
+            dataset_config.k_folding.current_fold=$k \
+            experiment_config.run_name=cv_2L_fold$k
+        sbatch "${ANALYSIS_ML_OUTPUT_DIR}/slurm/batch/sbatch_cv_2L_fold${k}.sh"
+    done
+    ```
+
+    `condor` is the same, with `batch_<run_name>.job` and `condor_submit`:
+
+    ```bash
+    for k in $(seq 0 9); do
+        seesawml condor train -- \
+            dataset_config.k_folding.current_fold=$k \
+            experiment_config.run_name=cv_2L_fold$k
+        condor_submit "${ANALYSIS_ML_OUTPUT_DIR}/condor/batch/batch_cv_2L_fold${k}.job"
+    done
+    ```
 
 ### `seesawml validate`
 

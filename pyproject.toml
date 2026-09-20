@@ -118,7 +118,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "a3abce68a0e58433612757d1e36f9fb7ef1dd496" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "177523b9267dba88ae5f35efe945a15cdce7e69a" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -187,6 +187,7 @@ seesawml_setup = "seesawml.utils.setup.run_setup:main"
 
 [project.entry-points."seesawml.commands"]
 train = "seesawml.training.train:train"
+train-kfold = "seesawml.training.train_kfold:train_kfold"
 validate = "seesawml.training.train:validate"
 test = "seesawml.training.train:test"
 convert = "seesawml.preprocessing.hdf5_converter:convert"
