@@ -30,6 +30,7 @@ from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModu
 from f9columnar.ml.sources import SourcesConfigBuilder
 from omegaconf import OmegaConf, open_dict
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.dnn import DNN
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.embedders import TokenConditioning
 from seesawml.models.tasks.base import WeightedLossBuffer
@@ -807,6 +808,53 @@ def test_lightning_fit_runs_one_step(sources_cfg: dict, tmp_path: Path) -> None:
     )
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_unified_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
+    )
+
+    trainer = L.Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        devices=1,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        logger=False,
+        default_root_dir=str(tmp_path),
+        fast_dev_run=1,
+    )
+    trainer.fit(classifier, dm)
+
+
+def test_lightning_fit_runs_one_step_with_dnn(sources_cfg: dict, tmp_path: Path) -> None:
+    """The flat `DNN` trains on the `events` modality alone."""
+    flat_sources_cfg = copy.deepcopy(sources_cfg)
+    for source in flat_sources_cfg["sources"]:
+        collate = source["collate"]
+        collate["modalities"] = {"events": collate["modalities"]["events"]}
+
+        # the layout keys apply only to jagged modalities
+        for key in ("layout", "max_lengths", "combine_varlen_objects"):
+            del collate[key]
+
+        # `ScaleBranchProcessor` scales jagged branches, and a flat-only source reads none
+        start_graph = source["processors"]["start_graph"]
+        start_graph["chain"].remove("ScaleBranchProcessor")
+        del start_graph["ScaleBranchProcessor"]
+
+    model_cfg = _model_config()
+    model_cfg["embedders"] = {"events": {**model_cfg["embedders"]["events"], "skip_embedder": True}}
+    model_cfg["composer"] = {"dim": 16, "add_cls": False}
+    del model_cfg["stream_fuser"]
+    model_cfg["backbone"] = {"model": "DNN", "depth": 2, "standardize_continuous": True, "compile": False}
+
+    classifier = build_unified_module(
+        OmegaConf.create(model_cfg),
+        flat_sources_cfg,
+        dataset_conf=OmegaConf.create({}),
+        shared_task_kwargs={"classes": _CLASSES},
+    )
+    assert isinstance(classifier.model, DNN)
+
+    dm = LightningCombinedSourcesDataModule(
+        name="ttHcc_dnn_test", config=flat_sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
     )
 
     trainer = L.Trainer(

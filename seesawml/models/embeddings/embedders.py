@@ -226,8 +226,11 @@ class FieldEmbedder(nn.Module):
             self.cat_proj = nn.Linear(_skipped_width, dim)
 
         if field_fuser_cfg is not None:
+            if self.skip_embedder:
+                raise ValueError("`field_fuser` combines the per-field encodings, which `skip_embedder: true` removes.")
+
             if self.fuse_norm is not None and field_fuser_cfg.norm_type is not None:
-                raise ValueError("Specify only one of `fuse_norm_type` or `field_fuser.norm_type`!")
+                raise ValueError("Specify only one of `fuse_norm_type` or `field_fuser.norm_type`.")
 
             self.fuse_mode = field_fuser_cfg.fuse
             if field_fuser_cfg.fuse == "cat":

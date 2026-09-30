@@ -45,6 +45,7 @@ test:
         - tests/models/test_categorical.py
         - tests/models/test_composer.py
         - tests/models/test_deep_sets.py
+        - tests/models/test_dnn.py
         - tests/models/test_embedders.py
         - tests/models/test_embedding_config.py
         - tests/models/test_moe.py

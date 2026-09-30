@@ -136,29 +136,13 @@ Every reader that reads files (`root`, `parquet`, `hdf5`, `hdfstore`, `npz`) can
   <figcaption>The path of one batch, from the partitioned ROOT files to the loop.</figcaption>
 </figure>
 
-### Processors
-
-A processor graph transforms each source's raw events before they reach the model. Processors run in the order declared in `start_graph.chain`. Each processor is also a key at the same level as `chain`, containing its configuration.
-
-#### `CheckpointProcessor`
-
-Entry point of the graph. The node passes the events through without a change, and the other processors attach to it.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `name` | (required) | Name of the node in the graph (usually `input`). |
-| `save_arrays` | `false` | Keep the arrays of this node in memory for later reading. |
-
-!!! note "The source id comes from a processor you do not declare"
-    `SourceIdProcessor` writes the `source_id` of the source onto every batch. SeeSawML adds it to the end of every chain by itself. Do not put it in `chain`. A declared `SourceIdProcessor` stops the run with an error.
-
-### Stage splitting
+### Stage Splitting
 
 A source must send every event to exactly one of the `train`, `val` and `test` stages. There are three ways to say how, and a source picks one.
 
 | Way | Key | Use it when |
 |-----|-----|-------------|
-| By event number | `StageSplitProcessor` in the `processors` chain | One set of files holds all three stages, which is the usual case for analysis ntuples. |
+| By event number | [`StageSplitProcessor`](#stagesplitprocessor) in the `processors` chain | One set of files holds all three stages, which is the usual case for analysis ntuples. |
 | By path | `data.stage_paths` | The dataset ships its splits separately, in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Works for every reader. |
 | By pile index | `data.stage_split_piles` | The piles of one `seesawml convert` run are to be divided between the stages. HDF5 piles only. |
 
@@ -175,7 +159,308 @@ The last two make the `StageSplitProcessor` unnecessary, and the data module tel
         test:  ["${oc.env:OPEN_DATA_DIR}/jetclass/test_20M/*.root"]
     ```
 
-### k-folding
+### Processors
+
+A processor graph transforms each source's raw events before they reach the model. Processors run in the order declared in `start_graph.chain`. Each processor is also a key at the same level as `chain`, containing its configuration.
+
+#### Example Graph
+
+!!! example "Full processor graph for a ROOT-based source"
+    ```yaml
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+          - StageSplitProcessor
+          - LabelProcessor
+          - WeightsProcessor
+          - RemoveInvalidParticlesProcessor
+          - ScaleBranchProcessor
+          - SafeCastProcessor
+
+        CheckpointProcessor:
+          name: input
+
+        StageSplitProcessor:
+          branch: eventNumber
+          divisor: 10
+          splits:
+            train: [2, 3, 4, 5, 6, 7, 8, 9]
+            val:   [0]
+            test:  [1]
+
+        LabelProcessor:
+          labels:
+            - ttH_cc
+            - ttH_bb
+            - ttZ_cc
+            - ttZ_bb
+            - ttbar_bb_HF1b1B
+            - ttbar_bb_HF2bNo1B
+            - ttbar_enhanced_HF1c1C
+            - ttbar_enhanced_HF2cNo1C
+            - ttbar_enhanced_HFlight
+          other_label: false
+
+        WeightsProcessor:
+          weights_field: eventWeight
+          drop_source: true
+
+        RemoveInvalidParticlesProcessor:
+          valid_filter_fields:
+            jet_type: [2]
+            el_type:  [2]
+            mu_type:  [2]
+          modality_fields:
+            jet: [jet_e, jet_pt, jet_eta, jet_phi, jet_ftag_quantile]
+            el:  [el_pt, el_eta, el_phi]
+            mu:  [mu_pt, mu_eta, mu_phi]
+          modalities_metadata:
+            jet: [jet_type]
+            el:  [el_type]
+            mu:  [mu_type]
+
+        ScaleBranchProcessor:
+          scale_dct:
+            jet_pt: 1.0e-3   # MeV -> GeV
+            jet_e:  1.0e-3
+            el_pt:  1.0e-3
+            mu_pt:  1.0e-3
+
+        SafeCastProcessor:
+          dtype_dct:
+            nbjets:    int64
+            ncjets:    int64
+            nlightjets: int64
+    ```
+
+#### Reader-Gated Processors
+
+By default every entry in `chain` runs for every reader. Optional sibling keys next to `chain`, one per reader, filter that list by reader.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `root_processors` | `null` | Entries that run **only** when `data.reader: root`. They are dropped from the chain for the other readers. |
+| `piles_processors` | `null` | Entries that run **only** when `data.reader: piles`. They are dropped from the chain for the other readers. |
+| `<reader>_processors` | `null` | The same for `parquet`, `hdf5`, `hdfstore` and `npz`. |
+
+The lists must reference processor names already present in `chain`. An entry listed under several keys runs for each of those readers; an entry listed under every reader is rejected (drop the keys instead). Anything not listed runs for every reader.
+
+!!! example "Same `processors:` block for ROOT and HDF5"
+    ```yaml
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+          - StageSplitProcessor
+          - LabelProcessor
+          - WeightsProcessor
+          - RemoveInvalidParticlesProcessor
+        root_processors:
+          - LabelProcessor
+          - WeightsProcessor
+          - RemoveInvalidParticlesProcessor
+    ```
+    For a `data.reader: root` source the chain is the full list. For a `data.reader: piles` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
+
+#### Processor List
+
+##### `CheckpointProcessor`
+
+Entry point of the graph. The node passes the events through without a change, and the other processors attach to it.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `name` | (required) | Name of the node in the graph (usually `input`). |
+| `save_arrays` | `false` | Keep the arrays of this node in memory for later reading. |
+
+!!! note "The source id comes from a processor you do not declare"
+    `SourceIdProcessor` writes the `source_id` of the source onto every batch. SeeSawML adds it to the end of every chain by itself. Do not put it in `chain`. A declared `SourceIdProcessor` stops the run with an error.
+
+##### `StageSplitProcessor`
+
+Splits events into `train`, `val`, and `test` stages deterministically using `eventNumber % divisor`. The active stage is set at runtime by the data module. The same config is reused for all three stages.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `branch` | `eventNumber` | Branch name used for splitting. |
+| `divisor` | `10` | Modulus used for splitting. |
+| `splits.train` | `[2, 3, 4, 5, 6, 7, 8, 9]` | List of remainder values assigned to training. |
+| `splits.val` | `[0]` | List of remainder values assigned to validation. |
+| `splits.test` | `[1]` | List of remainder values assigned to testing. |
+
+!!! tip "Choosing a divisor"
+    A `divisor` of 10 gives a 80/10/10 split when `train: [2..9]`, `val: [0]`, `test: [1]`.
+    Increase the divisor only if you need a finer-grained split ratio.
+
+##### `EventIndexProcessor`
+
+Numbers the events of each input file, for a dataset that has no event number. `StageSplitProcessor` can then split on this branch. The index is the position of the event in its file, so it is the same in every run.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `field` | `event_index` | Name of the index branch. |
+
+Put it in front of `StageSplitProcessor` in the chain, and set `branch: event_index` there. See [Splits](hdf5.md#splits) for an example.
+
+##### `LabelProcessor`
+
+Assigns an integer class label to each event. The processor reads the dataset name out of the path of the file and compares it with each entry of `labels`. It does not read `partitioned.partitions`.
+
+An entry of `labels` matches when it is the same string as the dataset name. An entry that holds a regular-expression character matches when the whole dataset name matches the pattern.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `labels` | (required) | Ordered list of class names. The position in this list becomes the integer label. Must match `tasks_config.classes`. |
+| `label_patterns` | `null` | Optional per-class match patterns, keyed by an entry of `labels`. Use this to keep the class names readable (e.g. `signal`) when one class collects many files (e.g. every `signal_<mass>` sample). The class names go into the metric plots and the ONNX metadata, so short names keep those readable too. |
+| `other_label` | `false` | `true` gives the label `0` to the files that match no entry, and moves every entry of `labels` up by one. `false` keeps the first entry at label `0`. |
+| `skip_unmatched` | `false` | `true` gives no events from a file that matches no entry. Read only with `other_label: false`. |
+| `strip_suffixes` | rucio suffixes | File-name endings removed, in order, when the rucio-style parser cannot find the dataset name. The name is then the rest of the file name. |
+
+!!! warning "A file that matches no entry stops the run"
+    With `other_label: false` and `skip_unmatched: false`, a file that matches no entry of `labels` stops the run with an error. Set `other_label: true` to collect those files in one more class, or set `skip_unmatched: true` to drop their events.
+
+##### `ColumnLabelProcessor`
+
+Sets the integer label `y` from a branch in the file, for a dataset that stores the label inside the file and not in the file name. Use it in place of `LabelProcessor`. The keys are in [Labels from a column](hdf5.md#labels-from-a-column).
+
+##### `WeightsProcessor`
+
+Reads the per-event weight branch and makes it available as `w` in the batch. Optionally removes the raw branch from the feature tensors after extraction.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `weights_field` | `eventWeight` | Branch name holding the event weight. |
+| `drop_source` | `true` | Remove the raw weight branch from the feature dict after reading. |
+
+##### `Weights2DProcessor`
+
+Applies a weight map fitted by `seesawml weights-2d` to each event, into the branch `w_2d`. The MC weight `w` stays as it is. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `x_field`, `y_field` | (required) | The branches the lookup reads. |
+| `source_name` | `null` | The fitted source whose pickle the processor loads. The command saves `<source>_<hash>.p`, and the processor takes the one pickle of the source. |
+| `weights_hash` | `null` | The config hash of the fit, to select one of several pickles of the source. |
+| `weights_dir` | `null` | The directory of the pickles. `null` reads `ANALYSIS_ML_RESULTS_DIR/weights_2d`. |
+| `weights_path` | `null` | An explicit pickle file, in place of `source_name`. Give one of the two. |
+| `label_field` | `y` | Branch of the integer class label. |
+
+`x_field`, `y_field` and `label_field` have to name the branches the map was fitted with. The
+pickle carries the config of the fit and the processor raises when they differ, because a lookup
+in the wrong variables returns wrong weights instead of failing.
+
+##### `RemoveInvalidParticlesProcessor`
+
+Filters jagged particle arrays in-place, keeping only particles whose type flag matches an allowed value. Operates on all modalities listed in `modality_fields`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `valid_filter_fields` | (required) | Dict mapping type-flag branch name to list of accepted integer values (e.g. `jet_type: [2]`). |
+| `modality_fields` | (required) | Dict mapping modality name to list of feature branch names (same structure as `collate.modalities` for jagged objects). |
+| `modalities_metadata` | (required) | Dict mapping modality name to list of metadata branch names (same structure as `collate.modalities_metadata`). |
+
+##### `RemoveEventsProcessor`
+
+Removes every event in which a listed branch takes a listed value. A jagged branch removes the event when one of its objects takes a listed value. Use it for an event selection that the input files do not apply.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `remove_values` | (required) | Dict mapping a branch name to the integer values that remove the event (e.g. `el_type: [1]`). |
+
+!!! example "Keep only the events with tight leptons"
+    In the type branches, `1` is a loose lepton and `2` is a tight lepton. The events with a loose lepton are for
+    the fake estimate. This removes them:
+
+    ```yaml
+    RemoveEventsProcessor:
+      remove_values:
+        el_type:  [1]
+        mu_type:  [1]
+        tau_type: [1]
+    ```
+
+    `RemoveInvalidParticlesProcessor` with `el_type: [2]` removes only the loose electron and keeps the event. Put
+    `RemoveEventsProcessor` before it.
+
+##### `ScaleBranchProcessor`
+
+Multiplies selected branches by a scalar before feature scaling. Use this to convert units (e.g. MeV to GeV) so that the scaler sees sensibly-ranged values.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `scale_dct` | (required) | Dict mapping branch name to multiplicative scale factor. |
+
+##### `SafeCastProcessor`
+
+Casts branches to explicit dtypes. Useful for integer count branches that arrive as float from ROOT but must be `int64` for embedding layers.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `dtype_dct` | (required) | Dict mapping branch name to target dtype string (e.g. `int64`, `float32`). |
+| `sanitize` | `true` | Replace the not-a-number and the infinite values before the cast. |
+
+##### `ConstantBranchesProcessor`
+
+Adds branches with one constant value each, for the branches that a dataset does not have. For example, `flat: {w: 1.0}` gives an unweighted dataset a weight, and `flat: {y: -1}` marks an unlabeled dataset. `jagged` branches with zeros fill the track branches for a detector without tracking.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `flat` | `null` | `{branch: value}` of event-level branches, one value for each event. |
+| `jagged` | `null` | `{branch: value}` of per-object branches, one value for each object. |
+| `like` | `null` | The jagged branch whose objects the `jagged` branches copy. Required with `jagged`. |
+
+Give `flat`, `jagged`, or both. If you give neither, the run stops with an error. The values are written as `float32`. Cast the integer branches with [`SafeCastProcessor`](#safecastprocessor), or with `enforce_types` in a convert chain.
+
+##### `JetFeaturesProcessor`
+
+Computes one common set of jet and constituent branches, the `JetFeaturesLayout`, from the different variables that the open jet datasets store. A config written for these branch names then runs on every converted dataset. The keys and the branches of the layout are in [Jet features layout](hdf5.md#jet-features-layout).
+
+### Feature Scaling
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null`. `null` scales no continuous feature. |
+| `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
+| `quantile_bins` | `null` | Number of quantile bins for `piecewise` and `quantile_piecewise` transforms. `seesawml quantiles` stops with an error when this key is not set. |
+| `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
+| `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
+| `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
+| `scaler_params` | `{}` | Extra keyword arguments given to the scaler. |
+
+!!! warning "No scaler is the default"
+    `numer_scaler_type` and `categ_scaler_type` are not set by default, and the features then reach the model raw. Set both keys in every source that needs scaling.
+
+### Imbalanced Sampler
+
+The optional per-source `imbalanced_sampler` block resamples each chunk by class label, so the batches follow the class distribution you ask for. Every reader reads the block, except a source that also declares a `partitioned` block: partitions balance the classes themselves with `partition_mode`, so the sampler is ignored there and the run writes a warning. The sampler is not supported under DDP.
+
+The sampler reads the label out of the batch. Declare the label field under `modalities` or `modalities_metadata` in the `collate` block of the source, or the sampler cannot find it.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `sampler_name` | (required) | One of `RandomOverSampler`, `RandomUnderSampler`, and `RandomResampleToTarget`. Another name stops the run with an error. |
+| `sampler_kwargs` | `{}` | Keyword arguments given to the sampler, for example `sampling_strategy`. |
+| `random_state` | `null` | Seed of the sampler. `null` takes the seed of the dataloader worker. |
+| `class_labels` | `null` | Map of class name to integer label. `RandomResampleToTarget` needs it to read the class names of `sampling_strategy`. |
+| `label_field` | `y` | Name of the field that holds the integer class label. |
+
+The three samplers do this:
+
+- `RandomOverSampler` and `RandomUnderSampler` come from `imbalanced-learn`. Their `sampling_strategy` must be a string, for example `not majority`.
+- `RandomResampleToTarget` brings each class to an exact number of events. It removes events from a class above the target, and it repeats events of a class below the target. Its `sampling_strategy` is a map of class to target count, and the key is required.
+
+!!! example "Bring three classes to a fixed count in each batch"
+    ```yaml
+    imbalanced_sampler:
+      sampler_name: RandomResampleToTarget
+      label_field: y
+      class_labels: {ttH_cc: 0, ttH_bb: 1, ttbar: 2}
+      sampler_kwargs:
+        sampling_strategy: {ttH_cc: 512, ttH_bb: 256, ttbar: 256}
+    ```
+
+## k-folding
 
 A cross validation trains one model for each fold of the data: every model holds out a different
 fold, and is only ever evaluated on the fold it held out. Without this block you would hand-edit the
@@ -258,259 +543,6 @@ the config changes:
     `closure` evaluates the held-out fold unless `inference_config.stage` says otherwise, and
     `onnx-export` writes `fold` and `n_folds` beside the graph, read from the checkpoint rather than
     from this config.
-
-#### `StageSplitProcessor`
-
-Splits events into `train`, `val`, and `test` stages deterministically using `eventNumber % divisor`. The active stage is set at runtime by the data module. The same config is reused for all three stages.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `branch` | `eventNumber` | Branch name used for splitting. |
-| `divisor` | `10` | Modulus used for splitting. |
-| `splits.train` | `[2, 3, 4, 5, 6, 7, 8, 9]` | List of remainder values assigned to training. |
-| `splits.val` | `[0]` | List of remainder values assigned to validation. |
-| `splits.test` | `[1]` | List of remainder values assigned to testing. |
-
-!!! tip "Choosing a divisor"
-    A `divisor` of 10 gives a 80/10/10 split when `train: [2..9]`, `val: [0]`, `test: [1]`.
-    Increase the divisor only if you need a finer-grained split ratio.
-
-#### `LabelProcessor`
-
-Assigns an integer class label to each event. The processor reads the dataset name out of the path of the file and compares it with each entry of `labels`. It does not read `partitioned.partitions`.
-
-An entry of `labels` matches when it is the same string as the dataset name. An entry that holds a regular-expression character matches when the whole dataset name matches the pattern.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `labels` | (required) | Ordered list of class names. The position in this list becomes the integer label. Must match `tasks_config.classes`. |
-| `label_patterns` | `null` | Optional per-class match patterns, keyed by an entry of `labels`. Use this to keep the class names readable (e.g. `signal`) when one class collects many files (e.g. every `signal_<mass>` sample). The class names go into the metric plots and the ONNX metadata, so short names keep those readable too. |
-| `other_label` | `false` | `true` gives the label `0` to the files that match no entry, and moves every entry of `labels` up by one. `false` keeps the first entry at label `0`. |
-| `skip_unmatched` | `false` | `true` gives no events from a file that matches no entry. Read only with `other_label: false`. |
-| `strip_suffixes` | rucio suffixes | File-name endings removed, in order, when the rucio-style parser cannot find the dataset name. The name is then the rest of the file name. |
-
-!!! warning "A file that matches no entry stops the run"
-    With `other_label: false` and `skip_unmatched: false`, a file that matches no entry of `labels` stops the run with an error. Set `other_label: true` to collect those files in one more class, or set `skip_unmatched: true` to drop their events.
-
-#### `WeightsProcessor`
-
-Reads the per-event weight branch and makes it available as `w` in the batch. Optionally removes the raw branch from the feature tensors after extraction.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `weights_field` | `eventWeight` | Branch name holding the event weight. |
-| `drop_source` | `true` | Remove the raw weight branch from the feature dict after reading. |
-
-#### `Weights2DProcessor`
-
-Applies a weight map fitted by `seesawml weights-2d` to each event, into the branch `w_2d`. The MC weight `w` stays as it is. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `x_field`, `y_field` | (required) | The branches the lookup reads. |
-| `source_name` | `null` | The fitted source whose pickle the processor loads. The command saves `<source>_<hash>.p`, and the processor takes the one pickle of the source. |
-| `weights_hash` | `null` | The config hash of the fit, to select one of several pickles of the source. |
-| `weights_dir` | `null` | The directory of the pickles. `null` reads `ANALYSIS_ML_RESULTS_DIR/weights_2d`. |
-| `weights_path` | `null` | An explicit pickle file, in place of `source_name`. Give one of the two. |
-| `label_field` | `y` | Branch of the integer class label. |
-
-`x_field`, `y_field` and `label_field` have to name the branches the map was fitted with. The
-pickle carries the config of the fit and the processor raises when they differ, because a lookup
-in the wrong variables returns wrong weights instead of failing.
-
-#### `RemoveInvalidParticlesProcessor`
-
-Filters jagged particle arrays in-place, keeping only particles whose type flag matches an allowed value. Operates on all modalities listed in `modality_fields`.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `valid_filter_fields` | (required) | Dict mapping type-flag branch name to list of accepted integer values (e.g. `jet_type: [2]`). |
-| `modality_fields` | (required) | Dict mapping modality name to list of feature branch names (same structure as `collate.modalities` for jagged objects). |
-| `modalities_metadata` | (required) | Dict mapping modality name to list of metadata branch names (same structure as `collate.modalities_metadata`). |
-
-#### `RemoveEventsProcessor`
-
-Removes every event in which a listed branch takes a listed value. A jagged branch removes the event when one of its objects takes a listed value. Use it for an event selection that the input files do not apply.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `remove_values` | (required) | Dict mapping a branch name to the integer values that remove the event (e.g. `el_type: [1]`). |
-
-!!! example "Keep only the events with tight leptons"
-    In the type branches, `1` is a loose lepton and `2` is a tight lepton. The events with a loose lepton are for
-    the fake estimate. This removes them:
-
-    ```yaml
-    RemoveEventsProcessor:
-      remove_values:
-        el_type:  [1]
-        mu_type:  [1]
-        tau_type: [1]
-    ```
-
-    `RemoveInvalidParticlesProcessor` with `el_type: [2]` removes only the loose electron and keeps the event. Put
-    `RemoveEventsProcessor` before it.
-
-#### `ScaleBranchProcessor`
-
-Multiplies selected branches by a scalar before feature scaling. Use this to convert units (e.g. MeV to GeV) so that the scaler sees sensibly-ranged values.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `scale_dct` | (required) | Dict mapping branch name to multiplicative scale factor. |
-
-#### `SafeCastProcessor`
-
-Casts branches to explicit dtypes. Useful for integer count branches that arrive as float from ROOT but must be `int64` for embedding layers.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `dtype_dct` | (required) | Dict mapping branch name to target dtype string (e.g. `int64`, `float32`). |
-| `sanitize` | `true` | Replace the not-a-number and the infinite values before the cast. |
-
-#### Reader-Gated Processors
-
-By default every entry in `chain` runs for every reader. Optional sibling keys next to `chain`, one per reader, filter that list by reader.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `root_processors` | `null` | Entries that run **only** when `data.reader: root`. They are dropped from the chain for the other readers. |
-| `piles_processors` | `null` | Entries that run **only** when `data.reader: piles`. They are dropped from the chain for the other readers. |
-| `<reader>_processors` | `null` | The same for `parquet`, `hdf5`, `hdfstore` and `npz`. |
-
-The lists must reference processor names already present in `chain`. An entry listed under several keys runs for each of those readers; an entry listed under every reader is rejected (drop the keys instead). Anything not listed runs for every reader.
-
-!!! example "Same `processors:` block for ROOT and HDF5"
-    ```yaml
-    processors:
-      start_graph:
-        chain:
-          - CheckpointProcessor
-          - StageSplitProcessor
-          - LabelProcessor
-          - WeightsProcessor
-          - RemoveInvalidParticlesProcessor
-        root_processors:
-          - LabelProcessor
-          - WeightsProcessor
-          - RemoveInvalidParticlesProcessor
-    ```
-    For a `data.reader: root` source the chain is the full list. For a `data.reader: piles` source it collapses to `CheckpointProcessor` and `StageSplitProcessor`.
-
-#### Example Graph
-
-!!! example "Full processor graph for a ROOT-based source"
-    ```yaml
-    processors:
-      start_graph:
-        chain:
-          - CheckpointProcessor
-          - StageSplitProcessor
-          - LabelProcessor
-          - WeightsProcessor
-          - RemoveInvalidParticlesProcessor
-          - ScaleBranchProcessor
-          - SafeCastProcessor
-
-        CheckpointProcessor:
-          name: input
-
-        StageSplitProcessor:
-          branch: eventNumber
-          divisor: 10
-          splits:
-            train: [2, 3, 4, 5, 6, 7, 8, 9]
-            val:   [0]
-            test:  [1]
-
-        LabelProcessor:
-          labels:
-            - ttH_cc
-            - ttH_bb
-            - ttZ_cc
-            - ttZ_bb
-            - ttbar_bb_HF1b1B
-            - ttbar_bb_HF2bNo1B
-            - ttbar_enhanced_HF1c1C
-            - ttbar_enhanced_HF2cNo1C
-            - ttbar_enhanced_HFlight
-          other_label: false
-
-        WeightsProcessor:
-          weights_field: eventWeight
-          drop_source: true
-
-        RemoveInvalidParticlesProcessor:
-          valid_filter_fields:
-            jet_type: [2]
-            el_type:  [2]
-            mu_type:  [2]
-          modality_fields:
-            jet: [jet_e, jet_pt, jet_eta, jet_phi, jet_ftag_quantile]
-            el:  [el_pt, el_eta, el_phi]
-            mu:  [mu_pt, mu_eta, mu_phi]
-          modalities_metadata:
-            jet: [jet_type]
-            el:  [el_type]
-            mu:  [mu_type]
-
-        ScaleBranchProcessor:
-          scale_dct:
-            jet_pt: 1.0e-3   # MeV -> GeV
-            jet_e:  1.0e-3
-            el_pt:  1.0e-3
-            mu_pt:  1.0e-3
-
-        SafeCastProcessor:
-          dtype_dct:
-            nbjets:    int64
-            ncjets:    int64
-            nlightjets: int64
-    ```
-
-### Feature Scaling
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null`. `null` scales no continuous feature. |
-| `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
-| `quantile_bins` | `null` | Number of quantile bins for `piecewise` and `quantile_piecewise` transforms. `seesawml quantiles` stops with an error when this key is not set. |
-| `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
-| `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
-| `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
-| `scaler_params` | `{}` | Extra keyword arguments given to the scaler. |
-
-!!! warning "No scaler is the default"
-    `numer_scaler_type` and `categ_scaler_type` are not set by default, and the features then reach the model raw. Set both keys in every source that needs scaling.
-
-### Imbalanced Sampler
-
-The optional per-source `imbalanced_sampler` block resamples each chunk by class label, so the batches follow the class distribution you ask for. Every reader reads the block, except a source that also declares a `partitioned` block: partitions balance the classes themselves with `partition_mode`, so the sampler is ignored there and the run writes a warning. The sampler is not supported under DDP.
-
-The sampler reads the label out of the batch. Declare the label field under `modalities` or `modalities_metadata` in the `collate` block of the source, or the sampler cannot find it.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `sampler_name` | (required) | One of `RandomOverSampler`, `RandomUnderSampler`, and `RandomResampleToTarget`. Another name stops the run with an error. |
-| `sampler_kwargs` | `{}` | Keyword arguments given to the sampler, for example `sampling_strategy`. |
-| `random_state` | `null` | Seed of the sampler. `null` takes the seed of the dataloader worker. |
-| `class_labels` | `null` | Map of class name to integer label. `RandomResampleToTarget` needs it to read the class names of `sampling_strategy`. |
-| `label_field` | `y` | Name of the field that holds the integer class label. |
-
-The three samplers do this:
-
-- `RandomOverSampler` and `RandomUnderSampler` come from `imbalanced-learn`. Their `sampling_strategy` must be a string, for example `not majority`.
-- `RandomResampleToTarget` brings each class to an exact number of events. It removes events from a class above the target, and it repeats events of a class below the target. Its `sampling_strategy` is a map of class to target count, and the key is required.
-
-!!! example "Bring three classes to a fixed count in each batch"
-    ```yaml
-    imbalanced_sampler:
-      sampler_name: RandomResampleToTarget
-      label_field: y
-      class_labels: {ttH_cc: 0, ttH_bb: 1, ttbar: 2}
-      sampler_kwargs:
-        sampling_strategy: {ttH_cc: 512, ttH_bb: 256, ttbar: 256}
-    ```
 
 ## Mixing
 

@@ -169,11 +169,11 @@ Every open jet dataset stores different constituent variables under different na
       pid: {charged_hadron: part_isChargedHadron, neutral_hadron: part_isNeutralHadron, photon: part_isPhoton, electron: part_isElectron, muon: part_isMuon}
     ```
 
-Branches a dataset does not carry come from `ConstantBranchesProcessor`: `flat: {w: 1.0}` gives unweighted datasets a weight, `flat: {y: -1}` marks unlabeled ones, and `jagged: {part_charge: 0.0, ...}` with `like: part_pt` fills the `track` and `pid` groups with zeros for detectors without tracking, so every dataset can be written with the full layout. Values are written as `float32`, `enforce_types` casts the integer ones.
+Branches a dataset does not carry come from [`ConstantBranchesProcessor`](dataset.md#constantbranchesprocessor): `flat: {w: 1.0}` gives unweighted datasets a weight, `flat: {y: -1}` marks unlabeled ones, and `jagged: {part_charge: 0.0, ...}` with `like: part_pt` fills the `track` and `pid` groups with zeros for detectors without tracking, so every dataset can be written with the full layout. Values are written as `float32`, `enforce_types` casts the integer ones.
 
 ### Splits
 
-Datasets published with their own train/val/test files keep those splits by declaring one source per split, each with its own `paths` and without `StageSplitProcessor`. To re-split a dataset without an event number, put `EventIndexProcessor` (one key, `field`, default `event_index`) in front of `StageSplitProcessor` and split on that branch. The index is the position of the event inside its file, so the split is reproducible.
+Datasets published with their own train/val/test files keep those splits by declaring one source per split, each with its own `paths` and without `StageSplitProcessor`. To re-split a dataset without an event number, put [`EventIndexProcessor`](dataset.md#eventindexprocessor) (one key, `field`, default `event_index`) in front of `StageSplitProcessor` and split on that branch. The index is the position of the event inside its file, so the split is reproducible.
 
 !!! example "Re-split with the event index"
     ```yaml

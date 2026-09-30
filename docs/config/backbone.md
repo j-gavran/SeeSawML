@@ -39,7 +39,7 @@ Start a new run with the weights of another run's checkpoint. The model is built
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `model` | (required) | Backbone class. One of `ParticleTransformer`, `CANDY`, `DeepSets`. |
+| `model` | (required) | Backbone class. One of `DNN`, `DeepSets`, `ParticleTransformer`, `CANDY`. |
 | `source_conditioning_mode` | `additive` | How the source ID is mixed into token features. `additive` adds a learned per-source vector. `null` disables. |
 | `compile` | `true` | Wrap the backbone with `torch.compile`. |
 | `compile_kwargs` | - | Arguments passed to `torch.compile`. See below. |

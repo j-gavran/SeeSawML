@@ -69,11 +69,12 @@ By default a modality's fields are summed into one token and normed (`fuse_norm_
 | `norm_type` | `null` | Pre-norm inside the net. Left `null` by default to avoid stacking with `fuse_norm_type`. |
 | `output_dropout` | `true` | Dropout after the final block's projection. |
 
-!!! warning "Four constraints"
+!!! warning "Five constraints"
     - `fuse: cat` needs every configured field present in every batch. A modality whose field set varies by source cannot use `cat`. Use `sum`, which tolerates missing fields.
     - A modality cannot use a `field_fuser:` and the [field attention pool](#field-attention-pool) at the same time. The pool replaces the field combine, so the build raises if both are set.
     - Set `fuse_norm_type` or `field_fuser.norm_type`, not both. Two norms on the same token stop the run with an error.
     - The block takes only the keys of the table above, and `fuse` takes only `sum` or `cat`. Another key or another value stops the run with an error.
+    - A modality cannot use a `field_fuser:` with [`skip_embedder: true`](#skipping-the-per-field-embedder). The skipped fields keep their own widths, so neither combine mode fits them, and the build raises if both are set.
 
 !!! note
     This embedder-level `field_fuser:` is unrelated to the top-level [`stream_fuser`](#stream_fuser), which routes side tokens around the backbone.
@@ -227,6 +228,9 @@ The last five keys work as the keys of the same name in [`backbone.attention`](b
 
 !!! warning "Static-F contract"
     When the pool is on, every configured field of a pooled modality **must** be present in every batch. Missing fields raise `RuntimeError`. The legacy sum path keeps the silent-drop behaviour for backward compatibility, but the pool requires a static field count for the per-modality row query to remain well-defined.
+
+!!! warning "The pool needs the per-field encoders"
+    The pool attends over the per-field encodings, which [`skip_embedder: true`](#skipping-the-per-field-embedder) removes. A pooled modality with `skip_embedder: true` stops the run with an error.
 
 ## `stream_fuser`
 

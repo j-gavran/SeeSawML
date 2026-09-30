@@ -27,6 +27,7 @@ from seesawml.models.attention.particle_attention.config import (
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.stream_fuser import StreamFuser
+from seesawml.models.dnn import DNN, DNNConfig
 from seesawml.models.embeddings.composer import Composer, ComposerAux
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder, SourceConditioningConfig
@@ -265,6 +266,24 @@ def _make_real_flat_only_deep_sets() -> DeepSets:
     return model
 
 
+def _make_real_dnn() -> DNN:
+    """Flat-only DNN: the standardized events fields go straight into the feed-forward body."""
+    events = EventEmbedder(
+        fields=[FieldSpec(name=c, kind="continuous", transform="none") for c in _FLAT_COLS],
+        dim=_DIM,
+        modality_name="events",
+        skip_embedder=True,
+    )
+    composer = Composer(embedders={"events": events}, dim=_DIM, add_cls=False)
+    model = DNN(
+        tasks=_classification_task(),
+        model_config=DNNConfig(depth=2, ff_block_variant="SwiGLU", standardize_continuous=True),
+        composer=composer,
+    )
+    model.eval()
+    return model
+
+
 def _make_real_particle_transformer_prepended_events() -> ParticleTransformer:
     """ParticleTransformer whose stream carries a prepended event token.
 
@@ -372,6 +391,7 @@ _REAL_VARIANTS: list[tuple[str, Callable[[], nn.Module], Callable[[], InferenceC
     ("deep_sets_jagged_only", _make_real_deep_sets, _real_jagged_only_cfg),
     ("particle_transformer_jagged_only", _make_real_particle_transformer, _real_jagged_only_cfg),
     ("deep_sets_flat_only", _make_real_flat_only_deep_sets, _real_flat_only_cfg),
+    ("dnn_flat_only", _make_real_dnn, _real_flat_only_cfg),
 ]
 
 

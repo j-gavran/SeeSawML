@@ -110,23 +110,7 @@ class Composer(nn.Module):
         self.needs_kinematics = needs_kinematics
 
         self.field_attention_pool = field_attention_pool
-        self._pool_routed: set[str] = set()
-        if field_attention_pool is not None:
-            for name, e in embedders.items():
-                fe = getattr(e, "field_embed", None)
-                n_fields = len(fe.fields) if fe is not None else 0
-                if n_fields >= 2:
-                    if name not in field_attention_pool.row_query:
-                        raise ValueError(
-                            f"Composer: FieldAttentionPool has no row query for modality "
-                            f"'{name}'. Known: {sorted(field_attention_pool.row_query.keys())}."
-                        )
-                    if getattr(fe, "field_fuser_net", None) is not None:
-                        raise ValueError(
-                            f"Composer: modality '{name}' defines `field_attention_pool` and "
-                            "a `field_fuser:` block - remove one."
-                        )
-                    self._pool_routed.add(name)
+        self._pool_routed = self.pool_routed(embedders, field_attention_pool)
 
         self.main_names: list[str] = [name for name, e in embedders.items() if not getattr(e, "is_side_tokens", False)]
         self.side_names: list[str] = [name for name, e in embedders.items() if getattr(e, "is_side_tokens", False)]
@@ -164,6 +148,39 @@ class Composer(nn.Module):
 
         if self.registers is not None:
             nn.init.trunc_normal_(self.registers, std=0.02)
+
+    @staticmethod
+    def pool_routed(
+        embedders: Mapping[str, nn.Module],
+        field_attention_pool: FieldAttentionPool | None,
+    ) -> set[str]:
+        """Return the names of the embedders that the field attention pool combines."""
+        routed: set[str] = set()
+        if field_attention_pool is None:
+            return routed
+
+        for name, e in embedders.items():
+            fe = getattr(e, "field_embed", None)
+            n_fields = len(fe.fields) if fe is not None else 0
+            if n_fields >= 2:
+                if name not in field_attention_pool.row_query:
+                    raise ValueError(
+                        f"Composer: FieldAttentionPool has no row query for modality "
+                        f"'{name}'. Known: {sorted(field_attention_pool.row_query.keys())}."
+                    )
+                if getattr(fe, "field_fuser_net", None) is not None:
+                    raise ValueError(
+                        f"Composer: modality '{name}' defines `field_attention_pool` and "
+                        "a `field_fuser:` block - remove one."
+                    )
+                if getattr(fe, "skip_embedder", False):
+                    raise ValueError(
+                        f"Composer: `field_attention_pool` reads the per-field encodings of modality '{name}', "
+                        "which `skip_embedder: true` removes. Set one of the two."
+                    )
+                routed.add(name)
+
+        return routed
 
     def _detect_layout(self, batch: dict[str, dict[str, torch.Tensor]]) -> str:
         for name in self.main_names:

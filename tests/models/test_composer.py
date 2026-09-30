@@ -1130,3 +1130,12 @@ def test_composer_rejects_fuser_with_field_attention_pool() -> None:
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
     with pytest.raises(ValueError, match="remove one"):
         Composer(embedders=embedders, dim=8, field_attention_pool=pool)
+
+
+def test_composer_rejects_skip_embedder_with_field_attention_pool() -> None:
+    """Skipped fields have no per-field encodings of width `dim` for the pool to attend over."""
+    fields = [FieldSpec(name="x0", kind="continuous"), FieldSpec(name="x1", kind="continuous")]
+    embedders: dict[str, nn.Module] = {"events": EventEmbedder(fields=fields, dim=8, skip_embedder=True)}
+    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["events"])
+    with pytest.raises(ValueError, match="which `skip_embedder: true` removes"):
+        Composer(embedders=embedders, dim=8, field_attention_pool=pool)

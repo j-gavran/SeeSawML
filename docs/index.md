@@ -65,7 +65,7 @@ A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal,
 
 -   :wrench: **Backbones**
 
-    [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface. Easy to add your own backbone.
+    A [DNN](models/dnn.md) for flat features, [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface. Easy to add your own backbone.
 
 -   :package: **Data loading**
 

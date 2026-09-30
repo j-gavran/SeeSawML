@@ -1323,6 +1323,14 @@ def test_fuser_cat_builds_projection() -> None:
     assert fe.cat_proj.out_features == 8
 
 
+@pytest.mark.parametrize("fuse", ["sum", "cat"])
+def test_fuser_refuses_skip_embedder(fuse: str) -> None:
+    """Skipped fields have their own widths, so neither combine mode of the fuser fits them."""
+    fields = [_continuous_field("pt"), _continuous_field("eta")]
+    with pytest.raises(ValueError, match="`field_fuser` combines the per-field encodings"):
+        FieldEmbedder(fields=fields, dim=8, skip_embedder=True, field_fuser={"fuse": fuse})
+
+
 def test_fuser_cat_raises_on_missing_field() -> None:
     """`cat` needs the full static field set (inherits `encode_stacked`)."""
     fields = [_continuous_field("pt"), _continuous_field("eta")]
