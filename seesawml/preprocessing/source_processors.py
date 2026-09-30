@@ -476,6 +476,60 @@ class RemoveInvalidParticlesProcessor(Processor):
 
 
 @register_processor
+class RemoveEventsProcessor(Processor):
+    """Remove every event in which a listed branch takes a listed value.
+
+    Example
+    -------
+    `remove_values = {"el_type": [1], "mu_type": [1]}` removes the events with at least one
+    electron or muon of type 1.
+
+    Parameters
+    ----------
+    remove_values : dict[str, list[int]]
+        Mapping `{branch: [values_to_remove]}`.
+    name : str
+        Processor instance name (override only for graph-naming reasons).
+    """
+
+    def __init__(self, remove_values: dict[str, list[int]], name: str = "removeEventsProcessor") -> None:
+        super().__init__(name=name)
+
+        self.remove_values: dict[str, list[int]] = {}
+        for branch, values in remove_values.items():
+            if len(values) == 0:
+                raise ValueError(f"RemoveEventsProcessor: branch {branch!r} has no values. Give at least one.")
+
+            self.remove_values[str(branch)] = []
+            for value in values:
+                self.remove_values[str(branch)].append(int(value))
+
+        if not self.remove_values:
+            raise ValueError("RemoveEventsProcessor: `remove_values` is empty. Give at least one branch.")
+
+        logger.info(f"[RemoveEventsProcessor] Removing the events where a branch takes {self.remove_values}.")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        keep = np.ones(len(arrays), dtype=bool)
+
+        for branch, values in self.remove_values.items():
+            if branch not in arrays.fields:
+                raise RuntimeError(f"Branch {branch!r} not in arrays (available: {sorted(arrays.fields)}).")
+
+            matched = arrays[branch] == values[0]
+            for value in values[1:]:
+                matched = matched | (arrays[branch] == value)
+
+            # a jagged branch matches the event when one of its objects matches
+            if matched.ndim > 1:
+                matched = ak.any(matched, axis=1)
+
+            keep = keep & ~ak.to_numpy(matched)
+
+        return {"arrays": arrays[keep]}
+
+
+@register_processor
 class ColumnLabelProcessor(Processor):
     """Set the integer label `y` from a column of the input.
 

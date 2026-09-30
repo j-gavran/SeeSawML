@@ -329,6 +329,29 @@ Filters jagged particle arrays in-place, keeping only particles whose type flag 
 | `modality_fields` | (required) | Dict mapping modality name to list of feature branch names (same structure as `collate.modalities` for jagged objects). |
 | `modalities_metadata` | (required) | Dict mapping modality name to list of metadata branch names (same structure as `collate.modalities_metadata`). |
 
+#### `RemoveEventsProcessor`
+
+Removes every event in which a listed branch takes a listed value. A jagged branch removes the event when one of its objects takes a listed value. Use it for an event selection that the input files do not apply.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `remove_values` | (required) | Dict mapping a branch name to the integer values that remove the event (e.g. `el_type: [1]`). |
+
+!!! example "Keep only the events with tight leptons"
+    In the type branches, `1` is a loose lepton and `2` is a tight lepton. The events with a loose lepton are for
+    the fake estimate. This removes them:
+
+    ```yaml
+    RemoveEventsProcessor:
+      remove_values:
+        el_type:  [1]
+        mu_type:  [1]
+        tau_type: [1]
+    ```
+
+    `RemoveInvalidParticlesProcessor` with `el_type: [2]` removes only the loose electron and keeps the event. Put
+    `RemoveEventsProcessor` before it.
+
 #### `ScaleBranchProcessor`
 
 Multiplies selected branches by a scalar before feature scaling. Use this to convert units (e.g. MeV to GeV) so that the scaler sees sensibly-ranged values.
