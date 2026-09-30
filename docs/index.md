@@ -1,109 +1,136 @@
-# Welcome to SeeSawML Documentation
-
-A modular PyTorch Lightning toolkit for HEP analyses. Multi-source, multi-modal, multi-task training that runs end-to-end from raw ROOT or converted HDF5 inputs to an exported ONNX model, with every step driven by YAML.
-
 ---
+hide:
+  - navigation
+  - toc
+---
+
+<div class="seesawml-hero" markdown>
+
+<div class="seesawml-hero__text" markdown>
+
+# SeeSaw<span class="seesawml-hero__ml">ML</span>
+
+<p class="seesawml-hero__tagline">A modular PyTorch toolkit for HEP analyses.</p>
+
+Multi-source, multi-modal, multi-task training that runs end-to-end from ROOT or converted HDF5 inputs to an exported ONNX model, with every step driven by YAML.
+
+[Installation :material-arrow-right:](start/install.md){ .md-button .md-button--primary }
+[Quickstart](start/quickstart.md){ .md-button }
+[:fontawesome-brands-gitlab: GitLab](https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML){ .md-button }
+
+</div>
+
+![SeeSawML logo](images/seesawml_logo.png){ .seesawml-hero__logo .off-glb }
+
+</div>
+
+## From ROOT to ONNX
+
+The basic workflow is five commands. Each command reads its settings from the YAML config.
+
+<div class="seesawml-pipeline" markdown>
+
+1.  [`convert`](start/run.md#seesawml-convert)
+
+    Converts the inputs to HDF5. Optional.
+
+2.  [`prepare`](start/run.md#seesawml-prepare)
+
+    Computes the preprocessing statistics.
+
+3.  [`train`](start/run.md#seesawml-train)
+
+    Trains the model.
+
+4.  [`onnx-export`](start/run.md#seesawml-onnx-export)
+
+    Exports the model to ONNX.
+
+5.  [`closure`](start/run.md#seesawml-closure)
+
+    Evaluates the model and plots the results.
+
+</div>
+
+The [command reference](start/run.md) lists all commands and their flags.
 
 ## Start Here
 
-<div class="grid cards" markdown>
+<div class="seesawml-columns" markdown>
 
--   :rocket: **New to SeeSawML?**
-
-    ---
+-   :material-rocket-launch-outline:{ .lg .middle } **New to SeeSawML?**
 
     Install the package, set the [environment variables](start/environment.md), then walk through the quickstart to run the full pipeline on your dataset.
 
     [Install](start/install.md) · [Quickstart](start/quickstart.md)
 
--   :cloud: **Running on lxplus?**
+-   :material-server-network:{ .lg .middle } **Running on a cluster?**
 
-    ---
+    Submit jobs with HTCondor on lxplus, Slurm on NERSC Perlmutter, or ARC on the Vega HPC.
 
-    Follow the lxplus-specific notes for EOS staging, condor submission, and the singularity environment.
+    [lxplus](start/lxplus.md) · [Slurm](start/slurm.md) · [ARC](start/arc.md)
 
-    [lxplus guide](start/lxplus.md)
-
--   :gear: **YAML configuration**
-
-    ---
+-   :material-file-cog-outline:{ .lg .middle } **YAML configuration**
 
     Every command is driven by a YAML config. The reference covers each block, its defaults, and worked examples.
 
     [Framework](config/index.md) · [YAML](start/config_yaml.md)
 
--   :computer: **Command reference**
-
-    ---
-
-    Prepare: `convert` · `scale` · `quantiles` · `weights`<br>
-    Train & evaluate: `train` · `test` · `closure`<br>
-    Combine: `topk-model-average`<br>
-    Export: `onnx-export`
-
-    [Reference](start/run.md)
-
 </div>
-
----
 
 ## Highlights
 
-<div class="grid cards" markdown>
+<div class="seesawml-columns" markdown>
 
--   :busts_in_silhouette: **Multi-source training**
+-   :material-source-merge:{ .lg .middle } **Multi-source training**
 
     Mix run periods, and analysis channels in one optimizer step. Per-source feature scalers, optional source conditioning, per-source class weighting, and per-source gradient rebalancing.
 
--   :link: **Multi-modal inputs**
+-   :material-shape-outline:{ .lg .middle } **Multi-modal inputs**
 
     Particle (jet, leptons, ...), and event-level features each get their own embedder and modality ID. Optional field-attention pool for "what matters per object kind".
 
--   :dart: **Multi-task heads**
+-   :material-target:{ .lg .middle } **Multi-task heads**
 
     Classification plus optional auxiliary objectives: 4-momentum regression, resonance mass regression, MC-weight regression, and more.
 
--   :wrench: **Backbones**
+-   :material-graph-outline:{ .lg .middle } **Backbones**
 
     A [DNN](models/dnn.md) for flat features, [Deep Sets](models/deep_sets.md) and [Particle Transformer](models/particle_transformer.md). Plug-and-play, same composer interface. Easy to add your own backbone.
 
--   :package: **Data loading**
+-   :material-database-arrow-right-outline:{ .lg .middle } **Data loading**
 
     Direct ROOT loading via uproot, or pre-converted HDF5 piles for faster I/O. Variable-length packing or padded dense layout, both end-to-end.
 
--   :chart_with_upwards_trend: **Deployment & tracking**
+-   :material-chart-line:{ .lg .middle } **Deployment & tracking**
 
     ONNX export with closure plotting, MLflow / Comet logging, HTCondor job submission, and a Hydra-style overridable config tree.
 
 </div>
 
----
-
 ## Documentation Map
 
-<div class="grid cards" markdown>
+<div class="seesawml-columns" markdown>
 
--   :seedling: **Getting Started**
+-   :material-school-outline:{ .lg .middle } **Getting Started**
 
     Install, environment variables, quickstart, lxplus notes, the YAML model.
 
     [Open](start/install.md)
 
--   :notebook_with_decorative_cover: **Framework**
+-   :material-book-open-variant:{ .lg .middle } **Framework**
 
     Per-group YAML options with defaults and worked examples, the architecture notes for each backbone, and the evaluation references.
 
     [Config groups](config/index.md) · [Architectures](models/deep_sets.md) · [Evaluation](config/discriminants.md)
 
--   :books: **API**
+-   :material-api:{ .lg .middle } **API**
 
     Auto-generated module documentation from the source.
 
     [Open](api/training/train.md)
 
 </div>
-
----
 
 ## Extending SeeSawML
 
