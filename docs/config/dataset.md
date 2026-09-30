@@ -303,7 +303,7 @@ Reads the per-event weight branch and makes it available as `w` in the batch. Op
 
 #### `Weights2DProcessor`
 
-Applies a weight map fitted by `seesawml weights-2d` to each event, into the weight branch `w`. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
+Applies a weight map fitted by `seesawml weights-2d` to each event, into the branch `w_2d`. The MC weight `w` stays as it is. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -313,7 +313,6 @@ Applies a weight map fitted by `seesawml weights-2d` to each event, into the wei
 | `weights_dir` | `null` | The directory of the pickles. `null` reads `ANALYSIS_ML_RESULTS_DIR/weights_2d`. |
 | `weights_path` | `null` | An explicit pickle file, in place of `source_name`. Give one of the two. |
 | `label_field` | `y` | Branch of the integer class label. |
-| `mode` | `multiply` | `multiply` multiplies into the `w` branch. `replace` writes `w`, for a dataset without a weight. |
 
 `x_field`, `y_field` and `label_field` have to name the branches the map was fitted with. The
 pickle carries the config of the fit and the processor raises when they differ, because a lookup
@@ -562,12 +561,12 @@ Each layer accepts the same three values with the same meaning. They can be set 
 Two independent weight mechanisms can be combined:
 
 1. Class and source weights: Correct for class or source imbalance. Set `class_weights: auto` on a task in `tasks_config`, and `source_weights: auto` in `training_config`. Both are then computed as inverse-frequency weights from the pickles produced by `seesawml weights`.
-2. MC event weights: Apply the per-event Monte Carlo weight from the input ROOT files. Enabled per-task via `use_mc_weights: true`. The raw weights are normalized per-class using statistics also cached by `seesawml weights`.
+2. 2D weights: `use_2d_weights: true` on a task multiplies the loss by the weight `w_2d` of `Weights2DProcessor`, which reshapes each class in two variables. See [2D weights](#2d-weights).
 
-!!! tip "A weight-regression head is the other way to use the MC weights"
-    `use_mc_weights: true` puts the MC weight into the loss, so the weight changes how the classifier trains. A [weight-regression head](tasks.md#weight-regression-heads) leaves the training of the classifier alone. The head learns the mean MC weight of each class for each event, and the [`InferenceWrapper`](inference.md#composed-posterior) multiplies that mean into the classifier output in the graph. The result is the physical posterior.
+The loss does not use the MC weight `w`.
 
-    Use the head when the MC weights are large, very different between the events of one class, or negative. In those conditions a weighted loss makes the gradient noisy, but the head keeps the classifier on the unweighted problem. Both ways need the MC cache of `seesawml weights --mc`.
+!!! tip "A weight-regression head uses the MC weights"
+    A [weight-regression head](tasks.md#weight-regression-heads) uses the MC weights and leaves the training of the classifier alone. The head learns the mean MC weight of each class for each event, and the [`InferenceWrapper`](inference.md#composed-posterior) multiplies that mean into the classifier output in the graph. The result is the physical posterior. The head needs the MC cache of `seesawml weights --mc`.
 
 ### Computing the Cached Weight Statistics
 
@@ -576,7 +575,7 @@ Two independent weight mechanisms can be combined:
 | Pickle | Triggered by | Used by |
 |--------|--------------|---------|
 | `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` in `tasks_config`, and `source_weights: auto` in `training_config`. |
-| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | MC-loss normalization, frozen training yields, and both weight-regression pre-passes. Stores per-class counts, signed and squared sums, normalization values, and `median_abs_w`. |
+| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | Frozen training yields, and both weight-regression pre-passes. Stores per-class counts, signed and squared sums, and `median_abs_w`. |
 
 Both pickles use the same content hash so they stay consistent. Re-run `seesawml weights` whenever the dataset config or the input files change.
 
@@ -589,7 +588,7 @@ A checkpoint therefore loads without the pickles of the preprocessing.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `class` | `true` | Compute per-source per-class event counts. Required when a task sets `class_weights: auto`, and when `training_config` sets `source_weights: auto`. |
-| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when any task sets `use_mc_weights: true`, when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
+| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
 
 !!! note "The command line wins over these two keys"
@@ -615,34 +614,21 @@ $$
 
 normalized to per-event mean 1.0, with the exponent $p$ from `training_config.source_weight_power` (default 1.0). Applied at the cross-source gradient aggregation stage, not as a per-event multiplier.
 
-### How `use_mc_weights: true` is Applied
-
-For each event, the raw MC weight $w$ is clipped and normalized per source and class:
-
-$$
-\tilde{w} = \min(|w|, w_{\text{clip}}) / \overline{|w|}
-$$
-
-where $w_{\text{clip}}$ and $\overline{|w|}$ are the cached per-class clip threshold and mean absolute weight. After this transform the per-class average normalized weight is approximately 1.0. The transformed weight multiplies the loss per event.
-
-The clip and mean tables are a `[n_source_names, n_classes]` matrix indexed by source name (not source ID), so sources sharing an ID still get independent rows. This matches how `class_weights: auto` keys its table.
-
-!!! example "Enabling all three weighting mechanisms"
+!!! example "Enabling the class and source weights"
     In `dataset_config`:
 
     ```yaml
     weights_calc:
       class: true
-      mc: true
       labels: [ttH_cc, ttH_bb, ...]
     ```
 
     In `tasks_config` for the classification head:
 
     ```yaml
-    classification:
-      class_weights: auto
-      use_mc_weights: true
+    tasks:
+      - name: classification
+        class_weights: auto
     ```
 
     In `training_config`, which owns the cross-source rebalancing:
@@ -664,8 +650,10 @@ files and the weights can go into piles.
 
 [`Weights2DProcessor`](#weights2dprocessor) applies the
 fitted map: put it in a convert chain after the label and the axis branches exist, or in the
-`processors` graph of a training source. Training multiplies the loss by `w` with
-`use_mc_weights: true`.
+`processors` graph of a training source. It writes the weight into its own branch `w_2d`, so the MC
+weight `w` stays for the yields and the weight heads. Training multiplies the loss by `w_2d` with
+`use_2d_weights: true` on the task. Declare `w_2d` in `collate.modalities_metadata.events`, and in a
+convert chain list it under `flat.extra_output` too.
 
 | Key (`dataset_config.weights_2d`) | Default | Description |
 |-----|---------|-------------|
@@ -775,17 +763,6 @@ per class, they are the price of the target:
         abs_y: true
     ```
 
-!!! note "Which training flags to set"
-    `use_mc_weights: true` multiplies the loss by `w` exactly as stored. The per-class clip and
-    rescale of the MC normalization runs only with `mc_weight_normalization: true` on the task.
-    Leave it off with `mode: replace`. The fit already clips at `clip_percentile` and sets the
-    mean weight of each class to one, so the map is the finished training weight. Turn it on with
-    `mode: multiply` to tame the raw MC factor, and run `seesawml weights --mc` after the map is
-    applied, so the cached statistics see the combined weight.
-
-!!! warning "Re-fit the MC normalization"
-    The MC-loss normalization (`seesawml weights --mc`) clips and rescales `w` per class. Run it
-    again after the 2D weights change `w`, or the normalization flattens the fitted shape.
 
 ## Preprocessing Overrides
 

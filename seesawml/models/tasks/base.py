@@ -384,19 +384,14 @@ class TasksBuilder:
 
     @classmethod
     def from_model_conf(cls, model_conf: Any) -> TasksBuilder:
-        """Pick up `model_conf.tasks` (list) or `model_conf.task` (single).
+        """Pick up the list `model_conf.tasks`.
 
         Falls back to one empty config (relying on builder-level kwargs
-        like `classes`) when neither is set - preserves the legacy
-        single-task shorthand.
+        like `classes`) when `tasks` is not set.
         """
-        multi = model_conf.get("tasks", None) if hasattr(model_conf, "get") else None
-        if multi is not None:
-            return cls(list(multi))
-
-        single = model_conf.get("task", None) if hasattr(model_conf, "get") else None
-        if single is not None:
-            return cls([single])
+        tasks = model_conf.get("tasks", None) if hasattr(model_conf, "get") else None
+        if tasks is not None:
+            return cls(list(tasks))
 
         return cls([{}])
 

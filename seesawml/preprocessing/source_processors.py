@@ -673,7 +673,7 @@ class EventIndexProcessor(Processor):
 
 @register_processor
 class Weights2DProcessor(Processor):
-    """Apply a fitted `WeightMap2D` to each event, into the weight branch `w`.
+    """Apply a fitted `WeightMap2D` to each event, into the branch `w_2d`. The MC weight `w` stays as it is.
 
     The pickle is found the way the other fitters find theirs: the command saves
     `<source_name>_<hash>.p`, and the processor loads the one pickle of `source_name`. Give
@@ -698,14 +698,9 @@ class Weights2DProcessor(Processor):
         An explicit pickle file. It takes the place of the three arguments above.
     label_field : str
         Branch of the integer class label.
-    mode : str
-        `multiply` multiplies the looked-up weight into the `w` branch, which must exist.
-        `replace` writes the looked-up weight as `w`.
     name : str
         Processor instance name (override only for graph-naming reasons).
     """
-
-    MODES = ("multiply", "replace")
 
     def __init__(
         self,
@@ -716,7 +711,6 @@ class Weights2DProcessor(Processor):
         weights_dir: str | None = None,
         weights_path: str | None = None,
         label_field: str = "y",
-        mode: str = "multiply",
         name: str = "weights2DProcessor",
     ) -> None:
         super().__init__(name=name)
@@ -724,10 +718,6 @@ class Weights2DProcessor(Processor):
         self.x_field = str(x_field)
         self.y_field = str(y_field)
         self.label_field = str(label_field)
-        self.mode = str(mode)
-
-        if self.mode not in self.MODES:
-            raise ValueError(f"Weights2DProcessor: `mode` is one of {self.MODES}, got {self.mode!r}.")
 
         if (weights_path is None) == (source_name is None):
             raise ValueError("Weights2DProcessor: give `source_name` or `weights_path`, not both.")
@@ -753,7 +743,7 @@ class Weights2DProcessor(Processor):
                 raise ValueError(f"Weights2DProcessor: the map was fitted with {key}={fitted!r}, not {given!r}.")
 
         name_of_map = os.path.basename(self.weights_path)
-        logger.info(f"[Weights2DProcessor] Applying the '{fit_config.target}' map {name_of_map} ({self.mode}).")
+        logger.info(f"[Weights2DProcessor] Applying the '{fit_config.target}' map {name_of_map} into 'w_2d'.")
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
         for branch in (self.x_field, self.y_field, self.label_field):
@@ -765,13 +755,6 @@ class Weights2DProcessor(Processor):
         labels = np.asarray(ak.to_numpy(arrays[self.label_field]), dtype=np.int64)
 
         weights = self.weight_map.lookup(x, y, labels)
-
-        if self.mode == "multiply":
-            if "w" not in arrays.fields:
-                raise RuntimeError("Weights2DProcessor: mode 'multiply' needs a `w` branch, use mode 'replace'.")
-
-            weights = weights * np.asarray(ak.to_numpy(arrays["w"]), dtype=np.float64)
-
-        arrays["w"] = weights.astype(np.float32)
+        arrays["w_2d"] = weights.astype(np.float32)
 
         return {"arrays": arrays}

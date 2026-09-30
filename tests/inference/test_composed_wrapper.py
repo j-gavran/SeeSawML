@@ -231,11 +231,11 @@ def test_event_weighted_classifier_warns_about_double_counting(caplog: pytest.Lo
     backbone.tasks[0] = ClassificationTask(
         n_classes=_K,
         per_source_class_weight=_PSCW,
-        use_mc_weights=True,
+        use_2d_weights=True,
     )
     with caplog.at_level("WARNING"):
         InferenceWrapper(backbone, _config())
-    assert any("use_mc_weights=true" in record.message for record in caplog.records)
+    assert any("use_2d_weights=true" in record.message for record in caplog.records)
     assert any("double-counted" in record.message for record in caplog.records)
 
 

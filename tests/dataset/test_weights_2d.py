@@ -269,7 +269,7 @@ def test_weights_2d_run_writes_the_pickle(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert set(payload["ess"]) == {0, 1}
 
 
-def test_processor_applies_and_multiplies(tmp_path: Path) -> None:
+def test_processor_writes_the_2d_weight_next_to_w(tmp_path: Path) -> None:
     from f9columnar.utils.helpers import dump_pickle
 
     weights_path = str(tmp_path / "map.p")
@@ -278,21 +278,16 @@ def test_processor_applies_and_multiplies(tmp_path: Path) -> None:
     arrays = ak.Array({"jet_pt": [50.0, 500.0], "jet_eta": [0.5, 2.0], "y": [1, 0], "w": [2.0, 1.0]})
 
     out = Weights2DProcessor(x_field="jet_pt", y_field="jet_eta", weights_path=weights_path).run(arrays)["arrays"]
-    assert out["w"].tolist() == pytest.approx([20.0, 4.0])  # lookup times the existing w
-    assert str(out["w"].type) == "2 * float32"
+    assert out["w_2d"].tolist() == pytest.approx([10.0, 4.0])
+    assert str(out["w_2d"].type) == "2 * float32"
+    # the MC weight stays as it is
+    assert out["w"].tolist() == [2.0, 1.0]
 
-    replaced = Weights2DProcessor(x_field="jet_pt", y_field="jet_eta", weights_path=weights_path, mode="replace").run(
+    # a sample without an MC weight gets the 2D weight all the same
+    alone = Weights2DProcessor(x_field="jet_pt", y_field="jet_eta", weights_path=weights_path).run(
         ak.Array({"jet_pt": [50.0], "jet_eta": [0.5], "y": [0]})
     )["arrays"]
-    assert replaced["w"].tolist() == pytest.approx([1.0])
-
-    with pytest.raises(RuntimeError, match="needs a `w` branch"):
-        Weights2DProcessor(x_field="jet_pt", y_field="jet_eta", weights_path=weights_path).run(
-            ak.Array({"jet_pt": [50.0], "jet_eta": [0.5], "y": [0]})
-        )
-
-    with pytest.raises(ValueError, match="`mode`"):
-        Weights2DProcessor(x_field="jet_pt", y_field="jet_eta", weights_path=weights_path, mode="add")
+    assert alone["w_2d"].tolist() == pytest.approx([1.0])
 
 
 def test_processor_resolves_the_hashed_pickle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -443,7 +438,11 @@ def test_fit_on_parquet_and_apply_in_convert(tmp_path: Path) -> None:
         "name": "weights_2d_e2e",
         "convert_config": {"step_size": 256, "num_workers": 0, "step_size_split": True, "n_piles": 2},
         "labels": ["a", "b"],
-        "flat": {"output": ["jet_pt", "jet_eta"], "extra_input": ["y"], "extra_output": ["y", "w", "source_id"]},
+        "flat": {
+            "output": ["jet_pt", "jet_eta"],
+            "extra_input": ["y"],
+            "extra_output": ["y", "w", "w_2d", "source_id"],
+        },
         "jagged": {},
         "processors": {"start_graph": graph},
         "sources": [
@@ -462,7 +461,7 @@ def test_fit_on_parquet_and_apply_in_convert(tmp_path: Path) -> None:
         with h5py.File(pile) as handle:
             pt.extend(handle["events"]["jet_pt"][:].tolist())
             labels.extend(handle["events"]["y"][:].tolist())
-            weights.extend(handle["events"]["w"][:].tolist())
+            weights.extend(handle["events"]["w_2d"][:].tolist())
 
     pt_arr, labels_arr, w_arr = np.array(pt), np.array(labels), np.array(weights)
     assert len(pt_arr) == N_E2E

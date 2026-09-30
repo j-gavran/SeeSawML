@@ -4,6 +4,8 @@ Covers the task registry, factory functions, and ClassificationTask
 loss/metrics behaviour in isolation from any backbone or data module.
 """
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 from seesawml.models.tasks.base import (
@@ -118,6 +120,21 @@ def test_classification_loss_finite_and_decreases() -> None:
     assert torch.isfinite(loss)
     loss.backward()
     assert logits.grad is not None
+
+
+def test_classification_2d_weights_divide_the_weighted_losses_by_their_sum() -> None:
+    task = ClassificationTask(n_classes=3, use_2d_weights=True)
+
+    logits = torch.tensor([[0.3, -1.0, 0.2], [-1.2, 0.4, 0.0], [2.0, 0.1, -0.3]])
+    y = torch.tensor([0, 1, 2])
+    w_2d = torch.tensor([0.5, 2.0, 1.0])
+
+    per_event = torch.nn.functional.cross_entropy(logits, y, reduction="none")
+    expected = (w_2d * per_event).sum() / w_2d.sum()
+    assert torch.allclose(task.loss(logits, SimpleNamespace(y=y, metadata={"w_2d": w_2d})), expected)
+
+    with pytest.raises(RuntimeError, match="w_2d"):
+        task.loss(logits, SimpleNamespace(y=y, metadata={}))
 
 
 def test_classification_binary_squeezes_logits() -> None:

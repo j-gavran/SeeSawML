@@ -16,12 +16,12 @@ from seesawml.training.losses import select_nn_loss
 
 @register_task
 class ClassificationTask(Task):
-    """Multiclass / binary classification with optional per-event MC + per-source-class reweighting.
+    """Multiclass / binary classification with optional per-event and per-source-class reweighting.
 
     Two weighting branches are applied per-event inside `loss`:
 
     * `per_source_class_weight` (per-name, per-class, from `class_weights: auto`)
-    * `use_mc_weights` (per-event MC weight)
+    * `use_2d_weights` (the per-event weight `w_2d` of `Weights2DProcessor`)
 
     `source_weights` (per-name gradient balance) is owned by the trainer
     and applied at the cross-source aggregation in `_step`.
@@ -29,8 +29,6 @@ class ClassificationTask(Task):
 
     name = "classification"
 
-    mc_norm_clip: torch.Tensor | None
-    mc_norm_mean: torch.Tensor | None
     per_source_class_weight: torch.Tensor | None
 
     def __init__(
@@ -38,13 +36,11 @@ class ClassificationTask(Task):
         n_classes: int,
         loss_name: str = "ce",
         loss_params: Mapping[str, Any] | None = None,
-        use_mc_weights: bool = False,
+        use_2d_weights: bool = False,
         loss_lambda: float = 1.0,
         head_config: HeadConfig | None = None,
         learnable_weight: bool = False,
         task_name: str | None = None,
-        mc_norm_clip: list[list[float]] | torch.Tensor | None = None,
-        mc_norm_mean: list[list[float]] | torch.Tensor | None = None,
         per_source_class_weight: list[list[float]] | torch.Tensor | None = None,
         per_source_mc_weight_yields: dict[str, dict[str, float]] | None = None,
     ) -> None:
@@ -59,52 +55,18 @@ class ClassificationTask(Task):
 
         self.n_classes = int(n_classes)
         self.is_multiclass = self.n_classes > 2
-        self.use_mc_weights = bool(use_mc_weights)
+        self.use_2d_weights = bool(use_2d_weights)
 
         self._per_source_mc_weight_yields = per_source_mc_weight_yields
 
         loss_params_d = dict(loss_params or {})
         if per_source_class_weight is not None and loss_params_d.get("weight", None) is not None:
-            raise ValueError(
-                "ClassificationTask: `per_source_class_weight` and `loss.loss_params.weight` "
-                "both set, class weights would apply twice. Pick `class_weights: auto` OR a "
-                "manual dict, not both."
-            )
+            raise ValueError("Pick `class_weights: auto` or a manual dict, not both.")
+
         self.loss_func: Callable[..., torch.Tensor] = select_nn_loss(loss_name, **loss_params_d)
 
-        # kept on the task so `detect_weighted_classifier` can warn when a weighted
-        # classifier is composed (the composition assumes the raw count posterior)
         self.loss_name = str(loss_name)
         self.loss_params: dict[str, Any] = loss_params_d
-
-        # the per-event raw weight `w` is mapped to `min(|w|, clip[s, c]) / mean_clipped[s, c]`
-        # so that within each (source, class) cell the average normalized weight is ~1.0 and
-        if self.use_mc_weights and mc_norm_clip is not None and mc_norm_mean is not None:
-            clip_t = (
-                mc_norm_clip
-                if isinstance(mc_norm_clip, torch.Tensor)
-                else torch.tensor([list(row) for row in mc_norm_clip], dtype=torch.float32)
-            )
-            mean_t = (
-                mc_norm_mean
-                if isinstance(mc_norm_mean, torch.Tensor)
-                else torch.tensor([list(row) for row in mc_norm_mean], dtype=torch.float32)
-            )
-            if clip_t.shape != mean_t.shape:
-                raise ValueError(
-                    f"mc_norm_clip and mc_norm_mean must have the same shape, "
-                    f"got {tuple(clip_t.shape)} vs {tuple(mean_t.shape)}."
-                )
-            if clip_t.dim() != 2 or clip_t.shape[1] != self.n_classes:
-                raise ValueError(
-                    f"mc_norm_clip / mc_norm_mean must be `[n_source_names, n_classes={self.n_classes}]`, "
-                    f"got shape {tuple(clip_t.shape)}."
-                )
-            self.register_buffer("mc_norm_clip", clip_t, persistent=False)
-            self.register_buffer("mc_norm_mean", mean_t, persistent=False)
-        else:
-            self.register_buffer("mc_norm_clip", None, persistent=False)
-            self.register_buffer("mc_norm_mean", None, persistent=False)
 
         # per-source class weights (`[n_sources, n_classes]`)
         if per_source_class_weight is not None:
@@ -144,8 +106,6 @@ class ClassificationTask(Task):
         weight_for_norm: torch.Tensor | None = None
 
         if self.per_source_class_weight is not None:
-            # index by per-event source-NAME index (not source_id): names sharing
-            # an id get independent class-balance weights
             src_name_idx = view.source_name_indices.long().view(-1)
             target_cls = target.long().view(-1) if self.is_multiclass else view.y.long().view(-1)
 
@@ -153,19 +113,11 @@ class ClassificationTask(Task):
             loss = loss * class_weights
             weight_for_norm = class_weights
 
-        if self.use_mc_weights:
-            w = view.w.to(dtype)
-            if self.mc_norm_clip is not None and self.mc_norm_mean is not None:
-                w = torch.abs(w)
+        if self.use_2d_weights:
+            if "w_2d" not in view.metadata:
+                raise RuntimeError("The batch has no 'w_2d' for use_2d_weights.")
 
-                src = view.source_name_indices.long().view(-1)
-                target_cls = target.long().view(-1) if self.is_multiclass else view.y.long().view(-1)
-
-                clip = self.mc_norm_clip.to(dtype=loss.dtype)[src, target_cls]
-                mean = self.mc_norm_mean.to(dtype=loss.dtype)[src, target_cls]
-
-                w = torch.minimum(w, clip) / mean.clamp_min(1e-8)
-
+            w = view.metadata["w_2d"].to(dtype)
             loss = loss * w
             weight_for_norm = w if weight_for_norm is None else weight_for_norm * w
 
@@ -194,7 +146,7 @@ class ClassificationTask(Task):
         `loss`                `{loss_name, loss_params}` block. Falls back
                               to the global `training.loss` block via the
                               `shared` kwarg.
-        `use_mc_weights`      bool, default False.
+        `use_2d_weights`      bool, default False.
         `head`                `HeadConfig` block.
         """
         cfg = dict(cfg)
@@ -232,11 +184,9 @@ class ClassificationTask(Task):
             loss_params["weight"] = torch.tensor(list(loss_params["weight"]), dtype=torch.float32)
 
         cfg.pop("class_weights", None)
-        cfg.pop("mc_weight_normalization", None)
 
-        for _norm_key in ("mc_norm_clip", "mc_norm_mean", "per_source_class_weight"):
-            if _norm_key in cfg and OmegaConf.is_config(cfg[_norm_key]):
-                cfg[_norm_key] = OmegaConf.to_container(cfg[_norm_key], resolve=True)
+        if "per_source_class_weight" in cfg and OmegaConf.is_config(cfg["per_source_class_weight"]):
+            cfg["per_source_class_weight"] = OmegaConf.to_container(cfg["per_source_class_weight"], resolve=True)
 
         raw_head = cfg.pop("head", None)
         head_config = build_head_config(raw_head) if raw_head is not None else None
@@ -245,13 +195,13 @@ class ClassificationTask(Task):
         learnable_weight = bool(cfg.pop("learnable_weight", False))
         raw_task_name = cfg.pop("task_name", None)
         task_name = str(raw_task_name) if raw_task_name is not None else None
-        use_mc_weights = bool(cfg.pop("use_mc_weights", False))
+        use_2d_weights = bool(cfg.pop("use_2d_weights", False))
 
         return cls(
             n_classes=n_classes,
             loss_name=loss_name,
             loss_params=loss_params,
-            use_mc_weights=use_mc_weights,
+            use_2d_weights=use_2d_weights,
             loss_lambda=loss_lambda,
             head_config=head_config,
             learnable_weight=learnable_weight,

@@ -144,7 +144,7 @@ Only the branches named under `flat` and `jagged` (`output` and `extra_input`) a
 
 `seesawml weights-2d` fits per-class 2D weight histograms that flatten the spectrum of every
 class in two chosen variables, and [`Weights2DProcessor`](dataset.md#weights2dprocessor) applies
-them in a convert chain, into the weight branch `w`. The fit block and the processor are
+them in a convert chain, into the branch `w_2d`. The fit block and the processor are
 documented in [2D weights](dataset.md#2d-weights).
 
 ### Jet features layout

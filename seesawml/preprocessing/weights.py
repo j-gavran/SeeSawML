@@ -29,8 +29,8 @@ def _accumulate_per_source(
     source: SourceConfig,
     builder: StaticCombinedSourcesBuilder,
     track_median_abs_w: bool = True,
-) -> tuple[dict[int, int], dict[int, float], dict[int, float], dict[int, float], dict[int, float], dict[int, TDigest]]:
-    """One dataloader pass: accumulate per-class `count`, `sum_w`, `sum_w2`, `sum_abs_w`, `max_abs_w`.
+) -> tuple[dict[int, int], dict[int, float], dict[int, float], dict[int, TDigest]]:
+    """One dataloader pass: accumulate per-class `count`, `sum_w`, `sum_w2`.
 
     When `track_median_abs_w` is enabled, also stream the per-class `|w|`
     distribution into t-digests for the robust per-class median.
@@ -40,8 +40,6 @@ def _accumulate_per_source(
     counts: dict[int, int] = {}
     sum_w: dict[int, float] = {}
     sum_w2: dict[int, float] = {}
-    sum_abs_w: dict[int, float] = {}
-    max_abs_w: dict[int, float] = {}
     digests: dict[int, TDigest] = {}
 
     progress = get_batch_progress()
@@ -84,8 +82,6 @@ def _accumulate_per_source(
             abs_w_label = abs_w[mask]
             sum_w[label_int] = sum_w.get(label_int, 0.0) + float(w_label.sum().item())
             sum_w2[label_int] = sum_w2.get(label_int, 0.0) + float((w_label**2).sum().item())
-            sum_abs_w[label_int] = sum_abs_w.get(label_int, 0.0) + float(abs_w_label.sum().item())
-            max_abs_w[label_int] = max(max_abs_w.get(label_int, 0.0), float(abs_w_label.max().item()))
 
             if track_median_abs_w:
                 digest = digests.setdefault(label_int, TDigest())
@@ -100,7 +96,7 @@ def _accumulate_per_source(
 
     progress.stop()
 
-    return counts, sum_w, sum_w2, sum_abs_w, max_abs_w, digests
+    return counts, sum_w, sum_w2, digests
 
 
 def _accumulate_per_group(
@@ -111,23 +107,20 @@ def _accumulate_per_group(
     """Pool the per-source accumulators produced by `_accumulate_per_source` for
     every member of `group` into a single dict.
 
-    `counts`, `sum_w`, `sum_w2`, `sum_abs_w` are summed; `max_abs_w` takes the
-    elementwise max. The per-class `|w|` t-digests (for the median) are merged.
+    `counts`, `sum_w`, `sum_w2` are summed. The per-class `|w|` t-digests (for the median) are merged.
     Returns `None` if every member yielded an empty dataloader.
     """
     pooled: dict[str, dict[int, Any]] = {
         "counts": {},
         "sum_w": {},
         "sum_w2": {},
-        "sum_abs_w": {},
-        "max_abs_w": {},
         "digests": {},
     }
     n_members_with_data = 0
 
     for src in group:
         logger.opt(colors=True).info(f"<green>Starting source {src.name!r} (group source_id={src.source_id}).</green>")
-        counts, sum_w, sum_w2, sum_abs_w, max_abs_w, digests = _accumulate_per_source(
+        counts, sum_w, sum_w2, digests = _accumulate_per_source(
             src,
             builder,
             track_median_abs_w=track_median_abs_w,
@@ -141,8 +134,6 @@ def _accumulate_per_group(
             pooled["counts"][label] = pooled["counts"].get(label, 0) + c
             pooled["sum_w"][label] = pooled["sum_w"].get(label, 0.0) + sum_w.get(label, 0.0)
             pooled["sum_w2"][label] = pooled["sum_w2"].get(label, 0.0) + sum_w2.get(label, 0.0)
-            pooled["sum_abs_w"][label] = pooled["sum_abs_w"].get(label, 0.0) + sum_abs_w.get(label, 0.0)
-            pooled["max_abs_w"][label] = max(pooled["max_abs_w"].get(label, 0.0), max_abs_w.get(label, 0.0))
 
             new_digest = digests.get(label)
             if new_digest is not None:
@@ -252,49 +243,6 @@ def calculate_class_weights(
     return class_weights
 
 
-def calculate_mc_normalization(
-    counts: dict[int, int],
-    sum_abs_w: dict[int, float],
-    max_abs_w: dict[int, float],
-    inverse_labels: dict[int, str],
-    clip_factor: float = 10.0,
-) -> dict[int, dict[str, float]]:
-    """Per-class clip threshold and `mean(|w|)` derived from streaming sums.
-
-    `clip = clip_factor * mean(|w|)` (capped at the observed max). The runtime divides
-    `min(|w|, clip)` by the per-class `mean(|w|)`, so the average normalized weight is ~1.0.
-    """
-    out: dict[int, dict[str, float]] = {}
-    rows: list[tuple[str, float, float, float, int]] = []
-
-    for label, n in counts.items():
-        if n <= 0:
-            continue
-
-        mean_val = sum_abs_w.get(label, 0.0) / n
-        if mean_val <= 0.0:
-            logger.warning(
-                f"  {inverse_labels[label]}: mean(|w|) <= 0 ({mean_val:.3e}) - falling back to 1.0 (no normalization)."
-            )
-            mean_val = 1.0
-
-        clip_val = min(clip_factor * mean_val, max_abs_w.get(label, clip_factor * mean_val))
-
-        out[label] = {"clip": float(clip_val), "mean_clipped": float(mean_val)}
-        rows.append((inverse_labels[label], clip_val, mean_val, max_abs_w.get(label, 0.0), n))
-
-    width = max((len(name) for name, *_ in rows), default=0)
-    lines = [f"MC weight normalization stats (per-class, clip_factor={clip_factor}):"]
-    for name, clip_val, mean_val, max_val, count in rows:
-        lines.append(
-            f"  {name:<{width}}  clip={clip_val:.3e}  mean(|w|)={mean_val:.3e}  max(|w|)={max_val:.3e}  n={count:>12,}"
-        )
-
-    logger.info("\n".join(lines))
-
-    return out
-
-
 def calculate_median_abs_w(digests: dict[int, TDigest], inverse_labels: dict[int, str]) -> dict[int, float]:
     """Per-class median of `|w|` from the streamed t-digests."""
     out: dict[int, float] = {}
@@ -319,7 +267,6 @@ def calculate_mc_weights(
     sum_w: dict[int, float],
     sum_w2: dict[int, float],
     inverse_labels: dict[int, str],
-    normalization: dict[int, dict[str, float]] | None = None,
     median_abs_w: dict[int, float] | None = None,
 ) -> dict[str, Any]:
     total_w = sum(w for label, w in sum_w.items() if inverse_labels[label] != "data")
@@ -329,7 +276,6 @@ def calculate_mc_weights(
         "total_w": total_w,
         "counts": counts,
         "inverse_labels": inverse_labels,
-        "normalization": normalization or {},
         "median_abs_w": median_abs_w or {},
     }
 
@@ -388,8 +334,6 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if do_mc:
         os.makedirs(mc_weights_dir, exist_ok=True)
 
-    mc_clip_factor = float(dataset_conf.get("mc_clip_factor", 10.0))
-
     # pass 1: accumulate per-source stats - with `--merge-source-ids`, sources sharing a
     # `source_id` are pooled into one accumulator
     groups = group_sources_by_id(
@@ -441,20 +385,12 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             logger.info(f"Calculating MC weights for source {source_name!r}.")
             counts = stats["counts"]
             per_source_inverse_labels = _resolve_inverse_labels(labels_list, set(counts))
-            normalization = calculate_mc_normalization(
-                counts=counts,
-                sum_abs_w=stats["sum_abs_w"],
-                max_abs_w=stats["max_abs_w"],
-                inverse_labels=per_source_inverse_labels,
-                clip_factor=mc_clip_factor,
-            )
 
             mc_weights_dct = calculate_mc_weights(
                 counts=counts,
                 sum_w=stats["sum_w"],
                 sum_w2=stats["sum_w2"],
                 inverse_labels=per_source_inverse_labels,
-                normalization=normalization,
                 median_abs_w=calculate_median_abs_w(stats["digests"], per_source_inverse_labels),
             )
             out_path = os.path.join(mc_weights_dir, f"{source_name}_{extra_hash}.p")
@@ -474,14 +410,14 @@ def _add_weights_args(parser: argparse.ArgumentParser) -> None:
         "--mc",
         dest="mc_weights",
         action="store_true",
-        help="Compute per-source MC sum-of-weights and per-class normalization stats.",
+        help="Compute per-source MC sums of weights and the per-class median |w|.",
     )
     add_merge_source_ids_arg(parser)
 
 
 weights = Command(
     name="weights",
-    help="Cache per-source class counts and/or compute MC sum-of-weights and normalization.",
+    help="Cache per-source class counts and/or compute MC sums of weights.",
     run=_weights_run,
     add_args=_add_weights_args,
 )

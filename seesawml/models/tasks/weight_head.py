@@ -328,8 +328,8 @@ def detect_weighted_classifier(cls_task: Any) -> list[str]:
 
     reasons: list[str] = []
 
-    if bool(getattr(cls_task, "use_mc_weights", False)):
-        reasons.append("use_mc_weights=true (per-event MC weight folded into the loss)")
+    if bool(getattr(cls_task, "use_2d_weights", False)):
+        reasons.append("use_2d_weights=true (the per-event 2D weight `w_2d` folded into the loss)")
 
     loss_params = getattr(cls_task, "loss_params", None) or {}
 

@@ -88,7 +88,7 @@ The main supervised task. Multiclass when `len(classes) > 2`, binary otherwise.
 | `loss` | (falls back to global `training.loss`) | Loss block, see [`loss`](#loss). |
 | `class_weights` | `null` | Per-class loss reweighting. `auto` computes power-scaled inverse-frequency weights per source from the count pickles produced by `seesawml weights --class`. A `{class_name: weight}` dict applies an explicit shared-across-sources weight vector through `loss_params.weight`. |
 | `class_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency (equal gradient mass per class), `0.5` = sqrt scaling, `0.0` = uniform. |
-| `use_mc_weights` | `false` | Multiply the per-event loss by the MC weight `view.w`. Pair with the per-source per-class normalization pickles from `seesawml weights --mc` to keep the average normalized weight $\sim 1$ inside each cell. |
+| `use_2d_weights` | `false` | Multiply the per-event loss by the 2D weight `w_2d` of [`Weights2DProcessor`](dataset.md#weights2dprocessor). `collate.modalities_metadata.events` must declare `w_2d`. See [2D weights](dataset.md#2d-weights). |
 
 ### `loss`
 

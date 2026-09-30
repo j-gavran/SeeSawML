@@ -204,7 +204,7 @@ def resolve_class_weights(
 def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
     """Resolve every `class_weights:` entry in a task config to a concrete weight list.
 
-    Walks `model_conf.tasks` (or `model_conf.task`); for each task that
+    Walks `model_conf.tasks`; for each task that
     declares a `class_weights` field, computes the weights and writes them
     onto the task. `model_conf` is mutated in place. Tasks without
     `class_weights` are left untouched.
@@ -255,10 +255,6 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
 
     tasks = model_conf.get("tasks", None)
     if tasks is None:
-        single = model_conf.get("task", None)
-        tasks = [single] if single is not None else None
-
-    if tasks is None:
         return None
 
     classes_global = model_conf.get("classes", None)
@@ -269,9 +265,6 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
     max_ratio = dataset_conf.get("max_class_weight_ratio", None) if hasattr(dataset_conf, "get") else None
 
     for task_cfg in tasks:
-        if not hasattr(task_cfg, "get"):
-            continue
-
         cw_spec = task_cfg.get("class_weights", None)
         if cw_spec is None or cw_spec == "resolved":
             continue

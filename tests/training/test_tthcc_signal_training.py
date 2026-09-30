@@ -307,7 +307,7 @@ def _model_config(
                 "lambda": 1.0,
                 "classes": list(_CLASSES),
                 "loss": {"loss_name": "ce"},
-                "use_mc_weights": False,
+                "use_2d_weights": False,
                 "head": {
                     "n_layers": 0,
                     "dropout": 0.0,

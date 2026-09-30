@@ -564,7 +564,7 @@ class InferenceWrapper(nn.Module):
                 f"InferenceWrapper: classifier task {cfg.task!r} looks trained WEIGHTED "
                 f"({', '.join(reasons)}). The composed posterior pi ~ q * w_bar assumes q is the raw "
                 "unweighted count posterior, otherwise W is double-counted. Verify "
-                "`use_mc_weights: false` and no class/loss weighting."
+                "`use_2d_weights: false` and no class/loss weighting."
             )
 
         self.register_buffer("_log_c", log_c, persistent=False)

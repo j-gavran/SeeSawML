@@ -19,7 +19,7 @@ from seesawml.monitoring.trackers import TrackerTask, build_trackers
 from seesawml.training.class_weights import add_class_weights
 from seesawml.training.finetune import FinetuneSchedule
 from seesawml.training.lr_schedulers import select_nn_lr_scheduler
-from seesawml.training.mc_weights import add_mc_weight_normalization
+from seesawml.training.mc_weights import add_mc_weight_yields
 from seesawml.training.optimizers import select_nn_optimizer, split_no_decay_param_groups
 from seesawml.training.source_weights import add_source_weights
 from seesawml.training.z_per_class import add_weight_head_statistics
@@ -1046,11 +1046,10 @@ def build_unified_module(
     pickles, allowing any user to load a checkpoint without access
     to the training host's auxiliary files.
     """
+    # config modifications that must be done before the tasks are built
     add_class_weights(model_conf, dataset_conf)
     add_source_weights(model_conf, dataset_conf)
-    add_mc_weight_normalization(model_conf, dataset_conf)
-    # Both weight-head families are resolved together: Z = E[W|s,k] is shared
-    # label-shift provenance, while the MDN additionally consumes lambda=median|W|.
+    add_mc_weight_yields(model_conf, dataset_conf)
     add_weight_head_statistics(model_conf, dataset_conf)
 
     builder = TasksBuilder.from_model_conf(model_conf)

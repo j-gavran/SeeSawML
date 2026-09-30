@@ -300,20 +300,15 @@ def _weight_head_kind(task_cfg: Any) -> str | None:
 
 
 def _task_configs(model_conf: DictConfig) -> list[Any]:
-    """Task config entries under `tasks:` (or the single `task:`), `[]` when absent."""
+    """Task config entries under `tasks:`, `[]` when absent."""
     if not hasattr(model_conf, "get"):
         return []
 
     tasks = model_conf.get("tasks", None)
     if tasks is None:
-        single = model_conf.get("task", None)
-        tasks = [single] if single is not None else []
+        return []
 
-    out: list[Any] = []
-    for task_cfg in tasks:
-        if hasattr(task_cfg, "get"):
-            out.append(task_cfg)
-    return out
+    return list(tasks)
 
 
 def _global_classes(model_conf: DictConfig) -> list[Any] | None:
@@ -524,8 +519,6 @@ def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None
 
 
 def add_weight_head_statistics(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Run the immutable-statistics pre-pass for both weight-head families."""
-    # Z must run first: a fresh MDN is identified by `lambda_from_weights: true`,
-    # which the lambda resolver replaces with the "resolved" sentinel.
+    """Weight heads are resolved together: Z = E[W|s,k] is shared, while the MDN additionally uses median|W|."""
     add_z_per_class(model_conf, dataset_conf)
     add_weight_lambdas(model_conf, dataset_conf)

@@ -161,7 +161,6 @@ def test_mc_pickle_persists_median_schema_and_label_mapping(
         "total_w",
         "counts",
         "inverse_labels",
-        "normalization",
         "median_abs_w",
     }
     assert payload["counts"] == {0: 2, 1: 2}

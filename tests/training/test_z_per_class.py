@@ -57,7 +57,7 @@ def _write_mc_pickle(
     """Write a per-source MC-weights pickle matching `calculate_mc_weights`' schema.
 
     The two keys the resolver reads are `sum_w` (signed) and `counts`; the rest
-    (`sum_w2`, `total_w`, `inverse_labels`, `normalization`) mirror the real blob
+    (`sum_w2`, `total_w`, `inverse_labels`) mirror the real blob
     to prove the resolver ignores them.
     """
     mc_dir = os.path.join(results_dir, "mc_class_weights")
@@ -68,7 +68,6 @@ def _write_mc_pickle(
         "total_w": float(sum(sum_w.values())),
         "counts": dict(counts),
         "inverse_labels": {k: str(k) for k in counts},
-        "normalization": {},
     }
     if extra is not None:
         blob.update(extra)
@@ -441,19 +440,8 @@ def test_add_skips_raw_weight_regression_without_classes_or_artifacts(results_di
     assert "z_per_source_class" not in mc.tasks[0]
 
 
-def test_add_single_task_path(results_dir):
-    """`model_conf.task` (singular) is handled like a one-element `tasks`."""
-    ds = _make_dataset_conf(["srcA"])
-    hk = get_hash_key(ds, to_hash=True)
-    _write_mc_pickle(results_dir, "srcA", hk, sum_w={0: 2.0, 1: 2.0}, counts={0: 2, 1: 2})
-
-    mc = OmegaConf.create({"task": {"kind": "mean_weight_regression", "n_classes": 2}})
-    add_z_per_class(mc, ds)
-    assert list(mc.task.z_per_class) == pytest.approx([1.0, 1.0])
-
-
 def test_add_no_tasks_is_noop(results_dir):
-    mc = OmegaConf.create({"classes": ["c0", "c1"]})  # neither tasks nor task
+    mc = OmegaConf.create({"classes": ["c0", "c1"]})  # no tasks
     add_z_per_class(mc, _make_dataset_conf(["srcA"]))  # no error, nothing to do
 
 

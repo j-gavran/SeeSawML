@@ -65,7 +65,7 @@ Cache per-source class counts and/or compute MC sum-of-weights.
 | Flag | Description |
 |---|---|
 | `--class` | Cache per-source class counts. Required when `class_weights: auto` is set on a task. |
-| `--mc` | Compute per-source per-class MC weight statistics: counts, signed and squared sums, clipping normalization, and `median_abs_w`. Required by MC-loss normalization and the weight-regression pre-passes, and supplies the frozen training yields used by prior-corrected discriminants. |
+| `--mc` | Compute per-source per-class MC weight statistics: counts, signed and squared sums, and `median_abs_w`. Required by the weight-regression pre-passes, and supplies the frozen training yields used by prior-corrected discriminants. |
 
 `--class` and `--mc` can be passed together. Writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
 
@@ -75,8 +75,8 @@ Fit per-class 2D weight maps over any two event variables (for example `(pT, |et
 tagging), so a classifier cannot use those variables as a label shortcut. The fit streams the
 sources of `dataset_config` through their readers. It reads the `dataset_config.weights_2d` block and needs the label and
 the two axis branches in `collate.modalities_metadata.events`. Writes one pickle per source, named `<source>_<hash>.p` like the other fitters, to `ANALYSIS_ML_RESULTS_DIR/weights_2d/` (or `weights_2d.save_path`). Apply the map with
-`Weights2DProcessor` in a convert chain or in a training source's `processors` graph. Training
-uses the result through `use_mc_weights: true`. Accepts `--merge-source-ids`. The formulas of the
+`Weights2DProcessor` in a convert chain or in a training source's `processors` graph. The processor
+writes the branch `w_2d`, and training uses it through `use_2d_weights: true`. Accepts `--merge-source-ids`. The formulas of the
 fit, and how to pick `target`, are in the [dataset config reference](../config/dataset.md#how-the-map-is-fitted).
 
 ### `seesawml prepare`
