@@ -40,7 +40,9 @@ Set `epochs: null` for that. Three things follow from it:
   example 20k steps. The stream is reshuffled every epoch, so short epochs still cover
   the dataset over time, but no single epoch is a full pass.
 
-Bound the run with `max_steps`, with `max_time`, or by stopping it yourself. Keep
+Bound the run with `max_steps`, with `max_time`, or by stopping it yourself. With
+[`lr_plateau`](#traininglr_plateau) in `cooldown` mode the run also stops by itself, at the first validation
+after the cooldown. Keep
 [`periodic_checkpointing`](#periodic-checkpointing) on so there is always a recent
 `last.ckpt` to continue from:
 
@@ -276,7 +278,8 @@ seesawml --config-name your_model train \
 ```
 
 **2. Automatic cooldown.** Set `lr_plateau.mode: cooldown`. One run: when the monitored
-metric stalls, the scheduler enters its decay phase once and the run finishes on its own.
+metric stalls, the scheduler enters its decay phase once, and the run stops at the first
+validation after the decay phase.
 
 **3. Automatic drops.** Set `lr_plateau.mode: drop`. The decay phase is never entered.
 Instead the stable learning rate is multiplied by `factor` on every stall, which is what
@@ -301,7 +304,7 @@ Omit the block for the manual two-run flow.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `mode` | `cooldown` | `cooldown` fires once and hands the rest of the run to the decay phase. `drop` stays armed and multiplies the stable learning rate by `factor` on every stall. |
+| `mode` | `cooldown` | `cooldown` fires once and hands the rest of the run to the decay phase, and the run stops at the first validation after it. `drop` stays armed and multiplies the stable learning rate by `factor` on every stall. |
 | `monitor` | `val_metrics/loss` | Metric key to watch. A rising validation loss is the signal WSD cares about, and it moves before accuracy does. |
 | `monitor_mode` | `min` | `min` or `max`. |
 | `patience` | `3` | Validations without improvement before firing. |

@@ -88,6 +88,26 @@ class TestCooldownMode:
         _validate(trigger, trainer, 1.5)
         assert _decay_start(scheduler) == 5000
 
+    def test_the_run_stops_at_the_first_validation_after_the_decay(self) -> None:
+        scheduler = _wsd_scheduler()
+        trigger = LRPlateauTrigger(mode="cooldown", patience=1)
+        trainer = _trainer(scheduler, global_step=500)
+        trainer.should_stop = False
+        trigger.on_train_start(trainer, MagicMock())
+
+        _validate(trigger, trainer, 1.0)
+        _validate(trigger, trainer, 1.1)
+        assert _decay_start(scheduler) == 500
+
+        # the decay phase takes 100 steps, and the run goes on inside it
+        trainer.global_step = 550
+        _validate(trigger, trainer, 0.9)
+        assert trainer.should_stop is False
+
+        trainer.global_step = 600
+        _validate(trigger, trainer, 0.9)
+        assert trainer.should_stop is True
+
     def test_improvement_resets_the_counter(self) -> None:
         scheduler = _wsd_scheduler()
         trigger = LRPlateauTrigger(mode="cooldown", patience=2)

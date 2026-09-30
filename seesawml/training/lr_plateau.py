@@ -13,8 +13,9 @@ class LRPlateauTrigger(L.Callback):
     ----------
     mode : str
         `cooldown` fires once and hands the rest of the run to the scheduler's decay
-        phase. `drop` stays armed and multiplies the stable learning rate by `factor`
-        on every stall (ReduceLROnPlateau style, but keeping the warmup phase).
+        phase. The run stops at the first validation after the decay phase. `drop`
+        stays armed and multiplies the stable learning rate by `factor` on every stall
+        (ReduceLROnPlateau style, but keeping the warmup phase).
     monitor : str
         Metric key in `trainer.callback_metrics`. A rising validation loss is the
         signal WSD cares about, and it moves before accuracy does.
@@ -118,7 +119,20 @@ class LRPlateauTrigger(L.Callback):
         return value > self._best + self.min_delta
 
     def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
-        if not self._armed or trainer.sanity_checking:
+        if trainer.sanity_checking:
+            return None
+
+        # a fired cooldown ends the run at the first validation after its decay phase
+        if not self._armed:
+            scheduler = self._scheduler
+            if scheduler is None or scheduler.decay_start_step is None or scheduler.decay_steps is None:
+                return None
+
+            decay_end = scheduler.decay_start_step + scheduler.decay_steps
+            if trainer.global_step >= decay_end:
+                logger.info(f"lr_plateau: the WSD cooldown ended at step {decay_end}, stopping the run.")
+                trainer.should_stop = True
+
             return None
 
         # under DDP every rank runs this
