@@ -379,6 +379,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
             os.makedirs(source_output, exist_ok=True)
 
             existing = glob.glob(os.path.join(source_output, "p*.hdf5"))
+            existing += glob.glob(os.path.join(source_output, "fold_*", "p*.hdf5"))
             for f in existing:
                 os.remove(f)
 
@@ -448,9 +449,18 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
 
     if shuffle_piles:
         for source_output in source_outputs:
-            logger.info(f"Shuffling the piles in {source_output} with seed {shuffle_seed}.")
+            # with k-folding the writer puts the piles into one directory per fold
+            pattern = "p*.hdf5"
+            if glob.glob(os.path.join(source_output, "fold_*", "p*.hdf5")):
+                pattern = "fold_*/p*.hdf5"
+
+            logger.info(f"Shuffling the piles {pattern} in {source_output} with seed {shuffle_seed}.")
             PileShuffler(
-                source_output, seed=shuffle_seed, n_workers=_shuffle_workers(num_workers), overwrite=True
+                source_output,
+                seed=shuffle_seed,
+                n_workers=_shuffle_workers(num_workers),
+                glob_pattern=pattern,
+                overwrite=True,
             ).run()
 
 

@@ -288,6 +288,27 @@ def test_sources_with_the_same_output_share_the_piles(tmp_path: Path) -> None:
     assert sorted(set(source_ids)) == [0, 1]
 
 
+def test_second_convert_replaces_the_fold_piles(tmp_path: Path) -> None:
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    _write_parquet(in_dir)
+
+    cfg = _config("parquet", [str(in_dir / "*.parquet")], None, None, 0)
+    cfg["processors"]["start_graph"]["PileWriterProcessor"].update({"kfolds_modulo": 2, "kfolds_field": "eventNumber"})
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    # the writer appends, so the second run must start from empty fold directories
+    for _ in range(2):
+        convert_to_hdf5(OmegaConf.create(cfg), output_root=str(out_dir))
+
+    numbers = []
+    for fold in range(2):
+        numbers.extend(_read_piles(out_dir / "src" / f"fold_{fold}")[0])
+
+    assert sorted(numbers) == EVENT_NUMBER.tolist()
+
+
 def test_shuffle_piles_permutes_inside_every_pile(tmp_path: Path) -> None:
     plain = _read_piles(_convert(tmp_path, "parquet", 0))
     shuffled = _read_piles(_convert(tmp_path / "shuffled", "parquet", 0, shuffle_piles=True))
@@ -297,6 +318,33 @@ def test_shuffle_piles_permutes_inside_every_pile(tmp_path: Path) -> None:
 
     order = np.argsort(shuffled[0])
     assert [shuffled[2][i] for i in order] == _jagged(JET_PT)
+
+
+def test_shuffle_piles_permutes_the_piles_of_every_fold(tmp_path: Path) -> None:
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    _write_parquet(in_dir)
+
+    folds: dict[bool, list[tuple[list[int], list[int], list[list[float]], list[list[float]]]]] = {}
+    for shuffle in (False, True):
+        cfg = _config("parquet", [str(in_dir / "*.parquet")], None, None, 0, shuffle_piles=shuffle)
+        # `deque` fills the piles in a fixed order, so only the shuffle can change it
+        cfg["processors"]["start_graph"]["PileWriterProcessor"].update(
+            {"kfolds_modulo": 2, "kfolds_field": "eventNumber", "pile_assignment": "deque"}
+        )
+
+        out_dir = tmp_path / f"out_{shuffle}"
+        out_dir.mkdir()
+        convert_to_hdf5(OmegaConf.create(cfg), output_root=str(out_dir))
+        folds[shuffle] = [_read_piles(out_dir / "src" / f"fold_{fold}") for fold in range(2)]
+
+    for plain, shuffled in zip(folds[False], folds[True]):
+        assert sorted(shuffled[0]) == sorted(plain[0])
+        assert shuffled[0] != plain[0]
+
+        # the jets move with their events
+        order, plain_order = np.argsort(shuffled[0]), np.argsort(plain[0])
+        assert [shuffled[2][i] for i in order] == [plain[2][i] for i in plain_order]
 
 
 def test_hdf5_piles_are_not_an_input(tmp_path: Path) -> None:

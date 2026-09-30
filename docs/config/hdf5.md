@@ -201,7 +201,8 @@ labels of each dataset their own range.
 The writer sends each block of `default_chunk_shape` events to a pile of the subset of its worker,
 so a pile holds blocks of many files but keeps the sequence inside a block. `shuffle_piles: true`
 runs `PileShuffler` on each output directory after the conversion. The shuffler gives the events of
-one pile a new sequence with the seed `shuffle_seed`. It does not move an event to another pile, so
+one pile a new sequence with the seed `shuffle_seed`. With k-folding it shuffles the piles of every
+`fold_{k}` directory. It does not move an event to another pile, so
 `step_size_split: true` is what puts every class into every pile in the first place.
 
 ## `PileWriterProcessor`
