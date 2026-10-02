@@ -218,6 +218,67 @@ class TestWSDResume:
         assert scheduler.decay_start_step is None
 
 
+class TestWSDDecayStepsPerc:
+    """`decay_steps_perc` sets the decay length from the stable-phase steps."""
+
+    def test_both_set_raises(self) -> None:
+        with pytest.raises(ValueError, match="not both"):
+            _scheduler(decay_steps_perc=0.1)
+
+    def test_non_positive_raises(self) -> None:
+        with pytest.raises(ValueError, match="decay_steps_perc"):
+            _scheduler(decay_steps=None, decay_steps_perc=0.0)
+
+    def test_no_decay_steps_before_the_decay_starts(self) -> None:
+        scheduler = _scheduler(decay_steps=None, decay_steps_perc=0.1)
+        assert _run_to(scheduler, 5000) == pytest.approx(1e-3)
+        assert scheduler.decay_steps is None
+        assert scheduler.stable_steps is None
+
+    def test_start_decay_counts_the_stable_steps(self) -> None:
+        # warmup ends at step 100, so 4900 stable steps and a decay of 490
+        scheduler = _scheduler(decay_steps=None, decay_steps_perc=0.1)
+        _run_to(scheduler, 5000)
+        scheduler.start_decay(5000)
+
+        assert scheduler.stable_steps == 4900
+        assert scheduler.decay_steps == 490
+        assert _run_to(scheduler, 5245) == pytest.approx(1e-5 + 0.5 * (1e-3 - 1e-5))
+        assert _run_to(scheduler, 5490) == pytest.approx(1e-5)
+
+    def test_decay_start_step_in_the_config(self) -> None:
+        scheduler = _scheduler(decay_steps=None, decay_steps_perc=0.25, decay_start_step=500)
+        assert scheduler.stable_steps == 400
+        assert scheduler.decay_steps == 100
+
+    def test_decay_during_warmup_is_one_step(self) -> None:
+        scheduler = _scheduler(decay_steps=None, decay_steps_perc=0.1, decay_start_step=50)
+        assert scheduler.stable_steps == 0
+        assert scheduler.decay_steps == 1
+
+    def test_stable_steps_are_in_the_state(self) -> None:
+        fired = _scheduler(decay_steps=None, decay_steps_perc=0.1)
+        _run_to(fired, 5000)
+        fired.start_decay(5000)
+        state = fired.state_dict()
+
+        assert state["stable_steps"] == 4900
+        assert state["decay_steps"] == 490
+
+    def test_resume_sets_decay_steps_from_the_checkpoint_start(self) -> None:
+        fired = _scheduler(decay_steps=None, decay_steps_perc=0.1)
+        _run_to(fired, 5000)
+        fired.start_decay(5000)
+        state = _run_and_state(fired, 5100)
+
+        resumed = _scheduler(decay_steps=None, decay_steps_perc=0.1)
+        resumed.load_state_dict(state)
+
+        assert resumed.decay_start_step == 5000
+        assert resumed.stable_steps == 4900
+        assert resumed.decay_steps == 490
+
+
 def _run_step(scheduler: WSDScheduler) -> WSDScheduler:
     scheduler.step()
     return scheduler

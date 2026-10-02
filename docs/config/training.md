@@ -255,7 +255,8 @@ once `decay_start_step` becomes known.
 |-----|---------|-------------|
 | `warmup_steps` | (required) | Linear warmup length in optimizer steps. `0` starts straight at `max_lr`. |
 | `max_lr` | (required) | Stable-phase learning rate. |
-| `decay_steps` | `null` | Length of the decay phase in optimizer steps. Leave it out for a run that never decays, such as [`lr_plateau`](#traininglr_plateau) in `drop` mode. Asking for a decay without it is an error. |
+| `decay_steps` | `null` | Length of the decay phase in optimizer steps. Leave it out for a run that never decays, such as [`lr_plateau`](#traininglr_plateau) in `drop` mode. Asking for a decay without it or `decay_steps_perc` is an error. |
+| `decay_steps_perc` | `null` | Length of the decay phase as a fraction of the stable-phase steps, `0.1` is 10%. Set this or `decay_steps`, not both. |
 | `min_lr` | `1e-6` | Learning rate at step 0. |
 | `final_lr` | `1e-6` | Learning rate at the end of the decay phase, held from then on. `null` keeps the default. |
 | `anneal_strategy` | `linear` | Cooldown shape: `linear`, `inv_sqrt` ($1-\sqrt{p}$) or `cos`. `null` keeps the default. |
@@ -277,6 +278,8 @@ seesawml --config-name your_model train \
   backbone_config.checkpoint.continue_training=true
 ```
 
+With `decay_steps_perc`, the decay length is `decay_steps_perc x (N - warmup_steps)`.
+
 **2. Automatic cooldown.** Set `lr_plateau.mode: cooldown`. One run: when the monitored
 metric stalls, the scheduler enters its decay phase once, and the run stops at the first
 validation after the decay phase.
@@ -287,9 +290,10 @@ Instead the stable learning rate is multiplied by `factor` on every stall, which
 
 !!! warning "The schedule comes from the config, not from the checkpoint"
     `WSDScheduler.load_state_dict` restores only the step counter. Everything else, the
-    learning rates, `decay_steps`, `anneal_strategy`, comes from the YAML of the run
-    being started. Without this, a cooldown run resuming a stable-phase checkpoint would
-    inherit that checkpoint's `decay_start_step: null` and silently never anneal.
+    learning rates, `decay_steps`, `decay_steps_perc`, `anneal_strategy`, comes from the
+    YAML of the run being started. Without this, a cooldown run resuming a stable-phase
+    checkpoint would inherit that checkpoint's `decay_start_step: null` and silently never
+    anneal.
 
     `decay_start_step` is the one exception: when the config leaves it `null`, the value
     in the checkpoint is used instead, so a cooldown that `lr_plateau` started survives a

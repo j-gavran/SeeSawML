@@ -444,6 +444,9 @@ class WSDScheduler(LRScheduler):
     decay_steps : int | None
         Length of the decay phase in optimizer steps. `None` for a run that never decays
         (`lr_plateau` in `drop` mode), which turns any request for a decay into an error.
+    decay_steps_perc : float | None
+        Length of the decay phase as a fraction of the stable-phase steps, `0.1` is 10%.
+        Set this or `decay_steps`, not both.
     min_lr : float
         Learning rate at step 0.
     final_lr : float | None
@@ -462,6 +465,7 @@ class WSDScheduler(LRScheduler):
         warmup_steps: int,
         max_lr: float,
         decay_steps: int | None = None,
+        decay_steps_perc: float | None = None,
         min_lr: float = 1e-6,
         final_lr: float | None = None,
         anneal_strategy: str | None = None,
@@ -474,6 +478,12 @@ class WSDScheduler(LRScheduler):
         if decay_steps is not None and decay_steps < 1:
             raise ValueError(f"decay_steps must be >= 1 or None, got {decay_steps}.")
 
+        if decay_steps_perc is not None and decay_steps_perc <= 0.0:
+            raise ValueError(f"decay_steps_perc must be > 0 or None, got {decay_steps_perc}.")
+
+        if decay_steps is not None and decay_steps_perc is not None:
+            raise ValueError("Set decay_steps or decay_steps_perc, not both.")
+
         if anneal_strategy is not None and anneal_strategy not in ("linear", "inv_sqrt", "cos"):
             raise ValueError(f"anneal_strategy must be linear, inv_sqrt or cos, got {anneal_strategy!r}.")
 
@@ -483,24 +493,35 @@ class WSDScheduler(LRScheduler):
         self.warmup_steps = int(warmup_steps)
         self.max_lr = float(max_lr)
         self.decay_steps = None if decay_steps is None else int(decay_steps)
+        self.decay_steps_perc = None if decay_steps_perc is None else float(decay_steps_perc)
         self.min_lr = float(min_lr)
 
         # the three decay settings may all be null when the run never decays
         self.final_lr = 1e-6 if final_lr is None else float(final_lr)
         self.anneal_strategy = "linear" if anneal_strategy is None else str(anneal_strategy)
-        self.decay_start_step = None if decay_start_step is None else int(decay_start_step)
+        self.decay_start_step: int | None = None
+        self.stable_steps: int | None = None
 
         # a config that names the step wins over the checkpoint's, see `load_state_dict`
         self.decay_start_from_config = decay_start_step is not None
 
-        if self.decay_start_step is not None:
-            self._require_decay_steps()
+        if decay_start_step is not None:
+            self._set_decay_start(decay_start_step)
 
         super().__init__(optimizer, last_epoch)
 
     def _require_decay_steps(self) -> None:
-        if self.decay_steps is None:
-            raise ValueError("Set decay_steps to run the decay phase.")
+        if self.decay_steps is None and self.decay_steps_perc is None:
+            raise ValueError("Set decay_steps or decay_steps_perc to run the decay phase.")
+
+    def _set_decay_start(self, step: int) -> None:
+        """Set the decay start, count the stable-phase steps and set `decay_steps` from `decay_steps_perc`."""
+        self._require_decay_steps()
+        self.decay_start_step = int(step)
+        self.stable_steps = max(self.decay_start_step - self.warmup_steps, 0)
+
+        if self.decay_steps_perc is not None:
+            self.decay_steps = max(round(self.decay_steps_perc * self.stable_steps), 1)
 
     def _lr_at(self, step: int) -> float:
         if step < self.warmup_steps:
@@ -530,11 +551,10 @@ class WSDScheduler(LRScheduler):
             logger.info(f"WSD decay already set to start at step {self.decay_start_step}, ignoring start_decay.")
             return None
 
-        self._require_decay_steps()
-        self.decay_start_step = int(step)
+        self._set_decay_start(step)
         logger.info(
-            f"WSD decay starts at step {self.decay_start_step}: {self.max_lr:.3e} -> {self.final_lr:.3e} "
-            f"over {self.decay_steps} steps ({self.anneal_strategy})."
+            f"WSD decay starts at step {self.decay_start_step} after {self.stable_steps} stable steps: "
+            f"{self.max_lr:.3e} -> {self.final_lr:.3e} over {self.decay_steps} steps ({self.anneal_strategy})."
         )
 
     def drop_lr(self, factor: float, min_lr: float) -> float:
@@ -555,8 +575,7 @@ class WSDScheduler(LRScheduler):
         if not self.decay_start_from_config:
             checkpoint_start = state_dict.get("decay_start_step", None)
             if checkpoint_start is not None:
-                self._require_decay_steps()
-                self.decay_start_step = int(checkpoint_start)
+                self._set_decay_start(checkpoint_start)
                 logger.info(f"WSD decay start restored from checkpoint: step {self.decay_start_step}.")
 
 
