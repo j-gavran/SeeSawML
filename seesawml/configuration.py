@@ -82,6 +82,7 @@ class Configuration:
         classes = self._resolved(self.tasks_config.get("classes", None))
 
         trackers = self._resolved(self.trackers_config.get("trackers", None))
+        tracker_composition = self._resolved(self.trackers_config.get("composition", None))
         training = self._resolved(self.training_config.training)
 
         merged: dict[str, Any] = {
@@ -98,6 +99,8 @@ class Configuration:
             merged["stream_fuser"] = stream_fuser
         if trackers is not None:
             merged["trackers"] = trackers
+        if tracker_composition is not None:
+            merged["tracker_composition"] = tracker_composition
         if classes is not None:
             merged["classes"] = classes
 

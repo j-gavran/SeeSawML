@@ -200,7 +200,7 @@ def test_resolve_zk_nonpositive_raises(results_dir):
     # class 1 has a net-negative signed sum -> Z_1 < 0
     _write_mc_pickle(results_dir, "srcA", hk, sum_w={0: 4.0, 1: -2.0, 2: 4.0}, counts={0: 4, 1: 4, 2: 4})
 
-    with pytest.raises(ValueError, match=r"non-positive or non-finite pooled signed-weight mean"):
+    with pytest.raises(ValueError, match=r"non-positive or non-finite Z_k"):
         resolve_z_per_class(ds, n_classes=3, class_names=["c0", "c1", "c2"])
 
 
@@ -477,7 +477,7 @@ def test_add_then_task_from_config_consumes_field(results_dir):
 
 
 def test_add_weight_lambdas_absent_cell_names_no_events(tmp_path, monkeypatch) -> None:
-    """An absent (source, class) cell must fail with "has no events", not with a
+    """An absent (source, class) element must fail with "has no events", not with a
     misleading complaint about the zero default median."""
     import pickle
 

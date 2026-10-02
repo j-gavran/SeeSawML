@@ -102,24 +102,62 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
 REJECTION_WORKING_POINTS: tuple[float, ...] = (0.3, 0.5, 0.7, 0.85)
 
 
+def weighted_roc_curve(scores: np.ndarray, is_signal: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """ROC points `(fpr, tpr)` of the cuts `score >= threshold`, every event counting with its weight.
+
+    Events with equal scores make one point. Signed weights are allowed, the curve can then step back.
+    Both classes must have a positive summed weight.
+    """
+    order = np.argsort(-scores, kind="stable")
+    sorted_scores = scores[order]
+    sorted_signal = is_signal[order]
+    signal_weights = np.where(sorted_signal, weights[order], 0.0)
+    background_weights = np.where(sorted_signal, 0.0, weights[order])
+
+    # the last event of each run of equal scores closes one cut
+    last_of_run = np.append(np.flatnonzero(np.diff(sorted_scores)), sorted_scores.size - 1)
+    tps = np.append(0.0, np.cumsum(signal_weights)[last_of_run])
+    fps = np.append(0.0, np.cumsum(background_weights)[last_of_run])
+    return fps / fps[-1], tps / tps[-1]
+
+
 def rejection_at_efficiency(fpr: np.ndarray, tpr: np.ndarray, target_eff: float, eps: float = 1e-6) -> float:
-    """Background rejection 1 / eps_bkg at a fixed signal efficiency."""
-    eps_bkg = float(np.interp(target_eff, tpr, fpr))
+    """Background rejection `1 / eps_bkg` of the tightest cut that reaches the signal efficiency `target_eff`.
+
+    `eps_bkg` is interpolated between the two points around the first crossing, so a curve that steps
+    back (signed weights) still gives one answer.
+    """
+    reached = np.flatnonzero(tpr >= target_eff)
+    if reached.size == 0:
+        return 1.0 / max(float(fpr[-1]), eps)
+
+    idx = int(reached[0])
+    if idx == 0:
+        return 1.0 / max(float(fpr[0]), eps)
+
+    fraction = (target_eff - tpr[idx - 1]) / (tpr[idx] - tpr[idx - 1])
+    eps_bkg = float(fpr[idx - 1] + fraction * (fpr[idx] - fpr[idx - 1]))
     return 1.0 / max(eps_bkg, eps)
 
 
 def compute_rejection_working_points(
     scores: np.ndarray,
     is_signal: np.ndarray,
+    weights: np.ndarray,
     working_points: tuple[float, ...] = REJECTION_WORKING_POINTS,
 ) -> tuple[np.ndarray, np.ndarray, dict[float, float]]:
-    """ROC arrays plus background rejection at each fixed signal-efficiency WP."""
-    is_signal = is_signal.astype(int)
-    if is_signal.size == 0 or is_signal.min() == is_signal.max():
+    """ROC arrays plus background rejection at each fixed signal-efficiency WP, every event counting with its weight."""
+    is_signal = is_signal.astype(bool)
+
+    # a short eval (e.g. the sanity check) can miss a class, or sum a class to a weight <= 0
+    if float(weights[is_signal].sum()) <= 0.0 or float(weights[~is_signal].sum()) <= 0.0:
         return np.array([]), np.array([]), {}
 
-    fpr, tpr, _ = roc_curve(is_signal, scores)
-    rej = {float(wp): rejection_at_efficiency(fpr, tpr, float(wp)) for wp in working_points}
+    fpr, tpr = weighted_roc_curve(scores, is_signal, weights)
+    rej: dict[float, float] = {}
+    for wp in working_points:
+        rej[float(wp)] = rejection_at_efficiency(fpr, tpr, float(wp))
+
     return fpr, tpr, rej
 
 
@@ -133,7 +171,7 @@ def plot_binary_bkg_rej_vs_sig_eff(
 ) -> None:
     fig, ax = plt.subplots(figsize=(7.0, 6.25))
 
-    ax.plot(tpr, 1 / (fpr + 1e-6), color="C0", lw=2.5)
+    ax.plot(tpr, 1.0 / np.maximum(fpr, 1e-6), color="C0", lw=2.5)
     ax.set_xlim((0.0, 1.0))
     ax.set_xlabel(r"Signal Efficiency $\varepsilon_\mathrm{sig}$", fontsize=16)
     ax.set_ylabel(r"Background Rejection $\varepsilon_\mathrm{bkg}^{-1}$", fontsize=16)
@@ -418,18 +456,18 @@ def plot_multiclass_one_vs_rest_roc(
     class_labels: dict[str, int],
     save_path: str,
     save_postfix: str,
+    weights: np.ndarray,
 ) -> None:
     num_classes = len(class_labels)
     fpr, tpr, roc_auc = {}, {}, {}
 
-    y_ohe = np.eye(num_classes)[y_true.reshape(-1)]
-
     for i in range(num_classes):
-        if y_ohe[:, i].sum() == 0:
+        is_class = y_true.reshape(-1) == i
+        if float(weights[is_class].sum()) <= 0.0 or float(weights[~is_class].sum()) <= 0.0:
             continue
 
-        fpr[i], tpr[i], _ = roc_curve(y_ohe[:, i], y_pred[:, i])
-        roc_auc[i] = auc(fpr[i], tpr[i])
+        fpr[i], tpr[i] = weighted_roc_curve(y_pred[:, i], is_class, weights)
+        roc_auc[i] = float(np.trapezoid(tpr[i], fpr[i]))
 
     inverse_class_labels = {v: k for k, v in class_labels.items()}
 
@@ -511,6 +549,7 @@ def plot_multiclass_one_vs_rest_score(
     class_labels: dict[str, int],
     save_path: str,
     save_postfix: str,
+    weights: np.ndarray,
     nbins: int = 100,
 ) -> None:
     inverse_class_labels = {v: k for k, v in class_labels.items()}
@@ -538,6 +577,7 @@ def plot_multiclass_one_vs_rest_score(
         ax.hist(
             signal_scores,
             bins=bins,
+            weights=weights[signal_mask],
             histtype="step",
             label=f"Signal: {signal_label} (One-vs-Rest)",
             lw=2.0,
@@ -547,6 +587,7 @@ def plot_multiclass_one_vs_rest_score(
         ax.hist(
             background_scores,
             bins=bins,
+            weights=weights[background_mask],
             histtype="step",
             label="Background: rest",
             lw=2.0,

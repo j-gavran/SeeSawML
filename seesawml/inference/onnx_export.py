@@ -34,10 +34,6 @@ from seesawml.utils.logging import logger
 _DEFAULT_OPSET: int = 17
 
 
-def _flat_input_name(cfg: InferenceConfig) -> str:
-    return "X_events" if cfg.jagged else "X"
-
-
 def _jagged_input_name(m: InferenceJaggedModality) -> str:
     return m.onnx_input if m.onnx_input is not None else f"X_{m.modality}"
 
@@ -117,9 +113,6 @@ def _build_metadata(
     if cfg.num_classes is None:
         output = "logits"
     elif cfg.weight_task is not None:
-        # `physical_posterior` is accepted by the same C++ whitelist as `probabilities`
-        # (JaggedMLManager.cxx / MLManagerBase.cxx test for either), so naming it costs
-        # nothing at load time and makes `isComposedPosterior()` report the truth.
         output = "physical_posterior"
     else:
         output = "probabilities"
@@ -132,7 +125,7 @@ def _build_metadata(
         for fm in cfg.flat:
             flat_cols.extend(fm.columns)
 
-        feature_names[_metadata_key(_flat_input_name(cfg))] = flat_cols
+        feature_names[_metadata_key("X_events")] = flat_cols
 
     for jm in cfg.jagged:
         cols = list(jm.columns)
@@ -152,7 +145,6 @@ def _build_metadata(
             "classifier_task": cfg.task,
             "weight_task": cfg.weight_task,
             "composition_eps": cfg.composition_eps,
-            "constant_wbar": cfg.constant_wbar,
         }
 
     return ONNXMetadata(
@@ -375,13 +367,8 @@ class ONNXExporter:
         self.fold = fold
         self.n_folds = n_folds
 
-        # a composed graph with `num_classes: null` exports cleanly and is then
-        # rejected by the C++ loader, which is a slow way to find out
         if inference_cfg.weight_task is not None and inference_cfg.num_classes is None:
-            raise ValueError(
-                "ONNXExporter: a composed export needs `num_classes: <K>`. With `null` the graph emits raw "
-                "logits, which the C++ JaggedMLManager rejects; `null` is correct only for closure."
-            )
+            raise ValueError("A composed export needs `num_classes: <K>`.")
 
         self.wrapper = InferenceWrapper(backbone=backbone, cfg=inference_cfg)
 
@@ -414,7 +401,7 @@ class ONNXExporter:
     def _input_names(self) -> list[str]:
         names: list[str] = []
         if self.inference_cfg.flat:
-            names.append(_flat_input_name(self.inference_cfg))
+            names.append("X_events")
 
         for jm in self.inference_cfg.jagged:
             names.append(_jagged_input_name(jm))
@@ -429,7 +416,7 @@ class ONNXExporter:
 
         if self.inference_cfg.flat:
             # flat input has only batch dim 0 dynamic
-            axes[_flat_input_name(self.inference_cfg)] = {0: "batch"}
+            axes["X_events"] = {0: "batch"}
 
         for jm in self.inference_cfg.jagged:
             axes[_jagged_input_name(jm)] = {0: "batch", 1: f"max_{jm.modality}"}

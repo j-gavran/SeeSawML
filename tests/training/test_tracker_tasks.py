@@ -1,8 +1,12 @@
 import numpy as np
 import pytest
 import torch
-from sklearn.metrics import roc_auc_score, roc_curve
 from seesawml.analysis.significance import binned_significance, compute_signal_score, significance
+from seesawml.monitoring.tracker_plotting import (
+    plot_binary_bkg_rej_vs_sig_eff,
+    rejection_at_efficiency,
+    weighted_roc_curve,
+)
 from seesawml.monitoring.tracker_tasks import (
     BackgroundRejectionTrackerTask,
     BinaryConfusionMatrixTrackerTask,
@@ -15,9 +19,9 @@ from seesawml.monitoring.tracker_tasks import (
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
-from seesawml.monitoring.tracker_plotting import plot_binary_bkg_rej_vs_sig_eff, rejection_at_efficiency
 from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask, build_trackers
 from seesawml.registry import TRACKER_REGISTRY, register_tracker
+from sklearn.metrics import roc_auc_score, roc_curve
 
 
 class _View:
@@ -709,3 +713,178 @@ def test_bkg_rej_plot_written_for_fractional_working_points(tmp_path) -> None:
     plot_binary_bkg_rej_vs_sig_eff(fpr, tpr, str(tmp_path), "wp", working_points=(0.99, 0.995))
 
     assert (tmp_path / "bkg_rej_vs_sig_eff_curve_wp.pdf").exists()
+
+
+def _prior_dominated_batch() -> tuple[torch.Tensor, _View]:
+    """Composed logits `log(Y_k p(x|k))` with class totals `Y = [2, 198]`.
+
+    Each event has `p(x|true class) = 0.9`. The plain argmax picks class 1 everywhere, the prior-free
+    argmax picks the true class.
+    """
+    totals = torch.tensor([2.0, 198.0])
+    likelihood = torch.tensor([[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]])
+    logits = torch.log(totals * likelihood)
+    view = _View(y=torch.tensor([0, 0, 1, 1]), w=torch.tensor([1.0, 1.0, 99.0, 99.0]))
+    return logits, view
+
+
+def test_confusion_matrix_remove_priors_decides_on_the_likelihood() -> None:
+    logits, view = _prior_dominated_batch()
+
+    plain = MulticlassConfusionMatrixTrackerTask(n_classes=2, plot=True)
+    plain.update(logits, view)
+    assert float(plain.compute()["accuracy"]) == pytest.approx(0.5)
+
+    tracker = MulticlassConfusionMatrixTrackerTask(n_classes=2, plot=True)
+    tracker.remove_priors = True
+    tracker.update(logits[:2], _View(y=view.y[:2], w=view.w[:2]))
+    tracker.update(logits[2:], _View(y=view.y[2:], w=view.w[2:]))
+    assert float(tracker.compute()["accuracy"]) == pytest.approx(1.0)
+
+    assert tracker._plot_cache is not None
+    counts, weighted = tracker._plot_cache
+    assert weighted is not None
+    np.testing.assert_array_equal(counts, [[2, 0], [0, 2]])
+    np.testing.assert_allclose(weighted, [[2.0, 0.0], [0.0, 198.0]])
+
+
+def test_confusion_matrix_remove_priors_needs_a_positive_class_total() -> None:
+    tracker = MulticlassConfusionMatrixTrackerTask(n_classes=2)
+    tracker.remove_priors = True
+    tracker.update(torch.zeros(2, 2), _View(y=torch.tensor([0, 1]), w=torch.tensor([1.0, -1.0])))
+
+    with pytest.raises(ValueError, match="positive summed weight"):
+        tracker.compute()
+
+
+def test_auroc_remove_priors_plots_the_prior_free_scores() -> None:
+    logits, view = _prior_dominated_batch()
+    tracker = MulticlassAUROCTrackerTask(n_classes=2, plot=True)
+    tracker.remove_priors = True
+    tracker.update(logits, view)
+    tracker.compute()
+
+    assert tracker._plot_cache is not None
+    y_pred, _, _ = tracker._plot_cache
+    np.testing.assert_allclose(y_pred, [[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]], rtol=1e-6)
+
+
+# --------------------------------------------------------------------------------------
+# weighted ROC, AUROC and background rejection, signed weights included
+# --------------------------------------------------------------------------------------
+
+
+def _weighted_toy(n: int = 400, seed: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Signal scores above the background ones on average, with ties and positive weights."""
+    rng = np.random.default_rng(seed)
+    scores = np.round(np.concatenate([rng.normal(1.0, 1.0, n), rng.normal(0.0, 1.0, n)]), 1)
+    is_signal = np.concatenate([np.ones(n, dtype=bool), np.zeros(n, dtype=bool)])
+    weights = rng.uniform(0.1, 3.0, 2 * n)
+    return scores, is_signal, weights
+
+
+def test_weighted_roc_curve_matches_sklearn_for_positive_weights() -> None:
+    scores, is_signal, weights = _weighted_toy()
+    fpr, tpr = weighted_roc_curve(scores, is_signal, weights)
+    fpr_ref, tpr_ref, _ = roc_curve(is_signal, scores, sample_weight=weights, drop_intermediate=False)
+
+    np.testing.assert_allclose(fpr, fpr_ref)
+    np.testing.assert_allclose(tpr, tpr_ref)
+    assert float(np.trapezoid(tpr, fpr)) == pytest.approx(roc_auc_score(is_signal, scores, sample_weight=weights))
+
+
+def test_weighted_auc_with_signed_weights_is_the_pair_sum() -> None:
+    """With signed weights the AUC is the weighted share of (signal, background) pairs in the right order."""
+    scores = np.array([0.9, 0.7, 0.7, 0.4, 0.8, 0.7, 0.3, 0.1])
+    is_signal = np.array([True, True, True, True, False, False, False, False])
+    weights = np.array([1.0, -0.5, 2.0, 1.0, 0.5, 1.5, -0.3, 1.0])
+
+    fpr, tpr = weighted_roc_curve(scores, is_signal, weights)
+
+    pair_sum = 0.0
+    for s, ws in zip(scores[is_signal], weights[is_signal]):
+        for b, wb in zip(scores[~is_signal], weights[~is_signal]):
+            pair_sum += ws * wb * (1.0 if s > b else 0.5 if s == b else 0.0)
+    expected = pair_sum / (weights[is_signal].sum() * weights[~is_signal].sum())
+
+    assert float(np.trapezoid(tpr, fpr)) == pytest.approx(expected)
+
+
+def test_rejection_at_efficiency_takes_the_first_crossing() -> None:
+    """A curve that steps back reaches the efficiency first between the second and the third point."""
+    fpr = np.array([0.0, 0.1, 0.3, 0.2, 1.0])
+    tpr = np.array([0.0, 0.4, 0.8, 0.6, 1.0])
+
+    # eps_bkg = 0.1 + (0.5 - 0.4) / (0.8 - 0.4) * (0.3 - 0.1) = 0.15
+    assert rejection_at_efficiency(fpr, tpr, 0.5) == pytest.approx(1.0 / 0.15)
+
+
+def test_binary_roc_weighted_auroc_matches_sklearn() -> None:
+    scores, is_signal, weights = _weighted_toy()
+    logits = torch.logit(torch.tensor(1.0 / (1.0 + np.exp(-scores)), dtype=torch.float64)).float().unsqueeze(-1)
+    view = _View(y=torch.tensor(is_signal.astype(np.int64)), w=torch.tensor(weights))
+
+    weighted = BinaryROCTrackerTask(weighted=True)
+    weighted.update(logits, view)
+    counted = BinaryROCTrackerTask()
+    counted.update(logits, view)
+
+    assert float(weighted.compute()["auroc"]) == pytest.approx(
+        roc_auc_score(is_signal, scores, sample_weight=weights), rel=1e-5
+    )
+    assert float(counted.compute()["auroc"]) == pytest.approx(roc_auc_score(is_signal, scores), rel=1e-5)
+
+
+def test_multiclass_auroc_weighted_ovr_matches_sklearn() -> None:
+    rng = np.random.default_rng(1)
+    n = 300
+    y = torch.tensor(rng.integers(0, 3, n))
+    logits = torch.randn(n, 3) + 1.5 * torch.nn.functional.one_hot(y, 3)
+    weights = torch.tensor(rng.uniform(0.1, 3.0, n))
+
+    tracker = MulticlassAUROCTrackerTask(n_classes=3, weighted=True)
+    tracker.update(logits, _View(y=y, w=weights))
+    probs = torch.softmax(logits, dim=-1).numpy()
+
+    expected = roc_auc_score(y.numpy(), probs, multi_class="ovr", average="macro", sample_weight=weights.numpy())
+    assert float(tracker.compute()["auroc"]) == pytest.approx(expected, rel=1e-5)
+
+
+def test_background_rejection_uses_the_weights() -> None:
+    rng = np.random.default_rng(2)
+    n = 400
+    y = torch.tensor(np.concatenate([np.zeros(n), np.ones(n), 2 * np.ones(n)]).astype(np.int64))
+    logits = torch.randn(3 * n, 3) + 1.5 * torch.nn.functional.one_hot(y, 3)
+    weights = torch.tensor(rng.uniform(0.1, 5.0, 3 * n))
+    view = _View(y=y, w=weights)
+
+    weighted = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, weighted=True)
+    weighted.update(logits, view)
+    counted = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES)
+    counted.update(logits, view)
+
+    probs = torch.softmax(logits, dim=-1).numpy()
+    scores = compute_signal_score(probs, [0], [1, 2])
+    fpr, tpr = weighted_roc_curve(scores, y.numpy() == 0, weights.numpy())
+
+    value = weighted.compute()["rej_eff50_grp"]
+    assert float(value) == pytest.approx(rejection_at_efficiency(fpr, tpr, 0.5))
+    assert float(value) != pytest.approx(float(counted.compute()["rej_eff50_grp"]))
+
+
+def test_builder_sets_remove_priors_on_the_kinds_that_have_it() -> None:
+    config = {
+        "auroc": {"kind": "MulticlassAUROC", "n_classes": 2},
+        "auroc_corrected": {"kind": "MulticlassAUROC", "n_classes": 2, "remove_priors": True},
+    }
+    plain, corrected = TrackerBuilder(config).build()
+
+    assert plain.remove_priors is False and plain.corrected_suffix == ""
+    assert corrected.remove_priors is True and corrected.corrected_suffix == "_corrected"
+
+
+def test_builder_rejects_remove_priors_on_other_kinds() -> None:
+    config = {"acc": {"kind": "MulticlassAccuracy", "n_classes": 2, "remove_priors": True}}
+
+    with pytest.raises(ValueError, match="has no `remove_priors`"):
+        TrackerBuilder(config).build()

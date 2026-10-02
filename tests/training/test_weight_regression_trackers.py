@@ -5,7 +5,6 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
-
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
@@ -86,7 +85,7 @@ def test_predicted_weight_epoch_statistics_and_modeled_variance() -> None:
     tracker, _ = _mean_tracker()
     logits, view, target_std, pred_std = _mean_batch()
 
-    # Split the epoch across updates: R² must be formed from epoch sums, not averaged batches.
+    # Split the epoch across updates: the statistics must be formed from epoch sums, not averaged batches.
     first = slice(0, 2)
     second = slice(2, None)
     for part in (first, second):
@@ -99,20 +98,12 @@ def test_predicted_weight_epoch_statistics_and_modeled_variance() -> None:
     for class_index, name in enumerate(("a", "b")):
         mask = view.y.numpy() == class_index
         expected_spread = np.std(pred_std[mask], ddof=0)
-        expected_r2 = (
-            1.0
-            - np.square(target_std[mask] - pred_std[mask]).sum()
-            / np.square(target_std[mask] - target_std[mask].mean()).sum()
-        )
         physical_diff = (pred_std[mask] - target_std[mask]) * (2.0 if class_index == 0 else 5.0)
         expected_pull = physical_diff.mean() / (physical_diff.std(ddof=1) / np.sqrt(mask.sum()))
 
         assert out[f"Run2_pred_spread_{name}"] == pytest.approx(expected_spread)
-        assert out[f"Run2_r2_{name}"] == pytest.approx(expected_r2)
         assert out[f"Run2_closure_pull_{name}"] == pytest.approx(expected_pull)
 
-    expected_global_r2 = 1.0 - np.square(target_std - pred_std).sum() / np.square(target_std - target_std.mean()).sum()
-    assert out["Run2_r2_global"] == pytest.approx(expected_global_r2)
     assert out["Run2_modeled_variance_a"] == pytest.approx(1.0)
     assert out["Run2_modeled_variance_b"] == pytest.approx(6.25)
     assert out["Run2_sigma2_b"] == out["Run2_modeled_variance_b"]
@@ -124,7 +115,32 @@ def test_predicted_weight_epoch_statistics_and_modeled_variance() -> None:
     assert "pred_mean" not in out  # the existing tracker deliberately remains per source
 
 
-def test_incomplete_source_row_keeps_realized_metrics_and_omits_variance() -> None:
+def test_predicted_weight_capped_reference_and_target_closure() -> None:
+    task = MeanWeightRegressionTask(n_classes=2, task_name="weight_reg", z_per_class=[2.0, 5.0], max_weight_ratio=1.2)
+    tracker = PredictedWeightTrackerTask(classes=["a", "b"], n_sources=1, n_bins=8)
+    tracker.bound_task = "weight_reg"
+    tracker.bind_model(_Model(task))
+    tracker.bind_source_names({0: "Run2"})
+    logits, view, _, _ = _mean_batch()
+    tracker.update(logits[:, :2], view)
+    out = tracker.compute()
+
+    # W / Z of class a is [0.5, 1.0, 1.5], the cap at 1.2 makes it [0.5, 1.0, 1.2], class b is not capped
+    assert out["Run2_capped_reference_a"] == pytest.approx(2.7 / 3.0)
+    assert out["Run2_target_closure_a"] == pytest.approx((0.6 + 0.9 + 1.4) / 2.7)
+    assert out["Run2_capped_reference_b"] == pytest.approx(1.0)
+    assert out["Run2_target_closure_b"] == pytest.approx((0.75 + 1.05 + 1.15) / 3.0)
+
+
+def test_predicted_weight_capped_reference_needs_a_cap() -> None:
+    tracker, _ = _mean_tracker(nll=False)
+    logits, view, _, _ = _mean_batch()
+    tracker.update(logits[:, :2], view)
+
+    assert not any("capped_reference" in key or "target_closure" in key for key in tracker.compute())
+
+
+def test_incomplete_source_row_keeps_true_class_metrics_and_omits_variance() -> None:
     task = MeanWeightRegressionTask(
         n_classes=2,
         task_name="weight_reg",
@@ -138,7 +154,7 @@ def test_incomplete_source_row_keeps_realized_metrics_and_omits_variance() -> No
     tracker.bind_model(_Model(task))
     tracker.bind_source_names({0: "partial"})
 
-    # Only the valid class is realized. The head-only closure remains defined,
+    # Only the valid class occurs as a true class. The head-only closure remains defined,
     # while variance_all correctly rejects the incomplete all-class row.
     y = torch.zeros(3, dtype=torch.long)
     logits = torch.tensor(
@@ -185,7 +201,6 @@ def test_mdn_tracker_uses_protocol_variance_and_bounded_pit(tmp_path: Any) -> No
         sigma_eps=1.0e-3,
         task_name="weight_reg",
         lambda_per_source_class=[[0.5, 2.0]],
-        z_per_class=[1.0, 4.0],
     )
     tracker = PredictedWeightTrackerTask(classes=["a", "b"], n_bins=6, plot=True)
     tracker.bound_task = "weight_reg"
@@ -197,13 +212,13 @@ def test_mdn_tracker_uses_protocol_variance_and_bounded_pit(tmp_path: Any) -> No
     view = _View(y, torch.linspace(0.2, 2.0, n))
     logits = torch.randn(n, task.output_dim) * 0.2
     expected_variance = task.predicted_weight_variance_all(logits, view.source_name_indices)
-    expected_realized = expected_variance.gather(1, y.view(-1, 1)).squeeze(1)
+    expected_true_class = expected_variance.gather(1, y.view(-1, 1)).squeeze(1)
 
     tracker.update(logits, view)
     out = tracker.compute()
 
     for class_index, name in enumerate(("a", "b")):
-        expected = expected_realized[y == class_index].double().mean()
+        expected = expected_true_class[y == class_index].double().mean()
         assert out[f"nominal_modeled_variance_{name}"] == pytest.approx(float(expected), rel=1.0e-5)
         assert f"nominal_pit_chi2_{name}" in out
     assert tracker._pit_hist.sum() == n
@@ -260,7 +275,6 @@ def test_mdn_pit_masks_per_event_instead_of_dropping_the_batch() -> None:
         n_components=2,
         task_name="weight_reg",
         lambda_per_source_class=[[0.5, 2.0]],
-        z_per_class=[1.0, 4.0],
     )
     tracker = PredictedWeightTrackerTask(classes=["a", "b"], n_bins=6)
     tracker.bound_task = "weight_reg"
@@ -308,3 +322,24 @@ def test_update_neutralizes_source_indices_of_masked_rows() -> None:
     tracker.update(logits, _View(y, w, source))
 
     assert int(tracker._count.sum().item()) == 1
+
+
+def test_closure_flag_tests_the_mean_weight_against_its_own_error() -> None:
+    """`unreliable` marks a class whose mean weight lies within two of its own standard errors of zero.
+
+    The predictions equal the weights, so the error of the difference is zero and cannot be the test.
+    """
+    tracker, _ = _mean_tracker(nll=False, plot=True)
+    y = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1])
+    target_std = np.array([5.0, -5.0, 5.0, -4.9, 1.0, 1.2, 0.8, 1.0])
+    z_event = np.where(y.numpy() == 0, 2.0, 5.0)
+    weight = torch.tensor(target_std * z_event, dtype=torch.float64)
+
+    means = torch.zeros(8, 2)
+    means[torch.arange(8), y] = torch.tensor(target_std, dtype=torch.float32)
+    tracker.update(means, _View(y, weight, torch.zeros_like(y)))
+    tracker.compute()
+
+    classes = tracker._plot_cache["Run2"]["classes"]
+    assert classes["a"]["unreliable"] is True
+    assert classes["b"]["unreliable"] is False

@@ -9,6 +9,7 @@ import numpy as np
 from f9columnar.analysis.plotting.labels import get_label
 from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.lines import Line2D
 from plothist import get_color_palette
 
 from seesawml.monitoring.tracker_plotting import atlas_label, save_plot
@@ -21,7 +22,7 @@ def plot_binned_predicted_weight(
     save_path: str,
     save_postfix: str,
 ) -> None:
-    """Binned conditional-mean closure of the standardized realized-class prediction.
+    """Binned conditional-mean closure of the standardized true-class prediction.
 
     Receives only the reduced per-class histograms and sufficient statistics,
     so plotting has the same bounded memory use as scalar-only monitoring.
@@ -43,7 +44,7 @@ def plot_binned_predicted_weight(
             occupied = count > 0
             if not bool(occupied.any()):
                 continue
-            diagnostic = f"{get_label(name).latex_name}  (spread={float(d['pred_spread']):.2g}, R²={float(d['r2']):.2f}"
+            diagnostic = f"{get_label(name).latex_name}  (spread={float(d['pred_spread']):.2g}"
             if d.get("modeled_variance") is not None:
                 diagnostic += f", Var={float(d['modeled_variance']):.2g}"
             diagnostic += ")"
@@ -59,10 +60,16 @@ def plot_binned_predicted_weight(
                 label=diagnostic,
             )
         ax.set_xlim(lo, hi)
-        ax.set_ylim(lo, hi)
+        # the band above the points holds the legend, so it never covers a point
+        ax.set_ylim(lo, hi + 0.3 * (hi - lo))
         ax.set_xlabel(r"mean predicted $\langle\bar w/Z\rangle$", fontsize=13)
         ax.set_ylabel(r"mean observed $\langle w/Z\rangle$", fontsize=13)
-        ax.legend(loc="best", fontsize=8)
+
+        # the definition of spread is a legend row without a marker, i runs over the events of one class
+        handles, labels = ax.get_legend_handles_labels()
+        handles.append(Line2D([], [], linestyle="none"))
+        labels.append(r"$\mathrm{spread} = \mathrm{std}_i(\bar w_i/Z)$")
+        ax.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.0, 0.94), fontsize=9)
         atlas_label(ax, loc=0, fontsize=14)
         fig.tight_layout()
         pdf.savefig(fig, bbox_inches="tight")
@@ -98,7 +105,7 @@ def plot_weight_head_closure_summary_stats(
         ms=6,
         capsize=3,
         zorder=4,
-        label=r"$\pm 1\sigma_\mathrm{stat}$ on $\langle\bar w-w\rangle_k$",
+        label=r"$\pm 1\sigma_\mathrm{stat}$ on the ratio, $\sigma(\langle\bar w-w\rangle_k)/\langle w\rangle_k$",
     )
     sc = ax.scatter(
         x,
@@ -125,6 +132,26 @@ def plot_weight_head_closure_summary_stats(
             linewidth=1.3,
             zorder=2,
             label=r"$\langle w\rangle_k$ compatible with 0",
+        )
+
+    # a head with a weight cap is perfect on the capped reference, not on 1
+    capped_x = []
+    capped_reference = []
+    for index, name in enumerate(names):
+        reference = classes[name].get("capped_reference")
+        if reference is not None:
+            capped_x.append(index)
+            capped_reference.append(float(reference))
+    if capped_reference:
+        ax.scatter(
+            capped_x,
+            capped_reference,
+            s=500,
+            marker="_",
+            color="black",
+            linewidth=2.5,
+            zorder=5,
+            label=r"capped reference $\langle w_\mathrm{capped}\rangle_k/\langle w\rangle_k$",
         )
 
     cbar = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)

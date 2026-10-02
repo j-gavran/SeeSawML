@@ -3,10 +3,8 @@ r"""Guards that turn silent composition failures into loud ones.
 Two failure modes are pinned here, both of which previously produced a wrong artifact
 with no error anywhere:
 
-1. **Stale `weight_correction:` block.** The pre-flattening schema nested `weight_task`
-   one level down. A parser that reads only top-level keys sees "no weight task", skips
-   the composition entirely, and the ONNX export ships a plain-classifier graph labelled
-   `probabilities` -- which the C++ consumer accepts. Physics-wrong, deployable.
+1. **Unknown inference keys.** A key the wrapper does not know raises instead of being
+   ignored, so a mistyped composition key cannot silently export a plain classifier.
 2. **Composed metadata provenance.** A composed and an uncomposed export were
    byte-identical in the sidecar, so the artifact could not be audited after the fact.
 
@@ -29,29 +27,8 @@ def _raw(**kw):
 
 
 # --------------------------------------------------------------------------------------
-# 1. unknown / removed inference keys
+# 1. unknown inference keys
 # --------------------------------------------------------------------------------------
-
-
-def test_stale_weight_correction_block_raises() -> None:
-    raw = _raw(
-        weight_correction={
-            "enabled": True,
-            "classifier_task": "classification",
-            "weight_task": "weight_reg",
-            "eps": 1.0e-4,
-            "mode": "full",
-        }
-    )
-    with pytest.raises(ValueError, match="weight_correction"):
-        InferenceConfig.from_dict(raw)
-
-
-@pytest.mark.parametrize("key,value", [("focal_gamma", 2.0), ("focal_calibration", True)])
-def test_removed_focal_keys_raise_rather_than_being_ignored(key, value) -> None:
-    """A leftover focal key must not silently parse to a plain wrapper."""
-    with pytest.raises(ValueError, match=key):
-        InferenceConfig.from_dict(_raw(**{key: value}))
 
 
 def test_typo_in_an_inference_key_raises() -> None:
@@ -60,8 +37,8 @@ def test_typo_in_an_inference_key_raises() -> None:
 
 
 def test_from_embedders_applies_the_same_gate() -> None:
-    with pytest.raises(ValueError, match="weight_correction"):
-        InferenceConfig.from_embedders(_EMBEDDERS, _raw(weight_correction={"enabled": True}))
+    with pytest.raises(ValueError, match="composition_epsilon"):
+        InferenceConfig.from_embedders(_EMBEDDERS, _raw(weight_task="weight_reg", composition_epsilon=1e-4))
 
 
 def test_from_dict_rejects_embedder_only_modality_overrides() -> None:
@@ -76,32 +53,13 @@ def test_from_embedders_rejects_explicit_modality_lists(key: str) -> None:
 
 
 def test_valid_composed_config_parses() -> None:
-    cfg = InferenceConfig.from_dict(_raw(weight_task="weight_reg", composition_eps=1e-3, constant_wbar=False))
+    cfg = InferenceConfig.from_dict(_raw(weight_task="weight_reg", composition_eps=1e-3))
     assert cfg.weight_task == "weight_reg"
     assert cfg.composition_eps == 1e-3
 
 
 # --------------------------------------------------------------------------------------
-# 2. post-init validation
-# --------------------------------------------------------------------------------------
-
-
-def test_constant_wbar_without_weight_task_raises() -> None:
-    with pytest.raises(ValueError, match="needs `weight_task`"):
-        InferenceConfig(source_name="run2", task="classification", num_classes=3, constant_wbar=True)
-
-
-@pytest.mark.parametrize("bad_eps", [0.0, -1.0e-4, float("nan"), float("inf")])
-def test_non_positive_or_non_finite_composition_eps_raises(bad_eps: float) -> None:
-    """`nan <= 0` is False -- the guard must demand finite AND positive."""
-    with pytest.raises(ValueError, match="composition_eps must be finite and > 0"):
-        InferenceConfig(
-            source_name="run2", task="classification", num_classes=3, weight_task="weight_reg", composition_eps=bad_eps
-        )
-
-
-# --------------------------------------------------------------------------------------
-# 3. metadata provenance
+# 2. metadata provenance
 # --------------------------------------------------------------------------------------
 
 
@@ -129,13 +87,12 @@ def test_export_output_labelling(kwargs: dict, expected_output: str) -> None:
 
 def test_composed_export_records_the_composition_constants() -> None:
     """Provenance: the sidecar must distinguish a composed from an uncomposed bundle."""
-    m = _meta(num_classes=2, weight_task="weight_reg", composition_eps=2.5e-4, constant_wbar=True)
+    m = _meta(num_classes=2, weight_task="weight_reg", composition_eps=2.5e-4)
     wc = m.to_dict()["weight_correction"]
     assert wc["method"] == "factorized_mean_weight"
     assert wc["classifier_task"] == "classification"
     assert wc["weight_task"] == "weight_reg"
     assert wc["composition_eps"] == 2.5e-4
-    assert wc["constant_wbar"] is True
 
 
 def test_uncomposed_export_omits_the_block() -> None:

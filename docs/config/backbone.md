@@ -168,7 +168,6 @@ Used by `seesawml closure` and `seesawml onnx-export`.
 | `modality_overrides` | `{}` | Changes to the ONNX inputs of the particle modalities. See [modality overrides](#inferencemodality_overrides). |
 | `weight_task` | `null` | The name of a weight regression task. The graph then multiplies the classifier output by the conditional mean weight of the task. See [composed posterior](inference.md#composed-posterior). |
 | `composition_eps` | `1.0e-4` | The floor factor for the conditional mean weight. The value must be more than `0.0`. The model reads this key only with `weight_task`. See [composed posterior](inference.md#composed-posterior). |
-| `constant_wbar` | `false` | Use one constant weight for each class in place of the learned conditional mean weight. Set `weight_task` also. If you do not set `weight_task`, the run stops with an error. See [composed posterior](inference.md#composed-posterior). |
 
 ### `inference.modality_overrides`
 

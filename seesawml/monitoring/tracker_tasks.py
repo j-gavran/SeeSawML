@@ -3,14 +3,10 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import torch
-from sklearn.metrics import roc_auc_score
 from torchmetrics.classification import (
-    BinaryAUROC,
     BinaryConfusionMatrix,
     BinaryF1Score,
-    BinaryROC,
     MulticlassAccuracy,
-    MulticlassAUROC,
     MulticlassConfusionMatrix,
     MulticlassF1Score,
 )
@@ -35,7 +31,7 @@ from seesawml.monitoring.tracker_plotting import (
     plot_multiclass_one_vs_rest_roc,
     plot_multiclass_one_vs_rest_score,
     plot_significance_summary,
-    rejection_at_efficiency,
+    weighted_roc_curve,
 )
 from seesawml.monitoring.trackers import TrackerTask
 from seesawml.registry import register_tracker
@@ -47,6 +43,57 @@ def _state_is_empty(state: Any) -> bool:
     if isinstance(state, torch.Tensor):
         return state.numel() == 0
     return len(state) == 0
+
+
+def _remove_class_priors(
+    logits: torch.Tensor, target: torch.Tensor, weights: torch.Tensor, n_classes: int
+) -> torch.Tensor:
+    """Subtract `log Y_k` from the logits, `Y_k` the summed weight of true class `k`, so they score `p(x|k)`.
+
+    The composed posterior is `Y_k p(x|k)`. With very unequal class totals its argmax and its score
+    shapes show the totals rather than the separation.
+    """
+    totals = torch.zeros(n_classes, dtype=torch.float64, device=logits.device)
+    totals.index_add_(0, target.to(logits.device), weights.to(device=logits.device, dtype=torch.float64))
+    if bool((totals <= 0.0).any()):
+        raise ValueError(f"remove_priors needs a positive summed weight for every class, got {totals.tolist()}.")
+
+    return logits.to(torch.float64) - totals.log()
+
+
+def _batch_weights(view: Any, target: torch.Tensor, weighted: bool) -> torch.Tensor:
+    """The MC weights `view.w` of the batch, `(B,)` float64, or ones when `weighted` is off."""
+    if not weighted:
+        return torch.ones_like(target, dtype=torch.float64)
+
+    w = getattr(view, "w", None)
+    if w is None:
+        raise RuntimeError("The batch has no MC weights `w`. Set `weighted: false` on the tracker to count events.")
+
+    return w.detach().to(torch.float64).view(-1)
+
+
+def _multiclass_auroc(
+    y_pred: np.ndarray, y_true: np.ndarray, weights: np.ndarray, n_classes: int, multi_class: str
+) -> float:
+    """Macro AUROC, one-vs-rest or over class pairs, every event counting with its weight."""
+    values = []
+    if multi_class == "ovr":
+        for k in range(n_classes):
+            fpr, tpr = weighted_roc_curve(y_pred[:, k], y_true == k, weights)
+            values.append(float(np.trapezoid(tpr, fpr)))
+
+        return float(np.mean(values))
+
+    # one-vs-one as in scikit-learn (Hand and Till): both orders of each pair, on the events of the pair
+    for a in range(n_classes):
+        for b in range(a + 1, n_classes):
+            pair = (y_true == a) | (y_true == b)
+            fpr_a, tpr_a = weighted_roc_curve(y_pred[pair, a], y_true[pair] == a, weights[pair])
+            fpr_b, tpr_b = weighted_roc_curve(y_pred[pair, b], y_true[pair] == b, weights[pair])
+            values.append(0.5 * (float(np.trapezoid(tpr_a, fpr_a)) + float(np.trapezoid(tpr_b, fpr_b))))
+
+    return float(np.mean(values))
 
 
 def _resolve_class_labels(class_labels: Mapping[str, int] | list[str] | None, n_classes: int) -> dict[str, int]:
@@ -72,31 +119,6 @@ def _resolve_optional_class_labels(
     """
     resolved_n = int(n_classes) if n_classes is not None else len(classes) if classes is not None else 0
     return _resolve_class_labels(classes, resolved_n)
-
-
-def _resolve_classes(
-    classes: Mapping[str, int] | list[str] | None,
-    n_classes: int | None,
-    *,
-    minimum: int,
-    owner: str,
-) -> tuple[int, dict[str, int]]:
-    """Resolve the `classes` / `n_classes` pair and validate the label bijection."""
-    if n_classes is not None:
-        resolved_n = int(n_classes)
-    elif classes is not None:
-        resolved_n = len(classes)
-    else:
-        resolved_n = 0
-
-    if resolved_n < minimum:
-        raise ValueError(f"{owner}: provide non-empty `classes` or n_classes >= {minimum}.")
-
-    class_labels = _resolve_class_labels(classes, resolved_n)
-    if sorted(class_labels.values()) != list(range(resolved_n)):
-        raise ValueError(f"{owner}: classes must map one-to-one onto indices [0,{resolved_n}), got {class_labels}.")
-
-    return resolved_n, class_labels
 
 
 def _parse_signal_groups(
@@ -168,44 +190,59 @@ def _parse_working_points(cls_name: str, working_points: Sequence[float] | None)
 
 @register_tracker
 class BinaryROCTrackerTask(TrackerTask):
-    """Binary AUROC scalar plus ROC and background-rejection plots."""
+    """Binary AUROC scalar plus ROC and background-rejection plots.
+
+    With `weighted: true` every event counts with its MC weight `w`, signed weights included.
+    """
 
     kind = "BinaryROC"
+    # the class yields only shift the one logit, so the corrected scores need nothing more here
+    supports_remove_priors = True
 
-    def __init__(self, name: str = "binary_roc", plot: bool = False) -> None:
+    def __init__(self, name: str = "binary_roc", plot: bool = False, weighted: bool = False) -> None:
         super().__init__(name=name, plot=plot)
-        self.auroc = BinaryAUROC()
-        self.roc = BinaryROC(thresholds=None)
+        self.weighted = bool(weighted)
+
+        # gathered across ranks at compute time
+        self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
+
         self._plot_cache: tuple[np.ndarray, np.ndarray, float] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.sigmoid(logits.detach().squeeze(-1))
         target = view.y.detach().long()
 
-        self.auroc.update(probs, target)
-        self.roc.update(probs, target)
+        self._probs_chunks.append(torch.sigmoid(logits.detach().squeeze(-1)))
+        self._target_chunks.append(target)
+        self._weight_chunks.append(_batch_weights(view, target, self.weighted))
 
     def compute(self) -> dict[str, torch.Tensor]:
-        auroc_value = self.auroc.compute()
-        out: dict[str, torch.Tensor] = {"auroc": auroc_value}
+        if _state_is_empty(self._probs_chunks):
+            return {}
 
-        fpr, tpr, _ = self.roc.compute()
-        fpr_np = fpr.detach().cpu().numpy()
-        tpr_np = tpr.detach().cpu().numpy()
+        scores = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        is_signal = dim_zero_cat(self._target_chunks).detach().cpu().numpy() == 1
+        weights = dim_zero_cat(self._weight_chunks).detach().cpu().numpy()
+
+        fpr, tpr, rej = compute_rejection_working_points(scores, is_signal, weights)
+        if not fpr.size:
+            return {}
+
+        auroc = float(np.trapezoid(tpr, fpr))
+        out: dict[str, torch.Tensor] = {"auroc": torch.tensor(auroc)}
 
         # background rejection 1/eps_bkg at fixed signal efficiency working points
-        for eff in REJECTION_WORKING_POINTS:
-            out[f"bkg_rej_eff{int(round(eff * 100))}"] = torch.tensor(rejection_at_efficiency(fpr_np, tpr_np, eff))
+        for eff, value in rej.items():
+            out[f"bkg_rej_eff{int(round(eff * 100))}"] = torch.tensor(value)
 
         if self.plot_enabled:
-            self._plot_cache = (fpr_np, tpr_np, float(auroc_value))
+            self._plot_cache = (fpr, tpr, auroc)
 
         return out
 
     def reset(self) -> None:
         super().reset()
-        self.auroc.reset()
-        self.roc.reset()
         self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
@@ -435,13 +472,17 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
 class MulticlassAUROCTrackerTask(TrackerTask):
     """Macro-averaged multiclass AUROC.
 
-    `multi_class="ovr"` (default) is the torchmetrics one-vs-rest AUROC.
-    `"ovo"` averages over class pairs instead, computed with scikit-learn,
-    which is the definition the JetClass papers quote. On balanced classes
+    `multi_class="ovr"` (default) averages the one-vs-rest AUROC of each class. `"ovo"` averages over
+    class pairs instead (Hand and Till), the definition the JetClass papers quote. On balanced classes
     the two differ only at the fourth decimal or later.
+
+    With `weighted: true` every event counts with its MC weight `w`, signed weights included, in
+    the AUROC and the plots. With `remove_priors` the scores are the composed posterior without the
+    class yields, `Y_k` the summed weight of true class `k` over the epoch.
     """
 
     kind = "MulticlassAUROC"
+    supports_remove_priors = True
 
     def __init__(
         self,
@@ -450,6 +491,7 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         plot: bool = False,
         classes: Mapping[str, int] | list[str] | None = None,
         multi_class: str = "ovr",
+        weighted: bool = False,
     ) -> None:
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
@@ -457,85 +499,85 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         if self.multi_class not in ("ovr", "ovo"):
             raise ValueError(f"MulticlassAUROC: multi_class must be 'ovr' or 'ovo', got {self.multi_class!r}.")
 
-        # the ovo path needs the full probabilities anyway, so it skips the torchmetrics state
-        self.auroc = MulticlassAUROC(num_classes=self.n_classes) if self.multi_class == "ovr" else None
+        self.weighted = bool(weighted)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
 
         # gathered across ranks at compute time
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
 
-        self._plot_cache: tuple[np.ndarray, np.ndarray] | None = None
+        self._plot_cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
         target = view.y.detach().long()
 
-        if self.auroc is not None:
-            self.auroc.update(probs, target)
-
-        if self.multi_class == "ovo" or self.plot_enabled:
-            self._probs_chunks.append(probs)
-            self._target_chunks.append(target)
+        self._probs_chunks.append(torch.softmax(logits.detach(), dim=-1))
+        self._target_chunks.append(target)
+        # the class yields of `remove_priors` need the weights, also when the AUROC counts events
+        self._weight_chunks.append(_batch_weights(view, target, self.weighted or self.remove_priors))
 
     def compute(self) -> dict[str, torch.Tensor]:
-        y_pred: np.ndarray | None = None
-        y_true: np.ndarray | None = None
-
-        if not _state_is_empty(self._probs_chunks):
-            # state is gathered across ranks here
-            y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
-            y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
-            if self.plot_enabled:
-                self._plot_cache = (y_pred, y_true)  # type: ignore[assignment]
-
-        if self.auroc is not None:
-            return {"auroc": self.auroc.compute()}
-
-        if y_pred is None or y_true is None:
+        if _state_is_empty(self._probs_chunks):
             return {}
 
-        present = int(np.unique(y_true).size)
-        if present < self.n_classes:
-            # a short eval (e.g. the sanity check) can miss classes, and sklearn
-            # then cannot form every class pair - skip instead of stopping the run
-            logger.warning(f"{self.task_name}: only {present} of {self.n_classes} classes are present, skipping.")
+        # state is gathered across ranks here
+        probs = dim_zero_cat(self._probs_chunks).detach()
+        target = dim_zero_cat(self._target_chunks).detach()
+        weights = dim_zero_cat(self._weight_chunks).detach()
+
+        if self.remove_priors:
+            prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, self.n_classes)
+            probs = torch.softmax(prior_free, dim=-1)
+
+        if not self.weighted:
+            weights = torch.ones_like(weights)
+
+        y_pred = probs.cpu().numpy()
+        y_true = target.cpu().numpy()
+        w = weights.cpu().numpy()
+
+        if self.plot_enabled:
+            self._plot_cache = (y_pred, y_true, w)
+
+        # a short eval (e.g. the sanity check) can miss a class, or sum a class to a weight <= 0
+        totals = np.bincount(y_true, weights=w, minlength=self.n_classes)
+        if bool((totals <= 0.0).any()):
+            logger.warning(f"{self.task_name}: a class has no events or a summed weight <= 0, skipping the AUROC.")
             return {}
 
-        value = roc_auc_score(y_true, y_pred, average="macro", multi_class="ovo")
-        return {"auroc": torch.tensor(float(value))}
+        value = _multiclass_auroc(y_pred, y_true, w, self.n_classes, self.multi_class)
+        return {"auroc": torch.tensor(value)}
 
     def reset(self) -> None:
         super().reset()
-        if self.auroc is not None:
-            self.auroc.reset()
         self._plot_cache = None
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
         if not self.plot_enabled or self._plot_cache is None:
             return None
 
-        y_pred, y_true = self._plot_cache
+        y_pred, y_true, w = self._plot_cache
 
         parent = os.path.dirname(save_dir) or "."
-        ovr_dir = os.path.join(parent, "one_vs_rest")
+        ovr_dir = os.path.join(parent, f"one_vs_rest{self.corrected_suffix}")
         os.makedirs(ovr_dir, exist_ok=True)
 
-        plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, postfix)
-        plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, postfix)
+        plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, postfix, w)
+        plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, postfix, w)
 
         # with two classes the model score plot repeats the one-vs-rest plot, `p_1 = 1 - p_0`
         if self.n_classes > 2:
-            score_dir = os.path.join(parent, "multiclass_score")
+            score_dir = os.path.join(parent, f"multiclass_score{self.corrected_suffix}")
             os.makedirs(score_dir, exist_ok=True)
             plot_multiclass_model_score(y_pred, self.class_labels, score_dir, postfix, is_softmax=True)
 
     def extra_save_dirs(self, save_dir: str) -> list[str]:
         parent = os.path.dirname(save_dir) or "."
-        save_dirs = [os.path.join(parent, "one_vs_rest")]
+        save_dirs = [os.path.join(parent, f"one_vs_rest{self.corrected_suffix}")]
 
         if self.n_classes > 2:
-            save_dirs.append(os.path.join(parent, "multiclass_score"))
+            save_dirs.append(os.path.join(parent, f"multiclass_score{self.corrected_suffix}"))
 
         return save_dirs
 
@@ -549,9 +591,14 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
       - weighted:   sum-of-MC-weights per cell, cells reflect
                     physical yield so negative-weight MC samples
                     can contribute negatively.
+
+    With `remove_priors` the decision is the argmax of `logits - log Y_k`, `Y_k` the summed weight of
+    true class `k` over the epoch. Use it on the composed posterior, whose argmax is dominated by the
+    class totals.
     """
 
     kind = "MulticlassConfusionMatrix"
+    supports_remove_priors = True
 
     def __init__(
         self,
@@ -564,6 +611,12 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
         self.n_classes = int(n_classes)
         self.cm = MulticlassConfusionMatrix(num_classes=self.n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
+
+        # with `remove_priors` the decision needs the class totals of the whole epoch, so the events are
+        # kept until compute. The builder sets the flag after `__init__`, so the states always exist
+        self.add_state("_logits_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
 
         # sum-of-MC-weights confusion matrix, summed across ranks
         self.add_state(
@@ -579,6 +632,13 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
     def update(self, logits: torch.Tensor, view: Any) -> None:
         logits_d = logits.detach()
         target = view.y.detach().long()
+
+        if self.remove_priors:
+            self._logits_chunks.append(logits_d)
+            self._target_chunks.append(target)
+            self._weight_chunks.append(view.w.detach().view(-1))
+            return None
+
         self.cm.update(logits_d, target)
 
         w = getattr(view, "w", None)
@@ -600,6 +660,9 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
         self._weighted_seen.fill_(1)
 
     def compute(self) -> dict[str, torch.Tensor]:
+        if self.remove_priors:
+            return self._compute_without_priors()
+
         cm = self.cm.compute().to(torch.float32)
         if self.plot_enabled:
             cm_np = cm.detach().cpu().numpy().astype(np.int64)
@@ -609,6 +672,30 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
         diag = torch.diagonal(cm).sum()
         total = cm.sum().clamp_min(1.0)
         return {"accuracy": diag / total}
+
+    def _compute_without_priors(self) -> dict[str, torch.Tensor]:
+        """Both matrices from the gathered events, deciding with the class totals removed."""
+        if _state_is_empty(self._logits_chunks):
+            return {}
+
+        logits = dim_zero_cat(self._logits_chunks)
+        target = dim_zero_cat(self._target_chunks)
+        weights = dim_zero_cat(self._weight_chunks).to(torch.float64)
+
+        valid = (target >= 0) & (target < self.n_classes)
+        logits, target, weights = logits[valid], target[valid], weights[valid]
+        preds = _remove_class_priors(logits, target, weights, self.n_classes).argmax(dim=-1)
+
+        # built here, after the gather, so each rank holds the full matrices and nothing is summed twice
+        counts = torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64, device=logits.device)
+        counts.index_put_((target, preds), torch.ones_like(weights), accumulate=True)
+        weighted = torch.zeros_like(counts)
+        weighted.index_put_((target, preds), weights, accumulate=True)
+
+        if self.plot_enabled:
+            self._plot_cache = (counts.cpu().numpy().astype(np.int64), weighted.cpu().numpy())
+
+        return {"accuracy": (torch.diagonal(counts).sum() / counts.sum().clamp_min(1.0)).to(torch.float32)}
 
     def reset(self) -> None:
         super().reset()
@@ -627,10 +714,9 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
             os.makedirs(weighted_dir, exist_ok=True)
             plot_multiclass_confusion_matrix(weighted_np, self.class_labels, weighted_dir, postfix, is_weighted=True)
 
-    @staticmethod
-    def _weighted_dir(save_dir: str) -> str:
+    def _weighted_dir(self, save_dir: str) -> str:
         parent = os.path.dirname(save_dir) or "."
-        return os.path.join(parent, "multiclass_confmat_weighted")
+        return os.path.join(parent, f"multiclass_confmat_weighted{self.corrected_suffix}")
 
     def extra_save_dirs(self, save_dir: str) -> list[str]:
         return [self._weighted_dir(save_dir)]
@@ -653,6 +739,7 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
       classes: *classes              # name -> idx (or ordered list)
       plot: true
       task: classification
+      weighted: true                 # every event counts with its MC weight `w`, off by default
     ```
     """
 
@@ -664,17 +751,20 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         name: str = "per_source_multiclass_auroc",
         plot: bool = False,
         classes: Mapping[str, int] | list[str] | None = None,
+        weighted: bool = False,
     ) -> None:
         super().__init__(name=name, plot=plot)
         self.n_classes = int(n_classes)
         self.class_labels = _resolve_class_labels(classes, self.n_classes)
+        self.weighted = bool(weighted)
 
         # gathered across ranks at compute time
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
-        self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] | None = None
+        self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
         probs = torch.softmax(logits.detach(), dim=-1)
@@ -683,31 +773,35 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
+        self._weight_chunks.append(_batch_weights(view, target, self.weighted))
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
         if _state_is_empty(self._probs_chunks):
             return {}
 
-        probs_all = dim_zero_cat(self._probs_chunks)
-        target_all = dim_zero_cat(self._target_chunks)
-        sids_all = dim_zero_cat(self._source_ids)
+        probs_all = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
+        target_all = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        weights_all = dim_zero_cat(self._weight_chunks).detach().cpu().numpy()
+        sids_all = dim_zero_cat(self._source_ids).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
-        plot_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        for sid in torch.unique(sids_all).tolist():
+        plot_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for sid in np.unique(sids_all).tolist():
             mask = sids_all == sid
             key = self._key_for(int(sid))
-
-            auroc = MulticlassAUROC(num_classes=self.n_classes, sync_on_compute=False).to(probs_all.device)
-            auroc.update(probs_all[mask], target_all[mask])
-            out[key] = auroc.compute()
+            y_pred, y_true, w = probs_all[mask], target_all[mask], weights_all[mask]
 
             if self.plot_enabled:
-                plot_cache[key] = (
-                    probs_all[mask].detach().cpu().numpy(),
-                    target_all[mask].detach().cpu().numpy(),
-                )
+                plot_cache[key] = (y_pred, y_true, w)
+
+            # a source can miss a class, or sum a class to a weight <= 0
+            totals = np.bincount(y_true, weights=w, minlength=self.n_classes)
+            if bool((totals <= 0.0).any()):
+                logger.warning(f"{self.task_name}: source {key!r} has a class without a positive weight, skipping it.")
+                continue
+
+            out[key] = torch.tensor(_multiclass_auroc(y_pred, y_true, w, self.n_classes, "ovr"))
 
         if self.plot_enabled:
             self._plot_cache = plot_cache
@@ -731,11 +825,11 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         if self.n_classes > 2:
             os.makedirs(score_dir, exist_ok=True)
 
-        for label, (y_pred, y_true) in self._plot_cache.items():
+        for label, (y_pred, y_true, w) in self._plot_cache.items():
             source_postfix = f"{label}_{postfix}" if postfix else label
 
-            plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, source_postfix)
-            plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, source_postfix)
+            plot_multiclass_one_vs_rest_roc(y_pred, y_true, self.class_labels, save_dir, source_postfix, w)
+            plot_multiclass_one_vs_rest_score(y_pred, y_true, self.class_labels, ovr_dir, source_postfix, w)
 
             if self.n_classes > 2:
                 plot_multiclass_model_score(y_pred, self.class_labels, score_dir, source_postfix, is_softmax=True)
@@ -1156,6 +1250,10 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 class BackgroundRejectionTrackerTask(TrackerTask):
     """Background rejection at fixed signal efficiency, per signal group.
 
+    With `weighted: true` every event counts with its MC weight `w`, signed weights included.
+    With `remove_priors` the scores are the composed posterior without the class yields, `Y_k` the
+    summed weight of true class `k` over the epoch.
+
     YAML
     ----
     ```yaml
@@ -1165,11 +1263,13 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         classes: *classes
         signal_groups: *signal_groups   # same schema as Significance
         working_points: [0.3, 0.5, 0.77]  # signal efficiencies, omit for the default
+        weighted: true                    # every event counts with its MC weight `w`, off by default
         plot: true
     ```
     """
 
     kind = "BackgroundRejection"
+    supports_remove_priors = True
 
     def __init__(
         self,
@@ -1179,16 +1279,18 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         name: str = "background_rejection",
         plot: bool = False,
         working_points: Sequence[float] | None = None,
+        weighted: bool = False,
     ) -> None:
         super().__init__(name=name, plot=plot)
 
         self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
         self.working_points = _parse_working_points(type(self).__name__, working_points)
+        self.weighted = bool(weighted)
 
-        # rejection is unweighted, so no weight state is gathered
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
 
         # group -> (fpr, tpr) for the rejection-vs-efficiency curve
         self._cached: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -1199,13 +1301,27 @@ class BackgroundRejectionTrackerTask(TrackerTask):
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
+        # the class yields of `remove_priors` need the weights, also when the rejection counts events
+        self._weight_chunks.append(_batch_weights(view, target, self.weighted or self.remove_priors))
 
     def compute(self) -> dict[str, torch.Tensor]:
         if _state_is_empty(self._probs_chunks):
             return {}
 
-        y_pred = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
-        y_true = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        probs = dim_zero_cat(self._probs_chunks).detach()
+        target = dim_zero_cat(self._target_chunks).detach()
+        weights = dim_zero_cat(self._weight_chunks).detach()
+
+        if self.remove_priors:
+            prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, probs.shape[-1])
+            probs = torch.softmax(prior_free, dim=-1)
+
+        if not self.weighted:
+            weights = torch.ones_like(weights)
+
+        y_pred = probs.cpu().numpy()
+        y_true = target.cpu().numpy()
+        w = weights.cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
         self._cached.clear()
@@ -1218,7 +1334,9 @@ class BackgroundRejectionTrackerTask(TrackerTask):
             is_signal = np.isin(y_true, sig_idx)
             in_play = is_signal | np.isin(y_true, bkg_idx)
 
-            fpr, tpr, rej = compute_rejection_working_points(scores[in_play], is_signal[in_play], self.working_points)
+            fpr, tpr, rej = compute_rejection_working_points(
+                scores[in_play], is_signal[in_play], w[in_play], self.working_points
+            )
             for eff, value in rej.items():
                 out[f"rej_eff{_working_point_label(eff)}_{group_name}"] = torch.tensor(value)
 
@@ -1242,7 +1360,10 @@ class BackgroundRejectionTrackerTask(TrackerTask):
 
 @register_tracker
 class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
-    """Background rejection at fixed signal efficiency, computed per source name."""
+    """Background rejection at fixed signal efficiency, computed per source name.
+
+    With `weighted: true` every event counts with its MC weight `w`, signed weights included.
+    """
 
     kind = "PerSourceBackgroundRejection"
 
@@ -1254,15 +1375,18 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
         name: str = "per_source_background_rejection",
         plot: bool = False,
         working_points: Sequence[float] | None = None,
+        weighted: bool = False,
     ) -> None:
         super().__init__(name=name, plot=plot)
 
         self.class_labels = _resolve_optional_class_labels(classes, n_classes)
         self.signal_groups = _parse_signal_groups(type(self).__name__, signal_groups, self.class_labels)
         self.working_points = _parse_working_points(type(self).__name__, working_points)
+        self.weighted = bool(weighted)
 
         self.add_state("_probs_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_target_chunks", default=[], dist_reduce_fx="cat")
+        self.add_state("_weight_chunks", default=[], dist_reduce_fx="cat")
         self.add_state("_source_ids", default=[], dist_reduce_fx="cat")
 
         # source -> group -> (fpr, tpr)
@@ -1275,6 +1399,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)
+        self._weight_chunks.append(_batch_weights(view, target, self.weighted))
         self._source_ids.append(sids)
 
     def compute(self) -> dict[str, torch.Tensor]:
@@ -1283,6 +1408,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
         probs_all = dim_zero_cat(self._probs_chunks).detach().cpu().numpy()
         target_all = dim_zero_cat(self._target_chunks).detach().cpu().numpy()
+        weights_all = dim_zero_cat(self._weight_chunks).detach().cpu().numpy()
         sids_all = dim_zero_cat(self._source_ids).detach().cpu().numpy()
 
         out: dict[str, torch.Tensor] = {}
@@ -1294,6 +1420,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
             y_pred = probs_all[mask]
             y_true = target_all[mask]
+            w = weights_all[mask]
 
             per_group: dict[str, tuple[np.ndarray, np.ndarray]] = {}
             for group_name, idx in self.signal_groups.items():
@@ -1307,6 +1434,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
                 fpr, tpr, rej = compute_rejection_working_points(
                     scores[in_play],
                     is_signal[in_play],
+                    w[in_play],
                     self.working_points,
                 )
 

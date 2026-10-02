@@ -117,7 +117,7 @@ def test_bind_model_missing_weight_task_raises() -> None:
         tasks = [ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW)]
 
     tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
-    with pytest.raises(ValueError, match="weight_task"):
+    with pytest.raises(ValueError, match="'weight_reg' is not on this model"):
         tracker.bind_model(_NoWeight())
 
 
@@ -134,7 +134,7 @@ def test_bind_model_missing_classifier_task_raises() -> None:
 
     tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
     tracker.bound_task = "classification"
-    with pytest.raises(ValueError, match="classifier task 'classification' is not on this model"):
+    with pytest.raises(ValueError, match="Task 'classification' is not on this model"):
         tracker.bind_model(_NoClassifier())
 
 
@@ -154,6 +154,7 @@ def test_trainer_dispatch_passes_full_dict() -> None:
 
     class _Shim:
         trackers = [tracker]
+        _tracker_composition: dict = {}
 
         def _resolve_tracker_task_name(self, t):
             raise AssertionError("must not resolve a single task for needs_all_logits trackers")
@@ -163,6 +164,82 @@ def test_trainer_dispatch_passes_full_dict() -> None:
     UnifiedLightningModule._update_trackers(_Shim(), logits, view)  # type: ignore[arg-type]
 
     assert seen == [dict]
+
+
+def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
+    """Only the trackers with `remove_priors` read the composed logits, the others the classifier logits."""
+    from seesawml.models.tasks.weight_head import WeightRegressionManager
+    from seesawml.training.unified import UnifiedLightningModule
+
+    manager = WeightRegressionManager(_Model().tasks, "classification", "weight_reg", 1.0e-4)
+    seen: dict[str, torch.Tensor] = {}
+
+    class _Recorder:
+        def __init__(self, kind: str, name: str, remove_priors: bool) -> None:
+            self.kind = kind
+            self.name = name
+            self.remove_priors = remove_priors
+            self.bound_task = "classification"
+
+        def update(self, logits: torch.Tensor, view: Any) -> None:
+            seen[self.name] = logits
+
+    class _Shim:
+        trackers = [
+            _Recorder("MulticlassConfusionMatrix", "plain", False),
+            _Recorder("MulticlassConfusionMatrix", "corrected", True),
+            _Recorder("BinaryROC", "binary", True),
+        ]
+        _tracker_composition = {"classification": manager}
+        _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
+
+        def _resolve_tracker_task_name(self, tracker: Any) -> str:
+            return tracker.bound_task
+
+    view = _View(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
+    logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K * 2 * 3)}
+    UnifiedLightningModule._update_trackers(_Shim(), logits, view)  # type: ignore[arg-type]
+
+    composed = manager(logits, view.source_name_indices)
+    assert torch.equal(seen["plain"], logits["classification"])
+    assert torch.allclose(seen["corrected"], composed)
+    # a `Binary*` tracker reads one logit, the log-odds of class 1 against class 0
+    assert torch.allclose(seen["binary"], composed[:, 1:] - composed[:, :1])
+
+
+def test_flush_gives_corrected_metrics_their_own_keys() -> None:
+    """Two copies of a tracker, one with `remove_priors`, log under different keys."""
+    from seesawml.monitoring.tracker_tasks import BackgroundRejectionTrackerTask
+    from seesawml.training.unified import UnifiedLightningModule
+
+    groups = {"grp": {"signal": ["sig"], "background": ["bkg1", "bkg2"]}}
+    plain = BackgroundRejectionTrackerTask(signal_groups=groups, classes=_CLASSES, name="rej")
+    corrected = BackgroundRejectionTrackerTask(signal_groups=groups, classes=_CLASSES, name="rej_corrected")
+    corrected.remove_priors = True
+
+    logged: dict[str, object] = {}
+
+    class _Shim:
+        trackers = [plain, corrected]
+        plot_dir = None
+        current_epoch = 0
+        global_step = 0
+
+        class trainer:
+            is_global_zero = True
+
+        def log(self, key, value, **kwargs):
+            logged[key] = value
+
+    y = torch.tensor([0, 0, 1, 1, 2, 2])
+    view = _View(y=y, w=torch.ones(6))
+    for tracker in (plain, corrected):
+        tracker.update(torch.randn(6, _K), view)
+
+    UnifiedLightningModule._flush_trackers(_Shim(), "val")  # type: ignore[arg-type]
+
+    assert "val_metrics/rej_eff50_grp" in logged
+    assert "val_metrics/rej_eff50_grp_corrected" in logged
 
 
 def test_primary_metric_keeps_monitorable_key() -> None:
@@ -276,9 +353,9 @@ def test_per_source_composed_plots_per_source(tmp_path) -> None:
     assert any("Run3" in name for name in written)
 
 
-def test_bind_model_rejects_single_logit_binary_classifier() -> None:
-    """A binary ClassificationTask emits ONE logit; broadcasting it across the two
-    weight means cancels in the softmax -- a silently weight-only posterior."""
+def test_bind_model_composes_a_single_logit_binary_classifier() -> None:
+    """A binary ClassificationTask emits ONE logit. Broadcasting it across the two weight
+    means would cancel in the softmax, so the manager reads it as `[0, z]` instead."""
 
     class _Binary:
         tasks = [
@@ -294,12 +371,19 @@ def test_bind_model_rejects_single_logit_binary_classifier() -> None:
         weight_task="weight_reg",
     )
     tracker.bound_task = "classification"
-    with pytest.raises(ValueError, match="one logit"):
-        tracker.bind_model(_Binary())
+    tracker.bind_model(_Binary())
+
+    view = _View(y=torch.tensor([0, 1]), w=torch.ones(2))
+    weight_logits = torch.zeros(2, 2 * 2 * 3)
+    low = tracker._composed_probs({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, view)
+    high = tracker._composed_probs({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, view)
+
+    # the classifier logit moves the posterior of class 1, it does not cancel
+    assert bool((high[:, 1] > low[:, 1]).all())
 
 
-def test_bind_model_rejects_nonpositive_class_weights() -> None:
-    """log() of a zero class weight would poison every composed posterior with -inf."""
+def test_update_rejects_a_zero_class_weight() -> None:
+    """log() of a zero class weight would poison the composed posterior with -inf."""
 
     class _BadWeights:
         tasks = [
@@ -311,12 +395,19 @@ def test_bind_model_rejects_nonpositive_class_weights() -> None:
 
     tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
     tracker.bound_task = "classification"
-    with pytest.raises(ValueError, match="finite and > 0"):
-        tracker.bind_model(_BadWeights())
+    tracker.bind_model(_BadWeights())
+    view = _View(y=torch.zeros(2), w=torch.ones(2))
+    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K * 2 * 3)}
+    with pytest.raises(ValueError, match="undefined"):
+        tracker.update(logits, view)
 
 
 def test_composition_eps_must_be_finite() -> None:
     """`nan <= 0` is False -- a sign-only guard accepted nan/inf composition_eps."""
     for bad in (float("nan"), float("inf")):
+        tracker = ComposedSignificanceTrackerTask(
+            signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg", composition_eps=bad
+        )
+        tracker.bound_task = "classification"
         with pytest.raises(ValueError, match="finite"):
-            ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, composition_eps=bad)
+            tracker.bind_model(_Model())

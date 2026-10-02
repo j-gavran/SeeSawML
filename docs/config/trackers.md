@@ -23,6 +23,51 @@ Each tracker's lifecycle every epoch:
 
 Each key under `trackers` is a tracker class name. It labels the tracker's metric (`val_metrics/<name>`) and the plot output directory. A tracker reporting several metrics logs the others under their own names (`val_metrics/<metric>`), so a metric that already carries the tracker's name in it is not prefixed with it twice.
 
+## Composed Model Outputs
+
+The `composition` block names the classifier and the weight head that correct it. A tracker opts in
+with `remove_priors: true`. It then reads the composed posterior (classifier times weight head, what
+the ONNX graph returns) instead of the classifier output, and the class yields are removed from its
+scores. The other trackers read the classifier alone, and the loss is unchanged.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `task` | `classification` | The classifier. |
+| `weight_task` | (required) | The weight head, its `task_name`. |
+| `composition_eps` | `1.0e-4` | Floor of the predicted mean, as in `inference_config`. |
+
+`remove_priors` works on `MulticlassConfusionMatrix`, `MulticlassAUROC`, `BackgroundRejection` and
+`BinaryROC`. For the significance, use `composed_significance`,
+which keeps the yields, because the significance needs the physical mix of the backgrounds.
+
+!!! example "One tracker on the classifier, one corrected"
+    ```yaml
+    composition:
+      task: classification
+      weight_task: weight_reg
+
+    trackers:
+      background_rejection:
+        kind: BackgroundRejection
+        task: classification
+        signal_groups: *signal_groups
+      background_rejection_corrected:
+        kind: BackgroundRejection
+        task: classification
+        signal_groups: *signal_groups
+        remove_priors: true
+    ```
+
+## Event Weights
+
+`BinaryROC`, `MulticlassAUROC`, `BackgroundRejection` and their per-source kinds count events by
+default. With `weighted: true` they count every event with its MC weight `w`, signed weights
+included, and the ROC curve, the AUROC and the rejection then describe the weighted yields.
+
+With negative weights the ROC curve can step back. The AUROC is then the weighted share of the
+(signal, background) pairs in the right order, and the rejection at a signal efficiency comes from
+the first cut that reaches it.
+
 ## Common Fields
 
 These keys apply to every tracker entry.
@@ -33,12 +78,10 @@ These keys apply to every tracker entry.
 | `task` | first task | Name of the task whose logits feed this tracker. Required only when `tasks_config.tasks` has more than one entry. See the warning below for which name to write. |
 | `name` | (instance key) | Optional override for the tracker's display name. Defaults to the YAML instance key. |
 | `plot` | `false` | When `true`, the tracker writes plots into `plot_dir/<name>/` at the end of each eval epoch. When `false`, only scalars are logged. |
+| `remove_priors` | `false` | Read the classifier corrected by the weight head, with the class yields removed. Needs the [`composition`](#composed-model-outputs) block. |
 
 !!! warning "A task with a `task_name` answers only to that name"
     The `task_name` of a task replaces its `name`. Write the `task_name` in `task` when the task has one, and the `name` of the kind when it does not. The other string stops the run with an error that lists the names of the tasks. A weight head with `task_name: weight_reg` therefore takes `task: weight_reg`, not `task: mean_weight_regression`.
-
-!!! note "An unknown key stops the run"
-    The builder gives every key of an entry, except `kind` and `task`, to the tracker class. An unknown key therefore stops the run with a `TypeError` from Python, and the message names the key but not the tracker.
 
 !!! note "Tracker output goes to the validation logger"
     Trackers see the eval-stage batches only (val and test). Training-time metrics live on each `Task` and are logged separately. Use trackers for things you want to monitor but that are too expensive (AUROC, binned significance) or too noisy (per-class F1) to compute every training step.

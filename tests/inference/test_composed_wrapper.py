@@ -13,12 +13,12 @@ from typing import Any
 
 import pytest
 import torch
+from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.inference.wrapper import (
     InferenceConfig,
     InferenceFlatModality,
     InferenceWrapper,
 )
-from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from torch import nn
@@ -36,7 +36,7 @@ def _softplus_inv(x: float) -> float:
 class _TwoHeadBackbone(nn.Module):
     """Toy backbone with classification + MDN weight heads and real task objects."""
 
-    def __init__(self, *, with_z: bool = False) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.composer = None
         self.source_name_to_source_id = {"srcA": 0, "srcB": 1}
@@ -49,10 +49,6 @@ class _TwoHeadBackbone(nn.Module):
                 sigma_eps=1e-6,
                 task_name="weight_reg",
                 lambda_per_source_class=_LAMBDA,
-                z_per_class=[0.7, 1.3, 2.1] if with_z else None,
-                z_per_source_class=[[0.7, 1.3, 2.1], [1.1, 1.7, 2.5]] if with_z else None,
-                z_per_source_class_valid=[[True] * _K, [True] * _K] if with_z else None,
-                z_source_names=["srcA", "srcB"] if with_z else None,
             ),
         ]
 
@@ -111,10 +107,8 @@ def test_composed_uses_pinned_source_row() -> None:
     w_a = InferenceWrapper(backbone, _config(source_name="srcA")).eval()
     w_b = InferenceWrapper(backbone, _config(source_name="srcB")).eval()
 
-    assert torch.allclose(w_a._log_c, torch.log(torch.tensor(_PSCW[0])))
-    assert torch.allclose(w_b._log_c, torch.log(torch.tensor(_PSCW[1])))
-    assert torch.allclose(w_a._floor_row, torch.tensor(_LAMBDA[0]))
-    assert torch.allclose(w_b._floor_row, torch.tensor(_LAMBDA[1]))
+    assert w_a._source_name_index == 0
+    assert w_b._source_name_index == 1
 
     X = torch.tensor([[1.0]])
     with torch.no_grad():
@@ -153,38 +147,8 @@ def test_floor_engages_on_negative_means() -> None:
     assert (out > 0).all()
 
 
-def test_constant_wbar_rejects_a_head_without_the_label_shift_scale() -> None:
-    r"""`constant_wbar` needs `Z_k = E[W|k]`, and the MDN carries only `lambda = median|W|`.
-
-    Previously the wrapper substituted the lambda row, making the "constant" baseline
-    `softmax(z + log median|W|)`. That is not the Saerens-Latinne-Decaestecker label-shift
-    limit but a different estimand -- `median|W|/E[W|k]` varies by orders of magnitude
-    across classes and diverges exactly for the heavy-cancellation ones -- so any
-    learned-vs-constant ablation measured against it was uninterpretable. Raising is the
-    correct behaviour until the pre-pass bakes Z for this head too.
-    """
-    with pytest.raises(ValueError, match="label-shift scale"):
-        InferenceWrapper(_TwoHeadBackbone(), _config(constant_wbar=True))
-
-
-def test_constant_wbar_uses_the_mdns_baked_z_row_not_lambda() -> None:
-    backbone = _TwoHeadBackbone(with_z=True)
-    wrapper = InferenceWrapper(backbone, _config(source_name="srcB", constant_wbar=True)).eval()
-    X = torch.tensor([[0.2], [1.4]])
-
-    with torch.no_grad():
-        got = wrapper(X)
-        raw = backbone({"evt": {"a": X[:, 0]}})
-        logits = raw["classification"] - torch.log(torch.tensor(_PSCW[1]))
-        expected = torch.softmax(logits + torch.log(torch.tensor([1.1, 1.7, 2.5])), dim=-1)
-
-    assert torch.allclose(wrapper._const_row, torch.tensor([1.1, 1.7, 2.5]))
-    assert not torch.allclose(wrapper._const_row, wrapper._floor_row)
-    assert torch.allclose(got, expected, atol=1e-6)
-
-
 def test_missing_weight_task_raises() -> None:
-    with pytest.raises(ValueError, match="is not a task on this backbone"):
+    with pytest.raises(ValueError, match="'nope' is not on this model"):
         InferenceWrapper(_TwoHeadBackbone(), _config(weight_task="nope"))
 
 
@@ -193,7 +157,7 @@ def test_non_weight_head_task_is_rejected_by_the_protocol() -> None:
     backbone = _TwoHeadBackbone()
     backbone.tasks[1] = ClassificationTask(n_classes=_K)
     backbone.tasks[1].name = "weight_reg"
-    with pytest.raises(ValueError, match="does not implement the WeightHead"):
+    with pytest.raises(ValueError, match="is a ClassificationTask, not a WeightHead"):
         InferenceWrapper(backbone, _config())
 
 
@@ -213,30 +177,39 @@ def test_classifier_without_auto_weights_composes_without_log_c() -> None:
         w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_LAMBDA[0]))
         expected = (w_bar * q) / (w_bar * q).sum(dim=-1, keepdim=True)
 
-    assert torch.allclose(wrapper._log_c, torch.zeros(_K), atol=0.0)
+    assert torch.equal(wrapper.wbar_manager.log_class_weight, torch.zeros(1, _K))
     assert torch.allclose(out, expected, atol=1e-6)
 
 
-def test_auto_class_weight_tilt_is_removed_without_a_double_count_warning(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_auto_class_weight_tilt_is_accepted() -> None:
     """Stored `per_source_class_weight` is supported because `_log_c` removes it exactly."""
-    with caplog.at_level("WARNING"):
-        InferenceWrapper(_TwoHeadBackbone(), _config())
-    assert not any("WEIGHTED" in record.message for record in caplog.records)
+    InferenceWrapper(_TwoHeadBackbone(), _config())
 
 
-def test_event_weighted_classifier_warns_about_double_counting(caplog: pytest.LogCaptureFixture) -> None:
+def test_zero_class_weight_for_the_pinned_source_raises() -> None:
+    """`class_weights: auto` writes 0 for a class the source has no events of, and `log 0` breaks the posterior.
+
+    Only the pinned source counts: a zero in another source must not block its export.
+    """
+    backbone = _TwoHeadBackbone()
+    backbone.tasks[0] = ClassificationTask(n_classes=_K, per_source_class_weight=[[2.0, 0.0, 1.0], [4.0, 0.25, 1.0]])
+    X = torch.tensor([[1.0]])
+    with torch.no_grad():
+        with pytest.raises(ValueError, match="undefined"):
+            InferenceWrapper(backbone, _config(source_name="srcA")).eval()(X)
+
+        assert torch.isfinite(InferenceWrapper(backbone, _config(source_name="srcB")).eval()(X)).all()
+
+
+def test_event_weighted_classifier_raises() -> None:
     backbone = _TwoHeadBackbone()
     backbone.tasks[0] = ClassificationTask(
         n_classes=_K,
         per_source_class_weight=_PSCW,
         use_2d_weights=True,
     )
-    with caplog.at_level("WARNING"):
+    with pytest.raises(ValueError, match="must be trained unweighted"):
         InferenceWrapper(backbone, _config())
-    assert any("use_2d_weights=true" in record.message for record in caplog.records)
-    assert any("double-counted" in record.message for record in caplog.records)
 
 
 def test_no_weight_task_is_plain_wrapper() -> None:
@@ -255,8 +228,15 @@ def test_composed_checkpoint_ensemble_is_rejected(mode: str) -> None:
     """Task-wise ensemble reduction cannot preserve a composed posterior."""
     ensemble = CheckpointEnsemble([_TwoHeadBackbone(), _TwoHeadBackbone()], mode=mode)
 
-    with pytest.raises(ValueError, match="composed posterior is not supported for CheckpointEnsemble"):
+    with pytest.raises(ValueError, match="Composed posterior is not supported for CheckpointEnsemble"):
         InferenceWrapper(ensemble, _config())
+
+
+@pytest.mark.parametrize("bad_eps", [0.0, -1.0e-4, float("nan"), float("inf")])
+def test_non_positive_or_non_finite_composition_eps_raises(bad_eps: float) -> None:
+    """`nan <= 0` is False -- the guard must demand finite AND positive."""
+    with pytest.raises(ValueError, match="composition_eps must be finite and > 0"):
+        InferenceWrapper(_TwoHeadBackbone(), _config(composition_eps=bad_eps))
 
 
 def test_config_from_dict_reads_composition_keys() -> None:
@@ -289,5 +269,5 @@ def test_composed_wrapper_rejects_checkpoint_ensembles() -> None:
         InferenceWrapper(ensemble, _config())
 
     # a plain (uncomposed) wrapper over the same ensemble stays supported
-    plain = _config(weight_task=None, constant_wbar=False)
+    plain = _config(weight_task=None)
     InferenceWrapper(ensemble, plain)

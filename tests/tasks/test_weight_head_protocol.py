@@ -2,7 +2,7 @@ r"""The `WeightHead` contract, the estimator guarantees, and the sigma-clamp reg
 
 Three things are pinned here that nothing else pins:
 
-1. **Both heads satisfy the protocol** and return physical units, so `InferenceWrapper`,
+1. **Both heads subclass `WeightHead`** and return physical units, so `InferenceWrapper`,
    the exporter and the composed trackers stay head-agnostic.
 2. **The estimand.** `test_mse_minimizer_is_conditional_mean` and
    `test_mse_head_closes_exactly_by_bias_stationarity` fit real heads on skewed signed
@@ -20,14 +20,8 @@ import math
 import pytest
 import torch
 
-from seesawml.models.tasks.weight_head import (
-    UndefinedSourceRowError,
-    WeightHead,
-    compose_posterior_logits,
-    resolve_floor_for,
-    resolve_weight_head,
-    select_source_rows,
-)
+from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 
@@ -36,8 +30,13 @@ _Z = [0.4, 1.0, 2.5]
 _LAM = [[0.5, 1.0, 2.0]]
 
 
+def _manager(head) -> WeightRegressionManager:
+    """Pair `head` with a plain `K`-class classifier."""
+    return WeightRegressionManager([ClassificationTask(n_classes=_K), head], "classification", head.name, 1.0e-4)
+
+
 class _View:
-    """Minimal batch view: realized class, signed weight, per-name source index."""
+    """Minimal batch view: true class, signed weight, per-name source index."""
 
     def __init__(self, y: torch.Tensor, w: torch.Tensor, src: torch.Tensor | None = None) -> None:
         self.y = y
@@ -64,11 +63,11 @@ def _mdn_head(**kw) -> MDNWeightRegressionTask:
 def test_head_satisfies_weight_head_protocol(factory) -> None:
     head = factory()
     assert isinstance(head, WeightHead)
-    assert resolve_weight_head(head, "weight_reg", ["weight_reg"]) is head
+    assert WeightRegressionManager.find_head([head], head.name) is head
 
 
 @pytest.mark.parametrize("factory", [_mean_head, _mdn_head], ids=["mean", "mdn"])
-def test_predicted_weight_all_shape_and_realized_agreement(factory) -> None:
+def test_predicted_weight_all_shape_and_true_class_agreement(factory) -> None:
     head = factory()
     torch.manual_seed(0)
     logits = torch.randn(7, head.output_dim)
@@ -77,8 +76,8 @@ def test_predicted_weight_all_shape_and_realized_agreement(factory) -> None:
     allk = head.predicted_weight_all(logits, 0)
     assert allk.shape == (7, _K)
 
-    realized = head.predicted_weight(logits, _View(y, torch.zeros(7)))
-    assert torch.allclose(realized, allk.gather(1, y.view(-1, 1)).squeeze(1), atol=1e-6)
+    true_class = head.predicted_weight(logits, _View(y, torch.zeros(7)))
+    assert torch.allclose(true_class, allk.gather(1, y.view(-1, 1)).squeeze(1), atol=1e-6)
 
 
 def test_mean_head_predicted_weight_is_physical_not_standardized() -> None:
@@ -112,25 +111,26 @@ def test_optional_variance_readout_is_in_physical_units() -> None:
     assert torch.allclose(got, standardized_variance * torch.tensor(_Z).square(), atol=1e-6)
 
 
-def test_resolve_weight_head_rejects_a_non_head() -> None:
-    with pytest.raises(ValueError, match="does not implement the WeightHead"):
-        resolve_weight_head(torch.nn.Linear(2, 2), "weight_reg", ["weight_reg"])
+def test_manager_rejects_a_non_head() -> None:
+    classifier = ClassificationTask(n_classes=_K, task_name="weight_reg")
+    with pytest.raises(ValueError, match="is a ClassificationTask, not a WeightHead"):
+        WeightRegressionManager.find_head([classifier], "weight_reg")
 
 
-def test_resolve_weight_head_reports_missing_task() -> None:
-    with pytest.raises(ValueError, match="is not a task on this backbone"):
-        resolve_weight_head(None, "weight_reg", ["classification"])
+def test_manager_reports_missing_task() -> None:
+    with pytest.raises(ValueError, match="'weight_reg' is not on this model"):
+        WeightRegressionManager.find_head([ClassificationTask(n_classes=_K)], "weight_reg")
 
 
-def test_resolve_floor_for_raises_when_unresolved() -> None:
+def test_manager_raises_without_a_floor_scale() -> None:
     head = MeanWeightRegressionTask(n_classes=_K, standardize_by_z=False)
     assert head.floor_scale_rows() is None
     with pytest.raises(ValueError, match="carries no resolved floor scale"):
-        resolve_floor_for(head, "weight_reg", 0)
+        _manager(head)
 
 
 @pytest.mark.parametrize("bad_z", [[-1.0, 2.0, 3.0], [0.0, 2.0, 3.0], [float("inf"), 2.0, 3.0]])
-def test_resolve_floor_for_rejects_a_nonpositive_floor(bad_z: list[float]) -> None:
+def test_manager_rejects_a_nonpositive_floor(bad_z: list[float]) -> None:
     """A floor <= 0 clamps nothing under `log`, so it must not reach the composition.
 
     `standardize_by_z: false` skips the positivity check on `z_per_class`, and
@@ -138,77 +138,42 @@ def test_resolve_floor_for_rejects_a_nonpositive_floor(bad_z: list[float]) -> No
     predicted mean and produced an all-NaN posterior with no error.
     """
     head = MeanWeightRegressionTask(n_classes=_K, standardize_by_z=False, z_per_class=bad_z)
-    with pytest.raises(ValueError, match="floor scales must be finite and > 0"):
-        resolve_floor_for(head, "weight_reg", 0)
+    with pytest.raises(ValueError, match="needs finite floor scales > 0"):
+        _manager(head)
 
 
 def test_composed_posterior_is_finite_for_a_negative_predicted_mean() -> None:
     """With a valid positive floor, a negative mean clamps instead of going NaN."""
     head = MeanWeightRegressionTask(n_classes=_K, standardize_by_z=False, z_per_class=[1.0, 2.0, 3.0])
-    floor = resolve_floor_for(head, "weight_reg", 0)
-    posterior = torch.softmax(
-        compose_posterior_logits(
-            torch.zeros(1, _K),
-            torch.zeros(1, _K),
-            torch.tensor([[-0.5, 1.0, 1.0]]),
-            floor,
-        ),
-        dim=-1,
-    )
+    per_task_logits = {"classification": torch.zeros(1, _K), head.name: torch.tensor([[-0.5, 1.0, 1.0]])}
+    posterior = torch.softmax(_manager(head)(per_task_logits, 0), dim=-1)
     assert bool(torch.isfinite(posterior).all())
-
-
-def test_undefined_source_cell_raises_the_sentinel_type() -> None:
-    """Consumers that degrade branch on the type, not on the message text."""
-    rows = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
-    valid = torch.tensor([[True, True], [True, False]])
-    with pytest.raises(UndefinedSourceRowError):
-        select_source_rows(rows, 1, quantity="floor scale", valid_rows=valid)
-
-
-def test_label_shift_rows_is_not_the_mdn_floor_scale() -> None:
-    """`median|W| != E[W|k]`, so the MDN must not offer lambda as the label-shift scale."""
-    mdn = _mdn_head()
-    assert mdn.floor_scale_rows() is not None
-    assert mdn.label_shift_rows() is None
-
-    mdn_with_z = _mdn_head(
-        z_per_class=[2.0, 3.0, 4.0],
-        z_per_source_class=[[2.0, 3.0, 4.0]],
-        z_per_source_class_valid=[[True, True, True]],
-        z_source_names=["run2"],
-    )
-    assert torch.allclose(mdn_with_z.label_shift_rows(), torch.tensor([[2.0, 3.0, 4.0]]))
-    assert not torch.allclose(mdn_with_z.label_shift_rows(), mdn_with_z.floor_scale_rows())
-
-    mean = _mean_head()
-    assert torch.allclose(mean.label_shift_rows(), mean.floor_scale_rows())
 
 
 def test_pooled_source_row_broadcasts_for_any_nonnegative_source() -> None:
     """A `(1,K)` table means pooled statistics, not "source zero only"."""
     rows = torch.tensor([[0.5, 1.0, 2.0]])
     indices = torch.tensor([7, 0, 42])
-    got = select_source_rows(rows, indices, quantity="test rows", batch_size=3)
+    got = WeightHead.lookup_by_source(rows, indices, batch_size=3)
     assert torch.equal(got, rows.expand(3, -1))
-    assert torch.equal(select_source_rows(rows, 99, quantity="test rows"), rows)
+    assert torch.equal(WeightHead.lookup_by_source(rows, 99), rows)
 
 
 def test_source_row_selection_rejects_bad_batch_length_and_bounds() -> None:
     rows = torch.ones(2, _K)
     with pytest.raises(ValueError, match="expected batch size 3"):
-        select_source_rows(rows, torch.tensor([0, 1]), quantity="test rows", batch_size=3)
-    with pytest.raises(ValueError, match="outside test rows"):
-        select_source_rows(rows, torch.tensor([0, 2]), quantity="test rows", batch_size=2)
+        WeightHead.lookup_by_source(rows, torch.tensor([0, 1]), batch_size=3)
+    with pytest.raises(ValueError, match="outside rows"):
+        WeightHead.lookup_by_source(rows, torch.tensor([0, 2]), batch_size=2)
     with pytest.raises(ValueError, match="non-negative"):
-        select_source_rows(rows, -1, quantity="test rows")
+        WeightHead.lookup_by_source(rows, -1)
 
 
 def test_source_row_selection_rejects_an_incomplete_all_class_row() -> None:
     rows = torch.ones(2, _K)
     valid = torch.tensor([[True, True, True], [True, False, True]])
     with pytest.raises(ValueError, match=r"undefined.*event, class.*\(0, 1\)"):
-        select_source_rows(rows, 1, quantity="test rows", valid_rows=valid)
+        WeightHead.lookup_by_source(rows, 1, valid_rows=valid)
 
 
 # --------------------------------------------------------------------------------------
@@ -350,3 +315,19 @@ def test_mdn_mean_handles_mu_near_zero_without_cancellation() -> None:
 def test_mdn_sigma_max_must_exceed_sigma_eps() -> None:
     with pytest.raises(ValueError, match="sigma_max must exceed sigma_eps"):
         MDNWeightRegressionTask(n_classes=2, sigma_eps=1.0, sigma_max=0.5)
+
+
+def test_manager_composes_a_binary_classifier_as_two_logits() -> None:
+    """One BCE logit `z` is the two-class form `[0, z]`, `sigmoid(z) = p(class 1)`."""
+    head = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, z_per_class=[1.0, 2.0])
+    binary = WeightRegressionManager([ClassificationTask(n_classes=2), head], "classification", head.name, 1.0e-4)
+    two_logit = WeightRegressionManager(
+        [ClassificationTask(n_classes=2, loss_name="ce"), head], "classification", head.name, 1.0e-4
+    )
+    z = torch.tensor([[0.3], [-1.2]])
+    means = torch.tensor([[0.5, 2.0], [1.5, 0.7]])
+
+    composed = binary({"classification": z, head.name: means}, 0)
+    expected = two_logit({"classification": torch.cat([torch.zeros_like(z), z], dim=-1), head.name: means}, 0)
+
+    assert torch.allclose(composed, expected)

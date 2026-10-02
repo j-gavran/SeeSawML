@@ -285,3 +285,86 @@ class TestSWACheckpointIntegration:
         _fit(tmp_path, resumed, max_steps=4, ckpt_path=tmp_path / "epoch=0-step=2.ckpt")
 
         assert _n_averaged(resumed) == 2
+
+
+class _HeadsModule(L.LightningModule):
+    """A backbone with two task heads under `model.heads`, the layout of the unified module."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.model = nn.Module()
+        self.model.backbone = nn.Linear(4, 4)
+        self.model.heads = nn.ModuleDict({"classification": nn.Linear(4, 1), "weight_reg": nn.Linear(4, 1)})
+
+    def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
+        features = self.model.backbone(batch)
+        out = self.model.heads["classification"](features) + self.model.heads["weight_reg"](features)
+        return out.pow(2).mean()
+
+    def configure_optimizers(self) -> torch.optim.Optimizer:
+        return torch.optim.SGD(self.parameters(), lr=0.01)
+
+
+class TestEMATasks:
+    def test_empty_tasks_raise(self) -> None:
+        with pytest.raises(ValueError, match="tasks"):
+            EMACallback(decay=0.9, tasks=[])
+
+    def test_unknown_task_raises(self) -> None:
+        cb = EMACallback(decay=0.9, tasks=["missing"])
+        with pytest.raises(ValueError, match="missing"):
+            _fitted(cb, _HeadsModule())
+
+    def test_validation_swaps_only_the_task_head(self) -> None:
+        module = _HeadsModule()
+        cb = EMACallback(decay=0.9, tasks=["weight_reg"])
+        trainer = _fitted(cb, module)
+
+        for parameter in module.parameters():
+            parameter.data.fill_(1.0)
+        _update(cb, trainer, module, 1)
+        for parameter in module.parameters():
+            parameter.data.fill_(2.0)
+
+        cb.on_validation_epoch_start(trainer, module)
+        assert torch.all(module.model.heads["weight_reg"].weight == 1.0)
+        assert torch.all(module.model.heads["classification"].weight == 2.0)
+        assert torch.all(module.model.backbone.weight == 2.0)
+
+        cb.on_validation_epoch_end(trainer, module)
+        assert torch.all(module.model.heads["weight_reg"].weight == 2.0)
+
+    def test_train_end_copies_only_the_task_head(self) -> None:
+        module = _HeadsModule()
+        cb = EMACallback(decay=0.9, tasks=["weight_reg"])
+        trainer = _fitted(cb, module)
+
+        for parameter in module.parameters():
+            parameter.data.fill_(1.0)
+        _update(cb, trainer, module, 1)
+        for parameter in module.parameters():
+            parameter.data.fill_(2.0)
+
+        cb.on_train_end(trainer, module)
+        assert torch.all(module.model.heads["weight_reg"].weight == 1.0)
+        assert torch.all(module.model.backbone.weight == 2.0)
+
+    def test_checkpoint_averages_only_the_task_head(self, tmp_path: Path) -> None:
+        cb = EMACallback(decay=0.5, tasks=["weight_reg"])
+        checkpoint = ModelCheckpoint(dirpath=tmp_path, every_n_train_steps=4, save_top_k=-1)
+        trainer = L.Trainer(
+            max_steps=4,
+            accelerator="cpu",
+            devices=1,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            callbacks=[cb, checkpoint],
+        )
+        trainer.fit(_HeadsModule(), DataLoader(_Data(), batch_size=2))
+
+        ckpt = torch.load(tmp_path / "epoch=0-step=4.ckpt", weights_only=False)
+        averaged, live = ckpt["state_dict"], ckpt["current_model_state"]
+        assert not torch.equal(averaged["model.heads.weight_reg.weight"], live["model.heads.weight_reg.weight"])
+        assert torch.equal(averaged["model.heads.classification.weight"], live["model.heads.classification.weight"])
+        assert torch.equal(averaged["model.backbone.weight"], live["model.backbone.weight"])

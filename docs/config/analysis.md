@@ -39,12 +39,11 @@ A model with a weight head scores the [composed posterior](inference.md#composed
 | `dataloader_overrides` | `null` | Optional block that retunes the closure dataloader (and the matching `InferenceServer` worker count) without editing the shared dataset config. See [Dataloader overrides](#dataloader-overrides). |
 | `weight_task` | `null` | Name of the weight regression task that composes the physical posterior. See [composed posterior](inference.md#composed-posterior). |
 | `composition_eps` | `1.0e-4` | Floor factor of the composition. The model reads this key only with `weight_task`. |
-| `constant_wbar` | `false` | Use one constant weight for each class in place of the learned conditional mean weight. Set `weight_task` also. |
 | `com` | `null` | Centre-of-mass energy in TeV for every plot of the run. A `source_labels` entry and a `plotting_config` entry both take a `com` of their own, and either one wins over this key. |
 | `title` | `""` | Base title of the plots. With a list `stage`, the name of the stage is added to it. |
 
 The keys `source_name`, `source_id`, `task`, `num_classes`, `ml_mass`, `weight_task`,
-`composition_eps`, and `constant_wbar` are overrides of
+and `composition_eps` are overrides of
 [`backbone_config.inference`](backbone.md#inference). Closure starts from that block and
 writes these keys over it.
 

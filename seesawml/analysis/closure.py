@@ -43,7 +43,6 @@ from seesawml.inference.wrapper import (
     WRAPPER_OVERRIDE_KEYS,
     InferenceConfig,
     InferenceWrapper,
-    reject_removed_inference_keys,
 )
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
@@ -186,12 +185,6 @@ class ClosureModel:
             raise ValueError("backbone_config.inference and inference_config must both be mappings.")
         backbone_dct = cast(dict[str, Any], backbone_dct)
         overrides = cast(dict[str, Any], overrides)
-
-        # `inference_config` also contains closure-only plotting and event-loop settings,
-        # therefore only the wrapper override subset is merged below.  Removed wrapper
-        # schema must nevertheless fail before that filter or a stale block silently turns
-        # a requested composed posterior into a plain-classifier closure.
-        reject_removed_inference_keys(overrides, "closure inference_config")
 
         merged: dict[str, Any] = dict(backbone_dct)
         # `source_name` is excluded: the per-job source name below always wins
@@ -455,6 +448,21 @@ class ClosureSettings:
     @property
     def apply_z_scale(self) -> bool:
         return bool(self.inference_config.get("apply_z_scale", True))
+
+    def check_composed_discriminants(self, weight_task: str | None) -> None:
+        """Raise for a `prior_corrected_*` discriminant on the composed posterior, which already holds the class yields."""
+        if weight_task is None:
+            return None
+
+        for discriminant in self.discriminant_configs:
+            kind = str(discriminant.kind or discriminant.name)
+            if kind.startswith("prior_corrected_"):
+                raise ValueError(
+                    f"Discriminant {discriminant.name!r} multiplies in the class yields, but the composed posterior "
+                    f"of weight_task {weight_task!r} already holds them. Use {kind.removeprefix('prior_corrected_')!r}."
+                )
+
+        return None
 
     def labeled_plot_configs(self, label_key: str, stage_entry: str | None) -> dict[str, PlotConfig]:
         """Deep-copied PlotConfigs with this source's (or `combined`'s) title/com overrides applied,
@@ -923,6 +931,7 @@ class ClosureJob:
     def run_inference(self, model: ClosureModel, config: Configuration) -> str:
         """Run one full inference event loop and merge the hists. Returns the merged-store path."""
         inference_cfg = model.resolve_inference_cfg(self.cfg, self.source.name)
+        self.settings.check_composed_discriminants(inference_cfg.weight_task)
 
         model_module = model.build_inference_module(inference_cfg)
         input_spec = model.build_input_spec(inference_cfg, self._sort_by_variable())

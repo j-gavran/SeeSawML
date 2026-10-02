@@ -1,21 +1,13 @@
-import math
 from typing import Any, Mapping
 
 import numpy as np
 import torch
 
+from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.monitoring.tracker_tasks import (
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
-    _resolve_classes,
-)
-from seesawml.models.tasks.weight_head import (
-    UndefinedSourceRowError,
-    compose_posterior_logits,
-    detect_weighted_classifier,
-    resolve_floor_for,
-    resolve_weight_head,
-    select_source_rows,
+    _resolve_class_labels,
 )
 from seesawml.monitoring.trackers import TrackerTask
 from seesawml.monitoring.weight_regression_plotting import (
@@ -25,6 +17,31 @@ from seesawml.monitoring.weight_regression_plotting import (
 )
 from seesawml.registry import register_tracker
 from seesawml.utils.logging import logger
+
+
+def _resolve_classes(
+    classes: Mapping[str, int] | list[str] | None,
+    n_classes: int | None,
+    *,
+    minimum: int,
+    owner: str,
+) -> tuple[int, dict[str, int]]:
+    """Resolve the `classes` / `n_classes` pair and validate the label bijection."""
+    if n_classes is not None:
+        resolved_n = int(n_classes)
+    elif classes is not None:
+        resolved_n = len(classes)
+    else:
+        resolved_n = 0
+
+    if resolved_n < minimum:
+        raise ValueError(f"{owner}: provide non-empty `classes` or n_classes >= {minimum}.")
+
+    class_labels = _resolve_class_labels(classes, resolved_n)
+    if sorted(class_labels.values()) != list(range(resolved_n)):
+        raise ValueError(f"{owner}: classes must map one-to-one onto indices [0,{resolved_n}), got {class_labels}.")
+
+    return resolved_n, class_labels
 
 
 class _SanitizedRowView:
@@ -47,24 +64,24 @@ class _SanitizedRowView:
 
 @register_tracker
 class PredictedWeightTrackerTask(TrackerTask):
-    r"""Fixed-memory diagnostics for a conditional-mean MC-weight head.
+    """Fixed-memory diagnostics for a conditional-mean MC-weight head.
 
-    Every scalar is computed from DDP-summed, fixed-shape ``float64`` sufficient
-    statistics.  In particular, ``r2_*`` is an epoch-level R² -- never an average
-    of unstable per-batch values -- and the closure pull uses the paired residual
-    ``bar_w - w``.  No event-sized tensor is retained, even when plotting is on.
+    Every scalar is computed from DDP-summed, fixed-shape `float64` sufficient
+    statistics.  The closure pull uses the paired residual `bar_w - w`.  No event-sized tensor is retained, even when plotting is on.
 
     Per source this reports:
 
-    * ``pred_spread_<class>`` and ``r2_<class>`` plus ``r2_global``;
-    * ``closure_<class>``, ``closure_pull_<class>``, and physical closure gaps;
-    * ``modeled_variance_<class>`` (also ``sigma2_<class>`` for compatibility)
+    * `pred_spread_<class>`;
+    * `closure_<class>`, `closure_pull_<class>`, and physical closure gaps;
+    * with a `max_weight_ratio` cap on the head, `capped_reference_<class>`, the closure a perfect
+      head reaches, `sum(capped w) / sum(w)`, and `target_closure_<class>`, `sum(bar_w) / sum(capped w)`;
+    * `modeled_variance_<class>` (also `sigma2_<class>` for compatibility)
       through :meth:`WeightHead.predicted_weight_variance_all`;
-    * worst-class ``max_*`` aggregates, including
-      ``max_abs_closure_pull``.
+    * worst-class `max_*` aggregates, including
+      `max_abs_closure_pull`.
 
-    Spread and global R² use the label-shift scale ``Z_{s,k}`` when the bound
-    head exposes it.  Per-class R² is invariant to that constant rescaling.
+    Spread uses the head's floor scale (`Z_{s,k}` for the mean head, `lambda_{s,k}` for the MDN)
+    when the head has one.
     The plot pages use fixed standardized bins and the MDN PIT/density pages use
     fixed histograms/grids.
 
@@ -88,13 +105,13 @@ class PredictedWeightTrackerTask(TrackerTask):
     _sum_pred: torch.Tensor
     _sum_pred2: torch.Tensor
     _sum_target: torch.Tensor
+    _sum_target2: torch.Tensor
     _sum_diff: torch.Tensor
     _sum_diff2: torch.Tensor
     _sum_pred_std: torch.Tensor
     _sum_pred_std2: torch.Tensor
     _sum_target_std: torch.Tensor
-    _sum_target_std2: torch.Tensor
-    _sum_res_std2: torch.Tensor
+    _sum_capped_target: torch.Tensor
     _sum_modeled_variance: torch.Tensor
     _modeled_variance_count: torch.Tensor
     _bin_count: torch.Tensor
@@ -111,13 +128,13 @@ class PredictedWeightTrackerTask(TrackerTask):
         "_sum_pred",
         "_sum_pred2",
         "_sum_target",
+        "_sum_target2",
         "_sum_diff",
         "_sum_diff2",
         "_sum_pred_std",
         "_sum_pred_std2",
         "_sum_target_std",
-        "_sum_target_std2",
-        "_sum_res_std2",
+        "_sum_capped_target",
         "_sum_modeled_variance",
         "_modeled_variance_count",
         "_bin_count",
@@ -209,7 +226,7 @@ class PredictedWeightTrackerTask(TrackerTask):
     def _resize_sources(self, n_sources: int) -> None:
         """Resize the leading source axis before the first update.
 
-        ``UnifiedLightningModule`` binds the model and the global source-name map
+        `UnifiedLightningModule` binds the model and the global source-name map
         before any validation batch, so every DDP rank gets the same shape.
         """
         n_sources = max(1, int(n_sources))
@@ -239,77 +256,65 @@ class PredictedWeightTrackerTask(TrackerTask):
         """Resolve the bound task once and cache its head-agnostic readouts."""
         tasks = list(getattr(model, "tasks", None) or [])
         bound = self.bound_task if self.bound_task is not None else getattr(tasks[0], "name", None) if tasks else None
-        for task in tasks:
-            if getattr(task, "name", None) != bound:
-                continue
-            head = resolve_weight_head(task, str(bound), [str(getattr(t, "name", "")) for t in tasks])
-            task_n_classes = getattr(task, "n_classes", self.n_classes)
-            if int(task_n_classes) != self.n_classes:
+        head = WeightRegressionManager.find_head(tasks, str(bound))
+        if head.n_classes != self.n_classes:
+            raise ValueError(
+                f"{type(self).__name__}: tracker n_classes={self.n_classes} but task {bound!r} has "
+                f"n_classes={head.n_classes}."
+            )
+        self._weight_head = head
+        self._weight_task_name = str(bound)
+        predict = getattr(head, "predicted_weight", None)
+        if callable(predict):
+            self._predict_fn = predict
+        self._predict_all_fn = head.predicted_weight_all
+        self._variance_all_fn = head.predicted_weight_variance_all
+        scale_rows = head.floor_scale_rows()
+        if scale_rows is not None:
+            if scale_rows.dim() != 2 or scale_rows.shape[1] != self.n_classes:
                 raise ValueError(
-                    f"{type(self).__name__}: tracker n_classes={self.n_classes} but task {bound!r} has "
-                    f"n_classes={task_n_classes}."
+                    f"{type(self).__name__}: floor_scale_rows must be (S,{self.n_classes}), "
+                    f"got {tuple(scale_rows.shape)}."
                 )
-            self._weight_head = head
-            self._weight_task_name = str(bound)
-            predict = getattr(task, "predicted_weight", None)
-            if callable(predict):
-                self._predict_fn = predict
-            self._predict_all_fn = head.predicted_weight_all
-            self._variance_all_fn = head.predicted_weight_variance_all
-            label_rows = head.label_shift_rows()
-            if label_rows is not None:
-                if label_rows.dim() != 2 or label_rows.shape[1] != self.n_classes:
-                    raise ValueError(
-                        f"{type(self).__name__}: label_shift_rows must be (S,{self.n_classes}), "
-                        f"got {tuple(label_rows.shape)}."
-                    )
-                self._resize_sources(label_rows.shape[0])
-            mdn_params = getattr(task, "mdn_realized_params", None)
-            if callable(mdn_params):
-                self._mdn_params_fn = mdn_params
-            lambda_event = getattr(task, "lambda_event", None)
-            if callable(lambda_event):
-                self._lambda_fn = lambda_event
-            return None
-
-        raise ValueError(
-            f"{type(self).__name__}: bound task {bound!r} is not on this model "
-            f"(tasks: {sorted(str(getattr(t, 'name', '')) for t in tasks)}). A silently unbound tracker "
-            "would have no weight-head readout to monitor."
-        )
+            self._resize_sources(scale_rows.shape[0])
+        mdn_params = getattr(head, "mdn_true_class_params", None)
+        if callable(mdn_params):
+            self._mdn_params_fn = mdn_params
+        lambda_event = getattr(head, "lambda_event", None)
+        if callable(lambda_event):
+            self._lambda_fn = lambda_event
+        return None
 
     def _source_class_scale(self, source: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Per-event ``Z_{s,y}``, or one when the head has no label-shift scale."""
+        """Per-event floor scale `f_{s,y}` of the true class, or one when the head has none."""
         if self._weight_head is None:
             return torch.ones_like(target, dtype=torch.float64)
 
-        label_rows = self._weight_head.label_shift_rows()
-        if label_rows is None:
+        scale_rows = self._weight_head.floor_scale_rows()
+        if scale_rows is None:
             return torch.ones_like(target, dtype=torch.float64)
-        rows = select_source_rows(
-            label_rows.to(device=target.device, dtype=torch.float64),
+        rows = self._weight_head.lookup_by_source(
+            scale_rows.to(device=target.device, dtype=torch.float64),
             source,
-            quantity=f"weight_task={self._weight_task_name!r} label-shift scale",
             batch_size=target.numel(),
         )
         scale = rows.gather(1, target.view(-1, 1)).squeeze(1)
-        valid_rows = self._weight_head.label_shift_valid_rows()
+        valid_rows = self._weight_head.floor_scale_valid_rows()
         if valid_rows is not None:
-            selected_valid = select_source_rows(
+            selected_valid = self._weight_head.lookup_by_source(
                 valid_rows.to(device=target.device),
                 source,
-                quantity=f"weight_task={self._weight_task_name!r} label-shift validity",
                 batch_size=target.numel(),
             )
-            realized_valid = selected_valid.gather(1, target.view(-1, 1)).squeeze(1)
-            if not bool(realized_valid.all()):
-                bad = torch.nonzero(~realized_valid, as_tuple=False).reshape(-1).tolist()
+            true_class_valid = selected_valid.gather(1, target.view(-1, 1)).squeeze(1)
+            if not bool(true_class_valid.all()):
+                bad = torch.nonzero(~true_class_valid, as_tuple=False).reshape(-1).tolist()
                 raise ValueError(
-                    f"weight_task={self._weight_task_name!r} label-shift scale is undefined for "
-                    f"realized event indices {bad[:10]}."
+                    f"weight_task={self._weight_task_name!r} floor scale is undefined for "
+                    f"the true class of events {bad[:10]}."
                 )
         if not bool(torch.isfinite(scale).all()) or bool((scale <= 0.0).any()):
-            raise ValueError("PredictedWeightTrackerTask: selected label-shift scales must be finite and positive.")
+            raise ValueError("PredictedWeightTrackerTask: selected floor scales must be finite and positive.")
         return scale
 
     @staticmethod
@@ -349,7 +354,7 @@ class PredictedWeightTrackerTask(TrackerTask):
         # Head readouts gather by label and index per-source tables; the rows the
         # neutralization touches are exactly the ones the `valid` mask drops below.
         # Anchor to a VALID row's (source, class) pair -- a fixed (0, 0) could hit a
-        # masked-invalid Z cell and crash the readout on rows we are about to drop.
+        # masked-invalid Z element and crash the readout on rows we are about to drop.
         anchor = int(valid.nonzero(as_tuple=False)[0].item())
         proxy_view = _SanitizedRowView(
             view,
@@ -382,6 +387,10 @@ class PredictedWeightTrackerTask(TrackerTask):
         y = y_full[valid].to(device)
         source = source_full[valid].to(device)
         target = target_full[valid].to(device)
+        # the weight the head trains towards, `w` with the head's cap
+        capped_target = (
+            self._weight_head.target_weight(proxy_view).detach().to(torch.float64).view(-1)[valid].to(device)  # type: ignore[union-attr]
+        )
         if pred_full is not None:
             pred = pred_full[valid].to(device=device, dtype=torch.float64)
         else:
@@ -395,6 +404,7 @@ class PredictedWeightTrackerTask(TrackerTask):
         finite = torch.isfinite(pred)
         if not bool(finite.all()):
             y, source, target, pred = y[finite], source[finite], target[finite], pred[finite]
+            capped_target = capped_target[finite]
             if y.numel() == 0:
                 return None
 
@@ -402,7 +412,6 @@ class PredictedWeightTrackerTask(TrackerTask):
         pred_std = pred / scale
         target_std = target / scale
         diff = pred - target
-        res_std = pred_std - target_std
         cell = source * self.n_classes + y
         ones = torch.ones_like(pred)
 
@@ -411,13 +420,13 @@ class PredictedWeightTrackerTask(TrackerTask):
             (self._sum_pred, pred),
             (self._sum_pred2, pred.square()),
             (self._sum_target, target),
+            (self._sum_target2, target.square()),
             (self._sum_diff, diff),
             (self._sum_diff2, diff.square()),
             (self._sum_pred_std, pred_std),
             (self._sum_pred_std2, pred_std.square()),
             (self._sum_target_std, target_std),
-            (self._sum_target_std2, target_std.square()),
-            (self._sum_res_std2, res_std.square()),
+            (self._sum_capped_target, capped_target),
         ):
             self._index_add(state, cell, value)
 
@@ -436,9 +445,9 @@ class PredictedWeightTrackerTask(TrackerTask):
         if self._variance_all_fn is not None:
             try:
                 variance_all = self._variance_all_fn(raw, proxy_view.source_name_indices)
-            except UndefinedSourceRowError as error:
+            except ValueError as error:
                 # all-class readouts reject an incomplete source row, but head-only
-                # monitoring stays valid for realized cells, so omit just this aggregate
+                # monitoring stays valid for the true-class elements, so omit just this aggregate
                 variance_all = None
                 if not self._variance_validity_warned:
                     logger.warning(
@@ -571,15 +580,7 @@ class PredictedWeightTrackerTask(TrackerTask):
                 spread = (
                     (self._sum_pred_std2[source_index, class_index] / n - pred_std_mean.square()).clamp_min(0.0).sqrt()
                 )
-                ss_tot = (
-                    self._sum_target_std2[source_index, class_index]
-                    - self._sum_target_std[source_index, class_index].square() / n
-                ).clamp_min(0.0)
-                r2 = (1.0 - self._sum_res_std2[source_index, class_index] / ss_tot.clamp_min(eps)).clamp(
-                    min=-1.0e6, max=1.0
-                )
                 out[f"{prefix}pred_spread_{name}"] = spread.to(torch.float32)
-                out[f"{prefix}r2_{name}"] = r2.to(torch.float32)
 
                 diff_mean = self._sum_diff[source_index, class_index] / n
                 diff_ss = (
@@ -606,7 +607,23 @@ class PredictedWeightTrackerTask(TrackerTask):
                     out[f"{prefix}closure_{name}"] = ratio.to(torch.float32)
                     out[f"{prefix}relative_closure_gap_{name}"] = relative_gap.to(torch.float32)
                     max_relative_gap.append(relative_gap)
-                    unreliable = bool(target_mean.abs() < 2.0 * paired_se)
+                    # the mean weight lies within two of its own standard errors of zero
+                    target_ss = (
+                        self._sum_target2[source_index, class_index]
+                        - self._sum_target[source_index, class_index].square() / n
+                    ).clamp_min(0.0)
+                    target_se = (target_ss / (n - 1.0).clamp_min(1.0) / n).sqrt()
+                    unreliable = bool(target_mean.abs() < 2.0 * target_se)
+
+                capped_reference: torch.Tensor | None = None
+                if getattr(self._weight_head, "max_weight_ratio", None) is not None:
+                    capped_mean = self._sum_capped_target[source_index, class_index] / n
+                    if ratio is not None:
+                        capped_reference = capped_mean / target_mean
+                        out[f"{prefix}capped_reference_{name}"] = capped_reference.to(torch.float32)
+
+                    if float(capped_mean.abs().item()) > torch.finfo(torch.float64).eps:
+                        out[f"{prefix}target_closure_{name}"] = (pred_mean / capped_mean).to(torch.float32)
 
                 variance_count = self._modeled_variance_count[source_index, class_index]
                 modeled_variance: torch.Tensor | None = None
@@ -635,10 +652,10 @@ class PredictedWeightTrackerTask(TrackerTask):
                         "target_se_bin": target_se_bin.detach().cpu().numpy(),
                         "ratio": None if ratio is None else float(ratio.item()),
                         "rel_se": None if rel_se is None else float(rel_se.item()),
+                        "capped_reference": None if capped_reference is None else float(capped_reference.item()),
                         "pull": float(pull.item()),
                         "unreliable": unreliable,
                         "pred_spread": float(spread.item()),
-                        "r2": float(r2.item()),
                         "modeled_variance": (None if modeled_variance is None else float(modeled_variance.item())),
                     }
 
@@ -673,15 +690,6 @@ class PredictedWeightTrackerTask(TrackerTask):
                 out[f"{prefix}max_abs_pull"] = worst_pull
             if max_modeled_variance:
                 out[f"{prefix}max_modeled_variance"] = torch.stack(max_modeled_variance).max().to(torch.float32)
-
-            ss_res_global = self._sum_res_std2[source_index].sum()
-            sum_target_std = self._sum_target_std[source_index].sum()
-            ss_tot_global = (self._sum_target_std2[source_index].sum() - sum_target_std.square() / n_source).clamp_min(
-                0.0
-            )
-            out[f"{prefix}r2_global"] = (
-                (1.0 - ss_res_global / ss_tot_global.clamp_min(eps)).clamp(min=-1.0e6, max=1.0).to(torch.float32)
-            )
 
             if mdn_classes:
                 pit_values = [out[f"{prefix}pit_chi2_{name}"] for name in mdn_classes]
@@ -734,19 +742,14 @@ class PredictedWeightTrackerTask(TrackerTask):
 class _ComposedPosteriorMixin(TrackerTask):
     """The `InferenceWrapper` composition, shared by the two composed trackers.
 
-    Per batch: strip the classifier's per-(source, class) class-weight bias (`- log c_ks`),
-    multiply in the weight head's conditional means (floored at `composition_eps * f_sk`,
-    the head's own floor scale) and softmax. The result is the physical posterior `pi(k|x) ~ E[w|x,k] q(k|x)` - the
-    same arithmetic the exported graph runs.
+    Per batch, `WeightRegressionManager` composes the physical posterior for the source of
+    each event, the same arithmetic the exported graph runs, and the floor counters record
+    how often the predicted mean hits the floor.
     """
 
     def _setup_composition(self, weight_task: str, composition_eps: float) -> None:
         self.weight_task_name = str(weight_task)
         self.composition_eps = float(composition_eps)
-        # finite AND positive: `nan <= 0.0` is False, so a plain sign check
-        # would accept nan/inf and produce NaN posteriors downstream
-        if not math.isfinite(self.composition_eps) or self.composition_eps <= 0.0:
-            raise ValueError(f"{type(self).__name__}: composition_eps must be finite and > 0, got {composition_eps}.")
 
         # composition-floor engagement counters (gathered across ranks)
         self._floored: torch.Tensor
@@ -755,126 +758,26 @@ class _ComposedPosteriorMixin(TrackerTask):
         self.add_state("_floored_total", default=torch.zeros(()), dist_reduce_fx="sum")
 
         # set by bind_model
-        self._log_c: torch.Tensor | None = None
-        self._weight_mean_fn: Any = None
-        self._weight_head: Any = None
+        self._manager: WeightRegressionManager | None = None
 
     def bind_model(self, model: Any) -> None:
-        """Cache the classifier's per-source class weights and the weight task's readouts."""
-        tasks = {getattr(t, "name", None): t for t in getattr(model, "tasks", None) or []}
-
+        """Build the composition for the bound classifier and the weight task."""
         cls_name = self.bound_task if self.bound_task is not None else "classification"
-        cls_task = tasks.get(cls_name)
-        if cls_task is None:
-            # Deferring this to the first batch would surface as a bare KeyError in
-            # `_composed_probs`; `needs_all_logits` trackers bypass the trainer's
-            # bound-task validation, so the binding is the only checkpoint.
-            raise ValueError(
-                f"{type(self).__name__}: classifier task {cls_name!r} is not on this model "
-                f"(tasks: {sorted(k for k in tasks if k)})."
-            )
-
-        weight_task = resolve_weight_head(
-            tasks.get(self.weight_task_name), self.weight_task_name, [k for k in tasks if k]
-        )
-
-        # Mirror the InferenceWrapper's layout guard: a binary ClassificationTask
-        # emits ONE logit, which would broadcast across the K weight means and
-        # cancel in the softmax -- a silently weight-only "composed" posterior.
-        weight_n = getattr(weight_task, "n_classes", None)
-        cls_n = getattr(cls_task, "n_classes", None)
-        if weight_n is not None and cls_n is not None and int(cls_n) != int(weight_n):
-            raise ValueError(
-                f"{type(self).__name__}: classifier task {cls_name!r} declares n_classes={cls_n}, "
-                f"but weight_task={self.weight_task_name!r} has K={weight_n}."
-            )
-        cls_output_dim = getattr(cls_task, "output_dim", None)
-        if weight_n is not None and cls_output_dim is not None and int(cls_output_dim) != int(weight_n):
-            raise ValueError(
-                f"{type(self).__name__}: composed posterior requires K={weight_n} classifier logits, but "
-                f"task {cls_name!r} emits {cls_output_dim}. A binary ClassificationTask emits one logit and "
-                "cannot be combined elementwise with a two-class weight head."
-            )
-
-        self._log_c = None
-        pscw = getattr(cls_task, "per_source_class_weight", None)
-        if pscw is not None:
-            # Mirror the wrapper: log() of a zero/negative/non-finite class weight
-            # would silently poison every composed posterior with -inf/NaN.
-            if pscw.ndim != 2 or (weight_n is not None and pscw.shape[1] != int(weight_n)):
-                expected = "K" if weight_n is None else str(int(weight_n))
-                raise ValueError(
-                    f"{type(self).__name__}: classifier per_source_class_weight must have shape "
-                    f"(S, {expected}), got {tuple(pscw.shape)}."
-                )
-            if not bool(torch.isfinite(pscw).all()) or not bool((pscw > 0.0).all()):
-                raise ValueError(
-                    f"{type(self).__name__}: classifier per_source_class_weight values used by "
-                    "composition must be finite and > 0."
-                )
-            self._log_c = torch.log(pscw.detach().clone().to(torch.float32))
-
-        reasons = detect_weighted_classifier(cls_task)
-        if reasons:
-            logger.warning(
-                f"{type(self).__name__}: classifier task {cls_name!r} is incompatible with the "
-                f"composed-posterior estimand ({', '.join(reasons)})."
-            )
-
-        self._weight_head = weight_task
-        self._weight_mean_fn = weight_task.predicted_weight_all
-
-        return None
+        tasks = getattr(model, "tasks", None) or []
+        self._manager = WeightRegressionManager(tasks, cls_name, self.weight_task_name, self.composition_eps)
 
     def _composed_probs(self, per_task_logits: dict[str, torch.Tensor], view: Any) -> torch.Tensor:
         """The composed physical posterior for one batch, updating the floor counters."""
-        if self._weight_mean_fn is None:
+        if self._manager is None:
             raise RuntimeError(f"{type(self).__name__}: bind_model was never called.")
 
-        cls_name = self.bound_task if self.bound_task is not None else "classification"
-        z = per_task_logits[cls_name].detach().float()
-        w_logits = per_task_logits[self.weight_task_name].detach()
-
-        src = view.source_name_indices.detach().long().view(-1).to(z.device)
-        if src.numel() != z.shape[0]:
-            raise ValueError(
-                f"{type(self).__name__}: source indices must have batch size {z.shape[0]}, got {src.numel()}."
-            )
-        w_bar = self._weight_mean_fn(w_logits, src)  # (B, K) physical means
-        if z.shape != w_bar.shape:
-            # backstop for duck-typed tasks the bind-time output_dim guard can't see;
-            # a (B, 1) z would broadcast across the K means and cancel in the softmax
-            raise ValueError(
-                f"{type(self).__name__}: classifier logits {tuple(z.shape)} and predicted means "
-                f"{tuple(w_bar.shape)} must agree elementwise for the composition."
-            )
-        if self._log_c is None:
-            log_c = torch.zeros_like(z)
-        else:
-            if src.numel() and (int(src.min().item()) < 0 or int(src.max().item()) >= self._log_c.shape[0]):
-                raise ValueError(
-                    f"{type(self).__name__}: source_name_indices outside classifier class-weight rows "
-                    f"[0, {self._log_c.shape[0]})."
-                )
-            log_c = self._log_c.to(device=z.device, dtype=z.dtype)[src]
-            if log_c.shape != z.shape:
-                raise ValueError(
-                    f"{type(self).__name__}: classifier class-weight rows {tuple(log_c.shape)} and logits "
-                    f"{tuple(z.shape)} must agree elementwise for the composition."
-                )
-        if self._weight_head is None:  # pragma: no cover - bind_model sets both together
-            raise RuntimeError(f"{type(self).__name__}: weight head was not bound.")
-        floor = self.composition_eps * resolve_floor_for(
-            self._weight_head,
-            self.weight_task_name,
-            src,
-            batch_size=z.shape[0],
-        ).to(device=z.device, dtype=w_bar.dtype)
+        src = view.source_name_indices.long().view(-1)
+        w_bar, floor = self._manager.mean_and_floor(per_task_logits, src)
 
         self._floored = self._floored + (w_bar < floor).sum().float().to(self._floored.device)
         self._floored_total = self._floored_total + float(w_bar.numel())
 
-        return torch.softmax(compose_posterior_logits(z, log_c, w_bar, floor), dim=-1)
+        return torch.softmax(self._manager.compose(per_task_logits, src, w_bar, floor), dim=-1)
 
     def _floored_fraction(self) -> torch.Tensor:
         return (self._floored / self._floored_total.clamp_min(1.0)).detach().cpu()
@@ -910,7 +813,7 @@ class ComposedSignificanceTrackerTask(_ComposedPosteriorMixin, SignificanceTrack
     probability chunks until compute (quantile binning needs the full score sample),
     so it is O(N*K) -- unlike the fixed-shape weight-head/PIT trackers.
 
-    Also logs `floored_fraction`, the share of (event, class) cells whose predicted mean
+    Also logs `floored_fraction`, the share of (event, class) elements whose predicted mean
     hit the floor. Rising means the mixture predicts negative or tiny means where it
     should not.
 

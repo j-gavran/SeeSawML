@@ -425,7 +425,7 @@ class TestRealBackboneExport:
 
         # Metadata keys use bare modality names (`jets`), matching what TNAnalysis
         # C++ reads after stripping the `X_` prefix from the ONNX input tensor name.
-        expected_inputs = ["jets"] if is_jagged else ["X"]
+        expected_inputs = ["jets"] if is_jagged else ["events"]
         md = _verify_metadata_common(onnx_path.parent / f"{name}_metadata.json", expected_inputs, n_classes=_N_CLASSES)
 
         assert md["model_type"] == "jagged"
@@ -434,7 +434,7 @@ class TestRealBackboneExport:
             assert md["feature_names"]["jets"] == ["jet_pt", "jet_eta", "jet_phi", "jet_e", "jet_type"]
             assert md["max_objects"] == {"jets": _MAX_OBJECTS}
         else:
-            assert md["feature_names"]["X"] == list(_FLAT_COLS)
+            assert md["feature_names"]["events"] == list(_FLAT_COLS)
             assert "max_objects" not in md, f"flat-only export must not carry max_objects: {md}"
 
     def test_export_writes_source_task_and_filtered_yields(self, tmp_path: Path) -> None:
@@ -553,7 +553,7 @@ class TestRealBackboneExport:
             with torch.inference_mode():
                 torch_out = exporter.wrapper(torch.from_numpy(X)).cpu().numpy()
             sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-            ort_out = sess.run(["probs"], {"X": X})[0]
+            ort_out = sess.run(["probs"], {"X_events": X})[0]
             np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
             return
 
@@ -777,7 +777,7 @@ def _mdn_export_cfg() -> InferenceConfig:
     )
 
 
-def _composed_export_cfg(*, constant_wbar: bool = False) -> InferenceConfig:
+def _composed_export_cfg() -> InferenceConfig:
     return InferenceConfig(
         source_id=_COMPOSED_SOURCE_ID,
         source_name=_COMPOSED_SOURCE_NAME,
@@ -786,15 +786,13 @@ def _composed_export_cfg(*, constant_wbar: bool = False) -> InferenceConfig:
         flat=[InferenceFlatModality(modality="events", columns=["x0", "x1"])],
         weight_task=_COMPOSED_WEIGHT_TASK,
         composition_eps=_COMPOSITION_EPS,
-        constant_wbar=constant_wbar,
     )
 
 
 class TestComposedPosteriorExport:
-    @pytest.mark.parametrize("constant_wbar", [False, True], ids=["learned_mean", "constant_label_shift"])
-    def test_torch_ort_parity_and_provenance(self, tmp_path: Path, constant_wbar: bool) -> None:
+    def test_torch_ort_parity_and_provenance(self, tmp_path: Path) -> None:
         ort = _onnxruntime_or_skip()
-        cfg = _composed_export_cfg(constant_wbar=constant_wbar)
+        cfg = _composed_export_cfg()
         exporter = ONNXExporter(
             backbone=ComposedExportBackbone().eval(),
             inference_cfg=cfg,
@@ -803,7 +801,7 @@ class TestComposedPosteriorExport:
             class_labels={f"c{i}": i for i in range(_N_CLASSES)},
         )
 
-        name = "composed_constant" if constant_wbar else "composed_learned"
+        name = "composed_learned"
         onnx_path = exporter.export(name)
         x = np.asarray(
             [
@@ -819,9 +817,9 @@ class TestComposedPosteriorExport:
             torch_out = exporter.wrapper(torch.from_numpy(x)).cpu().numpy()
 
         session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-        assert [value.name for value in session.get_inputs()] == ["X"]
+        assert [value.name for value in session.get_inputs()] == ["X_events"]
         assert [value.name for value in session.get_outputs()] == ["probs"]
-        ort_out = session.run(["probs"], {"X": x})[0]
+        ort_out = session.run(["probs"], {"X_events": x})[0]
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-5, rtol=1e-4)
         np.testing.assert_allclose(ort_out.sum(axis=-1), np.ones(x.shape[0]), atol=1e-6)
 
@@ -832,7 +830,6 @@ class TestComposedPosteriorExport:
         assert correction["classifier_task"] == _COMPOSED_CLS_TASK
         assert correction["weight_task"] == _COMPOSED_WEIGHT_TASK
         assert correction["composition_eps"] == pytest.approx(_COMPOSITION_EPS)
-        assert correction["constant_wbar"] is constant_wbar
 
     def test_mdn_weight_head_exports_and_matches_torch(self, tmp_path: Path) -> None:
         """The MDN head's conditional mean must survive the export, `expm1` and all.
@@ -858,7 +855,7 @@ class TestComposedPosteriorExport:
             torch_out = exporter.wrapper(torch.from_numpy(x)).cpu().numpy()
 
         session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-        ort_out = session.run(["probs"], {"X": x})[0]
+        ort_out = session.run(["probs"], {"X_events": x})[0]
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-5, rtol=1e-4)
         np.testing.assert_allclose(ort_out.sum(axis=-1), np.ones(x.shape[0]), atol=1e-6)
 
@@ -866,7 +863,7 @@ class TestComposedPosteriorExport:
         """`num_classes: null` + composition -> a graph the C++ loader refuses. Fail at export."""
         cfg = _composed_export_cfg()
         cfg.num_classes = None
-        with pytest.raises(ValueError, match="JaggedMLManager"):
+        with pytest.raises(ValueError, match="A composed export needs"):
             ONNXExporter(
                 backbone=ComposedExportBackbone().eval(),
                 inference_cfg=cfg,
@@ -907,7 +904,7 @@ def _shape_inputs(
     if flat:
         X = rng.standard_normal((B, len(_FLAT_COLS))).astype(np.float32)
         torch_args.append(torch.from_numpy(X))
-        ort_inputs["X_events" if jagged else "X"] = X
+        ort_inputs["X_events"] = X
 
     if jagged:
         X_jets = rng.standard_normal((B, _MAX_OBJECTS, 5)).astype(np.float32)
@@ -935,13 +932,13 @@ def _warm_up_lazy(backbone: DummyBackbone, cfg: InferenceConfig) -> None:
 
 class TestWrapperShapes:
     # `expected_inputs` lists the bare modality keys used in the metadata sidecar
-    # (TNAnalysis C++ strips the `X_` prefix). Flat-only exports keep the literal
-    # `X` because there's no prefix to strip.
+    # (TNAnalysis C++ strips the `X_` prefix). The flat input is always `X_events`, also
+    # without jagged inputs, because TNAnalysis reads only an `event*` input as flat.
     @pytest.mark.parametrize(
         "flat,jagged,expected_inputs",
         [
             (False, True, ["jets"]),
-            (True, False, ["X"]),
+            (True, False, ["events"]),
             (True, True, ["events", "jets"]),
         ],
         ids=["jagged_only", "flat_only", "flat_plus_jagged"],
@@ -979,8 +976,7 @@ class TestWrapperShapes:
             assert "max_objects" not in md, f"pure-flat exports must not carry max_objects: {md}"
 
         if flat:
-            flat_input = "events" if jagged else "X"
-            assert md["feature_names"][flat_input] == list(_FLAT_COLS)
+            assert md["feature_names"]["events"] == list(_FLAT_COLS)
 
     @pytest.mark.parametrize(
         "flat,jagged",
@@ -1461,3 +1457,91 @@ class TestFixedMlMass:
 
         with pytest.raises(ValueError, match="no flat column named"):
             ONNXExporter(backbone, cfg, output_dir="/tmp", composer_max_tokens={})
+
+
+class BinaryComposedExportBackbone(nn.Module):
+    """A binary BCE classifier with one logit and a mean weight head, the Type-II layout."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        classifier = ClassificationTask(
+            n_classes=2,
+            task_name=_COMPOSED_CLS_TASK,
+            loss_name="bce",
+            per_source_class_weight=[[1.0, 1.0], [1.5, 0.7]],
+        )
+        weight = MeanWeightRegressionTask(
+            n_classes=2,
+            task_name=_COMPOSED_WEIGHT_TASK,
+            standardize_by_z=True,
+            z_per_source_class=[[0.25, 0.5], [0.4, 1.1]],
+            z_per_source_class_valid=[[True, True], [True, True]],
+            z_source_names=["src0", _COMPOSED_SOURCE_NAME],
+        )
+        self.tasks = nn.ModuleList([classifier, weight])
+        self.source_name_to_source_id = {"src0": 3, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_ID}
+        self.source_name_to_index = {"src0": 0, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_NAME_INDEX}
+
+        self.classifier = nn.Linear(2, 1)
+        self.weight = nn.Linear(2, 2)
+        with torch.no_grad():
+            self.classifier.weight.copy_(torch.tensor([[0.4, -0.2]]))
+            self.classifier.bias.copy_(torch.tensor([0.1]))
+            self.weight.weight.copy_(torch.tensor([[0.3, 0.1], [-0.4, 0.2]]))
+            self.weight.bias.copy_(torch.tensor([0.2, 0.5]))
+
+    def forward(
+        self,
+        batch: dict[str, dict[str, torch.Tensor]],
+        source_ids: torch.Tensor | None = None,
+        source_name: str | None = None,
+    ) -> dict[str, torch.Tensor]:
+        del source_ids, source_name
+        events = batch["events"]
+        features = torch.stack([events["x0"], events["x1"]], dim=-1)
+        return {
+            _COMPOSED_CLS_TASK: self.classifier(features),
+            _COMPOSED_WEIGHT_TASK: self.weight(features),
+        }
+
+
+def test_binary_classifier_composed_export_matches_the_composition(tmp_path: Path) -> None:
+    """One BCE logit `z` composes as the two logits `[0, z]`, in torch and in the exported graph."""
+    ort = _onnxruntime_or_skip()
+    backbone = BinaryComposedExportBackbone().eval()
+    cfg = InferenceConfig(
+        source_id=_COMPOSED_SOURCE_ID,
+        source_name=_COMPOSED_SOURCE_NAME,
+        task=_COMPOSED_CLS_TASK,
+        num_classes=2,
+        flat=[InferenceFlatModality(modality="events", columns=["x0", "x1"])],
+        weight_task=_COMPOSED_WEIGHT_TASK,
+        composition_eps=_COMPOSITION_EPS,
+    )
+    exporter = ONNXExporter(
+        backbone=backbone,
+        inference_cfg=cfg,
+        output_dir=tmp_path,
+        composer_max_tokens={},
+        class_labels={"signal": 0, "background": 1},
+    )
+    onnx_path = exporter.export("composed_binary")
+    x = np.asarray([[0.2, -0.4], [1.5, 0.7], [-2.0, 1.0], [0.0, 0.0]], dtype=np.float32)
+
+    with torch.inference_mode():
+        torch_out = exporter.wrapper(torch.from_numpy(x)).cpu().numpy()
+
+        # the composition by hand, for source row 1
+        features = torch.from_numpy(x)
+        z = backbone.classifier(features)
+        logits = torch.cat([torch.zeros_like(z), z], dim=-1)
+        z_row = torch.tensor([0.4, 1.1])
+        w_bar = torch.clamp(backbone.weight(features) * z_row, min=_COMPOSITION_EPS * z_row)
+        expected = torch.softmax(logits - torch.log(torch.tensor([1.5, 0.7])) + torch.log(w_bar), dim=-1).numpy()
+
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    ort_out = session.run(["probs"], {"X_events": x})[0]
+
+    assert torch_out.shape == (4, 2)
+    np.testing.assert_allclose(torch_out, expected, atol=1e-6)
+    np.testing.assert_allclose(ort_out, torch_out, atol=1e-5, rtol=1e-4)

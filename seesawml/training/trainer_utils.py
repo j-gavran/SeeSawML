@@ -90,6 +90,7 @@ def get_callbacks(
                 decay=ema_config.get("decay", None),
                 window_steps=ema_config.get("window_steps", None),
                 start_at_step=ema_config.get("start_at_step", None),
+                tasks=ema_config.get("tasks", None),
             )
         )
 

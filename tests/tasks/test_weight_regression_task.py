@@ -2,12 +2,12 @@ r"""Unit tests for :class:`seesawml.models.tasks.weight_regression.MeanWeightReg
 
 The task regresses the class-conditional mean of the signed MC weight,
 :math:`g_k(x)\approx\mathbb E[W\mid x, K{=}k]`, by **plain MSE** on the
-realized-class column. The signed weight ``view.w`` is the *target*, never a loss
+true-class column. The signed weight ``view.w`` is the *target*, never a loss
 multiplier -- the loss is therefore bounded below by zero even for negative ``W``
 (contrast signed-weighted cross-entropy, which is unbounded below). These tests
 hand-compute the MSE on tiny tensors for both ``standardize_by_z`` modes and pin
 the contract: ``output_dim=K``, raw-output head, K>=2, positive length-K ``Z``,
-``from_config`` round-trip, and the R^2~0 success signature.
+and the ``from_config`` round-trip.
 """
 
 import math
@@ -104,16 +104,16 @@ def test_build_head_rejects_output_activation() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# Loss is *exactly* MSE on the gathered realized-class column
+# Loss is *exactly* MSE on the gathered true-class column
 # --------------------------------------------------------------------------------------
 
 
-def test_loss_is_mse_on_realized_column_no_standardize() -> None:
-    """standardize_by_z=False: target is the raw signed W on the realized column.
+def test_loss_is_mse_on_true_class_column_no_standardize() -> None:
+    """standardize_by_z=False: target is the raw signed W on the true-class column.
 
     Hand computation (K=2, B=3):
       logits = [[10, 20], [30, 40], [50, 60]]
-      y      = [0, 1, 0]   -> realized preds = [10, 40, 50]
+      y      = [0, 1, 0]   -> true-class preds = [10, 40, 50]
       w      = [1, 2, 3]   -> target          = [1, 2, 3]
       MSE = mean((10-1)^2, (40-2)^2, (50-3)^2) = mean(81, 1444, 2209) = 3734/3
     """
@@ -126,12 +126,12 @@ def test_loss_is_mse_on_realized_column_no_standardize() -> None:
     assert loss.item() == pytest.approx(expected, rel=1e-6)
 
 
-def test_loss_is_mse_on_realized_column_with_standardize() -> None:
-    """standardize_by_z=True: target is W / Z_k on the realized column.
+def test_loss_is_mse_on_true_class_column_with_standardize() -> None:
+    """standardize_by_z=True: target is W / Z_k on the true-class column.
 
     Hand computation (K=2, B=3), Z = [2, 5]:
       logits = [[10, 20], [30, 40], [50, 60]]
-      y      = [0, 1, 0]  -> realized preds = [10, 40, 50]
+      y      = [0, 1, 0]  -> true-class preds = [10, 40, 50]
       w      = [4, 10, 6]
       target = [4/2, 10/5, 6/2] = [2, 2, 3]
       MSE = mean((10-2)^2, (40-2)^2, (50-3)^2) = mean(64, 1444, 2209) = 3717/3
@@ -189,28 +189,28 @@ def test_loss_matches_torch_mse_loss_directly() -> None:
 
 
 def test_loss_is_zero_on_perfect_prediction() -> None:
-    """When the realized-class output equals the target exactly, MSE == 0."""
+    """When the true-class output equals the target exactly, MSE == 0."""
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     w = torch.tensor([1.5, -2.5, 7.0])
     y = torch.tensor([0, 1, 0])
-    # Put the target on the realized column; other columns arbitrary.
+    # Put the target on the true-class column; other columns arbitrary.
     logits = torch.tensor([[1.5, 99.0], [99.0, -2.5], [7.0, 99.0]])
     view = _View(y=y, w=w)
     assert task.loss(logits, view).item() == pytest.approx(0.0, abs=1e-12)
 
 
 def test_other_columns_get_no_gradient() -> None:
-    """Only the realized-class column receives gradient (the conditional mean is
+    """Only the true-class column receives gradient (the conditional mean is
     identified from events with that label only)."""
     task = MeanWeightRegressionTask(n_classes=3, standardize_by_z=False)
     logits = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], requires_grad=True)
-    # y = [0, 2] -> only columns (0,0) and (1,2) are realized.
+    # y = [0, 2] -> only columns (0,0) and (1,2) are true-class columns.
     view = _View(y=torch.tensor([0, 2]), w=torch.tensor([10.0, 20.0]))
     task.loss(logits, view).backward()
 
     grad = logits.grad
     assert grad is not None
-    # Realized columns have nonzero grad; all others are exactly zero.
+    # True-class columns have nonzero grad; all others are exactly zero.
     nonzero_mask = torch.zeros_like(grad, dtype=torch.bool)
     nonzero_mask[0, 0] = True
     nonzero_mask[1, 2] = True
@@ -238,7 +238,7 @@ def test_negative_weights_give_finite_nonnegative_loss() -> None:
     loss = task.loss(logits, view)
     assert torch.isfinite(loss)
     assert loss.item() >= 0.0
-    # Exactly mean of squares of the realized targets (preds are zero).
+    # Exactly mean of squares of the true-class targets (preds are zero).
     assert loss.item() == pytest.approx((1000.0**2 + 5.0**2 + 250.0**2) / 3.0, rel=1e-6)
 
 
@@ -373,7 +373,7 @@ def test_from_config_z_length_mismatch_raises() -> None:
         "classes": ["a", "b", "c"],
         "z_per_class": [1.0, 2.0],
     }
-    with pytest.raises(ValueError, match="must match"):
+    with pytest.raises(ValueError, match="must have length n_classes=3"):
         MeanWeightRegressionTask.from_config(cfg)
 
 
@@ -406,7 +406,7 @@ def test_from_config_omegaconf_z_list() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# Metrics: finite scalars; R^2 ~ 0 success signature can coexist with small MSE
+# Metrics: finite scalars and de-standardized means
 # --------------------------------------------------------------------------------------
 
 
@@ -415,7 +415,7 @@ def test_metrics_return_finite_scalars() -> None:
     logits = torch.randn(16, 2)
     view = _View(y=torch.randint(0, 2, (16,)), w=torch.randn(16))
     metrics = task.metrics(logits, view)
-    for key in ("mae", "pred_mean", "target_mean", "r2"):
+    for key in ("mae", "pred_mean", "target_mean"):
         assert key in metrics
         assert metrics[key].dim() == 0  # scalar -> DDP-safe
         assert torch.isfinite(metrics[key])
@@ -434,78 +434,19 @@ def test_metrics_mae_zero_on_perfect_prediction() -> None:
 def test_metrics_pred_mean_destandardized_matches_w_units() -> None:
     """With standardize_by_z=True the predicted mean is de-standardized to W units.
 
-    Z=[2,5], realized preds (W/Z units) = [3, 1, 4] on y=[0,1,0]:
+    Z=[2,5], true-class preds (W/Z units) = [3, 1, 4] on y=[0,1,0]:
       pred_phys = [3*2, 1*5, 4*2] = [6, 5, 8] -> mean 19/3
     target_phys = raw W = [6, 5, 8] -> mean 19/3 (perfect closure here).
     """
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[2.0, 5.0])
     y = torch.tensor([0, 1, 0])
-    # realized W/Z column values 3, 1, 4
+    # true-class W/Z column values 3, 1, 4
     logits = torch.tensor([[3.0, -9.0], [-9.0, 1.0], [4.0, -9.0]])
     w = torch.tensor([6.0, 5.0, 8.0])  # == pred_phys
     view = _View(y=y, w=w)
     metrics = task.metrics(logits, view)
     assert metrics["pred_mean"].item() == pytest.approx(19.0 / 3.0, rel=1e-6)
     assert metrics["target_mean"].item() == pytest.approx(19.0 / 3.0, rel=1e-6)
-
-
-def test_r2_near_zero_with_small_mse_is_the_success_signature() -> None:
-    r"""Perfect mean-fit on a noisy target: MSE is small relative to the target's
-    *raw* scale, yet R^2 ~ 0 because the residual variance ~ the target variance.
-
-    Construct the canonical Lemma 2(iii) case: target W = constant-conditional-mean
-    (here mu=5 for both classes) + zero-mean noise. The optimal head predicts the
-    conditional mean (5) for every event. Then:
-      SS_res = sum (W - 5)^2  ~  sum noise^2
-      SS_tot = sum (W - mean(W))^2  ~  sum noise^2  (mean(W) ~ 5)
-      => R^2 = 1 - SS_res/SS_tot ~ 0,
-    while the MSE (= SS_res / B) is just the noise variance -- *small* relative to
-    |W| ~ 5, i.e. a good fit. R^2 ~ 0 is success, not failure.
-    """
-    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
-    torch.manual_seed(123)
-    n = 4096
-    y = torch.randint(0, 2, (n,))
-    mu = 5.0
-    noise = torch.randn(n) * 0.3  # small conditional noise about the mean
-    w = mu + noise
-    # Optimal head: predict the conditional mean (mu) on the realized column.
-    logits = torch.full((n, 2), mu)
-    view = _View(y=y, w=w)
-
-    metrics = task.metrics(logits, view)
-    loss = task.loss(logits, view)
-
-    # R^2 collapses toward 0 (residual var ~ total var) ...
-    assert abs(metrics["r2"].item()) < 0.1
-    # ... while the MSE is small (~ noise variance 0.09), i.e. a *good* mean fit.
-    assert loss.item() == pytest.approx(0.09, abs=0.02)
-
-
-def test_metrics_r2_one_when_target_fully_explained() -> None:
-    """Sanity: when the prediction perfectly tracks a varying target, R^2 -> 1.
-
-    (This is the *atypical* regime where the conditional mean genuinely varies with
-    x; included only to show the R^2 formula is correct, not as a target behavior.)
-    """
-    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
-    y = torch.tensor([0, 0, 0, 0])
-    w = torch.tensor([1.0, 2.0, 3.0, 4.0])  # varying target
-    logits = torch.tensor([[1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]])  # exact
-    view = _View(y=y, w=w)
-    metrics = task.metrics(logits, view)
-    assert metrics["r2"].item() == pytest.approx(1.0, abs=1e-6)
-
-
-def test_metrics_r2_guarded_against_zero_variance_target() -> None:
-    """A constant target (zero SS_tot) must not produce inf/NaN R^2."""
-    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
-    y = torch.tensor([0, 1, 0])
-    w = torch.tensor([2.0, 2.0, 2.0])  # constant target -> SS_tot = 0
-    logits = torch.tensor([[2.0, 9.0], [9.0, 2.0], [2.0, 9.0]])  # perfect -> SS_res = 0
-    view = _View(y=y, w=w)
-    metrics = task.metrics(logits, view)
-    assert torch.isfinite(metrics["r2"])  # 1 - 0/tiny = 1.0, finite
 
 
 # --------------------------------------------------------------------------------------
@@ -546,7 +487,7 @@ def test_from_config_validates_loss_values() -> None:
 # exp_mean: the head output is the log of the mean
 # --------------------------------------------------------------------------------------
 
-# K=2, B=3, Z=[2, 5]. Column 1 carries 9.0 wherever it is *not* realized, so a readout that
+# K=2, B=3, Z=[2, 5]. Column 1 carries 9.0 wherever it is *not* the true class, so a readout that
 # gathers the wrong column lands on exp(9) ~ 8103 and the assertion fails loudly.
 _EXP_LOGITS = torch.tensor(
     [
@@ -630,7 +571,7 @@ def test_exp_mean_keeps_the_predicted_weight_positive() -> None:
 
 
 def test_exp_mean_gradient_matches_the_chain_rule() -> None:
-    """dL/df = 2 (e^f - t) e^f on the realized column, zero elsewhere.
+    """dL/df = 2 (e^f - t) e^f on the true-class column, zero elsewhere.
 
     f = ln 3, t = 1 -> 2 (3 - 1) 3 = 12.
     """
@@ -658,7 +599,7 @@ def test_exp_mean_leaves_the_nll_variance_block_alone() -> None:
     assert torch.allclose(variance, torch.tensor([[1.0, 4.0]]))
 
 
-def test_realized_gather_rejects_an_out_of_range_class() -> None:
+def test_true_class_mean_rejects_an_out_of_range_class() -> None:
     """`y == K` must raise on the 2K nll layout, not silently read a log-variance column.
 
     Independent of `exp_mean`: it is the narrowing to the mean block that makes this raise.
@@ -678,9 +619,60 @@ def test_from_config_parses_exp_mean() -> None:
     assert MeanWeightRegressionTask.from_config({**base, "exp_mean": True}).exp_mean is True
 
 
-def test_from_config_names_mdn_keys_in_the_unknown_key_hint() -> None:
-    """A pre-split MDN config (old kind + MDN keys) gets pointed at the right kind."""
-    with pytest.raises(ValueError, match="mdn_weight_regression"):
-        MeanWeightRegressionTask.from_config(
-            {"n_classes": 3, "standardize_by_z": False, "n_components": 8, "sigma_eps": 0.05}
-        )
+def test_from_config_rejects_unknown_keys() -> None:
+    with pytest.raises(ValueError, match=r"Unknown config keys \['n_components'\]"):
+        MeanWeightRegressionTask.from_config({"n_classes": 3, "standardize_by_z": False, "n_components": 8})
+
+
+# --------------------------------------------------------------------------------------
+# max_weight_ratio: cap |W| at r * Z in the target
+# --------------------------------------------------------------------------------------
+
+
+def test_max_weight_ratio_caps_the_target_at_both_signs() -> None:
+    """Z = [2, 5], r = 3: the targets [40/2, -30/5, 4/2] = [20, -6, 2] become [3, -3, 2]."""
+    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], max_weight_ratio=3.0)
+    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
+
+    assert task.loss(torch.zeros(3, 2), view).item() == pytest.approx((9.0 + 9.0 + 4.0) / 3.0)
+
+
+def test_max_weight_ratio_defaults_off() -> None:
+    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0])
+    view = _View(y=torch.tensor([0]), w=torch.tensor([40.0]))
+
+    assert task.max_weight_ratio is None
+    assert task.loss(torch.zeros(1, 2), view).item() == pytest.approx(400.0)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"z_per_class": [2.0, 5.0], "max_weight_ratio": 0.5}, "at least 1"),
+        ({"standardize_by_z": False, "max_weight_ratio": 20.0}, "standardize_by_z"),
+    ],
+)
+def test_max_weight_ratio_validation_raises(kwargs: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        MeanWeightRegressionTask(n_classes=2, **kwargs)
+
+
+def test_from_config_parses_max_weight_ratio() -> None:
+    cfg = {"n_classes": 2, "z_per_class": [2.0, 5.0], "max_weight_ratio": 20}
+
+    assert MeanWeightRegressionTask.from_config(cfg).max_weight_ratio == 20.0
+
+
+def test_target_weight_is_the_capped_weight_in_physical_units() -> None:
+    """Z = [2, 5], r = 3: |W| is capped at [6, 15], so W = [40, -30, 4] trains towards [6, -15, 4]."""
+    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], max_weight_ratio=3.0)
+    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
+
+    assert torch.allclose(task.target_weight(view), torch.tensor([6.0, -15.0, 4.0]))
+
+
+def test_target_weight_without_a_cap_is_the_weight() -> None:
+    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0])
+    view = _View(y=torch.tensor([0, 1]), w=torch.tensor([40.0, -30.0]))
+
+    assert torch.equal(task.target_weight(view), view.w)

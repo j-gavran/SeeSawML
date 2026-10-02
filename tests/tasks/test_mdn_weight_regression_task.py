@@ -133,7 +133,7 @@ def test_lambda_event_bad_source_index_raises() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# NLL loss in per-cell asinh units
+# NLL loss in per-element asinh units
 # --------------------------------------------------------------------------------------
 
 
@@ -165,14 +165,14 @@ def test_loss_finite_for_negative_and_huge_weights() -> None:
     assert torch.isfinite(logits.grad).all()
 
 
-def test_loss_only_realized_class_gets_gradient() -> None:
+def test_loss_only_true_class_gets_gradient() -> None:
     task = MDNWeightRegressionTask(n_classes=3, n_components=2)
     logits = torch.randn(2, 3 * 2 * 3, requires_grad=True)
     view = _View(y=torch.tensor([0, 2]), w=torch.tensor([1.0, 2.0]))
     task.loss(logits, view).backward()
 
     grad = logits.grad.view(2, 3, 2, 3)
-    # event 0 realized class 0 -> classes 1, 2 have zero grad; event 1 realized 2 -> 0, 1 zero
+    # event 0 has true class 0 -> classes 1, 2 have zero grad; event 1 has true class 2 -> 0, 1 zero
     assert (grad[0, 1] == 0).all() and (grad[0, 2] == 0).all()
     assert (grad[1, 0] == 0).all() and (grad[1, 1] == 0).all()
     assert grad[0, 0].abs().sum() > 0
@@ -349,10 +349,6 @@ def test_from_config_round_trip() -> None:
         "lambda_from_weights": "resolved",
         "lambda_per_source_class": [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
         "head_mu_init": [0.1, 0.2, 0.3],
-        "z_per_class": [0.4, 0.5, 0.6],
-        "z_per_source_class": [[0.3, 0.4, 0.5], [0.6, 0.7, 0.8]],
-        "z_per_source_class_valid": [[True, True, True], [True, True, True]],
-        "z_source_names": ["run2", "run3"],
     }
     task = MDNWeightRegressionTask.from_config(cfg)
     assert task.name == "weight_reg"
@@ -364,9 +360,6 @@ def test_from_config_round_trip() -> None:
     assert task.detach_features is True
     assert task.lambda_per_source_class is not None
     assert task.lambda_per_source_class.shape == (2, 3)
-    label_shift_rows = task.label_shift_rows()
-    assert label_shift_rows is not None
-    assert label_shift_rows.shape == (2, 3)
 
 
 def test_from_config_unresolved_lambda_from_weights_raises() -> None:
@@ -390,11 +383,15 @@ def test_from_config_resolved_lambda_requires_table() -> None:
         ("init_from_yields", True),
         ("head_bias_init", [1.0, 2.0]),
         ("w_mean_init", 0.01),
+        ("standardize_by_z", True),
+        ("nll", True),
+        ("beta", 0.5),
+        ("exp_mean", True),
     ],
 )
 def test_from_config_stale_keys_raise(stale_key: str, value) -> None:
     cfg = {"kind": "mdn_weight_regression", "n_classes": 2, stale_key: value}
-    with pytest.raises(ValueError, match="unknown config keys"):
+    with pytest.raises(ValueError, match="Unknown config keys"):
         MDNWeightRegressionTask.from_config(cfg)
 
 
@@ -468,7 +465,7 @@ def test_add_weight_lambdas_pre_pass(tmp_path, monkeypatch) -> None:
     assert "lambda_per_source_class" not in model_conf.tasks[0]
 
 
-def test_unified_weight_statistics_bakes_z_and_lambda_for_mdn(tmp_path, monkeypatch) -> None:
+def test_unified_weight_statistics_bakes_only_lambda_for_mdn(tmp_path, monkeypatch) -> None:
     import pickle
 
     from omegaconf import OmegaConf
@@ -514,17 +511,13 @@ def test_unified_weight_statistics_bakes_z_and_lambda_for_mdn(tmp_path, monkeypa
     cfg = model_conf.tasks[0]
 
     assert cfg.lambda_from_weights == "resolved"
-    assert list(cfg.z_per_class) == pytest.approx([20.0 / 8.0, 32.0 / 6.0])
-    assert torch.allclose(
-        torch.tensor([list(row) for row in cfg.z_per_source_class]),
-        torch.tensor([[1.0, 3.0], [3.0, 10.0]]),
-    )
+    assert "z_per_class" not in cfg
+    assert "z_per_source_class" not in cfg
     # Unequal counts make this a real counts-weighted pooling check.
     assert cfg.head_mu_init[0] == pytest.approx(math.asinh((20.0 / 8.0) / ((0.1 * 2 + 0.4 * 6) / 8)))
 
     task = MDNWeightRegressionTask.from_config(cfg, classes=["sig", "bkg"])
-    assert task.label_shift_rows() is not None
-    assert torch.allclose(task.label_shift_rows(), torch.tensor([[1.0, 3.0], [3.0, 10.0]]))
+    assert torch.allclose(task.floor_scale_rows(), torch.tensor([[0.1, 2.0], [0.4, 5.0]]))
 
 
 def test_add_weight_lambdas_missing_median_raises(tmp_path, monkeypatch) -> None:
@@ -583,11 +576,11 @@ def test_metrics_keys_and_finiteness() -> None:
     assert m["sigma_at_cap_frac"].item() == 0.0
 
 
-def test_sigma_at_cap_fraction_reports_uncapped_realized_scales() -> None:
+def test_sigma_at_cap_fraction_reports_uncapped_true_class_scales() -> None:
     task = MDNWeightRegressionTask(n_classes=2, n_components=1, sigma_eps=0.05, sigma_max=1.0)
     raw_scale_at_cap = _softplus_inv(1.5 - task.sigma_eps)
     raw_scale_below_cap = _softplus_inv(0.5 - task.sigma_eps)
-    # Layout is [a, mu, raw_sigma] per class. Realized class 0 is saturated
+    # Layout is [a, mu, raw_sigma] per class. True class 0 is saturated
     # for the first event and below the cap for the second.
     logits = torch.tensor(
         [
@@ -683,31 +676,6 @@ def test_from_config_embedding_residual() -> None:
     assert MDNWeightRegressionTask.from_config(cfg).embedding_residual is True
 
 
-@pytest.mark.parametrize(
-    "legacy_key,value",
-    [
-        ("standardize_by_z", True),
-        ("nll", True),
-        ("heteroscedastic", True),
-        ("beta", 0.5),
-    ],
-)
-def test_from_config_tolerates_direct_mean_keys_with_warning(legacy_key: str, value, caplog) -> None:
-    """Direct-mean-head keys are ignored, not rejected.
-
-    They are present in the stored `model_conf` of every checkpoint trained before the
-    head split, and `load_checkpoint` re-parses that stored config with current code. A
-    raise here would make those checkpoints unloadable for `validate` / `closure` /
-    `onnx-export`; a silent drop would hide a real config mistake. So: warn.
-    """
-    cfg = {"kind": "mdn_weight_regression", "n_classes": 2, legacy_key: value}
-    with caplog.at_level("WARNING"):
-        task = MDNWeightRegressionTask.from_config(cfg)
-
-    assert task.n_classes == 2
-    assert legacy_key in caplog.text
-
-
 def test_predicted_weight_multi_row_lambda_requires_source_indices() -> None:
     """Row 0 is only the pooled shortcut for a single-row table; silently de-normalizing
     a multi-row table with source 0's lambda is a wrong physical scale elsewhere."""
@@ -724,3 +692,45 @@ def test_predicted_weight_multi_row_lambda_requires_source_indices() -> None:
     # the single-row pooled table keeps the shortcut
     pooled = MDNWeightRegressionTask(n_classes=2, n_components=1, lambda_per_source_class=[[0.5, 1.0]])
     assert pooled.predicted_weight(torch.randn(3, 2 * 1 * 3), _NoSourceView()).shape == (3,)
+
+
+# --------------------------------------------------------------------------------------
+# max_weight_ratio: cap |W| at r * lambda in the target
+# --------------------------------------------------------------------------------------
+
+
+def test_max_weight_ratio_caps_the_weight_at_both_signs() -> None:
+    """lambda = 0.5, r = 4: |W| is capped at 2, so W = [100, -30, 1] reads as [2, -2, 1]."""
+    lam = [[0.5, 0.5]]
+    task = MDNWeightRegressionTask(n_classes=2, n_components=2, lambda_per_source_class=lam, max_weight_ratio=4.0)
+    plain = MDNWeightRegressionTask(n_classes=2, n_components=2, lambda_per_source_class=lam)
+    logits = torch.randn(3, 2 * 2 * 3)
+    y = torch.tensor([0, 1, 0])
+
+    capped = task.loss(logits, _View(y=y, w=torch.tensor([100.0, -30.0, 1.0])))
+    expected = plain.loss(logits, _View(y=y, w=torch.tensor([2.0, -2.0, 1.0])))
+
+    assert capped.item() == pytest.approx(expected.item(), rel=1e-5)
+
+
+def test_max_weight_ratio_defaults_off() -> None:
+    assert MDNWeightRegressionTask(n_classes=2).max_weight_ratio is None
+
+
+def test_max_weight_ratio_must_be_at_least_one() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        MDNWeightRegressionTask(n_classes=2, max_weight_ratio=0.5)
+
+
+def test_from_config_parses_max_weight_ratio() -> None:
+    cfg = {"kind": "mdn_weight_regression", "n_classes": 2, "max_weight_ratio": 200}
+
+    assert MDNWeightRegressionTask.from_config(cfg).max_weight_ratio == 200.0
+
+
+def test_target_weight_is_the_capped_weight_in_physical_units() -> None:
+    """lambda = 0.5, r = 4: |W| is capped at 2."""
+    task = MDNWeightRegressionTask(n_classes=2, lambda_per_source_class=[[0.5, 0.5]], max_weight_ratio=4.0)
+    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([100.0, -30.0, 1.0]))
+
+    assert torch.allclose(task.target_weight(view), torch.tensor([2.0, -2.0, 1.0]))

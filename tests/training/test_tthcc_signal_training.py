@@ -1292,9 +1292,7 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
             "task_name": "mean_weight_regression_nll",
             "lambda": 0.1,
             "standardize_by_z": False,
-            # Production checkpoints use this legacy selector. It must keep
-            # rebuilding the 2K beta-NLL layout rather than a K-wide MSE head.
-            "heteroscedastic": True,
+            "nll": True,
             "beta": 1.0,
             "head": _aux_task_head(),
         },
@@ -1678,6 +1676,7 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
     secondary_tr = _StubTracker(name="secondary_acc")
     secondary_tr.bound_task = "classification__1"
     classifier.trackers = [primary_tr, secondary_tr]
+    classifier._tracker_composition = {}
 
     classifier._resolve_tracker_task_name = UnifiedLightningModule._resolve_tracker_task_name.__get__(classifier)
     classifier._convert_binary_logits = UnifiedLightningModule._convert_binary_logits.__get__(classifier)
@@ -1747,7 +1746,7 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
                     "task_name": "mean_weight_regression_nll",
                     "lambda": 0.05,
                     "standardize_by_z": False,
-                    "heteroscedastic": True,
+                    "nll": True,
                     "beta": 1.0,
                     "head": _aux_task_head(),
                 },

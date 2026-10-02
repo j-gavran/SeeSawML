@@ -93,7 +93,6 @@ metadata file alone. The C++ scorer does not need it to execute the graph.
 | `weight_correction.classifier_task` | `str` | Classifier head whose logits are composed. |
 | `weight_correction.weight_task` | `str` | Bound `mean_weight_regression` or `mdn_weight_regression` task. |
 | `weight_correction.composition_eps` | `float` | Conditional-mean floor factor. |
-| `weight_correction.constant_wbar` | `bool` | Whether the graph uses the constant $Z_{sk}$ label shift instead of the learned mean. |
 
 !!! warning "Metadata key naming"
     The metadata dict keys (`jets`, `events`, ...) are *not* the ONNX input tensor names (`X_jets`, `X_events`, ...). TNAnalysis enumerates the ONNX session's inputs, strips the `X_` prefix from each tensor name, and uses the result as the lookup key into `feature_names` and `max_objects`. SeeSawML's `onnx_export.py` applies the same strip when writing the JSON so the two sides agree.

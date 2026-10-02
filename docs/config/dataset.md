@@ -624,7 +624,7 @@ A checkpoint therefore loads without the pickles of the preprocessing.
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
 
 !!! note "The command line wins over these two keys"
-    `seesawml weights --class-weights` and `seesawml weights --mc-weights` replace `class` and `mc`. With one of the two flags, the command calculates only what the flags name.
+    `seesawml weights --class` and `seesawml weights --mc` replace `class` and `mc`. With one of the two flags, the command calculates only what the flags name.
 
 ### How `class_weights: auto` is Applied
 

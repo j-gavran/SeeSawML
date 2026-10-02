@@ -35,7 +35,6 @@ class _View:
         pytest.param({"loss": "beta_nll"}, id="loss-beta-nll"),
         pytest.param({"loss": "NLL"}, id="loss-case-insensitive"),
         pytest.param({"loss": "  beta_NLL  "}, id="loss-whitespace"),
-        pytest.param({"heteroscedastic": True}, id="legacy-heteroscedastic"),
     ],
 )
 def test_from_config_nll_selectors_build_a_2k_head(selector: dict[str, object]) -> None:
@@ -107,10 +106,10 @@ def test_beta_nll_matches_the_stop_gradient_weighted_objective(beta: float) -> N
         ]
     )
 
-    realized_mean = torch.tensor([1.0, -2.0, 2.0])
-    realized_log_variance = torch.tensor([math.log(2.0), math.log(0.5), math.log(4.0)])
-    nll = 0.5 * ((view.w - realized_mean).square() * torch.exp(-realized_log_variance) + realized_log_variance)
-    expected = (torch.exp(beta * realized_log_variance) * nll).mean()
+    true_class_mean = torch.tensor([1.0, -2.0, 2.0])
+    true_class_log_variance = torch.tensor([math.log(2.0), math.log(0.5), math.log(4.0)])
+    nll = 0.5 * ((view.w - true_class_mean).square() * torch.exp(-true_class_log_variance) + true_class_log_variance)
+    expected = (torch.exp(beta * true_class_log_variance) * nll).mean()
 
     assert task.loss(logits, view) == pytest.approx(expected.item(), rel=1e-6)
 

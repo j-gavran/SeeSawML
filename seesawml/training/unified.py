@@ -15,6 +15,7 @@ from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.embeddings.embedders import FieldEmbedder
 from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
+from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.monitoring.trackers import TrackerTask, build_trackers
 from seesawml.training.class_weights import add_class_weights
 from seesawml.training.finetune import FinetuneSchedule
@@ -235,6 +236,42 @@ class UnifiedLightningModule(L.LightningModule):
 
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
+
+        # weight regression tracker setup
+        self._tracker_composition: dict[str, WeightRegressionManager] = {}
+        composition = model_conf.get("tracker_composition", None)
+        if composition is not None:
+            unknown = sorted(set(composition) - {"task", "weight_task", "composition_eps"})
+            if unknown:
+                raise ValueError(f"trackers_config.composition has unknown keys {unknown}.")
+
+            if "weight_task" not in composition:
+                raise ValueError("trackers_config.composition needs `weight_task`, the weight head to compose with.")
+
+            classifier_task = str(composition.get("task", "classification"))
+            manager = WeightRegressionManager(
+                self._tasks,
+                classifier_task,
+                str(composition["weight_task"]),
+                float(composition.get("composition_eps", 1.0e-4)),
+            )
+            self._tracker_composition[classifier_task] = manager
+
+        # only the trackers with `remove_priors` read the scores corrected by the weight head
+        for tracker in self.trackers:
+            if not getattr(tracker, "remove_priors", False):
+                continue
+
+            task_name = self._resolve_tracker_task_name(tracker)
+            if task_name not in self._tracker_composition:
+                raise ValueError(
+                    f"Tracker {tracker.task_name!r} sets `remove_priors`, which needs a `trackers_config.composition` "
+                    f"block for its task {task_name!r}."
+                )
+
+            logger.info(
+                f"Tracker {tracker.task_name!r} reads the scores of {task_name!r} corrected by the weight head."
+            )
 
         # per-rank running loss for the rel-gen-gap diagnostic
         self._epoch_loss_sum: dict[str, torch.Tensor] = {}
@@ -543,6 +580,9 @@ class UnifiedLightningModule(L.LightningModule):
         logits: dict[str, torch.Tensor],
         view: SourceBatchView,
     ) -> None:
+        # the composed logits `(B, K)` of each classifier, their softmax is the physical posterior
+        composed: dict[str, torch.Tensor] = {}
+
         for tracker in self.trackers:
             # multi-head trackers (e.g. the composed-posterior significance) consume
             # every task's logits at once instead of one bound task's tensor
@@ -551,6 +591,22 @@ class UnifiedLightningModule(L.LightningModule):
                 continue
 
             task_name = self._resolve_tracker_task_name(tracker)
+            if getattr(tracker, "remove_priors", False):
+                if task_name not in composed:
+                    manager = self._tracker_composition[task_name]
+                    if manager.log_class_weight.device != logits[task_name].device:
+                        manager.to(logits[task_name].device)
+
+                    composed[task_name] = manager(logits, view.source_name_indices.long().view(-1)).detach()
+
+                task_logits = composed[task_name]
+                # a `Binary*` tracker reads one logit, the log-odds of class 1 against class 0
+                if str(getattr(tracker, "kind", "")).startswith("Binary"):
+                    task_logits = task_logits[:, 1:] - task_logits[:, :1]
+
+                tracker.update(task_logits, view)
+                continue
+
             tracker.update(self._convert_binary_logits(tracker, task_name, logits[task_name]), view)
 
     def _convert_binary_logits(self, tracker: Any, task_name: str, task_logits: torch.Tensor) -> torch.Tensor:
@@ -586,7 +642,8 @@ class UnifiedLightningModule(L.LightningModule):
                 if metric_name == primary:
                     key = f"{stage}_metrics/{tracker.task_name}"
                 else:
-                    key = f"{stage}_metrics/{metric_name}"
+                    # `_corrected` for a tracker with `remove_priors`, so a copy without it does not collide
+                    key = f"{stage}_metrics/{metric_name}{tracker.corrected_suffix}"
 
                 self.log(key, value, on_epoch=True, sync_dist=True)
 

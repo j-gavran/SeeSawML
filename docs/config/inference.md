@@ -35,8 +35,9 @@ an ONNX graph for one source and one task, and a JSON metadata file next to it.
 | an integer | not set | `probs` | `probabilities` |
 | an integer | set | `probs` | `physical_posterior` |
 
-A `num_classes` of more than 2 gives a softmax. A smaller value gives a sigmoid, and the
-graph removes the last axis.
+Without `weight_task`, a `num_classes` of more than 2 gives a softmax. A smaller value gives a
+sigmoid, and the graph removes the last axis. With `weight_task`, the graph always gives a softmax
+over the $K$ composed logits, also for two classes, so `probs` has the shape `(B, K)`.
 
 The metadata file holds the class labels, the names of the input features, the maximum number of
 objects of each modality, the resolved `source_name`, `source_id`, and `task_name`, the
@@ -94,6 +95,5 @@ $\lambda_{sk} = \operatorname{median}|W|$ for
 |-----|---------|-------------|
 | `weight_task` | `null` | The `task_name` of a `mean_weight_regression` or a `mdn_weight_regression` task, for example `weight_reg`. The composition runs when this key has a value. The head must carry a resolved floor scale: `standardize_by_z: true` or an explicit `z_per_class` for the direct-mean head, and `lambda_from_weights: true` for the MDN. |
 | `composition_eps` | `1.0e-4` | The factor $\varepsilon$ of the floor. |
-| `constant_wbar` | `false` | Use the constant $Z_{sk}$ of each class in place of the learned $\bar w_k(x)$. This is the label-shift ablation. Set `weight_task` with it. |
 
 Closure builds the same wrapper, so a closure run scores the composed posterior too.

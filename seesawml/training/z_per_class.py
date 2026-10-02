@@ -1,13 +1,3 @@
-"""Resolve exact MC-weight statistics and bake them onto the weight-head task configs.
-
-`Z_k = E[W|K=k]` (signed per-class mean) standardizes the direct-mean head's target and
-provides the `constant_wbar` label-shift baseline for both heads. `lambda_sk = median|W|`
-is the MDN's asinh scale. Both are read from the per-source MC-weight pickles at
-`$ANALYSIS_ML_RESULTS_DIR/mc_class_weights/{name}_{hash}.p` (written by
-`seesawml weights --mc`), resolved before task construction, and written into the task
-config, so a checkpoint reloads without the pickles.
-"""
-
 import math
 import os
 from typing import Any, NoReturn
@@ -17,8 +7,6 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.logging import logger
-
-_WEIGHT_HEAD_KINDS = {"mean_weight_regression", "mdn_weight_regression"}
 
 
 def _unique_source_names(dataset_conf: DictConfig | dict[str, Any], *, owner: str) -> list[str]:
@@ -135,25 +123,13 @@ def resolve_z_per_class(
     for k in range(n_classes):
         n_k = pooled_counts[k]
         if n_k <= 0:
-            raise ValueError(
-                f"z_per_class: class {labels[k]!r} (index {k}) has zero pooled count across all sources, so "
-                f"Z_k = E[W|K=k] is undefined (0/0). Either this class is not in the training data, or the "
-                f"MC-weights pickles are stale. If the class is genuinely empty, drop it; otherwise set "
-                f"`standardize_by_z: false` on the mean_weight_regression task (regress W directly) and handle "
-                f"that process separately."
-            )
+            raise ValueError(f"Class {labels[k]!r} (index {k}) has zero pooled count, so Z_k is undefined.")
 
         z_k = pooled_sum_w[k] / n_k
 
         if not math.isfinite(z_k) or z_k <= 0.0:
             # Z_k = E[W|K=k] > 0 is the physicality requirement re-checked at task construction.
-            raise ValueError(
-                f"z_per_class: class {labels[k]!r} (index {k}) has a non-positive or non-finite pooled signed-weight "
-                f"mean Z_k = sum_w/N = {pooled_sum_w[k]:.6g} / {n_k} = {z_k:.6g}, but Z_k = E[W|K=k] > 0 is required "
-                f"by physicality (the W/Z_k standardization and the eps*Z_k inference floor need it). Set "
-                f"`standardize_by_z: false` on the mean_weight_regression task to regress the raw signed weight W "
-                f"directly, and handle that process separately."
-            )
+            raise ValueError(f"Class {labels[k]!r} (index {k}) has non-positive or non-finite Z_k = {z_k:.6g}.")
 
         z_per_class.append(z_k)
 
@@ -171,8 +147,8 @@ def resolve_z_per_source_class(
     """Resolve `Z_sk = E[W|source=s,K=k]` without pooling sources.
 
     Rows follow yaml-order unique source names, matching the `source_name_indices`
-    convention. A source may omit classes: those cells get the neutral placeholder
-    `1.0` and `False` in the validity mask. Observed cells must be finite and `> 0`.
+    convention. A source may omit classes: those elements get the neutral placeholder
+    `1.0` and `False` in the validity mask. Observed elements must be finite and `> 0`.
     """
     if n_classes < 2:
         raise ValueError(f"resolve_z_per_source_class: n_classes must be >= 2, got {n_classes}.")
@@ -202,7 +178,7 @@ def resolve_z_per_source_class(
                 raise ValueError(
                     f"z_per_source_class: source {source_name!r}, class {labels[k]!r} (index {k}) has "
                     f"non-positive or non-finite Z_s,k = {sum_w.get(k, 0.0):.6g} / {n_sk} = {z_sk:.6g}. "
-                    "W/Z_s,k standardization requires every observed cell to have Z_s,k > 0."
+                    "W/Z_s,k standardization requires every observed element to have Z_s,k > 0."
                 )
             z_row[k] = z_sk
             valid_row[k] = True
@@ -294,7 +270,7 @@ def _weight_head_kind(task_cfg: Any) -> str | None:
     """
     for field in ("kind", "name", "task_name"):
         value = str(task_cfg.get(field, "") or "")
-        if value in _WEIGHT_HEAD_KINDS:
+        if value in {"mean_weight_regression", "mdn_weight_regression"}:
             return value
     return None
 
@@ -344,10 +320,9 @@ def _task_class_names(task_cfg: Any, classes_global: list[Any] | None, *, kind: 
 
 
 def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Bake pooled and per-source `Z` onto every weight head that requests fresh statistics.
+    """Bake pooled and per-source `Z` onto every mean weight head that requests it.
 
-    The direct-mean head requests Z whenever `standardize_by_z` is true (the default);
-    a fresh MDN requests it together with lambda via `lambda_from_weights: true`.
+    The mean head requests Z whenever `standardize_by_z` is true (the default).
     Writes `z_per_class`, `z_source_names`, `z_per_source_class`, and
     `z_per_source_class_valid` onto the task config in place, before task construction.
     Idempotent: a task whose pooled and per-source Z are already concrete is left
@@ -357,22 +332,14 @@ def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
 
     for task_cfg in _task_configs(model_conf):
         kind = _weight_head_kind(task_cfg)
-        if kind is None:
+        if kind != "mean_weight_regression":
             continue
 
-        if kind == "mean_weight_regression" and not bool(task_cfg.get("standardize_by_z", True)):
+        if not bool(task_cfg.get("standardize_by_z", True)):
             # raw-W regression consumes no Z during training; composition can still be
             # given an explicit `z_per_class` when needed
             logger.info(f"Task {_task_label(task_cfg)!r}: standardize_by_z is disabled, skipping Z resolution.")
             continue
-
-        if kind == "mdn_weight_regression":
-            lambda_spec = task_cfg.get("lambda_from_weights", None)
-            if lambda_spec is not True:  # bool True, not the "resolved" sentinel
-                # Never turn loading a self-contained checkpoint into host-file I/O.
-                # Old resolved MDNs did not carry Z; they remain valid except for the
-                # explicit constant_wbar ablation.
-                continue
 
         pooled_z_is_concrete = _is_concrete_z_list(task_cfg.get("z_per_class", None))
         source_z_is_concrete = _is_concrete_z_matrix(task_cfg.get("z_per_source_class", None))
@@ -472,7 +439,7 @@ def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None
 
             row: list[float] = []
             for k in range(n_classes):
-                # an absent (source, class) cell must fail with "no events", not with a
+                # an absent (source, class) element must fail with "no events", not with a
                 # misleading complaint about the zero default median
                 n_k = int(counts.get(k, 0))
                 if n_k <= 0:
@@ -519,6 +486,6 @@ def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None
 
 
 def add_weight_head_statistics(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Weight heads are resolved together: Z = E[W|s,k] is shared, while the MDN additionally uses median|W|."""
+    """Resolve `Z` for the mean head, and `lambda` with the mean seeds for the MDN."""
     add_z_per_class(model_conf, dataset_conf)
     add_weight_lambdas(model_conf, dataset_conf)

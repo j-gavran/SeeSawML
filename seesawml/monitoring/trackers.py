@@ -31,6 +31,13 @@ class TrackerTask(Metric):
     # this True, the trainer then passes the full per-task logits dict to `update`
     needs_all_logits: bool = False
 
+    # `remove_priors: true` in the YAML, set by the builder: the tracker reads the scores of the classifier
+    # corrected by the weight regression (`trackers_config.composition`), with the class yields removed
+    remove_priors: bool = False
+
+    # the kinds that can read the corrected scores
+    supports_remove_priors: bool = False
+
     # when a tracker emits several scalars, the one named here keeps the bare
     # (monitorable) key `<stage>_metrics/<name>`, the rest get `_<metric>` suffixes
     primary_metric: str | None = None
@@ -45,6 +52,11 @@ class TrackerTask(Metric):
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(name={self.task_name!r})"
+
+    @property
+    def corrected_suffix(self) -> str:
+        """`_corrected` on the metrics and folders of a tracker with `remove_priors`."""
+        return "_corrected" if self.remove_priors else ""
 
     def bind_source_names(self, mapping: dict[int, str | list[str]]) -> None:
         """Map source ids to display labels.
@@ -119,6 +131,7 @@ class TrackerBuilder:
             cfg = dict(raw)
             kind = cfg.pop("kind", None)
             bound_task = cfg.pop("task", None)
+            remove_priors = bool(cfg.pop("remove_priors", False))
 
             if kind is None:
                 raise ValueError(f"Tracker {instance_name!r}: missing `kind`.")
@@ -128,8 +141,21 @@ class TrackerBuilder:
                     f"Tracker {instance_name!r}: unknown kind {kind!r} (registered: {sorted(self._registry)})."
                 )
 
+            tracker_cls = self._registry[kind]
+            if remove_priors and not tracker_cls.supports_remove_priors:
+                supported = []
+                for name, cls in self._registry.items():
+                    if cls.supports_remove_priors:
+                        supported.append(name)
+
+                raise ValueError(
+                    f"Tracker {instance_name!r}: kind {kind!r} has no `remove_priors`, the kinds with it are "
+                    f"{sorted(supported)}."
+                )
+
             cfg.setdefault("name", instance_name)
-            tracker = self._registry[kind](**cfg)
+            tracker = tracker_cls(**cfg)
+            tracker.remove_priors = remove_priors
 
             if bound_task is not None:
                 tracker.bound_task = str(bound_task)

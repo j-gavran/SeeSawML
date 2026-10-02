@@ -219,7 +219,7 @@ backbone: the weight head reads the pooled features through detached connections
 ### `mean_weight_regression`
 
 The head uses one raw number per class, the conditional mean of the signed weight,
-and only the realized class's column enters the loss. With the default
+and only the column of the event's true class enters the loss. With the default
 `standardize_by_z: true` the target is $W / Z_{sk}$, where
 $Z_{sk} = \mathbb{E}[W\mid s,k]$ is frozen from the MC-weight pickles by the training
 pre-pass, so the head output $g$ learns $O(1)$ numbers and the readout multiplies $Z$ back:
@@ -248,7 +248,8 @@ composition still reads only the $K$ means.
 | `lambda` | `1.0` | Per-task loss weight. |
 | `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$, composition then requires an explicit finite, positive $Z$ table. |
 | `exp_mean` | `false` | Read the head output as $\log \bar w$ and exponentiate it, pinning $\bar w > 0$. Off by default: a checkpoint trained without it emits the mean itself. |
-| `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` and the legacy `heteroscedastic: true` select the same mode. |
+| `max_weight_ratio` | `null` | Cap $\lvert W\rvert$ in the target at this many times $Z_{sk}$. Use it when a few very heavy events (for example a low-statistics MC slice) hold much of a class's weight: without the cap they decide the mean, and the head learns noise. The predicted mean is then too low only where the capped events are. The `predicted_weight` tracker compares with the uncapped $W$, so `closure_<class>` shows the cap. It also logs `capped_reference_<class>`, where a perfect capped head lands, and `target_closure_<class>`, which is 1 when the head is on its target. Needs `standardize_by_z: true`. |
+| `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` select the same mode. |
 | `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
 | `task_name` | `mean_weight_regression` | Name override. Set it to `weight_reg` to match the `weight_task` key used by the wrapper and the trackers. |
 | `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, or $2K$ in `nll` mode, and `act_out` must stay `null`. |
@@ -306,7 +307,8 @@ $$
 | `sigma_eps` | `0.05` | Positive component-scale floor in asinh units. |
 | `sigma_max` | `6.0` | Component-scale ceiling for the moment readout, bounds the $e^{\sigma^2/2}$ amplification. The NLL sees the uncapped scale, so watch the `sigma_at_cap_frac` metric (fraction of component scales above the cap). |
 | `entropy_floor` | disabled | Optional `{tau, anneal_epochs}` training-only entropy bonus. Its coefficient anneals linearly from `tau` to zero. |
-| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$, the mean initialization, and the label-shift $Z$ from the MC-weight caches, the resolved tables are frozen into the saved config. Raises when a `(source, class)` cell has no events. |
+| `max_weight_ratio` | `null` | Cap $\lvert W\rvert$ in the target at this many times $\lambda_{sk}=\operatorname{median}\lvert W\rvert$. Use it when a few very heavy events hold much of a class's weight: the wide components that fit them carry $e^{\sigma^2/2}$ into the mean and push it too high. The predicted mean is then too low only where the capped events are. The reference is the median, not the mean of `mean_weight_regression`, so the same cut needs a larger number here: a class whose mean is $10\times$ its median needs $200$ for the cut that `20` gives the mean head. |
+| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$ and the mean initialization from the MC-weight caches, the resolved tables are frozen into the saved config. Raises when a `(source, class)` element has no events. |
 | `task_name` | `mdn_weight_regression` | Name override used by wrapper/tracker `weight_task`. |
 | `head` | `null` | Projection head block. Output width is $3KM$ (mixture logits, means, raw scales), and `act_out` must remain `null`. |
 
@@ -331,6 +333,8 @@ $$
 
 !!! warning "Composition needs an unweighted count posterior"
     `class_weights: auto` is fine because the wrapper removes its stored bias exactly at inference.
+    A classifier trained with `use_2d_weights`, manual class weights, label smoothing or focal loss
+    makes the wrapper and the composed trackers raise.
 
 ## Putting It Together
 
