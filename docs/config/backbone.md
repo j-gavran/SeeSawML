@@ -1,6 +1,6 @@
 # `backbone_config`
 
-Used by: `train`, `validate`, `test`, `onnx-export`, `closure`.
+Used by: `train`, `validate`, `test`, `onnx-export`, `plot`.
 
 ## `checkpoint`
 
@@ -156,14 +156,14 @@ Only read on the dense layout (`collate.layout: padding`). Selects which SDPA ke
 
 ## `inference`
 
-Used by `seesawml closure` and `seesawml onnx-export`.
+Used by `seesawml onnx-export`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `source_name` | (required) | Must match a `name` in `dataset_config.sources`. |
 | `source_id` | `null` | The source ID that the wrapper sets on all inference events. `null` reads the ID of `source_name` from the model. If you set this key and the model has an ID for the same name, the two values must agree. If they do not agree, the run stops with an error. |
 | `task` | (required) | Must match a `name` in `tasks_config.tasks`. |
-| `num_classes` | `null` | Number of output classes. Set `null` for raw logits (closure), set `N` to bake softmax into the ONNX graph. |
+| `num_classes` | `null` | Number of output classes. Set `null` for raw logits, set `N` to bake softmax into the ONNX graph. |
 | `ml_mass` | `null` | Parametric mass hypothesis in GeV. `null` disables mass parametrization. |
 | `modality_overrides` | `{}` | Changes to the ONNX inputs of the particle modalities. See [modality overrides](#inferencemodality_overrides). |
 | `weight_task` | `null` | The name of a weight regression task. The graph then multiplies the classifier output by the conditional mean weight of the task. See [composed posterior](inference.md#composed-posterior). |

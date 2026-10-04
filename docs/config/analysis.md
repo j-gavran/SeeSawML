@@ -1,348 +1,261 @@
-# `inference_config`
+# `analysis_config`
 
-Give closure a trained checkpoint, the source (e.g. ROOT files) to score, and the discriminants to plot, then run [`seesawml closure`](../start/run.md#seesawml-closure). It produces one PDF with a page per discriminant plus a `closure_yields.txt` table, with optional signal-vs-background and significance overlays. Outputs are saved in a per-run directory named by `--run-name`.
+`analysis_config` is an optional group for the analysis steps after the training. SeeSawML reads its block `plot`.
+Other blocks are free for the scripts of the analysis.
 
-What you set:
+## `plot`
 
-- **`source_name`** and **`task`** - which source to run over and which task head to read. See [Top-level keys](#top-level-keys).
-- **`processors`** - the preprocessing chain. It must reproduce the scaling, casting, and fold the model saw at training. See [`processors`](#processors).
-- **`sample_datasets`** - which discovered ROOT datasets to show in the plot. See [Sample datasets](#sample-datasets).
-- **`plotting_config`** - the discriminants to compute and histogram. See [`plotting_config`](#plotting_config).
+[`seesawml plot`](../start/run.md#seesawml-plot) fills histograms of any field and draws them. A field can be an
+input column, the output of a processor, or a score of the trained model. The command reads every format that
+F9Columnar reads: ROOT files, HDF5 piles, and the other readers of `data.reader`.
 
-Add `plot_signals` together with `plot_sb` and/or `plot_z` for the overlay panels. See [Plot controls](#plot-controls).
-
-A model with a weight head scores the [composed posterior](inference.md#composed-posterior) here too, because closure builds the same wrapper as the export.
-
-!!! tip "Change the plots without a second event loop"
-    A full run writes the histograms to `merged/closure_merged_hists.p` in its output directory. `seesawml closure --plot-only --run-name <the same name>` reads that file and draws the plots again. The event loop does not run.
-
-!!! warning "A jagged model needs `composer.expected_max_tokens`"
-    Closure pads the jagged modalities itself, and it reads the length of each one from [`composer.expected_max_tokens`](features.md#composer). A model with jagged modalities and no such block stops the run with an error, and so does a jagged modality that the block does not name. The `collate` block of the source has no part in this, because closure builds its own arrays.
-
-!!! note "A varlen model runs here without a change"
-    Closure scores on the dense path. A backbone trained on the varlen layout is rebuilt with `use_varlen=false` before the first batch, and the rebuild copies every trained weight. The log line names the rebuild. `onnx-export` does the same, so the two give the same numbers.
-
-## Top-Level Keys
+### Keys
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `source_name` | (required) | Source to run over. Must match a `name` in `dataset_config.sources`. May be a list to score several sources in one run, see [Multiple sources and stages](#multiple-sources-and-stages). |
-| `task` | (required) | Task name. Must match a `name` (or `task_name`) in `tasks_config.tasks`. |
-| `stage` | `null` | Fold override: a single stage or a list (valid: `train`, `val`, `test`, `none`). Each value is injected into a `StageSplitProcessor` copy, overriding the `processors` block's `stage` (and making CLI `stage=` overrides propagate past the YAML anchor). A list runs one event loop per `(stage, source)`. `null` leaves the `processors` block untouched. |
-| `num_classes` | `null` | Keep `null` for closure so the wrapper returns raw logits. The discriminant code applies the softmax itself. |
-| `source_id` | `null` | Override of the id-keyed source index. `null` reads the ID of `source_name` from the model. |
-| `ml_mass` | `null` | Parametric mass hypothesis in GeV. When set, the wrapper overrides the flat `mlmass` column on every event so the model is evaluated at this fixed hypothesis. The configured flat modalities must include a column whose name contains `mlmass` (case-insensitive). `null` disables. |
-| `compile` | `false` | `torch.compile` the model on the GPU inference server (compiled on-device, lazily on the first forward). |
-| `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile(model, **compile_kwargs)`, used only when `compile: true`. For example `{fullgraph: true, dynamic: true}` (`dynamic: true` avoids a recompile on the last short batch). |
-| `weight_field` | `eventWeight` | Branch name of the event weight used for histogram fills and the integrated significance computation. |
-| `extra_branches` | `[]` | Additional branches the ROOT dataloader must read beyond what the model itself needs. Typical: `[eventNumber]` so `StageSplitProcessor` has the field it splits on. |
-| `dataloader_overrides` | `null` | Optional block that retunes the closure dataloader (and the matching `InferenceServer` worker count) without editing the shared dataset config. See [Dataloader overrides](#dataloader-overrides). |
-| `weight_task` | `null` | Name of the weight regression task that composes the physical posterior. See [composed posterior](inference.md#composed-posterior). |
-| `composition_eps` | `1.0e-4` | Floor factor of the composition. The model reads this key only with `weight_task`. |
-| `com` | `null` | Centre-of-mass energy in TeV for every plot of the run. A `source_labels` entry and a `plotting_config` entry both take a `com` of their own, and either one wins over this key. |
-| `title` | `""` | Base title of the plots. With a list `stage`, the name of the stage is added to it. |
+| `inputs` | (required) | The inputs to read, see [Inputs](#inputs). |
+| `histograms` | (required) | The observables to fill, see [Histograms](#histograms). |
+| `stages` | `null` | The stages to read: a list of `train`, `val` and `test`, of the training split of the checkpoint. The command runs one event loop for each stage. `null` reads all the events. |
+| `checkpoints` | `null` | The checkpoints that score the events. One checkpoint is one model. Several checkpoints are the folds of a k-fold training, see [K-fold scoring](#k-fold-scoring). `null` plots the inputs only. |
+| `fold_field` | `eventNumber` | The integer field that gives the fold of an event, `fold_field % n_folds`. |
+| `task` | `null` | The classification task to score. `null` takes the task of the training trackers' composition (`trackers_config.composition`, which the checkpoint keeps), else the only classification task. |
+| `weight_task` | `null` | The weight head that composes the physical posterior, see [Model fields](#model-fields). `null` takes the one of the trackers' composition. |
+| `compile` | `false` | Compile the model with `torch.compile` and the `compile_kwargs` and `recompile_limit` of the training. The model compiles in the server process on its first batch. |
+| `precision` | `null` | The precision of the training: `bf16-mixed` or `16-mixed` autocast the model on the server, `null`, `32` or `32-true` run it in float32. The checkpoint does not keep its precision, so set it here. |
+| `accelerator`, `devices` | `auto` | The devices of the inference server, with the values of `experiment_config`. |
+| `discriminants` | `null` | Extra model fields, see [Discriminants](#discriminants). |
+| `weight_field` | `w` | The field that weights each MC fill. `WeightsProcessor` writes `w`, and the piles hold it. A group whose name starts with `data` is filled without weights. |
+| `extra_fields` | `[]` | More columns to read. The reader always reads the collate fields, the weight, and the fields of the histograms and regions. Add here the columns that your processors need. |
+| `preprocessing_overrides` | `{}` | Loader settings for every input, with the keys of [`preprocessing_overrides`](dataset.md#preprocessing-overrides): `num_workers`, `step_size`, `prefetch_factor`, `multiprocessing_context`. |
+| `processors` | `null` | One chain of processors that runs after the scoring, in the format of the `processors` blocks. Use it for observables that no column holds. A processor that runs a model, such as `FakeFactorProcessor` with [neural fake factors](../api/analysis/processors.md), gets it on the inference server of the plot. |
+| `regions` | `null` | The selections, see [Regions](#regions). `null` gives one region `all`. |
+| `region_histograms` | `null` | Histograms that a region draws differently, for example with the binning of a fit, see [Per-region histograms](#per-region-histograms). |
+| `blind_regions` | `null` | Regions whose data stays hidden, see [Blinding](#blinding). The data events in any of them are not filled in any region. |
+| `meta_groups` | `null` | Boolean fields that move events into a group of their own, see [`FakeFactorProcessor`](../api/analysis/processors.md). |
+| `combine` | `false` | Also plot the sum of all the inputs, in `combined/`. |
 
-The keys `source_name`, `source_id`, `task`, `num_classes`, `ml_mass`, `weight_task`,
-and `composition_eps` are overrides of
-[`backbone_config.inference`](backbone.md#inference). Closure starts from that block and
-writes these keys over it.
+The plot controls are in [Plot controls](#plot-controls).
 
-## Multiple Sources and Stages
+### Inputs
 
-`source_name` and `stage` may each be a single value or a list. A list of sources runs one event loop per source (each scored with its own MC priors and conditioning), a list of stages runs one loop per fold. Per-source results land under `<run_name>/<source>[_<stage>]/`, and with several sources a combined (histogram-summed) plot is also written under `combined[_<stage>]/`.
+An input is a set of files that the command reads in one event loop and plots on its own. With checkpoints, each
+input starts as a training source of the checkpoints. It keeps the collate config and the id of that source, so the
+model scores the input as that source, with the inputs of its training.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `combine_sources` | `true` | With a list `source_name`, also render the combined plot summing per-source histograms. No effect for a single source. |
-| `per_signal_plots` | `false` | Emit one extra PDF per `plot_signals` entry, each overlaying only that signal (everything else as background). Requires `plot_signals`. |
-| `source_labels` | `null` | Per-source plot-label overrides keyed by source name (or the literal `combined`), each entry takes `title` and/or `com`. Unknown keys fail loudly. |
+| `source` | the only training source | The training source of the checkpoints, whose collate, id, conditioning and scalers score the input. Give it when the model trained on several sources. Only with checkpoints. |
+| `data` | the training `data` | A new `data` block. Use it to read other files, for example the ROOT ntuples instead of the training piles. Without checkpoints it is required. |
+| `processors` | the training `processors` | A new `processors` block. It must start with `CheckpointProcessor: {name: input}`. Without checkpoints it is required. |
+| `collate` | the training `collate` | Only without checkpoints: the modalities to read, for example the jagged lepton fields that the processors need. Without it the reader reads only the fields of the plot. With checkpoints the collate comes from the checkpoint. |
+| `title` | the input name | The title of the plots. |
+| `com` | `13.0` | The centre-of-mass energy in TeV, for the plot label. |
 
-!!! warning "Give every source a `com` in a multi-source run"
-    With a list `source_name`, each source and the `combined` key need a `com` in `source_labels`. A key without one stops the run with the error `Add source_labels.<key>.com.` A run of one source only writes a warning, and the plots then take the top-level `com`.
+One checkpoint gives its training split to the inputs. A k-folded checkpoint sets the divisor and the splits of
+every `StageSplitProcessor` of an input to its fold, and a `data.folds_path` reads its fold directories. Without
+k-folding, the inputs get the `StageSplitProcessor` settings of the training source. So the stage `test` holds the
+events that the model did not train on.
+
+Two inputs of one source, for example two trigger channels:
 
 ```yaml
-source_name: [1L_Run2, 2L_Run2]
-stage: [test, val]
-combine_sources: true
-source_labels:
-  1L_Run2:  {title: "1L, Run 2", com: 13.6}
-  2L_Run2:  {title: "2L, Run 2", com: 13.6}
-  combined: {title: "1L + 2L", com: 13.6}
+inputs:
+  SLT_2L:
+    source: typeIIseesaw_2L
+    data: {reader: root, key: NOSYS/physics, paths: ["${oc.env:ANALYSIS_ML_NTUPLES_DIR}/SLT_Pre_2L/hist/*.Nominal.root"], step_size: 16384, num_workers: 24}
+    title: 2L SLT
+  DLT_2L:
+    source: typeIIseesaw_2L
+    data: {reader: root, key: NOSYS/physics, paths: ["${oc.env:ANALYSIS_ML_NTUPLES_DIR}/DLT_Pre_2L/hist/*.Nominal.root"], step_size: 16384, num_workers: 24}
+    title: 2L DLT
+combine: true
 ```
 
-## Dataloader Overrides
+Two sources of one model, for example Run 2 and Run 3:
 
-`dataloader_overrides` is an optional block that patches the dataloader settings closure inherits from the chosen source's `data:` defaults in `dataset_config`. It is the closure-side counterpart to the dataset config's [preprocessing overrides](dataset.md#preprocessing-overrides).
+```yaml
+inputs:
+  run2: {com: 13.0}
+  run3: {com: 13.6}
+combine: true
+```
 
-| Key | Patches |
-|-----|---------|
-| `num_workers` | DataLoader worker processes and the matching `InferenceServer` worker count. |
-| `step_size` | Events per read step from disk (uproot iterate chunk size). |
-| `prefetch_factor` | Batches to prefetch per worker. |
-| `pin_memory` | Pin host memory in the DataLoader. |
-| `multiprocessing_context` | Worker start method (e.g. `forkserver`, `spawn`). Shared by the DataLoader and the `InferenceServer`. |
+### Model fields
 
-Unknown keys are rejected. Omitted keys fall back to the source's `data:` value.
+With `checkpoints`, the command loads the checkpoints and scores every event. The model must know the `source` of
+every input.
 
-## Plot Controls
+Each chunk is collated with the collate config that the checkpoint saved for that source, without
+augmentations. So a varlen model gets varlen batches and a padding model gets padded batches, as in training. The
+model runs on the inference server, on `accelerator` and `devices`, with the autocast of `precision`.
 
-The closure command produces one PDF page per `plotting_config` entry, optionally overlaid with signal-vs-background ratios and significance curves.
+The fields of the classification task `<task>` (for example `classification`):
+
+| Field | Description |
+|-------|-------------|
+| `<task>_<class>` | The softmax probability of each class. A binary head gives one logit $z$, and its two classes get $1 - \sigma(z)$ and $\sigma(z)$, as in training. |
+| `<task>_<name>` | Each discriminant of `discriminants`. |
+| `<task>_corrected_<class>` | With a weight task: the physical posterior $\pi(k \mid x) \propto \bar w_k(x)\, q(k \mid x)$, see below. |
+| `<task>_corrected_<name>` | With a weight task: each discriminant of the physical posterior. |
+
+The weight task is a weight head, for example `weight_reg`: `weight_task`, else the one of the trackers'
+composition in the checkpoint. The command then composes the classifier and the head with
+`WeightRegressionManager`, the same as [`InferenceWrapper`](inference.md#composed-posterior) and the trackers with
+`remove_priors`, with the `composition_eps` of the trackers. One forward pass gives both the classifier and the
+composition.
+
+### K-fold scoring
+
+A k-fold training (`seesawml train-kfold`) gives one model per fold. The model of fold $k$ did not train on the
+events of fold $k$. With one checkpoint per fold in `checkpoints`, the plot loads all the models, and every event
+gets the score of the model of its fold. So all the events can be plotted, and no event is scored by a model that trained on it.
+
+```yaml
+stages: null
+checkpoints:
+  - ${oc.env:ANALYSIS_ML_MODELS_DIR}/checkpoints/my_run_fold0/my_run_fold0_epoch=3.ckpt
+  - ${oc.env:ANALYSIS_ML_MODELS_DIR}/checkpoints/my_run_fold1/my_run_fold1_epoch=4.ckpt
+  # ... one per fold
+```
+
+### Discriminants
+
+`discriminants` maps a field name to a discriminant of [Discriminants](discriminants.md). `kind` is the
+discriminant type and defaults to the name:
+
+```yaml
+discriminants:
+  one_vs_rest_log_ratio: {class_name: signal}
+  prior_ratio: {kind: prior_corrected_groups_log_ratio, signal_classes: [signal], background_classes: [background]}
+```
+
+The `prior_corrected_*` kinds read the class yields that the checkpoint saved for the source. The physical posterior
+already holds the class yields, so the `_corrected` output gets no `prior_corrected_*` field.
+
+### Histograms
+
+Each entry of `histograms` is one observable. The keys are the keys of F9Columnar `PlotConfig`. `var_name` is the
+field to fill and defaults to the entry name. The binning is `hist_bins` with `hist_range`, or `hist_edges`, with
+`log_hist_bins: true` for log bins. The other keys only change the plot: `xlabel`, `ylabel`, `xscale`, `yscale`,
+`xlim`, `ylim`, `underflow`, `overflow`, `mc_only`, `data_only`, `title`.
+
+```yaml
+histograms:
+  mll: {hist_bins: 50, hist_range: [0, 1000], xlabel: "$m_{ll}$ [GeV]"}
+  classification_signal: {hist_bins: 50, hist_range: [0, 1], xlabel: "p(signal)"}
+  jet_pt: {hist_bins: 50, hist_range: [0, 5.0e5], xlabel: "jet $p_T$ [MeV]"}
+```
+
+A jagged field, for example `jet_pt`, fills one entry for each object, with the weight of its event. The
+histograms keep the events outside the range in their flow bins. `underflow: false` and `overflow: false` add the
+flow bins to the first and the last bin of the plot.
+
+### Regions
+
+A region selects events with windows on flat fields. A window works as:
+
+- `[low, high]` keeps `low <= x < high`, and `null` leaves that side open.
+- Equal bounds keep one value: `nzbosonslep: [0, 0]` keeps `nzbosonslep == 0`.
+- An undefined value fails every window. The ntuples write `-inf` for a quantity with no value, for example the
+  same-sign mass of an event with no same-sign pair. Such a value is also not filled into a histogram.
+
+A region is a mapping of windows, and an event is in the region when it is in every window. A region can also be a
+list of such mappings, called blocks. Then an event is in the region when it is in one of the blocks. Use a list for
+a cut that applies to some events only, for example to the ee events of a 2L region:
+
+```yaml
+regions:
+  all: {}
+  high_mll: {mll: [200, null]}
+  DBCR2L:
+    - {lep_charge: [2, 2], mllSS1: [200, 300], nelectrons: [0, 2]}
+    # ee events also need MET >= 30 GeV
+    - {lep_charge: [2, 2], mllSS1: [200, 300], nelectrons: [2, 2], met: [30, null]}
+```
+
+Each region gets its own PDF and yields table. A region can cut on any field: a column of the files, a field of
+`processors`, or a model field such as `classification_corrected_signal`.
+
+### Blinding
+
+`blind_regions` lists the regions whose data must stay hidden, for example the signal regions. A data event that is
+in any of them is dropped before the filling, so it is in no region at all. A region that overlaps a signal region,
+such as `all`, still shows data, but without the signal-region events. Blinding only the plots of the signal region
+would show these events in the overlapping regions.
+
+The MC, the signals and the meta groups, for example the fake estimate, are filled as before. The data of the blinded
+regions is never in `hists.p`, so `--plot-only` cannot show it. A histogram draws data only without `mc_only: true`.
+
+A blinded region is drawn with `mc_only: true`: no data and no data ratio, but the S/B and $Z$ panels of `plot_sb` and
+`plot_z`. A region inside a blinded region, for example the `ee` part of a signal region, has no data either. List it
+in `blind_regions` too, so that it is drawn in the same way.
+
+```yaml
+regions:
+  VR2L: {lep_charge: [2, 2], mllSS1: [300, null], pt2lSS1: [200, 300]}
+  SR2L: {lep_charge: [2, 2], mllSS1: [300, null], pt2lSS1: [300, null]}
+  SR2L_ee: {lep_charge: [2, 2], mllSS1: [300, null], pt2lSS1: [300, null], nelectrons: [2, 2]}
+blind_regions: [SR2L, SR2L_ee]
+```
+
+### Per-region histograms
+
+`histograms` gives every region the same histograms. `region_histograms` changes a histogram in some regions only,
+for example to draw the mass with the binning of the fit in each region:
+
+```yaml
+histograms:
+  mllSS1: {hist_bins: 40, hist_range: [0.0, 2000.0], xlabel: "Same-sign $m_{ll}$ [GeV]"}
+region_histograms:
+  SR2L: {mllSS1: {hist_edges: [300, 400, 500, 600, 700, 800, 2200], overflow: true}}
+  VR2L: {mllSS1: {hist_edges: [300, 350, 400, 500, 800], overflow: true}}
+```
+
+Each entry takes the `PlotConfig` keys of [Histograms](#histograms) and replaces those keys only. `hist_edges`
+replaces `hist_bins` and `hist_range`, and the reverse. The binning applies when the histograms are filled, so a new
+binning needs a new event loop, not only `--plot-only`. The field of a histogram, `var_name`, is the same in every
+region.
+
+### Groups
+
+The groups are the entries of the stacked plots:
+
+- From ROOT files and the other file readers, a group is a sample: the file name up to the first dot. So
+  `ttZ.Nominal.root` gives the group `ttZ`, and the same sample in two directories is one group.
+- From piles, a group is a class of the pile metadata, split by `y`. The piles mix all the samples.
+
+A group with no events gets no entry. A group whose name starts with `data` is drawn as data. A meta group of
+`meta_groups` collects events of all the samples, see [`FakeFactorProcessor`](../api/analysis/processors.md).
+
+### Plot controls
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `sample_datasets` | (required) | Dict mapping plot-legend name to list of file-basename patterns. Restricts which discovered ROOT datasets show up in the plot. See [Sample datasets](#sample-datasets). |
-| `sample_colors` | `null` | Optional map from `sample_datasets` legend name to a hex color (e.g. `{background: "#8DA0CB"}`). Names not listed fall back to f9columnar's `switch_on_label` color, or plain text for unknown labels. |
-| `plot_signals` | `null` | List of class names treated as signal in the S/B and significance overlays. Each name must come from the training `classes` list, not from `sample_datasets`. |
-| `plot_sb` | `false` | Render the signal-over-background panel under each discriminant. Requires `plot_signals`. |
-| `plot_z` | `false` | Render the Asimov significance panel under each discriminant. Requires `plot_signals`. |
-| `z_mode` | `per_bin` | Significance convention. `per_bin` shows the per-bin local $Z$ (legend reports $\sqrt{\sum_i Z_i^2}$). `integrated` shows the cumulative Asimov $Z$ curve (best single-cut significance). |
-| `apply_z_scale` | `true` | When `true`, derive `z_scale = divisor / len(stage_residues)` from the `StageSplitProcessor` block under `processors` and scale the displayed $Z$ to full-stats. Set `false` to display the raw test-fold $Z$ unscaled. Has no effect when `StageSplitProcessor.stage: none`. |
-| `neff_threshold` | `null` | Adaptive rebinning. A number (e.g. `25`) merges adjacent bins of the already-transformed histograms until every output bin has effective background entries $N_{\text{eff},b} = (\sum w_b)^2 / \sum w_b^2 \ge$ `neff_threshold`. The same merged axis is then applied to data, MC, and every signal histogram. `null` disables the rebinning. |
-| `sb_threshold` | `null` | Adaptive rebinning by yield. A number (e.g. `2`) merges adjacent bins until every output bin has a summed signal-plus-background yield $\sum_b (s_b + b_b) \ge$ `sb_threshold`. Combine with `neff_threshold` to merge until both conditions hold. The same merged axis is applied to data, MC, and every signal histogram. `null` disables it. |
+| `sample_datasets` | `null` | Merge groups into one entry: `{entry: [group, ...]}`. Only the listed groups are drawn. `null` draws each group as its own entry. For piles, keep `null` or list the class names. |
+| `plot_signals` | `null` | The groups that are drawn as signals, for example `signal_500`. A signal group is drawn on its own and not in its `sample_datasets` entry. |
+| `sample_labels` | `null` | The legend name of an entry: `{entry: name}`, for the `sample_datasets` entries, the signals and `data`. Matplotlib math text works, for example `"$t\bar{t}$"`. An entry without a name gets the one of F9Columnar `switch_on_label`. |
+| `sample_colors` | `null` | The colour of an entry: `{entry: colour}`, any Matplotlib colour such as `"#56B4E9"`, or a colour name of F9Columnar `get_color`. The names `AtlasCvdVermilion`, `AtlasCvdSkyBlue`, `AtlasCvdOrange`, `AtlasCvdYellow`, `AtlasCvdBluishGreen`, `AtlasCvdReddishPurple` and `AtlasCvdBlue` are the colours that ATLAS recommends so that readers with colour vision deficiency can tell the entries apart (the Okabe-Ito palette). Give vermilion to the signal. `AtlasCvdGray`, `AtlasCvdPurple`, `AtlasCvdRed`, `AtlasCvdBrown` and `AtlasCvdPink` are extra colours for an eighth to a twelfth entry. Colour-blind readers can confuse `AtlasCvdRed` with `AtlasCvdBrown` and with vermilion, so do not put them on neighbouring entries. An entry without a colour gets the one of `switch_on_label`, or a colour of the cycle, which can change from page to page because the stack is sorted by yield. |
+| `per_signal_plots` | `false` | Also draw one PDF for each signal, with only that signal. With one signal there is no such PDF, because it would be a copy of the PDF of the region. |
+| `plot_sb` | `false` | Add the signal over background panel. |
+| `plot_z` | `false` | Add the Asimov significance panel. |
+| `z_mode` | `per_bin` | `per_bin` shows the local $Z$ of each bin. `integrated` shows the cumulative $Z$. |
+| `apply_z_scale` | `true` | With k-folding, scale $Z$ to the events of all the folds. A stage that holds $m$ of $n$ folds shows $Z \sqrt{n/m}$, because $Z$ grows with the square root of the number of events. |
+| `neff_threshold` | `null` | Merge bins until each bin of the summed background has $N_\text{eff} = (\sum w)^2 / \sum w^2$ above this number. |
+| `sb_threshold` | `null` | Merge bins until each bin has a signal plus background yield above this number. |
+| `draw_workers` | `1` | The number of processes that draw the PDFs. `-1` starts a process per CPU core. `1` draws them in the main process, with a bar for the pages of each PDF. |
 
-!!! tip "Why `z_scale` exists"
-    Closure usually runs on a fraction of the dataset (the held-out test fold). The Asimov formula gives $Z \propto \sqrt{w}$ in the event weight, so a test fold that holds $1/k$ of the events yields a $Z$ smaller than the full-stats expectation by a factor of $\sqrt{k}$. With `apply_z_scale: true` the closure plot multiplies $Z$ by $\sqrt{k}$ using `k = divisor / len(stage_residues)`, projecting back to what the full dataset would show. Disable it when you want the raw test-fold number, or when `StageSplitProcessor.stage: none` (no fold reduction in play).
+### Outputs
 
-!!! tip "How `neff_threshold` works"
-    `hist_bins` in `plotting_config` is the input binning. With `neff_threshold` enabled, the plotter walks the summed-background histogram right-to-left and merges adjacent bins until the running cluster has $N_{\text{eff},b} \ge$ `neff_threshold`. Only the contiguous range of populated bins (where the background has nonzero content) participates - empty tails on either side keep their original edges, so the visible axis range is unchanged. Any leftover at the leftmost edge of the populated range is folded into the last closed bin. The resulting axis is then applied uniformly to data, MC, and signal histograms, so the S/B and $Z$ panels read off the same merged bins as the main panel.
+The output directory is `<ANALYSIS_ML_RESULTS_DIR>/plots/<run_name>/<stage>/<input>/`, with `all` for the stage
+when `stages: null`, and `combined` for the input name of the sum. It holds:
 
-!!! example "Picking a value"
-    A threshold of `10` is a soft lower bound (one bin's $N_{\text{eff},b} \ge 10$ means $\sqrt{N_{\text{eff},b}} \le 32\%$ relative MC-stat uncertainty in that bin). For closure plots that feed analysis-style discriminants, `25` is a more conservative starting point. Increase it when the high-score tail still looks ragged in the $Z$ panel, decrease it when too many bins get merged and the discriminant shape is lost.
+- `<region>.pdf`, one page for each histogram, and `<region>_yields.txt`.
+- `<region>_<signal>.pdf` and its yields table, with `per_signal_plots` and two or more signals.
+- `hists.p`, the histograms `{group: {region: {"nominal": {observable: Hist}}}}`.
+- `graph.pdf`, the processors graph.
 
-!!! note "Effective sample size"
-    Effective sample size, computed per bin from the per-event weights of MC events falling in that bin:
+A histogram without entries in the shown samples gets no page, and a region without entries gets no PDF and no
+yields table. The log names each of them.
 
-    $$
-    N_{\text{eff},b} = \frac{\left( \sum_{j \in b} w_j \right)^2}{\sum_{j \in b} w_j^2}
-    $$
-
-    If all weights in the bin are equal, $N_{\text{eff},b}$ equals the raw count.
-
-    The weighted sum estimator
-
-    $$
-    b_b = \sum_{j \in b} w_j
-    $$
-
-    has variance
-
-    $$
-    \text{Var}(b_b) = \sum_{j \in b} w_j^2
-    $$
-
-    so
-
-    $$
-    \frac{\sigma_{b_b}}{b_b} = \frac{1}{\sqrt{N_{\text{eff},b}}}
-    $$
-
-    is the relative (fractional) uncertainty on the background prediction in that bin - how well you know the expected rate, not how much actual counts fluctuate.
-
-    For unweighted Poisson, $w_j=1$, $\sum_j w_j=N$, $\sum_j w_j^2 = N$, so $N_\text{eff}=N$ and $\sigma/b = 1 / \sqrt{N}$.
-
-### Sample Datasets
-
-`sample_datasets` is what the closure code uses to filter the datasets discovered by `PreselectionPhysicsAnalysis`. Each key is the display name shown in the plot legend, each value is a list of file-basename patterns matched against the discovered datasets. Filtering is on the union of the values, so a grouped entry (`ttbar: [ttbar_bb_HF1b1B, ttbar_bb_HF2bNo1B]`) is summed under one legend label, closure warns loudly if any member of a group is missing (the group would otherwise be dropped silently).
-
-```yaml
-sample_datasets:
-  ttH_cc:  [ttH_cc]
-  ttH_bb:  [ttH_bb]
-  ttbar:   [ttbar_bb_HF1b1B, ttbar_bb_HF2bNo1B]
-```
-
-!!! note "Display name vs class name"
-    The keys here are plot labels - they do not need to match the training `classes` list. Only `plot_signals` (and the `kwargs` inside `plotting_config`) need real class names. This separation lets you regroup samples for display while keeping the class structure the model was trained with intact.
-
-## `processors`
-
-Same structure as `dataset_config.sources[*].processors` - the parser is shared. The chain runs on each batch of raw ROOT arrays before scoring.
-
-A typical closure chain is:
-
-```yaml
-processors:
-  start_graph:
-    chain:
-      - CheckpointProcessor
-      - StageSplitProcessor
-      - ScaleBranchProcessor
-      - SafeCastProcessor
-
-    CheckpointProcessor: {name: input}
-
-    StageSplitProcessor:
-      stage:   test          # one of: train, val, test, none
-      branch:  eventNumber
-      divisor: 10
-      splits:
-        train: [2, 3, 4, 5, 6, 7, 8, 9]
-        val:   [0]
-        test:  [1]
-
-    ScaleBranchProcessor:
-      scale_dct:
-        jet_pt: 1.0e-3       # MeV -> GeV
-        jet_e:  1.0e-3
-        el_pt:  1.0e-3
-        mu_pt:  1.0e-3
-
-    SafeCastProcessor:
-      dtype_dct: {}
-```
-
-!!! warning "Match the training preprocessing"
-    Scaling, casting, and any per-event filters applied at training time must be reproduced here. The model expects branches in the same units and dtypes it was trained on. Use the same `ScaleBranchProcessor.scale_dct` and `SafeCastProcessor.dtype_dct` blocks as in `dataset_config`.
-
-!!! tip "`StageSplitProcessor.stage` drives the fold"
-    Set `stage: test` (or `train` / `val`) to keep only that fold's events. The closure code auto-derives `z_scale` from `divisor` and the chosen fold's residue count. Set `stage: none` to keep every event (and skip the $Z$ rescaling).
-
-## `plotting_config`
-
-Dict of discriminant definitions. Each key is a histogram name, the value configures both the histogram and (when the `var_name` matches a registered discriminant) the discriminant computation.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `var_name` | (the entry key) | Discriminant kind. See [Discriminants reference](discriminants.md) for the full list of registered names and their formulas. When `var_name` doesn't match a registered discriminant, the entry is still plotted (so you can also histogram raw branches that the preprocessing chain stamps onto the arrays). Leave it out when the entry key is already the name of the discriminant. |
-| `hist_bins` | (required) | Number of histogram bins. Give `hist_bins` with `hist_range`, or give `hist_edges` in place of the two. |
-| `hist_range` | (required) | `[min, max]` for the histogram x-axis. |
-| `hist_edges` | `null` | Explicit list of bin edges, for bins of different widths. Do not give `hist_bins` with it, because the two together stop the run with an error. |
-| `xlabel` | - | x-axis label. |
-| `ylabel` | - | y-axis label. |
-| `xscale` | `lin` | x-axis scale. `lin` or `log`. |
-| `yscale` | `log` | y-axis scale. `lin` or `log`. |
-| `ylim` | `null` | `[min, max]` y-axis limits. `null` on either bound auto-scales that side. |
-| `xlim` | `null` | `[min, max]` visible x-axis window. Distinct from `hist_range`, which sets the binned domain. |
-| `com` | `13.0` | Centre-of-mass energy label in TeV (appears on the plot annotation). |
-| `title` | - | Plot title. |
-| `mc_only` | `true` | Skip the data overlay panel (closure is MC-only by default). |
-| `data_only` | `false` | Draw the data panel alone. `mc_only` and `data_only` together stop the run with an error. Closure sets `mc_only: true` by itself when the entry gives neither key. |
-| `plot_signals` | (top-level value) | Signal classes of this one plot, in place of the top-level `plot_signals`. |
-| `log_hist_bins` | `false` | Space the bins of `hist_bins` logarithmically between the two values of `hist_range`. |
-| `underflow` | `false` | How content below `hist_range[0]` is drawn. `false` (default) folds it into the first visible bin. `true` keeps it as a separate underflow bin just left of the axis. Either way the events are counted in the main panel and in the S/B and $Z$ panels. |
-| `overflow` | `false` | Same as `underflow`, for content above `hist_range[1]`: folded into the last visible bin by default, or shown as a separate overflow bin to the right of the axis when `true`. |
-| `kwargs` | `{}` | Discriminant-specific arguments forwarded to the `DiscriminantConfig` constructor. See [Discriminant kwargs](#discriminant-kwargs). |
-
-!!! note "The entry takes every field of `PlotConfig`"
-    Closure gives the keys of an entry to the `PlotConfig` class of F9Columnar, so the fields of that class that this table does not name also work here: `auto_ylim`, `use_atlas_style`, `atlas_label`, `title_loc`, `comparison_ylim`, `comparison_hline_space`, and `group_key`. An unknown key stops the run with a `TypeError` from Python.
-
-!!! tip "Several instances of one discriminant"
-    To plot the same discriminant kind more than once with different `kwargs` (e.g. one prior-corrected ratio per signal), give each entry a distinct `plotting_config` key and set `var_name` to the shared discriminant type. The key is the unique output/histogram name, `var_name` is the type. Each entry is a separate instance:
-
-    ```yaml
-    plotting_config:
-      pcglr_ttH_cc:
-        var_name: prior_corrected_groups_log_ratio
-        hist_bins: 50
-        hist_range: [-16, -1]
-        kwargs: {signal_classes: [ttH_cc], background_classes: *background_classes}
-      pcglr_ttH_bb:
-        var_name: prior_corrected_groups_log_ratio
-        hist_bins: 50
-        hist_range: [-16, -1]
-        kwargs: {signal_classes: [ttH_bb], background_classes: *background_classes}
-    ```
-
-### Discriminant kwargs
-
-The `kwargs` block is forwarded straight to the discriminant. The most common ones:
-
-| Kwarg | Used by | Description |
-|-------|---------|-------------|
-| `class_name` | one-vs-rest discriminants | Single signal class name (must match a training class). |
-| `signal_classes` | group / prior-corrected / conditional discriminants | List of class names treated as signal. |
-| `background_classes` | group / prior-corrected / conditional discriminants | List of class names treated as background. Auto-filled as the complement of `signal_classes` when omitted. |
-
-See the [discriminants reference](discriminants.md) for the complete list of discriminant kinds, their kwargs, and their formulas.
-
-!!! note "Prior-corrected discriminants need MC yields"
-    Discriminants whose name contains `prior_corrected` use per-class MC training yields read from the model (frozen onto the checkpoint at training time) for each scored source - no external pickle.
-
-## Putting It Together
-
-!!! example "Full closure config for a 1L `ttH_cc` analysis"
-    ```yaml
-    source_name: 1L_Run2
-    task: classification
-
-    num_classes: null            # raw logits out of the wrapper
-    ml_mass: null
-    weight_field: eventWeight
-    extra_branches: [eventNumber]
-
-    sample_datasets:
-      ttH_cc:                  [ttH_cc]
-      ttH_bb:                  [ttH_bb]
-      ttZ_cc:                  [ttZ_cc]
-      ttbar_bb_HF1b1B:         [ttbar_bb_HF1b1B]
-      ttbar_bb_HF2bNo1B:       [ttbar_bb_HF2bNo1B]
-      ttbar_enhanced_HF1c1C:   [ttbar_enhanced_HF1c1C]
-      ttbar_enhanced_HF2cNo1C: [ttbar_enhanced_HF2cNo1C]
-      ttbar_enhanced_HFlight:  [ttbar_enhanced_HFlight]
-
-    plot_signals: [ttH_cc]
-    plot_sb: true
-    plot_z: true
-    apply_z_scale: true
-
-    signal_classes: &signal_classes [ttH_cc]
-    background_classes: &background_classes
-      - ttH_bb
-      - ttZ_cc
-      - ttbar_bb_HF1b1B
-      - ttbar_bb_HF2bNo1B
-      - ttbar_enhanced_HF1c1C
-      - ttbar_enhanced_HF2cNo1C
-      - ttbar_enhanced_HFlight
-
-    processors:
-      start_graph:
-        chain: [CheckpointProcessor, StageSplitProcessor, ScaleBranchProcessor, SafeCastProcessor]
-        CheckpointProcessor: {name: input}
-        StageSplitProcessor:
-          stage:   test
-          branch:  eventNumber
-          divisor: 10
-          splits:
-            train: [2, 3, 4, 5, 6, 7, 8, 9]
-            val:   [0]
-            test:  [1]
-        ScaleBranchProcessor:
-          scale_dct:
-            jet_pt: 1.0e-3
-            jet_e:  1.0e-3
-            el_pt:  1.0e-3
-            mu_pt:  1.0e-3
-        SafeCastProcessor:
-          dtype_dct: {}
-
-    plotting_config:
-      one_vs_rest_log_ratio:
-        var_name: one_vs_rest_log_ratio
-        hist_bins: 50
-        hist_range: [-8, 4]
-        xlabel: "One-vs-rest log ratio"
-        ylabel: Events
-        kwargs:
-          class_name: ttH_cc
-
-      prior_corrected_groups_log_ratio:
-        var_name: prior_corrected_groups_log_ratio
-        hist_bins: 50
-        hist_range: [-16, -1]
-        xlabel: "Prior-corrected groups log ratio"
-        ylabel: Events
-        kwargs:
-          signal_classes:     *signal_classes
-          background_classes: *background_classes
-
-      conditional_signal_probability:
-        var_name: conditional_signal_probability
-        hist_bins: 50
-        hist_range: [0.0, 1.0]
-        xlabel: "Conditional signal probability"
-        ylabel: Events
-        kwargs:
-          signal_classes:     *signal_classes
-          background_classes: *background_classes
-    ```
+`seesawml plot --plot-only --run-name <name>` reads the `hists.p` files of that run and draws the plots again. It
+does not run the event loops, so a change of the plot controls or of the labels takes seconds.

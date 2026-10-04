@@ -159,40 +159,50 @@ def build_backbone(
         compile_kwargs = cast(
             dict[str, Any], OmegaConf.to_container(backbone_cfg.get("compile_kwargs", {}), resolve=True) or {}
         )
-        _patch_inductor_divisibility()
-        if getattr(backbone, "use_varlen", False):
-            import torch._inductor.config as _inductor_cfg
-
-            # hack to make varlen models compile without triton errors
-            _inductor_cfg.triton.coalesce_tiling_analysis = False
-
-            varlen_backend = attn_config.block.varlen_backend if attn_config is not None else None
-            if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
-                logger.warning(
-                    f"compile_kwargs.fullgraph=true is incompatible with varlen_backend={varlen_backend!r} "
-                    "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
-                )
-                compile_kwargs["fullgraph"] = False
-
-            if compile_kwargs.get("dynamic") is False:
-                logger.warning(
-                    "compile_kwargs.dynamic=false recompiles on every new packed length on the "
-                    "varlen path and will exhaust the recompile limit. Forcing dynamic=true."
-                )
-                compile_kwargs["dynamic"] = True
-
-        if compile_kwargs.get("fullgraph", False):
-            # the dense layout counts its particle pairs on the device (`.item()`)
-            torch._dynamo.config.capture_scalar_outputs = True
-            logger.info("compile_kwargs.fullgraph=true: data-dependent scalars (`.item()`) are kept in the graph.")
-
-        recompile_limit = int(backbone_cfg.get("recompile_limit", 8))
-        torch._dynamo.config.recompile_limit = recompile_limit
-
-        logger.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
-        backbone.compile(**compile_kwargs)  # type: ignore[arg-type]
+        compile_backbone(backbone, compile_kwargs, int(backbone_cfg.get("recompile_limit", 8)))
 
     return backbone, composer, composer_aux
+
+
+def compile_backbone(backbone: nn.Module, compile_kwargs: dict[str, Any], recompile_limit: int) -> None:
+    """Compile `backbone` in place with `torch.compile` and the inductor settings that the backbones need.
+
+    The settings are global to the process, so call this in the process that runs the model.
+    """
+    compile_kwargs = dict(compile_kwargs)
+
+    _patch_inductor_divisibility()
+    if getattr(backbone, "use_varlen", False):
+        import torch._inductor.config as _inductor_cfg
+
+        # hack to make varlen models compile without triton errors
+        _inductor_cfg.triton.coalesce_tiling_analysis = False
+
+        attn_config = getattr(backbone, "attn_config", None)
+        varlen_backend = attn_config.block.varlen_backend if attn_config is not None else None
+        if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
+            logger.warning(
+                f"compile_kwargs.fullgraph=true is incompatible with varlen_backend={varlen_backend!r} "
+                "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
+            )
+            compile_kwargs["fullgraph"] = False
+
+        if compile_kwargs.get("dynamic") is False:
+            logger.warning(
+                "compile_kwargs.dynamic=false recompiles on every new packed length on the "
+                "varlen path and will exhaust the recompile limit. Forcing dynamic=true."
+            )
+            compile_kwargs["dynamic"] = True
+
+    if compile_kwargs.get("fullgraph", False):
+        # the dense layout counts its particle pairs on the device (`.item()`)
+        torch._dynamo.config.capture_scalar_outputs = True
+        logger.info("Compiling the backbone with fullgraph=True.")
+
+    torch._dynamo.config.recompile_limit = int(recompile_limit)
+
+    logger.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
+    backbone.compile(**compile_kwargs)
 
 
 def load_model_state_dict(

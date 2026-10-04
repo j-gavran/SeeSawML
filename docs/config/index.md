@@ -12,7 +12,7 @@ Everything the framework does is driven by YAML. Each config group lives in a su
 | [`training_config`](training.md) | Optimizer, LR scheduler, EMA, gradient clipping, early stopping. | no |
 | [`trackers_config`](trackers.md) | Per-epoch metric trackers and plots. | no |
 | [`hdf5_config`](hdf5.md) | HDF5 conversion settings (branches, pile layout). | yes - `convert` only |
-| [`inference_config`](analysis.md) | Closure event loop, processors, discriminant plots. | yes - `closure` only |
+| [`analysis_config`](analysis.md) | Block `plot`: inputs, observables, regions and model scores of the plots. Other blocks for analysis scripts. | yes - `plot` only |
 
 ## Architectures
 
@@ -31,8 +31,8 @@ Two block configs drive the two commands that run after the training:
 
 | Page | Block | Command |
 |------|-------|---------|
-| [Analysis](analysis.md) | `inference_config` | [`closure`](../start/run.md#seesawml-closure) scores a source files and plots the discriminants. |
+| [Analysis](analysis.md) | `analysis_config.plot` | [`plot`](../start/run.md#seesawml-plot) fills histograms of the inputs and of the model scores, and draws them. |
 | [Inference](inference.md) | `backbone_config.inference` | [`onnx-export`](../start/run.md#seesawml-onnx-export) converts the model wrapper into an ONNX graph. |
 
-`closure` starts from `backbone_config.inference` and writes the keys of `inference_config`
-over it, so the two commands use the same wrapper.
+`plot` scores the events with the training forward of the model. `onnx-export` scores them with the
+exported wrapper. Both compose the physical posterior of a weight head in the same way.

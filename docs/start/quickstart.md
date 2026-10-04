@@ -14,7 +14,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 | Train | `seesawml train` | |
 | Combine top-k checkpoints | `seesawml topk-model-average` | Optional - average or ensemble the best checkpoints of a run |
 | Export to ONNX | `seesawml onnx-export` | |
-| Closure test | `seesawml closure` | |
+| Plot inputs and scores | `seesawml plot` | |
 | Any step, as a batch job | `seesawml condor` / `seesawml slurm` | Optional - wraps any subcommand above |
 
 ## Step by Step
@@ -74,13 +74,14 @@ seesawml onnx-export
 
 Loads the best checkpoint, swaps the varlen attention to a dense-compatible backend, traces the model, and writes a `.onnx` file plus a metadata json file (class labels, feature names) to `ANALYSIS_ML_RESULTS_DIR`.
 
-### 7. Closure Test
+### 7. Plots
 
 ```shell
-seesawml closure
+seesawml plot
 ```
 
-Runs inference over a ROOT ntuples, fills histograms, and saves validation plots to `ANALYSIS_ML_RESULTS_DIR`.
+Scores the events of the held-out stage with the trained model, fills histograms of the inputs and of the scores,
+and saves the plots to `ANALYSIS_ML_RESULTS_DIR/plots`. See [`analysis_config`](../config/analysis.md).
 
 ## Selecting a Config
 

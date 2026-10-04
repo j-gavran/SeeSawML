@@ -302,6 +302,8 @@ class LoggerBuilder:
         for name in self.settings.quiet_libraries:
             logging.getLogger(name).setLevel(logging.WARNING)
 
+        logging.getLogger("matplotlib.mathtext").setLevel(logging.ERROR)
+
         if self.ignore_lightning_warnings:
             self.filter_lightning_warnings()
 

@@ -24,32 +24,27 @@ All probabilities are clamped to $[\varepsilon,\; 1 - \varepsilon]$ with $\varep
 
 ## Configuration
 
-Discriminants are configured in the plotting YAML and computed during closure plotting (`plot_signal.py`).
-Any entry in `plotting_config` whose `var_name` matches a discriminant key is picked up automatically.
-
-**Plotting config example**
+Discriminants are set in [`analysis_config.plot.discriminants`](analysis.md#discriminants) and computed during `seesawml plot`.
+The key of an entry is the name of the field, and `kind` is the
+discriminant type. `kind` defaults to the key. A histogram of `analysis_config.plot.histograms` then plots the field
+`<task>_<name>`.
 
 ```yaml
-plotting_config:
-  # Simple discriminant (no extra kwargs needed)
-  entropy:
-    var_name: entropy
-    hist_bins: 50
-    hist_range: [0, 2]
-    xlabel: "Entropy"
-    ylabel: "Events"
+discriminants:
+  # no class names needed
+  entropy: {}
 
-  # Discriminant requiring class specification
-  conditional_signal_probability:
-    var_name: conditional_signal_probability
-    hist_bins: 50
-    hist_range: [0, 1]
-    xlabel: "Conditional signal probability"
-    ylabel: "Events"
-    kwargs:
-      signal_classes: [ttH_cc]
-      background_classes: [ttH_bb, ttZ_cc, ttZ_bb, ttbar_bb_HF1b1B, ...]
+  # two entries of one kind need their own names
+  signal_vs_top: {kind: conditional_signal_probability, signal_classes: [ttH_cc], background_classes: [ttbar_bb_HF1b1B]}
+
+histograms:
+  classification_entropy: {hist_bins: 50, hist_range: [0, 2], xlabel: Entropy}
+  classification_signal_vs_top: {hist_bins: 50, hist_range: [0, 1], xlabel: "Conditional signal probability"}
 ```
+
+`MLScoreProcessor` reads a binary head as the two classes $[0, z]$, the form of the training. Their softmax is
+$[1 - \sigma(z), \sigma(z)]$, so the multiclass discriminants below work for a binary head too, and the binary
+kinds are not used by the plot.
 
 **Discriminant kwargs**
 

@@ -1715,8 +1715,8 @@ wheels = [
 
 [[package]]
 name = "f9columnar"
-version = "0.8.2"
-source = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=b9f57a136a88bec0727d7a689b05edada509d3b9#b9f57a136a88bec0727d7a689b05edada509d3b9" }
+version = "0.9.0"
+source = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=ed9e6e1851c84e8140c82baedb79f40d843db4dc#ed9e6e1851c84e8140c82baedb79f40d843db4dc" }
 dependencies = [
     { name = "act-client" },
     { name = "aiohttp" },
@@ -6348,7 +6348,7 @@ requires-dist = [
     { name = "bitsandbytes", specifier = ">=0.49.2,<1" },
     { name = "comet-ml", specifier = ">=3.49.9,<4" },
     { name = "einops", specifier = ">=0.8.0,<1" },
-    { name = "f9columnar", marker = "extra == 'f9columnar'", git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=b9f57a136a88bec0727d7a689b05edada509d3b9" },
+    { name = "f9columnar", marker = "extra == 'f9columnar'", git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git?rev=ed9e6e1851c84e8140c82baedb79f40d843db4dc" },
     { name = "huggingface-hub", specifier = ">=0.34,<2" },
     { name = "hydra-core", specifier = ">=1.4.0.dev8" },
     { name = "imbalanced-learn", specifier = ">=0.14.1,<1" },

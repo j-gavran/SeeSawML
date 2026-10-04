@@ -587,7 +587,7 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _resolve_class_labels(model_conf: Any, task_name: str) -> dict[str, int]:
+def resolve_class_labels(model_conf: Any, task_name: str) -> dict[str, int]:
     """Pull the ordered class-name list for `task_name` from `model_conf` and return `{name: idx}`.
 
     Prefers a per-task `classes` block under `model_conf.tasks[*]` (matched by `task_name` or `name`),
@@ -741,7 +741,7 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     name = f"{name}_{inference_cfg.source_name}_{label_task}"
 
-    class_labels = _resolve_class_labels(model_conf, label_task)
+    class_labels = resolve_class_labels(model_conf, label_task)
     if not class_labels and inference_cfg.num_classes is not None:
         logger.warning(
             f"ONNX export: no `classes` list found for task {label_task!r} in "

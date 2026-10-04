@@ -1,0 +1,656 @@
+import os
+from collections.abc import Callable
+from typing import Any, cast
+
+import awkward as ak
+import numpy as np
+import torch
+import uproot
+from f9columnar.ml.inference_server import InferenceServer
+from f9columnar.pipeline.processors import Processor
+from omegaconf import OmegaConf
+
+from seesawml.registry import register_processor
+from seesawml.utils.logging import logger
+
+
+def sample_name(path: str) -> str:
+    """The sample of a file: its name up to the first dot."""
+    return os.path.basename(path).split(".")[0]
+
+
+def _check_fields(arrays: ak.Array, fields: list[str], processor: str) -> None:
+    missing = []
+    for field in fields:
+        if field not in arrays.fields:
+            missing.append(field)
+
+    if missing:
+        raise RuntimeError(
+            f"{processor}: the arrays have no {missing}. Read them with the inputs, in `seesawml plot` with "
+            "analysis_config.plot.extra_fields."
+        )
+
+
+def _leptons(arrays: ak.Array, flavour: str, unit_factor: float, processor: str) -> ak.Array:
+    """Return the leptons of one flavour as records of `pt` (times `unit_factor`), `eta`, `phi` and `charge`."""
+    fields = [f"{flavour}_pt", f"{flavour}_eta", f"{flavour}_phi", f"{flavour}_charge"]
+    _check_fields(arrays, fields, processor)
+
+    return ak.zip(
+        {
+            "pt": arrays[f"{flavour}_pt"] * unit_factor,
+            "eta": arrays[f"{flavour}_eta"],
+            "phi": arrays[f"{flavour}_phi"],
+            "charge": arrays[f"{flavour}_charge"],
+        }
+    )
+
+
+def _pair_mass(first: ak.Array, second: ak.Array) -> ak.Array:
+    """Return the mass of each pair of two massless leptons."""
+    mass_squared = 2.0 * first.pt * second.pt * (np.cosh(first.eta - second.eta) - np.cos(first.phi - second.phi))
+
+    # the clip removes a negative rounding error of collinear leptons
+    return np.sqrt(np.maximum(mass_squared, 0.0))
+
+
+@register_processor
+class SumFieldsProcessor(Processor):
+    """Write the sum of some fields of each event into a new flat field.
+
+    A jagged field adds the sum of its objects. With `absolute`, the new field holds the absolute value of the sum.
+
+    Example
+    -------
+    The absolute charge of the leptons, which tells the sign category of the event:
+    `fields: [el_charge, mu_charge, tau_charge]`, `output: lep_charge`, `absolute: true`.
+    """
+
+    def __init__(
+        self, fields: list[str], output: str, absolute: bool = False, name: str = "sumFieldsProcessor"
+    ) -> None:
+        super().__init__(name=name)
+
+        if not fields:
+            raise ValueError("SumFieldsProcessor: `fields` is empty, give at least one field to add.")
+
+        self.fields = [str(field) for field in fields]
+        self.output = str(output)
+        self.absolute = bool(absolute)
+
+        if self.absolute:
+            logger.info(f"[SumFieldsProcessor] Writing the absolute sum of {self.fields} into {self.output!r}.")
+        else:
+            logger.info(f"[SumFieldsProcessor] Writing the sum of {self.fields} into {self.output!r}.")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        _check_fields(arrays, self.fields, "SumFieldsProcessor")
+
+        total = np.zeros(len(arrays), dtype=np.float64)
+        for field in self.fields:
+            values = arrays[field]
+            if values.ndim > 1:
+                values = ak.sum(values, axis=1)
+
+            total += ak.to_numpy(values)
+
+        if self.absolute:
+            total = np.abs(total)
+
+        arrays[self.output] = total
+        return {"arrays": arrays}
+
+
+@register_processor
+class SameSignCutProcessor(Processor):
+    """Keep the events whose leptons have the charges of the decays of a pair of doubly charged Higgs bosons."""
+
+    def __init__(
+        self, flavours: list[str], lepton_types: list[int] | None = None, name: str = "sameSignCutProcessor"
+    ) -> None:
+        super().__init__(name=name)
+
+        if not flavours:
+            raise ValueError("SameSignCutProcessor: `flavours` is empty, give the lepton flavours, e.g. [el, mu].")
+
+        if lepton_types is not None and not lepton_types:
+            raise ValueError("SameSignCutProcessor: `lepton_types` is empty, give the types or null for every object.")
+
+        self.flavours = [str(flavour) for flavour in flavours]
+        self.lepton_types = None if lepton_types is None else [int(lepton_type) for lepton_type in lepton_types]
+
+        if self.lepton_types is None:
+            leptons = f"every object of {self.flavours}"
+        else:
+            leptons = f"the {self.flavours} of types {self.lepton_types}"
+
+        logger.info(f"[SameSignCutProcessor] Keeping the events whose more common {leptons} charge appears twice.")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        fields = []
+        for flavour in self.flavours:
+            fields.append(f"{flavour}_charge")
+            if self.lepton_types is not None:
+                fields.append(f"{flavour}_type")
+
+        _check_fields(arrays, fields, "SameSignCutProcessor")
+
+        positive = np.zeros(len(arrays), dtype=np.int64)
+        negative = np.zeros(len(arrays), dtype=np.int64)
+        for flavour in self.flavours:
+            charge = arrays[f"{flavour}_charge"]
+
+            if self.lepton_types is not None:
+                types = arrays[f"{flavour}_type"]
+                is_lepton = types == self.lepton_types[0]
+                for lepton_type in self.lepton_types[1:]:
+                    is_lepton = is_lepton | (types == lepton_type)
+
+                charge = charge[is_lepton]
+
+            positive += ak.to_numpy(ak.sum(charge > 0, axis=1))
+            negative += ak.to_numpy(ak.sum(charge <= 0, axis=1))
+
+        # one same-sign pair of the more common charge, and at most one pair of the other
+        keep = np.maximum(positive, negative) == 2
+
+        return {"arrays": arrays[keep]}
+
+
+@register_processor
+class ZCandidatesProcessor(Processor):
+    """Count the leptonic Z candidates of each event.
+
+    A candidate is a pair of leptons of one flavour with a mass in the window `low <= m < high`. The two leptons
+    must have opposite charges, except for the flavours of `same_sign_flavours`, whose same-sign pairs count too.
+    Every pair counts, so one lepton can be in several candidates. The mass neglects the masses of the leptons.
+    """
+
+    def __init__(
+        self,
+        flavours: list[str],
+        mass_window: list[float],
+        same_sign_flavours: list[str] | None = None,
+        unit_factor: float = 1.0,
+        output: str = "nzbosonslep",
+        name: str = "zCandidatesProcessor",
+    ) -> None:
+        super().__init__(name=name)
+
+        if not flavours:
+            raise ValueError("ZCandidatesProcessor: `flavours` is empty, give at least one lepton flavour.")
+
+        if len(mass_window) != 2 or float(mass_window[0]) >= float(mass_window[1]):
+            raise ValueError(f"ZCandidatesProcessor: mass_window is {mass_window}, give [low, high] with low < high.")
+
+        self.flavours = [str(flavour) for flavour in flavours]
+        self.low = float(mass_window[0])
+        self.high = float(mass_window[1])
+        self.same_sign_flavours = [str(flavour) for flavour in same_sign_flavours or []]
+        self.unit_factor = float(unit_factor)
+        self.output = str(output)
+
+        for flavour in self.same_sign_flavours:
+            if flavour not in self.flavours:
+                raise ValueError(f"ZCandidatesProcessor: same-sign flavour {flavour!r} is not in {self.flavours}.")
+
+        logger.info(
+            f"[ZCandidatesProcessor] Counting the same-flavour pairs of {self.flavours} with {self.low} <= m < "
+            f"{self.high} into {self.output!r}, same-sign pairs count for {self.same_sign_flavours}."
+        )
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        count = np.zeros(len(arrays), dtype=np.int64)
+
+        for flavour in self.flavours:
+            leptons = _leptons(arrays, flavour, self.unit_factor, "ZCandidatesProcessor")
+            first, second = ak.unzip(ak.combinations(leptons, 2))
+            mass = _pair_mass(first, second)
+
+            candidate = (mass >= self.low) & (mass < self.high)
+            if flavour not in self.same_sign_flavours:
+                candidate = candidate & (first.charge != second.charge)
+
+            count += ak.to_numpy(ak.sum(candidate, axis=1))
+
+        arrays[self.output] = count
+        return {"arrays": arrays}
+
+
+@register_processor
+class AverageSameSignMassProcessor(Processor):
+    """Write the mean mass of the same-sign lepton pairs of each event, as `MassAvgSS` (`mavgSS`)."""
+
+    def __init__(
+        self,
+        flavours: list[str],
+        unit_factor: float = 1.0,
+        output: str = "mavgSS",
+        name: str = "averageSameSignMassProcessor",
+    ) -> None:
+        super().__init__(name=name)
+
+        if not flavours:
+            raise ValueError("AverageSameSignMassProcessor: `flavours` is empty, give at least one lepton flavour.")
+
+        self.flavours = [str(flavour) for flavour in flavours]
+        self.unit_factor = float(unit_factor)
+        self.output = str(output)
+
+        logger.info(
+            f"[AverageSameSignMassProcessor] Writing the mean mass of the same-sign pairs of {self.flavours} into "
+            f"{self.output!r}."
+        )
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        # a pair can mix the flavours, so the leptons of all the flavours go into one list per event
+        flavour_leptons = []
+        for flavour in self.flavours:
+            flavour_leptons.append(_leptons(arrays, flavour, self.unit_factor, "AverageSameSignMassProcessor"))
+
+        leptons = ak.concatenate(flavour_leptons, axis=1)
+        first, second = ak.unzip(ak.combinations(leptons, 2))
+        same_sign = first.charge == second.charge
+
+        n_pairs = ak.to_numpy(ak.sum(same_sign, axis=1))
+        mass_sum = ak.to_numpy(ak.sum(_pair_mass(first, second)[same_sign], axis=1))
+
+        average = np.full(len(arrays), -np.inf)
+        has_pair = n_pairs > 0
+        average[has_pair] = mass_sum[has_pair] / n_pairs[has_pair]
+
+        arrays[self.output] = average
+        return {"arrays": arrays}
+
+
+class FakeFactorInput:
+    """One value of each loose object that a fake factor reads: the field, its units and its sign."""
+
+    def __init__(self, field: str, unit_factor: float = 1.0, absolute: bool = False) -> None:
+        self.field = str(field)
+        self.unit_factor = float(unit_factor)
+        self.absolute = bool(absolute)
+
+    def values(self, arrays: ak.Array, loose: ak.Array) -> np.ndarray:
+        """One value per loose object, in the order of the loose objects. An event field repeats for each of them."""
+        values = arrays[self.field]
+        if values.ndim == 1:
+            values = ak.broadcast_arrays(values, loose)[0]
+
+        column = ak.to_numpy(ak.flatten(values[loose]))
+
+        # in float64, so that a value on a bin edge stays on it. An integer field, such as the number of tracks, keeps
+        # its type when nothing converts it
+        if self.unit_factor != 1.0:
+            column = column.astype(np.float64) * self.unit_factor
+
+        if self.absolute:
+            column = np.abs(column)
+
+        return column
+
+
+class FakeFactorAxis(FakeFactorInput):
+    """One axis of a fake-factor histogram.
+
+    `clip` moves a value below the first bin (above the last bin) to the centre of that bin, as TNAnalysis does.
+    """
+
+    def __init__(
+        self, field: str, unit_factor: float = 1.0, absolute: bool = False, clip: list[bool] | None = None
+    ) -> None:
+        super().__init__(field, unit_factor, absolute)
+
+        clip = clip if clip is not None else [False, False]
+        if len(clip) != 2:
+            raise ValueError(f"FakeFactorAxis {field!r}: clip is {clip}, give [low, high] booleans.")
+
+        self.clip_low = bool(clip[0])
+        self.clip_high = bool(clip[1])
+
+
+class FakeFactorHistogram:
+    """A fake-factor histogram of a ROOT file, looked up with the bin numbers of ROOT `FindBin`."""
+
+    def __init__(self, file: str, histogram: str, axes: list[dict[str, Any]]) -> None:
+        with uproot.open(file) as root_file:
+            if histogram not in root_file:
+                raise KeyError(f"{file} has no histogram {histogram!r}, it has {root_file.keys()}.")
+
+            hist = root_file[histogram]
+            # the flow bins too: ROOT reads a value outside an axis from its underflow or overflow bin
+            self.values = np.asarray(hist.values(flow=True), dtype=np.float64)
+            self.edges = [np.asarray(axis.edges(), dtype=np.float64) for axis in hist.axes]
+
+        self.axes = [FakeFactorAxis(**axis) for axis in axes]
+        if len(self.axes) != len(self.edges):
+            raise ValueError(f"{histogram!r} has {len(self.edges)} axes, but {len(self.axes)} are configured.")
+
+    def lookup(self, columns: list[np.ndarray]) -> np.ndarray:
+        """The fake factor of each object, from one column of values per axis."""
+        indices = []
+        for axis, edges, values in zip(self.axes, self.edges, columns):
+            centres = (edges[:-1] + edges[1:]) / 2.0
+            if axis.clip_low:
+                values = np.maximum(values, centres[0])
+
+            if axis.clip_high:
+                values = np.minimum(values, centres[-1])
+
+            # a bin is [low, high): 0 is below the axis and n + 1 is above it, as in ROOT
+            indices.append(np.searchsorted(edges, values, side="right"))
+
+        return self.values[tuple(indices)]
+
+    @property
+    def fields(self) -> list[str]:
+        """The fields that the axes read."""
+        fields = []
+        for axis in self.axes:
+            fields.append(axis.field)
+
+        return fields
+
+    def fake_factors(self, arrays: ak.Array, loose: ak.Array) -> np.ndarray:
+        """The fake factor of each loose object."""
+        columns = []
+        for axis in self.axes:
+            columns.append(axis.values(arrays, loose).astype(np.float64))
+
+        return self.lookup(columns)
+
+
+def _load_fake_factor_checkpoint(path: str) -> Any:
+    """The checkpoint of a fake-factor model. Its backbone must have the method `fake_factor(batch, source_name)`."""
+    # deferred: keeps the processors registry, which the data commands load, free of the training stack
+    from seesawml.training.train import load_checkpoint
+
+    lmodule = load_checkpoint(path, disable_compile=True, disable_trackers=True)
+
+    if not callable(getattr(lmodule.model, "fake_factor", None)):
+        raise TypeError(
+            f"{path}: the backbone {type(lmodule.model).__name__} has no `fake_factor(batch, source_name)` method. "
+            "Use a fake-factor model of nnsf, its ClassifierSF backbone has it."
+        )
+
+    return lmodule
+
+
+class ServedFakeFactor(torch.nn.Module):
+    """The model that the inference server runs for a fake factor: `fake_factor` of the backbone, in float32."""
+
+    def __init__(self, backbone: torch.nn.Module) -> None:
+        super().__init__()
+        self.backbone = backbone
+
+    def forward(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str) -> torch.Tensor:
+        fake_factor = cast(Callable[..., torch.Tensor], self.backbone.fake_factor)
+
+        # the server autocasts to the precision of the classifier, nnsf trains the fake factors in float32
+        with torch.autocast(device_type="cuda", enabled=False):
+            return fake_factor(batch, source_name=source_name)
+
+
+class NominalFakeFactorModel:
+    """The nominal fit of a neural fake factor of nnsf, which the inference server of the graph runs.
+
+    The model is a SeeSawML checkpoint whose backbone has `fake_factor(batch, source_name)`. The method gives `F` of
+    each object, `[channels, objects]`, with the nominal fit in channel 0 and the bootstrap resamples in the other
+    channels. This class gives channel 0.
+
+    See: https://gitlab.cern.ch/ijs-f9-ljubljana/nnsf
+    """
+
+    def __init__(
+        self, model: str, model_key: str, inputs: dict[str, dict[str, Any]] | None = None, source: str | None = None
+    ) -> None:
+        self.path = str(model)
+        self.model_key = str(model_key)
+
+        # the checkpoint gives the fields and the sources here, the model itself runs on the server
+        lmodule = _load_fake_factor_checkpoint(self.path)
+
+        sources_conf = lmodule.hparams["sources_conf"]
+        if OmegaConf.is_config(sources_conf):
+            sources_conf = OmegaConf.to_container(sources_conf, resolve=True)
+
+        training_sources: dict[str, dict[str, Any]] = {}
+        for training_source in sources_conf["sources"]:
+            training_sources[str(training_source["name"])] = training_source
+
+        # the scalers of the model are per training source
+        if source is None:
+            if len(training_sources) != 1:
+                raise ValueError(
+                    f"{self.path} trained on the sources {list(training_sources)}, set `source` to the one to use."
+                )
+
+            source = list(training_sources)[0]
+
+        if source not in training_sources:
+            raise ValueError(f"{self.path} has no source {source!r}, its sources are {list(training_sources)}.")
+
+        self.source = str(source)
+
+        inputs = dict(inputs or {})
+        model_fields = []
+
+        # modality -> model field -> how to read it
+        self.inputs: dict[str, dict[str, FakeFactorInput]] = {}
+        for modality, fields in training_sources[self.source]["collate"]["modalities"].items():
+            self.inputs[str(modality)] = {}
+            for field in fields:
+                config = inputs.get(field, {"field": field})
+                self.inputs[str(modality)][str(field)] = FakeFactorInput(**config)
+                model_fields.append(str(field))
+
+        unknown = sorted(set(inputs) - set(model_fields))
+        if unknown:
+            raise ValueError(f"{self.path}: `inputs` names {unknown}, but the model reads {model_fields}.")
+
+    @property
+    def fields(self) -> list[str]:
+        """The fields that the model inputs read."""
+        fields = []
+        for modality_inputs in self.inputs.values():
+            for model_input in modality_inputs.values():
+                fields.append(model_input.field)
+
+        return fields
+
+    def served_model(self) -> ServedFakeFactor:
+        """The model for the inference server, which the processor asks under `model_key`."""
+        return ServedFakeFactor(_load_fake_factor_checkpoint(self.path).model)
+
+    def fake_factors(self, arrays: ak.Array, loose: ak.Array, server: InferenceServer) -> np.ndarray:
+        """The fake factor of each loose object, from the nominal fit of the model on the server."""
+        n_objects = int(ak.sum(loose))
+        if n_objects == 0:
+            return np.zeros(0)
+
+        batch: dict[str, dict[str, torch.Tensor]] = {}
+        for modality, modality_inputs in self.inputs.items():
+            batch[modality] = {}
+            for name, model_input in modality_inputs.items():
+                column = model_input.values(arrays, loose)
+
+                # the weights of the model are float32, and an integer field is a category that the embedding reads
+                if np.issubdtype(column.dtype, np.floating):
+                    column = column.astype(np.float32)
+                else:
+                    column = column.astype(np.int64)
+
+                batch[modality][name] = torch.as_tensor(column)
+
+        factors = np.asarray(server.infer(batch, model_key=self.model_key, source_name=self.source))
+
+        if factors.ndim != 2 or factors.shape[1] != n_objects:
+            raise RuntimeError(
+                f"{self.path}: `fake_factor` gave the shape {factors.shape} for {n_objects} objects, it must give "
+                "[channels, objects]."
+            )
+
+        # channel 0 is the nominal fit, the other channels are the bootstrap resamples
+        return factors[0].astype(np.float64)
+
+
+@register_processor
+class FakeFactorProcessor(Processor):
+    """Weight the events with loose leptons by their fake factors.
+
+    An event with a loose object (`<flavour>_type == loose_type`) is a fake event. Its weight is `-B * prod(-FF)`,
+    with one fake factor per loose object and `B` the base weight of the event: 1 for data, the product of
+    `mc_weight_fields` (or `weight_field`) for MC. The fake events of the MC samples in `subtracted_samples` enter
+    with the opposite sign, so a meta sample holds data minus prompt MC. The fake events of other MC samples get
+    weight 0.
+    """
+
+    def __init__(
+        self,
+        fake_factors: dict[str, dict[str, Any]],
+        meta_samples: dict[str, list[str]],
+        subtracted_samples: list[str],
+        weight_field: str,
+        file: str | None = None,
+        mc_weight_fields: list[str] | None = None,
+        loose_type: int = 1,
+        name: str = "fakeFactorProcessor",
+    ) -> None:
+        super().__init__(name=name)
+
+        self.fake_factors: dict[str, FakeFactorHistogram | NominalFakeFactorModel] = {}
+        for flavour, config in fake_factors.items():
+            if file is not None and "model" in config:
+                raise ValueError(
+                    f"FakeFactorProcessor: {flavour!r} has a model, but the processor reads the histograms of {file}. "
+                    "Give either `file` and a histogram per flavour, or a model per flavour and no `file`."
+                )
+
+            if file is None and "model" not in config:
+                raise ValueError(
+                    f"FakeFactorProcessor: {flavour!r} has no model and the processor has no `file`. "
+                    "Give either `file` and a histogram per flavour, or a model per flavour and no `file`."
+                )
+
+            if file is not None:
+                self.fake_factors[str(flavour)] = FakeFactorHistogram(str(file), **config)
+            else:
+                self.fake_factors[str(flavour)] = NominalFakeFactorModel(model_key=f"{name}_{flavour}", **config)
+
+        self.meta_samples: dict[str, list[str]] = {}
+        covered: set[str] = set()
+        for meta_sample, flavours in meta_samples.items():
+            self.meta_samples[str(meta_sample)] = [str(flavour) for flavour in flavours]
+            for flavour in flavours:
+                if flavour not in self.fake_factors:
+                    raise ValueError(
+                        f"FakeFactorProcessor: meta sample {meta_sample!r} names {flavour!r}, the fake factors are "
+                        f"for {list(self.fake_factors)}."
+                    )
+
+                covered.add(str(flavour))
+
+        if covered != set(self.fake_factors):
+            raise ValueError(
+                f"FakeFactorProcessor: the meta samples cover {sorted(covered)}, but the fake factors are for "
+                f"{sorted(self.fake_factors)}. Give every flavour a meta sample."
+            )
+
+        self.subtracted_samples = [str(sample) for sample in subtracted_samples]
+        self.weight_field = str(weight_field)
+        self.mc_weight_fields = [str(field) for field in mc_weight_fields or []]
+        self.loose_type = int(loose_type)
+
+        # the graph fills this from `global_attributes`, the attribute must exist
+        self.inference_server: InferenceServer | None = None
+
+        if file is not None:
+            logger.info(
+                f"[FakeFactorProcessor] Fake factors of {list(self.fake_factors)} from the histograms of {file}."
+            )
+        else:
+            models = {}
+            for flavour, fake_factor in self.fake_factors.items():
+                if isinstance(fake_factor, NominalFakeFactorModel):
+                    models[flavour] = fake_factor.path
+
+            logger.info(f"[FakeFactorProcessor] Fake factors from the models {models}, run by the inference server.")
+
+    def served_models(self) -> dict[str, torch.nn.Module]:
+        """The models that the inference server must hold for this processor, by model key. None with the ROOT file."""
+        models: dict[str, torch.nn.Module] = {}
+        for fake_factor in self.fake_factors.values():
+            if isinstance(fake_factor, NominalFakeFactorModel):
+                models[fake_factor.model_key] = fake_factor.served_model()
+
+        return models
+
+    def _base_weight(self, arrays: ak.Array, is_data: bool) -> np.ndarray:
+        if is_data:
+            return np.ones(len(arrays))
+
+        if not self.mc_weight_fields:
+            return ak.to_numpy(arrays[self.weight_field]).astype(np.float64)
+
+        _check_fields(arrays, self.mc_weight_fields, "FakeFactorProcessor")
+
+        base = np.ones(len(arrays))
+        for field in self.mc_weight_fields:
+            base = base * ak.to_numpy(arrays[field])
+
+        return base
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        sample = sample_name(self.reports["file"])
+        is_data = sample.lower().startswith("data")
+
+        product = np.ones(len(arrays))
+        loose_events: dict[str, np.ndarray] = {}
+        for flavour, fake_factor in self.fake_factors.items():
+            _check_fields(arrays, [f"{flavour}_type", *fake_factor.fields], "FakeFactorProcessor")
+
+            loose = arrays[f"{flavour}_type"] == self.loose_type
+
+            if isinstance(fake_factor, NominalFakeFactorModel):
+                if self.inference_server is None:
+                    raise RuntimeError(
+                        "The fake-factor models run on the inference server, but the graph has no server."
+                    )
+
+                values = fake_factor.fake_factors(arrays, loose, self.inference_server)
+            else:
+                values = fake_factor.fake_factors(arrays, loose)
+
+            # every loose object multiplies the weight by -FF
+            factors = ak.unflatten(-values, ak.to_numpy(ak.sum(loose, axis=1)))
+            product = product * ak.to_numpy(ak.prod(factors, axis=1))
+            loose_events[flavour] = ak.to_numpy(ak.any(loose, axis=1))
+
+        fake = np.zeros(len(arrays), dtype=bool)
+        for has_loose in loose_events.values():
+            fake |= has_loose
+
+        fake_weight = -self._base_weight(arrays, is_data) * product
+
+        # a meta sample is data minus prompt MC
+        if not is_data:
+            if sample in self.subtracted_samples:
+                fake_weight = -fake_weight
+            else:
+                fake_weight = np.zeros(len(arrays))
+
+        weight = ak.to_numpy(arrays[self.weight_field]).astype(np.float64)
+        arrays[self.weight_field] = np.where(fake, fake_weight, weight)
+
+        assigned = np.zeros(len(arrays), dtype=bool)
+        for meta_sample, flavours in self.meta_samples.items():
+            selected = np.zeros(len(arrays), dtype=bool)
+            for flavour in flavours:
+                selected |= loose_events[flavour]
+
+            selected &= fake & ~assigned
+            arrays[meta_sample] = selected
+            assigned |= selected
+
+        return {"arrays": arrays}

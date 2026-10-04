@@ -125,7 +125,7 @@ class KFoldingManager:
         return cls(folding)
 
     @staticmethod
-    def _is_stage_split_key(yaml_key: str) -> bool:
+    def is_stage_split_key(yaml_key: str) -> bool:
         """`True` for a `StageSplitProcessor` chain entry, with or without a prefix."""
         return yaml_key == "StageSplitProcessor" or yaml_key.endswith("_StageSplitProcessor")
 
@@ -146,7 +146,7 @@ class KFoldingManager:
                 continue
 
             for yaml_key in chain:
-                if not self._is_stage_split_key(str(yaml_key)):
+                if not self.is_stage_split_key(str(yaml_key)):
                     continue
 
                 with open_dict(subgraph):
@@ -189,7 +189,7 @@ class KFoldingManager:
 
         return None
 
-    def _apply_to_source(self, source: DictConfig) -> None:
+    def apply_to_source(self, source: DictConfig) -> None:
         """Write the fold into one source, and raise when it has nothing to split."""
         source_name = source.get("name", "unknown")
         data = source.get("data", None)
@@ -211,7 +211,7 @@ class KFoldingManager:
     def apply(self, dataset_config: DictConfig, experiment_config: DictConfig) -> KFolding:
         """Write the fold into every source, and switch validation off when `skip_val`."""
         for source in dataset_config.get("sources", []):
-            self._apply_to_source(source)
+            self.apply_to_source(source)
 
         if self.folding.skip_val:
             with open_dict(experiment_config):

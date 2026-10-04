@@ -265,6 +265,9 @@ The lists must reference processor names already present in `chain`. An entry li
 
 #### Processor List
 
+This list documents the main processors. The analysis processors of `seesawml.analysis.processors` are in the
+[API reference](../api/analysis/processors.md).
+
 ##### `CheckpointProcessor`
 
 Entry point of the graph. The node passes the events through without a change, and the other processors attach to it.
@@ -540,7 +543,7 @@ the config changes:
     write one set of files per fold, keyed by a hash that holds the fold.
 
     [`train-kfold`](../start/run.md#seesawml-train-kfold) trains every fold under its own run name.
-    `closure` evaluates the held-out fold unless `inference_config.stage` says otherwise, and
+    `plot` evaluates the stages of `analysis_config.plot.stages`, the held-out `test` fold in the analysis configs, and
     `onnx-export` writes `fold` and `n_folds` beside the graph, read from the checkpoint rather than
     from this config.
 

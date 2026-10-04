@@ -34,7 +34,7 @@ scores. The other trackers read the classifier alone, and the loss is unchanged.
 |-----|---------|-------------|
 | `task` | `classification` | The classifier. |
 | `weight_task` | (required) | The weight head, its `task_name`. |
-| `composition_eps` | `1.0e-4` | Floor of the predicted mean, as in `inference_config`. |
+| `composition_eps` | `1.0e-4` | Floor of the predicted mean, as in `backbone_config.inference`. |
 
 `remove_priors` works on `MulticlassConfusionMatrix`, `MulticlassAUROC`, `BackgroundRejection` and
 `BinaryROC`. For the significance, use `composed_significance`,

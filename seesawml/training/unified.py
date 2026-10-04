@@ -66,6 +66,26 @@ def _flatten_modality(triple: tuple[Mapping, Mapping, Mapping]) -> dict[str, tor
     return out
 
 
+def model_inputs(
+    modalities: Mapping[str, Any],
+) -> tuple[dict[str, dict[str, torch.Tensor]], dict[str, torch.Tensor]]:
+    """Split one source's collated modalities into the model inputs and the metadata fields (`y`, `w`, `source_id`)."""
+    inputs: dict[str, dict[str, torch.Tensor]] = {}
+    flat_meta: dict[str, torch.Tensor] = {}
+
+    for name, item in modalities.items():
+        if name == METADATA_MODALITY:
+            inputs[name] = dict(item[1])
+            continue
+
+        columns, layout, meta = item
+        inputs[name] = _flatten_modality((columns, layout, meta))
+        if meta:
+            flat_meta.update(meta)
+
+    return inputs, flat_meta
+
+
 def unpack_source_batch(
     source_batch: tuple[Mapping[str, Any], dict],
     source_name: str,
@@ -80,26 +100,11 @@ def unpack_source_batch(
     """
     modalities, reports = source_batch
 
-    inputs: dict[str, dict[str, torch.Tensor]] = {}
-    flat_meta: dict[str, torch.Tensor] = {}
-
-    for name, item in modalities.items():
-        if name == METADATA_MODALITY:
-            inputs[name] = dict(item[1])
-            continue
-
-        columns, layout, meta = item
-        inputs[name] = _flatten_modality((columns, layout, meta))
-        if meta:
-            flat_meta.update(meta)
+    inputs, flat_meta = model_inputs(modalities)
 
     for required in ("y", "w", "source_id"):
         if required not in flat_meta:
-            raise RuntimeError(
-                f"Source batch metadata is missing {required!r}. "
-                "Declare it in the source's `collate.modalities_metadata.events` block "
-                "(SourceIdProcessor is auto-injected. LabelProcessor/WeightsProcessor must be wired)."
-            )
+            raise RuntimeError(f"Source batch metadata is missing {required!r}.")
 
     src_id = flat_meta["source_id"]
     if src_id.numel() == 0:

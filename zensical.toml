@@ -77,8 +77,8 @@ nav = [
   ] },
   { API = [
     { Analysis = [
-      { Closure = "api/analysis/closure.md" },
-      { "Closure Plotting" = "api/analysis/closure_plotting.md" },
+      { Plot = "api/analysis/plot.md" },
+      { Processors = "api/analysis/processors.md" },
       { Significance = "api/analysis/significance.md" },
     ] },
     { Configuration = [

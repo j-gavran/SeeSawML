@@ -4,12 +4,9 @@ The block `backbone_config.inference` says how to wrap the trained model for one
 and one task. The wrapper is the deployable form of the model. Its keys are in the
 [`backbone_config`](backbone.md#inference) page.
 
-Two commands read the block:
-
-- [`seesawml onnx-export`](../start/run.md#seesawml-onnx-export) reads it and makes an ONNX
-  graph out of it. It does not read the top-level `inference_config`.
-- [`seesawml closure`](../start/run.md#seesawml-closure) starts from the same block, then
-  writes the keys of [`inference_config`](analysis.md) over it.
+[`seesawml onnx-export`](../start/run.md#seesawml-onnx-export) reads the block and makes an ONNX graph out of
+it. [`seesawml plot`](analysis.md) does not use the wrapper: it scores the events with the training forward of the
+model, and composes a weight head with `analysis_config.plot.weight_task`.
 
 ## `onnx-export`
 
@@ -53,7 +50,6 @@ the composition. See [the ONNX metadata reference](onnx.md) for every field.
 !!! note "A varlen model exports without a change"
     The graph runs on the dense path. A backbone trained on the varlen layout is rebuilt
     with `use_varlen=false` before the export, and the rebuild copies every trained weight.
-    Closure does the same, so the two give the same numbers.
 
 !!! tip "Command line flags"
     `--output-dir` selects where the two files go. Without it they go to `<checkpoint.save_path>/onnx`.
@@ -96,4 +92,4 @@ $\lambda_{sk} = \operatorname{median}|W|$ for
 | `weight_task` | `null` | The `task_name` of a `mean_weight_regression` or a `mdn_weight_regression` task, for example `weight_reg`. The composition runs when this key has a value. The head must carry a resolved floor scale: `standardize_by_z: true` or an explicit `z_per_class` for the direct-mean head, and `lambda_from_weights: true` for the MDN. |
 | `composition_eps` | `1.0e-4` | The factor $\varepsilon$ of the floor. |
 
-Closure builds the same wrapper, so a closure run scores the composed posterior too.
+`seesawml plot` composes the same posterior with `analysis_config.plot.weight_task`, see [Model fields](analysis.md#model-fields).

@@ -108,7 +108,7 @@ Unlike `slurm` and `condor`, this submits the job. Use `--dry-run` to write the 
     seesawml arc test --did user.<nickname>:<dataset> --max-files 2 --checkpoint models/best.ckpt
 
     # a ROOT dataset rather than HDF5 piles, nothing extra to say
-    seesawml arc closure --did user.<nickname>:<root dataset>
+    seesawml arc plot --did user.<nickname>:<root dataset>
 
     # see what would be submitted, without submitting it
     seesawml arc train --did user.<nickname>:<dataset> --dry-run

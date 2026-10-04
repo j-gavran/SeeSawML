@@ -1,5 +1,5 @@
-# Closure
+# Processors
 
-::: seesawml.analysis.closure
+::: seesawml.analysis.processors
     options:
         show_root_heading: true

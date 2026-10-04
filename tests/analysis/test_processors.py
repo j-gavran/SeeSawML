@@ -1,0 +1,671 @@
+import pickle
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import awkward as ak
+import numpy as np
+import pytest
+import torch
+import uproot
+from f9columnar.ml.inference_server import InferenceServer
+from hist import Hist
+
+import seesawml.training.train as train_module
+from seesawml.analysis.processors import (
+    AverageSameSignMassProcessor,
+    FakeFactorAxis,
+    FakeFactorHistogram,
+    FakeFactorProcessor,
+    NominalFakeFactorModel,
+    SameSignCutProcessor,
+    ServedFakeFactor,
+    SumFieldsProcessor,
+    ZCandidatesProcessor,
+)
+
+
+def _pair(pt_1: float, pt_2: float, mass: float) -> tuple[list[float], list[float], list[float]]:
+    """Two leptons at eta 0 with the given pT and pair mass: `m^2 = 2 pt_1 pt_2 (1 - cos(dphi))`."""
+    dphi = float(np.arccos(1.0 - mass**2 / (2.0 * pt_1 * pt_2)))
+    return [pt_1, pt_2], [0.0, 0.0], [0.0, dphi]
+
+
+def _leptons(
+    flavour: str, pt: list[list[float]], eta: list[list[float]], phi: list[list[float]], charge: list[list[int]]
+) -> dict:
+    return {f"{flavour}_pt": pt, f"{flavour}_eta": eta, f"{flavour}_phi": phi, f"{flavour}_charge": charge}
+
+
+def test_sum_fields_adds_flat_and_jagged_fields() -> None:
+    arrays = ak.Array(
+        {
+            "el_charge": [[1, 1], [-1], []],
+            "tau_charge": [[1], [], [-1, -1]],
+            "nelectrons": np.array([2, 1, 0]),
+        }
+    )
+
+    charge = SumFieldsProcessor(["el_charge", "tau_charge"], "lep_charge", absolute=True).run(arrays)["arrays"]
+    np.testing.assert_array_equal(charge["lep_charge"].to_numpy(), [3, 1, 2])
+
+    signed = SumFieldsProcessor(["el_charge", "tau_charge"], "lep_charge").run(arrays)["arrays"]
+    np.testing.assert_array_equal(signed["lep_charge"].to_numpy(), [3, -1, -2])
+
+    count = SumFieldsProcessor(["nelectrons", "el_charge"], "total").run(arrays)["arrays"]
+    np.testing.assert_array_equal(count["total"].to_numpy(), [4, 0, 0])
+
+
+def test_sum_fields_names_a_missing_field() -> None:
+    with pytest.raises(RuntimeError, match="no \\['mu_charge'\\]"):
+        SumFieldsProcessor(["mu_charge"], "lep_charge").run(ak.Array({"el_charge": [[1]]}))
+
+    with pytest.raises(ValueError, match="`fields` is empty"):
+        SumFieldsProcessor([], "lep_charge")
+
+
+@pytest.mark.parametrize(
+    ("charges", "kept"),
+    [
+        # 2L: the same-sign pairs only
+        ([1, 1], True),
+        ([-1, -1], True),
+        ([1, -1], False),
+        # 3L: two of one sign and one of the other, not all three of one sign
+        ([1, 1, -1], True),
+        ([-1, 1, -1], True),
+        ([1, 1, 1], False),
+        # 4L: two of each sign
+        ([1, -1, 1, -1], True),
+        ([1, 1, 1, -1], False),
+        ([-1, -1, -1, -1], False),
+        # one lepton has no pair, five leptons have three of one sign
+        ([1], False),
+        ([1, 1, -1, -1, 1], False),
+    ],
+)
+def test_same_sign_cut_keeps_the_charges_of_a_doubly_charged_higgs_pair(charges: list[int], kept: bool) -> None:
+    arrays = ak.Array({"el_charge": [charges]})
+
+    out = SameSignCutProcessor(["el"]).run(arrays)["arrays"]
+
+    assert len(out) == int(kept)
+
+
+def test_same_sign_cut_counts_the_leptons_of_every_flavour_and_type() -> None:
+    arrays = ak.Array(
+        {
+            # e+ mu+ (SS), e+ tau- with an invalid tau+ (OS), e- mu- tau+ with a loose tau (3L), e+ e+ with no muon
+            "el_charge": [[1], [1], [-1], [1, 1]],
+            "el_type": [[2], [2], [2], [2, 2]],
+            "mu_charge": [[1], [], [-1], []],
+            "mu_type": [[2], [], [2], []],
+            "tau_charge": [[], [-1, 1], [1], []],
+            "tau_type": [[], [2, 0], [1], []],
+            "eventNumber": np.array([10, 11, 12, 13]),
+        }
+    )
+
+    out = SameSignCutProcessor(["el", "mu", "tau"], lepton_types=[1, 2]).run(arrays)["arrays"]
+    np.testing.assert_array_equal(out["eventNumber"].to_numpy(), [10, 12, 13])
+
+    # without the types, the invalid tau+ counts too and makes the second event e+ tau- tau+
+    out = SameSignCutProcessor(["el", "mu", "tau"]).run(arrays)["arrays"]
+    np.testing.assert_array_equal(out["eventNumber"].to_numpy(), [10, 11, 12, 13])
+
+
+def test_same_sign_cut_handles_an_empty_chunk() -> None:
+    arrays = ak.Array({"el_charge": [[1, 1]], "el_type": [[2, 2]]})[:0]
+
+    out = SameSignCutProcessor(["el"], lepton_types=[2]).run(arrays)["arrays"]
+
+    assert len(out) == 0
+
+
+def test_same_sign_cut_refuses_bad_settings() -> None:
+    with pytest.raises(ValueError, match="`flavours` is empty"):
+        SameSignCutProcessor([])
+
+    with pytest.raises(ValueError, match="`lepton_types` is empty"):
+        SameSignCutProcessor(["el"], lepton_types=[])
+
+    with pytest.raises(RuntimeError, match="el_type"):
+        SameSignCutProcessor(["el"], lepton_types=[2]).run(ak.Array({"el_charge": [[1, 1]]}))
+
+
+def test_z_candidates_count_same_flavour_pairs_in_the_window() -> None:
+    # pT in MeV and the window in GeV, the masses lie on both sides of each edge of [71, 111)
+    masses = [91.0, 70.5, 71.5, 110.5, 111.5]
+    pt, eta, phi, charge = [], [], [], []
+    for mass in masses:
+        pair_pt, pair_eta, pair_phi = _pair(100.0, 100.0, mass)
+        pt.append([value * 1.0e3 for value in pair_pt])
+        eta.append(pair_eta)
+        phi.append(pair_phi)
+        charge.append([1, -1])
+
+    no_muons: list[list[float]] = [[] for _ in masses]
+    no_charges: list[list[int]] = [[] for _ in masses]
+    muons = _leptons("mu", no_muons, no_muons, no_muons, no_charges)
+    arrays = ak.Array({**_leptons("el", pt, eta, phi, charge), **muons})
+
+    out = ZCandidatesProcessor(["el", "mu"], [71.0, 111.0], unit_factor=1.0e-3).run(arrays)["arrays"]
+
+    np.testing.assert_array_equal(out["nzbosonslep"].to_numpy(), [1, 0, 1, 1, 0])
+
+
+def test_z_candidates_count_same_sign_pairs_only_for_the_named_flavours() -> None:
+    pt, eta, phi = _pair(50.0, 45.0, 91.0)
+    same_sign = [[1, 1]]
+    arrays = ak.Array(
+        {**_leptons("el", [pt], [eta], [phi], same_sign), **_leptons("mu", [pt], [eta], [phi], same_sign)}
+    )
+
+    out = ZCandidatesProcessor(["el", "mu"], [71.0, 111.0], same_sign_flavours=["el"]).run(arrays)["arrays"]
+
+    # the same-sign ee pair counts, the same-sign mumu pair does not
+    np.testing.assert_array_equal(out["nzbosonslep"].to_numpy(), [1])
+
+
+def test_z_candidates_let_one_lepton_be_in_several_pairs() -> None:
+    # three electrons at eta 0: the first one is at m = 91 with both others, the other two are close together
+    dphi = float(np.arccos(1.0 - 91.0**2 / (2.0 * 50.0 * 50.0)))
+    arrays = ak.Array(
+        {
+            **_leptons("el", [[50.0, 50.0, 50.0]], [[0.0, 0.0, 0.0]], [[0.0, dphi, -dphi]], [[1, -1, -1]]),
+        }
+    )
+
+    out = ZCandidatesProcessor(["el"], [71.0, 111.0]).run(arrays)["arrays"]
+
+    np.testing.assert_array_equal(out["nzbosonslep"].to_numpy(), [2])
+
+
+def test_z_candidates_handle_events_with_no_leptons() -> None:
+    arrays = ak.Array(_leptons("el", [[], [50.0]], [[], [0.0]], [[], [0.0]], [[], [1]]))
+
+    out = ZCandidatesProcessor(["el"], [71.0, 111.0]).run(arrays)["arrays"]
+
+    np.testing.assert_array_equal(out["nzbosonslep"].to_numpy(), [0, 0])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"flavours": [], "mass_window": [71.0, 111.0]}, "`flavours` is empty"),
+        ({"flavours": ["el"], "mass_window": [111.0, 71.0]}, "low < high"),
+        ({"flavours": ["el"], "mass_window": [71.0]}, "low < high"),
+        ({"flavours": ["el"], "mass_window": [71.0, 111.0], "same_sign_flavours": ["mu"]}, "is not in"),
+    ],
+)
+def test_z_candidates_refuse_bad_settings(kwargs: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        ZCandidatesProcessor(**kwargs)
+
+
+def test_z_candidates_name_a_missing_field() -> None:
+    arrays = ak.Array({"el_pt": [[50.0]], "el_eta": [[0.0]], "el_phi": [[0.0]]})
+
+    with pytest.raises(RuntimeError, match="el_charge"):
+        ZCandidatesProcessor(["el"], [71.0, 111.0]).run(arrays)
+
+
+def test_average_same_sign_mass_takes_the_mean_of_the_same_sign_pairs() -> None:
+    # a ++-- event with an e+ e+ pair at 300 GeV and a mu- tau- pair at 500 GeV, the pT in MeV: a pair can mix the
+    # flavours, and the opposite-sign pairs do not count
+    el_pt, el_eta, el_phi = _pair(200.0, 200.0, 300.0)
+    pt, eta, phi = _pair(400.0, 400.0, 500.0)
+    arrays = ak.Array(
+        {
+            **_leptons("el", [[el_pt[0] * 1.0e3, el_pt[1] * 1.0e3]], [el_eta], [el_phi], [[1, 1]]),
+            **_leptons("mu", [[pt[0] * 1.0e3]], [[eta[0]]], [[phi[0]]], [[-1]]),
+            **_leptons("tau", [[pt[1] * 1.0e3]], [[eta[1]]], [[phi[1]]], [[-1]]),
+        }
+    )
+
+    out = AverageSameSignMassProcessor(["el", "mu", "tau"], unit_factor=1.0e-3).run(arrays)["arrays"]
+
+    np.testing.assert_allclose(out["mavgSS"].to_numpy(), [400.0])
+
+
+def test_average_same_sign_mass_is_undefined_without_a_same_sign_pair() -> None:
+    # an opposite-sign pair, a single lepton and no leptons
+    arrays = ak.Array(
+        _leptons("el", [[50.0, 50.0], [50.0], []], [[0.0, 0.0], [0.0], []], [[0.0, 1.0], [0.0], []], [[1, -1], [1], []])
+    )
+
+    out = AverageSameSignMassProcessor(["el"]).run(arrays)["arrays"]
+
+    np.testing.assert_array_equal(out["mavgSS"].to_numpy(), [-np.inf, -np.inf, -np.inf])
+
+
+def test_average_same_sign_mass_refuses_bad_settings() -> None:
+    with pytest.raises(ValueError, match="`flavours` is empty"):
+        AverageSameSignMassProcessor([])
+
+    with pytest.raises(RuntimeError, match="el_charge"):
+        AverageSameSignMassProcessor(["el"]).run(ak.Array({"el_pt": [[50.0]], "el_eta": [[0.0]], "el_phi": [[0.0]]}))
+
+
+@pytest.fixture
+def fake_factor_file(tmp_path: Path) -> str:
+    """Electron fake factors in (pT, |eta|) and tau fake factors in (pT, MET), the value of bin (i, j) is unique."""
+    electrons = Hist.new.Var([10.0, 20.0, 40.0], name="pt").Var([0.0, 1.5, 2.5], name="eta").Double()
+    taus = Hist.new.Var([20.0, 40.0, 1000.0], name="pt").Var([0.0, 50.0, 1000.0], name="met").Double()
+
+    # the flow bins too: index 0 is below the axis and index 3 above it
+    for i in range(4):
+        for j in range(4):
+            electrons.view(flow=True)[i, j] = 10.0 * i + j
+            taus.view(flow=True)[i, j] = i + j / 10.0
+
+    path = tmp_path / "ff.root"
+    with uproot.recreate(path) as root_file:
+        root_file["Run2/e/FF"] = electrons
+        root_file["t/FF"] = taus
+
+    return str(path)
+
+
+def _fake_factor_processor(file: str, **changes: Any) -> FakeFactorProcessor:
+    kwargs: dict[str, Any] = {
+        "file": file,
+        "fake_factors": {
+            "el": {
+                "histogram": "Run2/e/FF",
+                "axes": [
+                    {"field": "el_pt", "unit_factor": 1.0e-3, "clip": [False, True]},
+                    {"field": "el_eta", "absolute": True},
+                ],
+            },
+            "tau": {
+                "histogram": "t/FF",
+                "axes": [{"field": "tau_pt", "unit_factor": 1.0e-3}, {"field": "met_pt", "unit_factor": 1.0e-3}],
+            },
+        },
+        "meta_samples": {"tau_fakes": ["tau"], "fakes": ["el"]},
+        "subtracted_samples": ["ttZ"],
+        "weight_field": "w",
+        "mc_weight_fields": ["weight_mc", "weight_luminosity"],
+    }
+    kwargs.update(changes)
+    return FakeFactorProcessor(**kwargs)
+
+
+def _fake_events() -> ak.Array:
+    """Four events: tight only, one loose electron, two loose electrons, a loose electron and a loose tau."""
+    return ak.Array(
+        {
+            # pT in MeV, the loose electrons have the fake factors 11, 11 and 22
+            "el_pt": [[50.0e3], [15.0e3, 50.0e3], [15.0e3, 30.0e3], [15.0e3]],
+            "el_eta": [[0.5], [-0.5, 0.5], [0.5, -2.0], [0.5]],
+            "el_type": [[2], [1, 2], [1, 1], [1]],
+            # the loose tau at pT 30 GeV and MET 60 GeV has the fake factor 1.2
+            "tau_pt": [[], [], [], [30.0e3]],
+            "tau_type": [[], [], [], [1]],
+            "met_pt": np.array([60.0e3, 60.0e3, 60.0e3, 60.0e3]),
+            "w": np.array([2.0, 3.0, 4.0, 5.0]),
+            "weight_mc": np.array([1.0, 2.0, 1.0, 1.0]),
+            "weight_luminosity": np.array([0.5, 0.5, 0.5, 0.5]),
+        }
+    )
+
+
+def test_fake_factor_lookup_follows_root_find_bin_and_clips_to_the_bin_centre(fake_factor_file: str) -> None:
+    histogram = FakeFactorHistogram(
+        fake_factor_file,
+        "Run2/e/FF",
+        [{"field": "el_pt", "clip": [False, True]}, {"field": "el_eta"}],
+    )
+
+    # a bin is [low, high), a pT of 100 is clipped to the centre of the last bin, a pT of 5 reads the underflow bin
+    pt = np.array([15.0, 20.0, 100.0, 5.0])
+    eta = np.array([0.5, 1.5, 0.5, 0.5])
+
+    np.testing.assert_allclose(histogram.lookup([pt, eta]), [11.0, 22.0, 21.0, 1.0])
+
+    clipped = FakeFactorHistogram(
+        fake_factor_file, "Run2/e/FF", [{"field": "el_pt", "clip": [True, True]}, {"field": "el_eta"}]
+    )
+    np.testing.assert_allclose(clipped.lookup([np.array([5.0]), np.array([0.5])]), [11.0])
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        # data: -prod(-FF), the tight event keeps its weight
+        ("data", [2.0, 11.0, -242.0, -13.2]),
+        # a subtracted MC sample: +B prod(-FF) with B = weight_mc * weight_luminosity
+        ("ttZ", [2.0, -11.0, 121.0, 6.6]),
+        # another MC sample: its fake events do not enter the meta samples
+        ("Wjets", [2.0, 0.0, 0.0, 0.0]),
+    ],
+)
+def test_fake_factor_weights_give_data_minus_prompt_mc(
+    fake_factor_file: str, sample: str, expected: list[float]
+) -> None:
+    processor = _fake_factor_processor(fake_factor_file)
+    processor.reports = {"file": f"/ntuples/{sample}.Nominal.root"}
+
+    out = processor.run(_fake_events())["arrays"]
+
+    np.testing.assert_allclose(out["w"].to_numpy(), expected)
+
+
+def test_a_fake_event_goes_to_the_first_meta_sample_of_its_loose_flavours(fake_factor_file: str) -> None:
+    processor = _fake_factor_processor(fake_factor_file)
+    processor.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    out = processor.run(_fake_events())["arrays"]
+
+    # the last event has a loose electron and a loose tau, tau_fakes comes first
+    np.testing.assert_array_equal(out["tau_fakes"].to_numpy(), [False, False, False, True])
+    np.testing.assert_array_equal(out["fakes"].to_numpy(), [False, True, True, False])
+
+
+def test_fake_factors_handle_an_empty_chunk(fake_factor_file: str) -> None:
+    processor = _fake_factor_processor(fake_factor_file)
+    processor.reports = {"file": "/ntuples/ttZ.Nominal.root"}
+
+    out = processor.run(_fake_events()[:0])["arrays"]
+
+    assert len(out["w"]) == 0
+    assert len(out["fakes"]) == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "message"),
+    [
+        ({"meta_samples": {"fakes": ["el", "mu"]}}, ValueError, "names 'mu'"),
+        ({"meta_samples": {"fakes": ["el"]}}, ValueError, "Give every flavour a meta sample"),
+        (
+            {"fake_factors": {"el": {"histogram": "Run2/m/FF", "axes": []}}, "meta_samples": {"fakes": ["el"]}},
+            KeyError,
+            "no histogram 'Run2/m/FF'",
+        ),
+        (
+            {
+                "fake_factors": {"el": {"histogram": "Run2/e/FF", "axes": [{"field": "el_pt"}]}},
+                "meta_samples": {"fakes": ["el"]},
+            },
+            ValueError,
+            "has 2 axes, but 1 are configured",
+        ),
+    ],
+)
+def test_fake_factors_refuse_bad_settings(
+    fake_factor_file: str, changes: dict[str, Any], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error, match=message):
+        _fake_factor_processor(fake_factor_file, **changes)
+
+
+def test_a_fake_factor_axis_wants_two_clip_flags() -> None:
+    with pytest.raises(ValueError, match="give \\[low, high\\] booleans"):
+        FakeFactorAxis("el_pt", clip=[True])
+
+
+# the fields of an nnsf tau model: the probe tau, in GeV, and one event field
+TAU_MODEL_FIELDS = ["tau_pt", "tau_abs_eta", "tau_nTracks", "met"]
+
+# the arrays of the analysis: jagged taus in MeV, the MET in GeV
+TAU_INPUTS = {
+    "tau_pt": {"field": "tau_pt", "unit_factor": 1.0e-3},
+    "tau_abs_eta": {"field": "tau_eta", "absolute": True},
+}
+
+
+class FakeFactorBackbone(torch.nn.Module):
+    """A backbone with the `fake_factor` of nnsf: `F = 0.01 pt + |eta| + n_tracks / 10 + met / 1000`, two channels."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[dict[str, dict[str, torch.Tensor]], str | None]] = []
+
+    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
+        self.calls.append((batch, source_name))
+
+        fields = batch["events"]
+        nominal = (
+            0.01 * fields["tau_pt"] + fields["tau_abs_eta"] + fields["tau_nTracks"] / 10.0 + fields["met"] / 1000.0
+        )
+
+        # the second channel stands for a bootstrap resample, the processor reads channel 0
+        return torch.stack([nominal, 2.0 * nominal])
+
+
+def _checkpoint(backbone: torch.nn.Module, sources: list[str] | None = None) -> SimpleNamespace:
+    training_sources = []
+    for name in sources or ["probe"]:
+        training_sources.append({"name": name, "collate": {"modalities": {"events": TAU_MODEL_FIELDS}}})
+
+    return SimpleNamespace(model=backbone, hparams={"sources_conf": {"sources": training_sources}})
+
+
+@pytest.fixture
+def tau_backbone(monkeypatch: pytest.MonkeyPatch) -> FakeFactorBackbone:
+    backbone = FakeFactorBackbone()
+
+    def load_checkpoint(path: str, disable_compile: bool, disable_trackers: bool) -> SimpleNamespace:
+        return _checkpoint(backbone)
+
+    monkeypatch.setattr(train_module, "load_checkpoint", load_checkpoint)
+    return backbone
+
+
+def _tau_events() -> ak.Array:
+    """Three events: one loose tau, a tight and a loose tau, no tau."""
+    return ak.Array(
+        {
+            "tau_pt": [[30.0e3], [80.0e3, 50.0e3], []],
+            "tau_eta": [[-1.0], [0.5, 2.0], []],
+            "tau_nTracks": [[1], [3, 3], []],
+            "tau_type": [[1], [2, 1], []],
+            "met": np.array([100.0, 200.0, 300.0]),
+            "w": np.array([1.0, 1.0, 1.0]),
+        }
+    )
+
+
+class ModelServer:
+    """Stands in for the inference server: runs the served models in the test process, as the server does."""
+
+    def __init__(self, models: dict[str, torch.nn.Module]) -> None:
+        self.models = models
+        self.calls: list[tuple[str, str]] = []
+
+    def infer(self, batch: dict[str, dict[str, torch.Tensor]], model_key: str, source_name: str) -> np.ndarray:
+        self.calls.append((model_key, source_name))
+
+        with torch.inference_mode():
+            return self.models[model_key](batch, source_name=source_name).float().numpy()
+
+
+def _tau_model() -> tuple[NominalFakeFactorModel, ModelServer]:
+    model = NominalFakeFactorModel("tau.ckpt", model_key="ff_tau", inputs=TAU_INPUTS)
+    return model, ModelServer({"ff_tau": model.served_model()})
+
+
+def _tau_processor() -> FakeFactorProcessor:
+    return FakeFactorProcessor(
+        fake_factors={"tau": {"model": "tau.ckpt", "inputs": TAU_INPUTS}},
+        meta_samples={"tau_fakes": ["tau"]},
+        subtracted_samples=[],
+        weight_field="w",
+    )
+
+
+def test_a_fake_factor_model_reads_one_value_per_loose_object(tau_backbone: FakeFactorBackbone) -> None:
+    model, server = _tau_model()
+    arrays = _tau_events()
+
+    factors = model.fake_factors(arrays, arrays["tau_type"] == 1, server)  # type: ignore[arg-type]
+
+    # the loose taus: (30 GeV, 1.0, 1 track, MET 100) and (50 GeV, 2.0, 3 tracks, MET 200)
+    np.testing.assert_allclose(factors, [0.3 + 1.0 + 0.1 + 0.1, 0.5 + 2.0 + 0.3 + 0.2], rtol=1e-6)
+
+    assert server.calls == [("ff_tau", "probe")]
+
+    batch, _ = tau_backbone.calls[0]
+    assert list(batch["events"]) == TAU_MODEL_FIELDS
+    assert batch["events"]["tau_pt"].dtype == torch.float32
+    assert batch["events"]["tau_nTracks"].dtype == torch.int64
+
+
+def test_a_fake_factor_model_skips_a_chunk_with_no_loose_object(tau_backbone: FakeFactorBackbone) -> None:
+    model, server = _tau_model()
+    arrays = _tau_events()
+
+    factors = model.fake_factors(arrays, arrays["tau_type"] == 3, server)  # type: ignore[arg-type]
+
+    assert len(factors) == 0
+    assert server.calls == []
+
+
+def test_the_processor_weights_fake_events_with_the_served_models(tau_backbone: FakeFactorBackbone) -> None:
+    processor = _tau_processor()
+
+    # the server holds the models under `<processor name>_<flavour>`
+    models = processor.served_models()
+    assert list(models) == ["fakeFactorProcessor_tau"]
+
+    # the dataloader workers run a pickled copy of the processor, the graph gives it the server
+    worker_copy = pickle.loads(pickle.dumps(processor))
+    worker_copy.inference_server = ModelServer(models)
+    worker_copy.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    out = worker_copy.run(_tau_events())["arrays"]
+
+    # data: -prod(-F) over the loose taus, one per fake event, the event with no tau keeps its weight
+    np.testing.assert_allclose(out["w"].to_numpy(), [1.5, 3.0, 1.0], rtol=1e-6)
+    np.testing.assert_array_equal(out["tau_fakes"].to_numpy(), [True, True, False])
+
+
+def test_the_fake_factor_models_need_the_server(tau_backbone: FakeFactorBackbone) -> None:
+    processor = _tau_processor()
+    processor.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    with pytest.raises(RuntimeError, match="run on the inference server"):
+        processor.run(_tau_events())
+
+
+def test_the_root_fake_factors_serve_no_model(fake_factor_file: str) -> None:
+    assert _fake_factor_processor(fake_factor_file).served_models() == {}
+
+
+class LinearFakeFactor(torch.nn.Module):
+    """A backbone whose `fake_factor` is a matrix product, which an autocast runs in the autocast type."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(1, 2)
+
+    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
+        return self.linear(batch["events"]["x"].unsqueeze(1)).T
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the server autocasts on CUDA only")
+def test_a_served_fake_factor_runs_in_float32_under_the_autocast_of_the_server() -> None:
+    backbone = LinearFakeFactor()
+    batch = {"events": {"x": torch.linspace(0.1, 10.0, 64)}}
+
+    with torch.inference_mode():
+        expected = backbone.fake_factor(batch).numpy()
+
+    # the server autocasts the requests to the bf16 of the classifier, CUDA starts in the server process only
+    server = InferenceServer(
+        models={"ff_el": ServedFakeFactor(backbone)},
+        devices=["cuda:0"],
+        to_numpy=True,
+        server_id="test_fake_factor_precision",
+        multiprocessing_context="forkserver",
+        autocast_dtype=torch.bfloat16,
+    )
+    server.start()
+    try:
+        served = server.infer(batch, model_key="ff_el", source_name="probe")
+    finally:
+        server.shutdown()
+
+    # bf16 keeps 8 bits of mantissa, a relative error of about 4e-3, the float32 run agrees to far better
+    np.testing.assert_allclose(served, expected, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("fake_factors", "file", "message"),
+    [
+        ({"tau": {"model": "tau.ckpt"}}, "ff.root", "has a model, but the processor reads the histograms"),
+        ({"tau": {"histogram": "t/FF", "axes": []}}, None, "has no model and the processor has no `file`"),
+    ],
+)
+def test_the_fake_factors_come_from_the_file_or_the_models_not_both(
+    tau_backbone: FakeFactorBackbone, fake_factors: dict[str, Any], file: str | None, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        FakeFactorProcessor(
+            fake_factors=fake_factors,
+            meta_samples={"tau_fakes": ["tau"]},
+            subtracted_samples=[],
+            weight_field="w",
+            file=file,
+        )
+
+
+def test_a_fake_factor_model_refuses_inputs_it_does_not_read(tau_backbone: FakeFactorBackbone) -> None:
+    with pytest.raises(ValueError, match="`inputs` names \\['tau_phi'\\]"):
+        NominalFakeFactorModel("tau.ckpt", model_key="ff_tau", inputs={"tau_phi": {"field": "tau_phi"}})
+
+
+def test_a_fake_factor_model_needs_its_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    def load_checkpoint(path: str, disable_compile: bool, disable_trackers: bool) -> SimpleNamespace:
+        return _checkpoint(FakeFactorBackbone(), sources=["run2", "run3"])
+
+    monkeypatch.setattr(train_module, "load_checkpoint", load_checkpoint)
+
+    with pytest.raises(ValueError, match="set `source`"):
+        NominalFakeFactorModel("tau.ckpt", model_key="ff_tau")
+
+    with pytest.raises(ValueError, match="has no source 'run4'"):
+        NominalFakeFactorModel("tau.ckpt", model_key="ff_tau", source="run4")
+
+    assert NominalFakeFactorModel("tau.ckpt", model_key="ff_tau", source="run3").source == "run3"
+
+
+def test_a_fake_factor_model_needs_the_fake_factor_method(monkeypatch: pytest.MonkeyPatch) -> None:
+    def load_checkpoint(path: str, disable_compile: bool, disable_trackers: bool) -> SimpleNamespace:
+        return _checkpoint(torch.nn.Linear(1, 1))
+
+    monkeypatch.setattr(train_module, "load_checkpoint", load_checkpoint)
+
+    with pytest.raises(TypeError, match="has no `fake_factor"):
+        NominalFakeFactorModel("classifier.ckpt", model_key="ff_el")
+
+
+def test_a_fake_factor_model_must_give_one_value_per_object(tau_backbone: FakeFactorBackbone) -> None:
+    model, server = _tau_model()
+    server.infer = lambda batch, model_key, source_name: np.zeros(5)  # type: ignore[method-assign]
+    arrays = _tau_events()
+
+    with pytest.raises(RuntimeError, match="must give \\[channels, objects\\]"):
+        model.fake_factors(arrays, arrays["tau_type"] == 1, server)  # type: ignore[arg-type]
+
+
+def test_every_processor_logs_what_it_does_on_startup(
+    caplog: pytest.LogCaptureFixture, fake_factor_file: str, tau_backbone: FakeFactorBackbone
+) -> None:
+    SumFieldsProcessor(["el_charge"], "lep_charge", absolute=True)
+    SameSignCutProcessor(["el", "mu"], lepton_types=[1, 2])
+    ZCandidatesProcessor(["el"], [71.0, 111.0])
+    _fake_factor_processor(fake_factor_file)
+    _tau_processor()
+
+    # one line per processor, the fake factors say where they come from
+    expected = [
+        "[SumFieldsProcessor]",
+        "[SameSignCutProcessor]",
+        "[ZCandidatesProcessor]",
+        "[FakeFactorProcessor] Fake factors of ['el', 'tau'] from the histograms of",
+        "[FakeFactorProcessor] Fake factors from the models {'tau': 'tau.ckpt'}",
+    ]
+    for line in expected:
+        assert line in caplog.text

@@ -227,7 +227,7 @@ The positional `checkpoint_dir` is the run directory holding the top-k `*.ckpt` 
 !!! warning "Match `--top-k-mode` to your monitor"
     The default `min` fits loss-like monitors. When training monitors significance (`monitor_mode: max`), pass `--top-k-mode max` together with `--top-k`, otherwise the worst checkpoints are selected.
 
-**Weight averaging** (the default) averages the `state_dict` float tensors of all top-k checkpoints. Everything else (epoch counters, `hyper_parameters`, non-float buffers) is taken from the member with the best monitor value parsed from its filename. Optimizer, scheduler, and callback states are dropped since they do not correspond to the averaged weights. The result is an ordinary checkpoint that `validate`, `closure`, and `onnx-export` consume directly.
+**Weight averaging** (the default) averages the `state_dict` float tensors of all top-k checkpoints. Everything else (epoch counters, `hyper_parameters`, non-float buffers) is taken from the member with the best monitor value parsed from its filename. Optimizer, scheduler, and callback states are dropped since they do not correspond to the averaged weights. The result is an ordinary checkpoint that `validate`, `plot`, and `onnx-export` consume directly.
 
 **Ensemble mode** (`--ensemble`) keeps all member models and combines their predictions per event instead:
 
@@ -235,7 +235,7 @@ The positional `checkpoint_dir` is the run directory holding the top-k `*.ckpt` 
 - `mean_logit` averages raw logits
 - `max_confidence` returns, per event, the logits of the member whose top class probability is highest
 
-The ensemble checkpoint is inference-only. `validate`, `test`, and `closure` detect it and rebuild the ensemble automatically when it is set as `backbone_config.checkpoint.load`.
+The ensemble checkpoint is inference-only. `validate` and `test` detect it and rebuild the ensemble automatically when it is set as `backbone_config.checkpoint.load`, and `plot` when it is in `analysis_config.plot.checkpoints`.
 
 `onnx-export` also consumes the ensemble checkpoint directly. The exported graph runs all members and combines them exactly like the Python model, so the C++ side needs no changes.
 
@@ -258,29 +258,25 @@ Export a trained model as a single-source, single-task ONNX graph.
 
 Writes `<name>.onnx` and `<name>_metadata.json` (class labels, feature names).
 
-### `seesawml closure`
+### `seesawml plot`
 
-Run a trained model over ROOT files and plot closure discriminants.
-
-Runs inference over a ROOT ntuple (single source, single task), fills discriminant histograms, and saves validation plots to `ANALYSIS_ML_RESULTS_DIR`.
+Fill histograms of any inputs and of the model scores, and draw them. The command reads ROOT files,
+HDF5 piles and the other supported formats, and runs one event loop for each stage and each input of the
+[`analysis_config.plot`](../config/analysis.md#plot) block. With checkpoints, it scores the events with the training forward of the checkpoints,
+on the varlen or padded batches of the training. The command reads no other config group: the model, its inputs and
+its training split come from the checkpoints.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--run-name RUN_NAME` | Auto-generated `<experiment>_<model>_<timestamp>` | Overrides `experiment_config.run_name`. Closure outputs land at `<ANALYSIS_ML_RESULTS_DIR>/closure/<RUN_NAME>/<source>/`. Use this on the first run to give the directory a stable name. |
-| `--plot-only` | off | Skip the inference event loop and re-render the closure PDF from the merged hist pickle of a previous run. Requires `--run-name` to point at the existing directory. |
+| `--run-name RUN_NAME` | the training run of the checkpoints | The plots go to `<ANALYSIS_ML_RESULTS_DIR>/plots/<RUN_NAME>/<stage>/<input>/`. The default is the run name that the checkpoint saved, for the folds of a k-fold training without `_fold<k>`. Without checkpoints it is `plot_<time>`, so name the run to draw it again with `--plot-only`. |
+| `--plot-only` | off | Skip the event loops and draw the plots again from the `hists.p` files of the run. |
 
-!!! tip "Re-plotting an existing run"
-    Inference is expensive, plotting is cheap. Name the run on the first invocation, then re-plot as many times as you like without re-running inference.
+The event loops are slow and the plots are fast. Name the run once, then change the plot controls and draw again:
 
-    ```bash
-    # initial run, stable directory name
-    seesawml closure --run-name my_closure_v1
-
-    # tweak the plot config, then re-plot
-    seesawml closure --plot-only --run-name my_closure_v1
-    ```
-
-    `--plot-only` reads `<save_path>/merged/closure_merged_hists.p` directly and errors out if it is missing. Run the full closure first.
+```bash
+seesawml --config-name config plot --run-name plots_v1
+seesawml --config-name config plot --plot-only --run-name plots_v1 analysis_config.plot.plot_z=true
+```
 
 ---
 

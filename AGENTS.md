@@ -36,7 +36,7 @@ seesawml convert                    # ROOT to HDF5 piles, skip when loading ROOT
 seesawml prepare                    # scale, then weights, then quantiles
 seesawml train                      # checkpoints to ANALYSIS_ML_MODELS_DIR
 seesawml onnx-export                # .onnx plus a metadata json
-seesawml closure                    # inference over ROOT files, discriminant plots
+seesawml plot                       # histograms of the inputs and the model scores
 ```
 
 Required variables: `ANALYSIS_ML_OUTPUT_DIR`, `ANALYSIS_ML_CONFIG_DIR` (this is where the

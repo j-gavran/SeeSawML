@@ -21,7 +21,7 @@ defaults:
   - tasks_config: my_tasks
   - training_config: my_training
   - trackers_config: my_trackers
-  - inference_config: closure
+  - analysis_config: my_analysis
   - override hydra/hydra_logging: disabled
 
 min_logging_level: info  # debug, info, warning, error or critical - overrides --log-level
@@ -48,9 +48,9 @@ Each entry in `defaults` maps to a subdirectory of `ANALYSIS_ML_CONFIG_DIR`. The
 | `tasks_config` | `tasks_config/` | Task definitions, class list | `train`, `validate`, `test`, `onnx-export` |
 | `training_config` | `training_config/` | Optimizer, scheduler, EMA, loss settings | `train` |
 | `trackers_config` | `trackers_config/` | Monitoring tracker definitions | `train`, `validate`, `test` |
-| `inference_config` | `inference_config/` | Source name, discriminant config for inference | `closure` |
+| `analysis_config` | `analysis_config/` | Block `plot`: inputs, observables, regions and model scores of the plots | `plot` |
 
-`hdf5_config` and `inference_config` are optional. Omit them from `defaults` if the command does not need them.
+`hdf5_config` and `analysis_config` are optional. Omit them from `defaults` if the command does not need them.
 
 ## Switching Config Groups
 

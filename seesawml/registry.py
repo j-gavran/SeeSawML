@@ -350,6 +350,7 @@ def ensure_processors_registered() -> None:
     if _builtins_loaded["processors"]:
         return None
 
+    from seesawml.analysis import processors  # noqa: F401
     from seesawml.preprocessing import jet_features, source_processors  # noqa: F401
 
     _builtins_loaded["processors"] = True

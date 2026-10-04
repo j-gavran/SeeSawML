@@ -46,9 +46,9 @@ The basic workflow is five commands. Each command reads its settings from the YA
 
     Exports the model to ONNX.
 
-5.  [`closure`](start/run.md#seesawml-closure)
+5.  [`plot`](start/run.md#seesawml-plot)
 
-    Evaluates the model and plots the results.
+    Plots the inputs and the scores of the model.
 
 </div>
 
@@ -88,7 +88,7 @@ The [command reference](start/run.md) lists all commands and their flags.
 
 -   :material-shape-outline:{ .lg .middle } **Multi-modal inputs**
 
-    Particle (jet, leptons, ...), and event-level features each get their own embedder and modality ID. Optional field-attention pool for "what matters per object kind".
+    Particle (jet, leptons, ...), and event-level features each get their own embedder and modality ID.
 
 -   :material-target:{ .lg .middle } **Multi-task heads**
 
@@ -104,7 +104,7 @@ The [command reference](start/run.md) lists all commands and their flags.
 
 -   :material-chart-line:{ .lg .middle } **Deployment & tracking**
 
-    ONNX export with closure plotting, MLflow / Comet logging, HTCondor job submission, and a Hydra-style overridable config tree.
+    ONNX export, plots of any observable, MLflow / Comet logging, HTCondor job submission, and a Hydra-style overridable config tree.
 
 </div>
 
