@@ -1,23 +1,25 @@
-r"""ComposedSignificanceTrackerTask: the checkpoint monitor scores what deploys.
+r"""The classifier corrected by the weight head.
 
-The tracker mirrors the InferenceWrapper composition per batch -- per-(source, class)
-class-weight tilt removed, MDN conditional means multiplied in, floored -- and feeds the
-quantile-binned Asimov machinery. It consumes the FULL per-task logits dict
-(`needs_all_logits`), dispatched by `UnifiedLightningModule._update_trackers`.
+`WeightRegressionManager` composes the physical posterior, the trainer hands it to the trackers with
+`remove_priors`, and the significance and the two log-ratio tests read it.
 """
 
-from __future__ import annotations
-
+import math
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
+from seesawml.monitoring.tracker_tasks import PerSourceSignificanceTrackerTask, SignificanceTrackerTask
+from seesawml.monitoring.trackers import TrackerBuilder
 from seesawml.monitoring.weight_regression_trackers import (
-    ComposedSignificanceTrackerTask,
-    PerSourceComposedSignificanceTrackerTask,
+    LogRatioLinearityTrackerTask,
+    LogRatioReweightingTrackerTask,
 )
+from seesawml.training.unified import UnifiedLightningModule
 
 _K = 3
 _PSCW = [[2.0, 0.5, 1.0], [4.0, 0.25, 1.0]]
@@ -27,151 +29,125 @@ _GROUPS = {"grp": {"signal": ["sig"], "background": ["bkg1", "bkg2"]}}
 
 
 class _View:
-    def __init__(self, y: torch.Tensor, w: torch.Tensor, source_name_index: int = 0) -> None:
+    def __init__(
+        self,
+        y: torch.Tensor,
+        w: torch.Tensor,
+        source_name_index: int = 0,
+        metadata: dict[str, torch.Tensor] | None = None,
+        inputs: dict[str, dict[str, torch.Tensor]] | None = None,
+    ) -> None:
         self.y = y.long()
         self.w = w.float()
-        self.inputs: dict = {}
+        self.metadata = {} if metadata is None else metadata
+        self.inputs = {} if inputs is None else inputs
         self.source_name_indices = torch.full_like(self.y, source_name_index, dtype=torch.long)
 
 
-class _Model:
-    def __init__(self) -> None:
-        self.tasks = [
-            ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW),
-            MDNWeightRegressionTask(
-                n_classes=_K,
-                n_components=2,
-                sigma_eps=1e-6,
-                task_name="weight_reg",
-                lambda_per_source_class=_LAMBDA,
-            ),
-        ]
+def _tasks() -> list[Any]:
+    return [
+        ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW),
+        MDNWeightRegressionTask(
+            n_classes=_K,
+            n_components=2,
+            sigma_eps=1e-6,
+            task_name="weight_reg",
+            lambda_per_source_class=_LAMBDA,
+        ),
+    ]
 
 
-def _tracker(**overrides) -> ComposedSignificanceTrackerTask:
-    kwargs: dict[str, Any] = dict(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg", n_bins=10)
-    kwargs.update(overrides)
-    tracker = ComposedSignificanceTrackerTask(**kwargs)
-    tracker.bound_task = "classification"
-    tracker.bind_model(_Model())
-    return tracker
+def _manager() -> WeightRegressionManager:
+    return WeightRegressionManager(_tasks(), "classification", "weight_reg", 1.0e-4)
 
 
-def test_needs_all_logits_flag() -> None:
-    assert ComposedSignificanceTrackerTask.needs_all_logits is True
+# --------------------------------------------------------------------------------------
+# the composition
+# --------------------------------------------------------------------------------------
 
 
-def test_update_composes_physical_posterior() -> None:
+def test_manager_composes_the_physical_posterior() -> None:
     torch.manual_seed(0)
-    tracker = _tracker()
-    model = _Model()
-    weight_task = model.tasks[1]
+    manager = _manager()
 
-    B = 32
-    cls_logits = torch.randn(B, _K)
-    w_logits = torch.randn(B, _K * 2 * 3) * 0.3
-    view = _View(y=torch.randint(0, _K, (B,)), w=torch.rand(B), source_name_index=1)
+    n = 32
+    cls_logits = torch.randn(n, _K)
+    w_logits = torch.randn(n, _K * 2 * 3) * 0.3
+    view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n), source_name_index=1)
 
-    tracker.update({"classification": cls_logits, "weight_reg": w_logits}, view)
+    composed = manager({"classification": cls_logits, "weight_reg": w_logits}, view.source_name_indices)
 
     # manual composition with source row 1
     q_logits = cls_logits - torch.log(torch.tensor(_PSCW[1]))
-    w_bar = weight_task.predicted_weight_all(w_logits, view.source_name_indices)
+    w_bar = manager.head.predicted_weight_all(w_logits, view.source_name_indices)
     floor = 1.0e-4 * torch.tensor(_LAMBDA)[view.source_name_indices]
     expected = torch.softmax(q_logits + torch.log(torch.clamp(w_bar, min=floor)), dim=-1)
 
-    assert torch.allclose(tracker._probs_chunks[0], expected, atol=1e-6)
+    assert torch.allclose(torch.softmax(composed, dim=-1), expected, atol=1e-6)
 
 
-def test_compute_emits_significance_and_floored_fraction() -> None:
-    torch.manual_seed(1)
-    tracker = _tracker()
-
-    B = 256
-    cls_logits = torch.randn(B, _K)
-    # separate signal a bit so Z is nonzero
-    y = torch.randint(0, _K, (B,))
-    cls_logits[y == 0, 0] += 2.0
-    w_logits = torch.randn(B, _K * 2 * 3) * 0.3
-    view = _View(y=y, w=torch.rand(B) + 0.1)
-
-    tracker.update({"classification": cls_logits, "weight_reg": w_logits}, view)
-    out = tracker.compute()
-
-    assert "integrated_grp" in out
-    assert torch.isfinite(out["integrated_grp"])
-    assert out["integrated_grp"] > 0
-    assert "floored_fraction" in out
-    assert 0.0 <= out["floored_fraction"].item() <= 1.0
-
-
-def test_unbound_model_raises_on_update() -> None:
-    tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES)
-    view = _View(y=torch.zeros(1), w=torch.ones(1))
-    with pytest.raises(RuntimeError, match="bind_model"):
-        tracker.update({"classification": torch.zeros(1, _K)}, view)
-
-
-def test_bind_model_missing_weight_task_raises() -> None:
-    class _NoWeight:
-        tasks = [ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW)]
-
-    tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
+def test_manager_missing_weight_task_raises() -> None:
     with pytest.raises(ValueError, match="'weight_reg' is not on this model"):
-        tracker.bind_model(_NoWeight())
+        WeightRegressionManager(
+            [ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW)], "classification", "weight_reg", 1.0e-4
+        )
 
 
-def test_bind_model_missing_classifier_task_raises() -> None:
-    class _NoClassifier:
-        tasks = [
-            MDNWeightRegressionTask(
-                n_classes=_K,
-                n_components=2,
-                task_name="weight_reg",
-                lambda_per_source_class=[_LAMBDA[0]],
-            )
-        ]
-
-    tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
-    tracker.bound_task = "classification"
+def test_manager_missing_classifier_task_raises() -> None:
+    weight_head = MDNWeightRegressionTask(
+        n_classes=_K, n_components=2, task_name="weight_reg", lambda_per_source_class=[_LAMBDA[0]]
+    )
     with pytest.raises(ValueError, match="Task 'classification' is not on this model"):
-        tracker.bind_model(_NoClassifier())
+        WeightRegressionManager([weight_head], "classification", "weight_reg", 1.0e-4)
 
 
-def test_trainer_dispatch_passes_full_dict() -> None:
-    """`_update_trackers` hands needs_all_logits trackers the whole per-task dict."""
-    from seesawml.training.unified import UnifiedLightningModule
+def test_manager_composes_a_single_logit_binary_classifier() -> None:
+    """A binary ClassificationTask emits ONE logit, the manager reads it as `[0, z]`, so it does not cancel."""
+    tasks = [
+        ClassificationTask(n_classes=2),  # output_dim == 1
+        MDNWeightRegressionTask(
+            n_classes=2, n_components=2, task_name="weight_reg", lambda_per_source_class=[[0.5, 1.0]]
+        ),
+    ]
+    manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
 
-    tracker = _tracker()
-    seen: list = []
-    original = tracker.update
+    source = torch.zeros(2, dtype=torch.long)
+    weight_logits = torch.zeros(2, 2 * 2 * 3)
+    low = torch.softmax(manager({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, source), -1)
+    high = torch.softmax(manager({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, source), -1)
 
-    def _spy(logits: Any, view: Any) -> Any:
-        seen.append(type(logits))
-        return original(logits, view)
+    assert bool((high[:, 1] > low[:, 1]).all())
 
-    tracker.update = _spy  # type: ignore[method-assign, assignment]
 
-    class _Shim:
-        trackers = [tracker]
-        _tracker_composition: dict = {}
+def test_manager_rejects_a_zero_class_weight() -> None:
+    """log() of a zero class weight would poison the composed posterior with -inf."""
+    tasks = [
+        ClassificationTask(n_classes=_K, per_source_class_weight=[[1.0, 0.0, 2.0]]),
+        MDNWeightRegressionTask(
+            n_classes=_K, n_components=2, task_name="weight_reg", lambda_per_source_class=[_LAMBDA[0]]
+        ),
+    ]
+    manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
+    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K * 2 * 3)}
 
-        def _resolve_tracker_task_name(self, t):
-            raise AssertionError("must not resolve a single task for needs_all_logits trackers")
+    with pytest.raises(ValueError, match="undefined"):
+        manager(logits, torch.zeros(2, dtype=torch.long))
 
-    view = _View(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
-    logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K * 2 * 3)}
-    UnifiedLightningModule._update_trackers(_Shim(), logits, view)  # type: ignore[arg-type]
 
-    assert seen == [dict]
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_composition_eps_must_be_finite(bad: float) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        WeightRegressionManager(_tasks(), "classification", "weight_reg", bad)
+
+
+# --------------------------------------------------------------------------------------
+# the trainer hands the composed logits to the trackers with `remove_priors`
+# --------------------------------------------------------------------------------------
 
 
 def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
     """Only the trackers with `remove_priors` read the composed logits, the others the classifier logits."""
-    from seesawml.models.tasks.weight_head import WeightRegressionManager
-    from seesawml.training.unified import UnifiedLightningModule
-
-    manager = WeightRegressionManager(_Model().tasks, "classification", "weight_reg", 1.0e-4)
+    manager = _manager()
     seen: dict[str, torch.Tensor] = {}
 
     class _Recorder:
@@ -210,11 +186,9 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
 def test_flush_gives_corrected_metrics_their_own_keys() -> None:
     """Two copies of a tracker, one with `remove_priors`, log under different keys."""
     from seesawml.monitoring.tracker_tasks import BackgroundRejectionTrackerTask
-    from seesawml.training.unified import UnifiedLightningModule
 
-    groups = {"grp": {"signal": ["sig"], "background": ["bkg1", "bkg2"]}}
-    plain = BackgroundRejectionTrackerTask(signal_groups=groups, classes=_CLASSES, name="rej")
-    corrected = BackgroundRejectionTrackerTask(signal_groups=groups, classes=_CLASSES, name="rej_corrected")
+    plain = BackgroundRejectionTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, name="rej")
+    corrected = BackgroundRejectionTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, name="rej_corrected")
     corrected.remove_priors = True
 
     logged: dict[str, object] = {}
@@ -228,11 +202,10 @@ def test_flush_gives_corrected_metrics_their_own_keys() -> None:
         class trainer:
             is_global_zero = True
 
-        def log(self, key, value, **kwargs):
+        def log(self, key: str, value: object, **kwargs: Any) -> None:
             logged[key] = value
 
-    y = torch.tensor([0, 0, 1, 1, 2, 2])
-    view = _View(y=y, w=torch.ones(6))
+    view = _View(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
     for tracker in (plain, corrected):
         tracker.update(torch.randn(6, _K), view)
 
@@ -242,172 +215,321 @@ def test_flush_gives_corrected_metrics_their_own_keys() -> None:
     assert "val_metrics/rej_eff50_grp_corrected" in logged
 
 
-def test_primary_metric_keeps_monitorable_key() -> None:
-    """Single signal group: the headline Z collapses to `val_metrics/<name>` even though
-    `floored_fraction` is logged alongside (the checkpoint monitor depends on this)."""
-    tracker = _tracker()
-    assert tracker.primary_metric == "integrated_grp"
-
-    logged: dict[str, object] = {}
-
-    class _Shim:
-        trackers = [tracker]
-        plot_dir = None
-        current_epoch = 0
-        global_step = 0
-
-        class trainer:
-            is_global_zero = True
-
-        def log(self, key, value, **kwargs):
-            logged[key] = value
-
-    B = 64
-    y = torch.randint(0, _K, (B,))
-    cls_logits = torch.randn(B, _K)
-    cls_logits[y == 0, 0] += 2.0
-    view = _View(y=y, w=torch.rand(B) + 0.1)
-    tracker.update({"classification": cls_logits, "weight_reg": torch.randn(B, _K * 2 * 3) * 0.3}, view)
-
-    from seesawml.training.unified import UnifiedLightningModule
-
-    UnifiedLightningModule._flush_trackers(_Shim(), "val")  # type: ignore[arg-type]
-
-    assert f"val_metrics/{tracker.task_name}" in logged
-    assert "val_metrics/floored_fraction" in logged
-
-
 # --------------------------------------------------------------------------------------
-# per-source variant
+# the significance on the corrected classifier
 # --------------------------------------------------------------------------------------
 
 
-def _per_source_tracker(**overrides) -> PerSourceComposedSignificanceTrackerTask:
-    kwargs: dict[str, Any] = dict(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg", n_bins=10)
-    kwargs.update(overrides)
-    tracker = PerSourceComposedSignificanceTrackerTask(**kwargs)
-    tracker.bound_task = "classification"
-    tracker.bind_model(_Model())
-    tracker.bind_source_names({0: "Run2", 1: "Run3"})
+def _two_source_toy() -> list[tuple[torch.Tensor, _View]]:
+    """The composed logits and the view of two sources of 512 random events each."""
+    manager = _manager()
+    torch.manual_seed(0)
+
+    batches: list[tuple[torch.Tensor, _View]] = []
+    for source in (0, 1):
+        view = _View(y=torch.randint(0, _K, (512,)), w=torch.rand(512) + 0.5, source_name_index=source)
+        logits = {"classification": torch.randn(512, _K), "weight_reg": torch.randn(512, _K * 2 * 3)}
+        batches.append((manager(logits, view.source_name_indices), view))
+
+    return batches
+
+
+def test_corrected_significance_matches_the_composed_significance_it_replaces() -> None:
+    """The numbers of `composed_significance` and `per_source_composed_significance` on this toy, before removal."""
+    pooled = SignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, n_bins=10)
+    pooled.remove_priors = True
+    per_source = PerSourceSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, n_bins=10)
+    per_source.remove_priors = True
+    per_source.bind_source_names({0: "Run2", 1: "Run3"})
+
+    for composed, view in _two_source_toy():
+        pooled.update(composed, view)
+        per_source.update(composed, view)
+
+    assert float(pooled.compute()["integrated_grp"]) == pytest.approx(12.06861400604248, rel=1e-6)
+    per_source_out = per_source.compute()
+    assert float(per_source_out["integrated_grp_Run2"]) == pytest.approx(7.862858772277832, rel=1e-6)
+    assert float(per_source_out["integrated_grp_Run3"]) == pytest.approx(9.360713005065918, rel=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["Significance", "PerSourceSignificance"])
+def test_builder_sets_remove_priors_on_the_significance(kind: str) -> None:
+    config = {"z": {"kind": kind, "signal_groups": _GROUPS, "classes": _CLASSES, "remove_priors": True}}
+    (tracker,) = TrackerBuilder(config).build()
+
+    assert tracker.remove_priors is True and tracker.corrected_suffix == "_corrected"
+
+
+@pytest.mark.parametrize("kind", ["predicted_weight", "composed_significance", "per_source_composed_significance"])
+def test_removed_weight_head_trackers_are_unknown(kind: str) -> None:
+    with pytest.raises(ValueError, match="unknown kind"):
+        TrackerBuilder({"old": {"kind": kind}}).build()
+
+
+# --------------------------------------------------------------------------------------
+# the two log-ratio tests
+# --------------------------------------------------------------------------------------
+
+_BINARY = {"sig": 0, "bkg": 1}
+_BINARY_GROUPS = {"sig_vs_bkg": {"signal": ["sig"], "background": ["bkg"]}}
+
+
+def _binary_toy(
+    n: int, seed: int, log_odds_scale: float = 1.0, signal_weight_scale: float = 1.0
+) -> tuple[torch.Tensor, _View]:
+    """Signal `x ~ N(1, 1)` against background `x ~ N(-1, 1)`, so `D = log p_S / p_B = 2x`.
+
+    The composed logits `[L, 0]` hold the right `L = D + c` with `c = log Y_S / Y_B`, unless `log_odds_scale`
+    stretches `D` or `signal_weight_scale` changes the signal weights the posterior does not know about.
+    """
+    generator = torch.Generator().manual_seed(seed)
+    x = torch.cat([torch.randn(n, generator=generator) + 1.0, torch.randn(n, generator=generator) - 1.0])
+    y = torch.cat([torch.zeros(n), torch.ones(n)])
+
+    signal_weight, background_weight = 1.0e-3, 2.0
+    c = math.log(signal_weight / background_weight)
+    w = torch.cat([torch.full((n,), signal_weight * signal_weight_scale), torch.full((n,), background_weight)])
+
+    log_odds = log_odds_scale * 2.0 * x.double() + c
+    logits = torch.stack([log_odds, torch.zeros_like(log_odds)], dim=1)
+    return logits, _View(y=y, w=w, metadata={"x": x})
+
+
+def _linearity(**kwargs: Any) -> LogRatioLinearityTrackerTask:
+    tracker = LogRatioLinearityTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY, **kwargs)
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2"})
     return tracker
 
 
-def test_per_source_composed_emits_one_key_per_source() -> None:
-    """Each era gets its own integrated Z, plus the shared floor diagnostic."""
-    tracker = _per_source_tracker()
+def _reweighting(**kwargs: Any) -> LogRatioReweightingTrackerTask:
+    histograms = {"x": {"bins": 20, "range": [-3.0, 5.0]}}
+    tracker = LogRatioReweightingTrackerTask(
+        signal_groups=_BINARY_GROUPS, classes=_BINARY, histograms=histograms, plot=True, **kwargs
+    )
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2"})
+    return tracker
 
-    torch.manual_seed(0)
-    for sid in (0, 1):
-        n = 256
-        view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n) + 0.5, source_name_index=sid)
-        tracker.update(
-            {"classification": torch.randn(n, _K), "weight_reg": torch.randn(n, _K * 2 * 3)},
-            view,
-        )
+
+def test_linearity_of_a_right_log_ratio() -> None:
+    tracker = _linearity()
+    logits, view = _binary_toy(200_000, seed=0)
+    tracker.update(logits, view)
+
+    chi2ndf = float(tracker.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"])
+    result = tracker._cached[("Run2", "sig_vs_bkg")]
+
+    assert 0.3 < chi2ndf < 2.5
+    assert result["slope"] == pytest.approx(1.0, abs=0.03)
+
+
+def test_linearity_merges_bins_until_both_sides_have_enough_events() -> None:
+    """With 100 events per class no single bin of `L` holds 10 events of both sides, so neighbouring
+    bins add up, and every merged bin reaches the threshold on both sides."""
+    tracker = _linearity()
+    logits, view = _binary_toy(100, seed=11)
+    tracker.update(logits, view)
+    tracker.compute()
+
+    result = tracker._cached[("Run2", "sig_vs_bkg")]
+    assert len(result["d"]) >= 2
+    assert np.all(np.diff(result["d"]) > 0.0)
+    # equal weights per class: sigma^2 = 1 / n_S + 1 / n_B, at most 2 / 10 with both sides at the threshold
+    assert np.all(result["sigma"] <= math.sqrt(2.0 / tracker.neff_threshold) + 1e-9)
+
+
+@pytest.mark.parametrize(("log_odds_scale", "signal_weight_scale"), [(0.5, 1.0), (1.0, 1.2)])
+def test_linearity_finds_a_wrong_log_ratio(log_odds_scale: float, signal_weight_scale: float) -> None:
+    """A stretched `D`, or signal weights the posterior does not know about (a wrong `c`)."""
+    tracker = _linearity()
+    logits, view = _binary_toy(200_000, seed=0, log_odds_scale=log_odds_scale, signal_weight_scale=signal_weight_scale)
+    tracker.update(logits, view)
+
+    assert float(tracker.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"]) > 10.0
+
+
+def test_linearity_per_source_and_per_group() -> None:
+    """Three classes, one group per background class against the signal, two sources."""
+    groups = {
+        "sig_vs_bkg1": {"signal": ["sig"], "background": ["bkg1"]},
+        "sig_vs_bkg2": {"signal": ["sig"], "background": ["bkg2"]},
+    }
+    tracker = LogRatioLinearityTrackerTask(signal_groups=groups, classes=_CLASSES)
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2", 1: "Run3"})
+
+    generator = torch.Generator().manual_seed(1)
+    means = torch.tensor([1.0, -1.0, -3.0])
+    for source in (0, 1):
+        y = torch.arange(_K).repeat_interleave(50_000)
+        x = torch.randn(y.shape[0], generator=generator) + means[y]
+        # composed logits log(Y_k p_k(x)) with unit weights: the Gaussian log densities
+        logits = -0.5 * (x.view(-1, 1) - means.view(1, -1)) ** 2
+        tracker.update(logits, _View(y=y, w=torch.ones(y.shape[0]), source_name_index=source))
 
     out = tracker.compute()
-    assert {"integrated_grp_Run2", "integrated_grp_Run3", "floored_fraction"} <= set(out)
-    for key in ("integrated_grp_Run2", "integrated_grp_Run3"):
-        assert torch.isfinite(out[key])
+    assert set(out) == {
+        "linearity_chi2ndf_sig_vs_bkg1_Run2",
+        "linearity_chi2ndf_sig_vs_bkg2_Run2",
+        "linearity_chi2ndf_sig_vs_bkg1_Run3",
+        "linearity_chi2ndf_sig_vs_bkg2_Run3",
+    }
+    for value in out.values():
+        assert 0.3 < float(value) < 2.5
 
 
-def test_per_source_composed_matches_the_pooled_composition() -> None:
-    """Both trackers compose identically -- one source in, the numbers agree."""
-    torch.manual_seed(0)
-    n = 512
-    view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n) + 0.5, source_name_index=1)
-    logits = {"classification": torch.randn(n, _K), "weight_reg": torch.randn(n, _K * 2 * 3)}
+def test_linearity_state_does_not_grow_and_two_batches_fill_as_one() -> None:
+    logits, view = _binary_toy(20_000, seed=2)
 
-    pooled = _tracker()
-    pooled.update(logits, view)
-    pooled_out = pooled.compute()
+    one = _linearity()
+    one.update(logits, view)
 
-    per_source = _per_source_tracker()
-    per_source.update(logits, view)
-    per_source_out = per_source.compute()
+    two = _linearity()
+    half = 20_000
+    for part in (slice(0, half), slice(half, 2 * half)):
+        part_view = _View(y=view.y[part], w=view.w[part])
+        two.update(logits[part], part_view)
 
-    assert per_source_out["integrated_grp_Run3"] == pytest.approx(float(pooled_out["integrated_grp"]), rel=1e-6)
-    assert per_source_out["floored_fraction"] == pytest.approx(float(pooled_out["floored_fraction"]), rel=1e-9)
+    assert one._histogram.shape == (1, 1, 2, 2, one.log_odds_bins + 2)
+    assert torch.allclose(one._histogram, two._histogram)
+    assert torch.allclose(one._background_exp, two._background_exp)
 
 
-def test_per_source_composed_needs_all_logits() -> None:
-    assert PerSourceComposedSignificanceTrackerTask.needs_all_logits is True
+def test_log_ratio_trackers_need_remove_priors() -> None:
+    tracker = LogRatioLinearityTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY)
+    with pytest.raises(ValueError, match="remove_priors"):
+        tracker.bind_source_names({0: "Run2"})
 
 
-def test_per_source_composed_plots_per_source(tmp_path) -> None:
-    tracker = _per_source_tracker(plot=True)
-
-    torch.manual_seed(0)
-    for sid in (0, 1):
-        n = 256
-        view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n) + 0.5, source_name_index=sid)
-        tracker.update(
-            {"classification": torch.randn(n, _K), "weight_reg": torch.randn(n, _K * 2 * 3)},
-            view,
-        )
-
+def test_linearity_plots(tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+    tracker = _linearity(plot=True)
+    logits, view = _binary_toy(20_000, seed=3)
+    tracker.update(logits, view)
     tracker.compute()
     tracker.plot(str(tmp_path), postfix="val")
-    written = {p.name for p in tmp_path.glob("*.pdf")}
-    assert any("Run2" in name for name in written)
-    assert any("Run3" in name for name in written)
+
+    written = {path.name for path in tmp_path.glob("*.pdf")}
+    assert written == {"linearity_sig_vs_bkg_Run2_val.pdf", "linearity_residual_sig_vs_bkg_Run2_val.pdf"}
 
 
-def test_bind_model_composes_a_single_logit_binary_classifier() -> None:
-    """A binary ClassificationTask emits ONE logit. Broadcasting it across the two weight
-    means would cancel in the softmax, so the manager reads it as `[0, z]` instead."""
+def test_reweighted_signal_reproduces_the_background() -> None:
+    tracker = _reweighting()
+    logits, view = _binary_toy(200_000, seed=4)
+    tracker.update(logits, view)
+    tracker.compute()
 
-    class _Binary:
-        tasks = [
-            ClassificationTask(n_classes=2),  # output_dim == 1
-            MDNWeightRegressionTask(
-                n_classes=2, n_components=2, task_name="weight_reg", lambda_per_source_class=[[0.5, 1.0]]
-            ),
-        ]
-
-    tracker = ComposedSignificanceTrackerTask(
-        signal_groups={"grp": {"signal": ["sig"], "background": ["bkg"]}},
-        classes={"sig": 0, "bkg": 1},
-        weight_task="weight_reg",
+    (page,) = tracker._cached[("Run2", "sig_vs_bkg")]
+    filled = page["background"] > 0.0
+    ratio = page["reweighted"][filled] / page["background"][filled]
+    error = ratio * np.sqrt(
+        (page["reweighted_error"][filled] / page["reweighted"][filled]) ** 2
+        + (page["background_error"][filled] / page["background"][filled]) ** 2
     )
-    tracker.bound_task = "classification"
-    tracker.bind_model(_Binary())
 
-    view = _View(y=torch.tensor([0, 1]), w=torch.ones(2))
-    weight_logits = torch.zeros(2, 2 * 2 * 3)
-    low = tracker._composed_probs({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, view)
-    high = tracker._composed_probs({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, view)
-
-    # the classifier logit moves the posterior of class 1, it does not cancel
-    assert bool((high[:, 1] > low[:, 1]).all())
+    assert np.all(np.abs(ratio - 1.0) < 5.0 * error)
 
 
-def test_update_rejects_a_zero_class_weight() -> None:
-    """log() of a zero class weight would poison the composed posterior with -inf."""
+def test_reweighting_respects_the_d_window() -> None:
+    """With the window above every event nothing fills, with the window open the background is complete."""
+    logits, view = _binary_toy(10_000, seed=5)
 
-    class _BadWeights:
-        tasks = [
-            ClassificationTask(n_classes=_K, per_source_class_weight=[[1.0, 0.0, 2.0]]),
-            MDNWeightRegressionTask(
-                n_classes=_K, n_components=2, task_name="weight_reg", lambda_per_source_class=[_LAMBDA[0]]
-            ),
-        ]
+    closed = _reweighting(d_range=[100.0, None])
+    closed.update(logits, view)
+    closed.compute()
+    (page,) = closed._cached[("Run2", "sig_vs_bkg")]
+    assert page["background"].sum() == 0.0 and page["reweighted"].sum() == 0.0
 
-    tracker = ComposedSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg")
-    tracker.bound_task = "classification"
-    tracker.bind_model(_BadWeights())
-    view = _View(y=torch.zeros(2), w=torch.ones(2))
-    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K * 2 * 3)}
-    with pytest.raises(ValueError, match="undefined"):
+    opened = _reweighting(d_range=[None, None], neff_threshold=0.0)
+    opened.update(logits, view)
+    opened.compute()
+    (page,) = opened._cached[("Run2", "sig_vs_bkg")]
+    inside = (view.metadata["x"] >= -3.0) & (view.metadata["x"] < 5.0) & (view.y == 1)
+    assert page["background"].sum() == pytest.approx(float(view.w[inside].double().sum()))
+
+
+def test_reweighting_drops_the_bins_where_the_signal_is_too_thin() -> None:
+    """Far into the background a few signal events cannot stand in for it, so those bins of `L` are dropped
+    on both sides, and what is left closes."""
+    logits, view = _binary_toy(2000, seed=12)
+    pages = {}
+    for threshold in (0.0, 10.0):
+        tracker = _reweighting(d_range=[None, None], neff_threshold=threshold)
         tracker.update(logits, view)
+        tracker.compute()
+        (pages[threshold],) = tracker._cached[("Run2", "sig_vs_bkg")]
+
+    kept = pages[10.0]
+    assert kept["background"].sum() < 0.8 * pages[0.0]["background"].sum()
+    assert kept["reweighted"].sum() == pytest.approx(kept["background"].sum(), rel=0.05)
 
 
-def test_composition_eps_must_be_finite() -> None:
-    """`nan <= 0` is False -- a sign-only guard accepted nan/inf composition_eps."""
-    for bad in (float("nan"), float("inf")):
-        tracker = ComposedSignificanceTrackerTask(
-            signal_groups=_GROUPS, classes=_CLASSES, weight_task="weight_reg", composition_eps=bad
-        )
-        tracker.bound_task = "classification"
-        with pytest.raises(ValueError, match="finite"):
-            tracker.bind_model(_Model())
+def test_reweighting_object_field_fills_once_per_object() -> None:
+    histograms = {"el_pt": {"bins": 4, "range": [0.0, 4.0]}}
+    tracker = LogRatioReweightingTrackerTask(
+        signal_groups=_BINARY_GROUPS,
+        classes=_BINARY,
+        histograms=histograms,
+        plot=True,
+        d_range=[None, None],
+        neff_threshold=0.0,
+    )
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2"})
+
+    # three background events with 2, 0 and 1 electrons, and a signal event without one (it sets c)
+    inputs = {"el": {"el_pt": torch.tensor([0.5, 1.5, 2.5]), "cu_seqlens": torch.tensor([0, 2, 2, 3, 3])}}
+    view = _View(y=torch.tensor([1, 1, 1, 0]), w=torch.tensor([1.0, 2.0, 4.0, 1.0]), inputs=inputs)
+    tracker.update(torch.zeros(4, 2), view)
+    tracker.compute()
+
+    (page,) = tracker._cached[("Run2", "sig_vs_bkg")]
+    assert page["background"].tolist() == [1.0, 1.0, 4.0, 0.0]
+
+
+def test_reweighting_object_field_of_the_padded_layout_fills_the_valid_objects() -> None:
+    histograms = {"el_pt": {"bins": 4, "range": [0.0, 4.0]}}
+    tracker = LogRatioReweightingTrackerTask(
+        signal_groups=_BINARY_GROUPS,
+        classes=_BINARY,
+        histograms=histograms,
+        plot=True,
+        d_range=[None, None],
+        neff_threshold=0.0,
+    )
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2"})
+
+    # the events of the varlen test, padded to two electrons: the padded slots hold 3.5 and must not fill
+    el_pt = torch.tensor([[0.5, 1.5], [3.5, 3.5], [2.5, 3.5], [3.5, 3.5]])
+    valid = torch.tensor([[True, True], [False, False], [True, False], [False, False]])
+    view = _View(
+        y=torch.tensor([1, 1, 1, 0]),
+        w=torch.tensor([1.0, 2.0, 4.0, 1.0]),
+        inputs={"el": {"el_pt": el_pt, "valid": valid}},
+    )
+    tracker.update(torch.zeros(4, 2), view)
+    tracker.compute()
+
+    (page,) = tracker._cached[("Run2", "sig_vs_bkg")]
+    assert page["background"].tolist() == [1.0, 1.0, 4.0, 0.0]
+
+
+def test_reweighting_missing_field_lists_the_fields() -> None:
+    tracker = _reweighting()
+    view = _View(y=torch.zeros(2), w=torch.ones(2), metadata={"mll": torch.ones(2)})
+
+    with pytest.raises(KeyError, match="'x' is not in the batch.*mll"):
+        tracker.update(torch.zeros(2, 2), view)
+
+
+def test_reweighting_plots(tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+    tracker = _reweighting()
+    logits, view = _binary_toy(20_000, seed=6)
+    tracker.update(logits, view)
+    tracker.compute()
+    tracker.plot(str(tmp_path), postfix="val")
+
+    assert {path.name for path in tmp_path.glob("*.pdf")} == {"reweighting_sig_vs_bkg_Run2_val.pdf"}

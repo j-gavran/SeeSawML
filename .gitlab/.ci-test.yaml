@@ -81,7 +81,6 @@ test:
         - tests/training/test_pretrained.py
         - tests/training/test_topk_model_average.py
         - tests/training/test_tracker_tasks.py
-        - tests/training/test_weight_regression_trackers.py
         - tests/training/test_z_per_class.py
         # dataset tests
         - tests/dataset/test_label_processor.py

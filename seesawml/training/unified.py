@@ -589,12 +589,6 @@ class UnifiedLightningModule(L.LightningModule):
         composed: dict[str, torch.Tensor] = {}
 
         for tracker in self.trackers:
-            # multi-head trackers (e.g. the composed-posterior significance) consume
-            # every task's logits at once instead of one bound task's tensor
-            if getattr(tracker, "needs_all_logits", False):
-                tracker.update(logits, view)
-                continue
-
             task_name = self._resolve_tracker_task_name(tracker)
             if getattr(tracker, "remove_priors", False):
                 if task_name not in composed:

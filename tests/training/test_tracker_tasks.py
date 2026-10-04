@@ -16,6 +16,7 @@ from seesawml.monitoring.tracker_tasks import (
     MulticlassConfusionMatrixTrackerTask,
     PerSourceBackgroundRejectionTrackerTask,
     PerSourceMulticlassAUROCTrackerTask,
+    PerSourceMulticlassConfusionMatrixTrackerTask,
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
@@ -769,6 +770,102 @@ def test_auroc_remove_priors_plots_the_prior_free_scores() -> None:
     np.testing.assert_allclose(y_pred, [[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]], rtol=1e-6)
 
 
+def _mirrored_sources() -> list[tuple[torch.Tensor, _View]]:
+    """Composed logits of two sources with mirrored class totals, `Y = [2, 198]` and `Y = [198, 2]`.
+
+    Each event has `p(x|true class) = 0.9`. With the totals of its own source removed every event is
+    classified right. The totals of both sources together are `[200, 200]`, removing them leaves the
+    decision to the totals, which picks the wrong class for half of the events.
+    """
+    likelihood = torch.tensor([[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]])
+    y = torch.tensor([0, 0, 1, 1])
+
+    batches: list[tuple[torch.Tensor, _View]] = []
+    for source_id, totals in enumerate((torch.tensor([2.0, 198.0]), torch.tensor([198.0, 2.0]))):
+        # two events per class, each with half of its class total
+        batches.append((torch.log(totals * likelihood), _View(y=y, source_id=source_id, w=totals[y] / 2.0)))
+
+    return batches
+
+
+def test_per_source_confusion_matrix_removes_the_priors_of_each_source() -> None:
+    pooled = MulticlassConfusionMatrixTrackerTask(n_classes=2)
+    pooled.remove_priors = True
+    tracker = PerSourceMulticlassConfusionMatrixTrackerTask(n_classes=2, plot=True)
+    tracker.remove_priors = True
+    for logits, view in _mirrored_sources():
+        pooled.update(logits, view)
+        tracker.update(logits, view)
+
+    assert float(pooled.compute()["accuracy"]) == pytest.approx(0.5)
+
+    metrics = tracker.compute()
+    assert {key: float(value) for key, value in metrics.items()} == {"accuracy_source_0": 1.0, "accuracy_source_1": 1.0}
+
+    assert tracker._plot_cache is not None
+    counts, weighted = tracker._plot_cache["source_0"]
+    np.testing.assert_array_equal(counts, [[2, 0], [0, 2]])
+    assert weighted is not None
+    np.testing.assert_allclose(weighted, [[2.0, 0.0], [0.0, 198.0]])
+
+
+def test_per_source_auroc_plots_the_prior_free_scores_of_each_source() -> None:
+    tracker = PerSourceMulticlassAUROCTrackerTask(n_classes=2, plot=True, weighted=True)
+    tracker.remove_priors = True
+    for logits, view in _mirrored_sources():
+        tracker.update(logits, view)
+
+    assert set(tracker.compute()) == {"source_0", "source_1"}
+    assert tracker._plot_cache is not None
+    for key in ("source_0", "source_1"):
+        y_pred, _, _ = tracker._plot_cache[key]
+        np.testing.assert_allclose(y_pred, [[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]], rtol=1e-6)
+
+
+_PER_SOURCE_TRACKERS = {
+    "auroc": lambda: PerSourceMulticlassAUROCTrackerTask(n_classes=2, plot=True),
+    "confmat": lambda: PerSourceMulticlassConfusionMatrixTrackerTask(n_classes=2, plot=True),
+    "rejection": lambda: PerSourceBackgroundRejectionTrackerTask(
+        signal_groups={"grp": {"signal": ["sig"], "background": ["bkg"]}}, classes=["sig", "bkg"]
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_PER_SOURCE_TRACKERS))
+def test_per_source_remove_priors_skips_a_source_without_a_class(name: str) -> None:
+    tracker = _PER_SOURCE_TRACKERS[name]()
+    tracker.remove_priors = True
+    (logits, view), _ = _mirrored_sources()
+    tracker.update(logits, view)
+    # the second source holds class 0 only, it has no total to remove for class 1
+    tracker.update(logits[:2], _View(y=view.y[:2], source_id=1, w=view.w[:2]))
+
+    keys = set(tracker.compute())
+    assert keys
+    assert not any(key.endswith("source_1") for key in keys)
+
+
+@pytest.mark.parametrize(
+    ("name", "extra_dir"),
+    [("auroc", "per_source_one_vs_rest_corrected"), ("confmat", "per_source_multiclass_confmat_weighted_corrected")],
+)
+def test_per_source_corrected_plots_go_to_their_own_folders(name: str, extra_dir: str, tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+
+    tracker = _PER_SOURCE_TRACKERS[name]()
+    tracker.remove_priors = True
+    for logits, view in _mirrored_sources():
+        tracker.update(logits, view)
+    tracker.compute()
+
+    save_dir = tmp_path / "tracker"
+    save_dir.mkdir()
+    tracker.plot(str(save_dir), postfix="test")
+
+    assert tracker.extra_save_dirs(str(save_dir)) == [str(tmp_path / extra_dir)]
+    assert any((tmp_path / extra_dir).iterdir())
+
+
 # --------------------------------------------------------------------------------------
 # weighted ROC, AUROC and background rejection, signed weights included
 # --------------------------------------------------------------------------------------
@@ -881,6 +978,20 @@ def test_builder_sets_remove_priors_on_the_kinds_that_have_it() -> None:
 
     assert plain.remove_priors is False and plain.corrected_suffix == ""
     assert corrected.remove_priors is True and corrected.corrected_suffix == "_corrected"
+
+
+@pytest.mark.parametrize(
+    "tracker_config",
+    [
+        {"kind": "PerSourceMulticlassAUROC", "n_classes": 2},
+        {"kind": "PerSourceMulticlassConfusionMatrix", "n_classes": 2},
+        {"kind": "PerSourceBackgroundRejection", "signal_groups": _SIG_GROUPS, "classes": _SIG_CLASSES},
+    ],
+)
+def test_builder_sets_remove_priors_on_the_per_source_kinds(tracker_config: dict) -> None:
+    (tracker,) = TrackerBuilder({"corrected": {**tracker_config, "remove_priors": True}}).build()
+
+    assert tracker.remove_priors is True and tracker.corrected_suffix == "_corrected"
 
 
 def test_builder_rejects_remove_priors_on_other_kinds() -> None:

@@ -1,238 +1,125 @@
+from typing import Any
+
 import matplotlib
 
 matplotlib.use("Agg")
 
-from typing import Any
-
 import matplotlib.pyplot as plt
+import mplhep as hep
 import numpy as np
-from f9columnar.analysis.plotting.labels import get_label
 from f9columnar.utils.helpers import handle_plot_exception
 from matplotlib.backends.backend_pdf import PdfPages
-from matplotlib.lines import Line2D
-from plothist import get_color_palette
 
 from seesawml.monitoring.tracker_plotting import atlas_label, save_plot
 
+hep.style.use(hep.style.ATLAS)
 
-@handle_plot_exception
-def plot_binned_predicted_weight(
-    classes: dict[str, dict[str, Any]],
-    bin_edges: np.ndarray,
-    save_path: str,
-    save_postfix: str,
-) -> None:
-    """Binned conditional-mean closure of the standardized true-class prediction.
-
-    Receives only the reduced per-class histograms and sufficient statistics,
-    so plotting has the same bounded memory use as scalar-only monitoring.
-    """
-    if not classes:
-        return None
-
-    edges = np.asarray(bin_edges, dtype=float)
-    colors = get_color_palette("cubehelix", max(len(classes), 2))
-
-    with PdfPages(f"{save_path}/predicted_weight_{save_postfix}.pdf") as pdf:
-        # Binned conditional-mean closure.  The bins are formed from the
-        # prediction and the y=x diagonal is therefore the pass/fail reference.
-        fig, ax = plt.subplots(figsize=(7.0, 6.25))
-        lo, hi = float(edges[0]), float(edges[-1])
-        ax.plot([lo, hi], [lo, hi], color="grey", ls="--", lw=1.5, label="perfect closure")
-        for color, (name, d) in zip(colors, classes.items()):
-            count = np.asarray(d["pred_hist"], dtype=float)
-            occupied = count > 0
-            if not bool(occupied.any()):
-                continue
-            diagnostic = f"{get_label(name).latex_name}  (spread={float(d['pred_spread']):.2g}"
-            if d.get("modeled_variance") is not None:
-                diagnostic += f", Var={float(d['modeled_variance']):.2g}"
-            diagnostic += ")"
-            ax.errorbar(
-                np.asarray(d["mean_pred_bin"], dtype=float)[occupied],
-                np.asarray(d["mean_target_bin"], dtype=float)[occupied],
-                yerr=np.asarray(d["target_se_bin"], dtype=float)[occupied],
-                fmt="o",
-                ms=4.5,
-                lw=1.0,
-                capsize=2,
-                color=color,
-                label=diagnostic,
-            )
-        ax.set_xlim(lo, hi)
-        # the band above the points holds the legend, so it never covers a point
-        ax.set_ylim(lo, hi + 0.3 * (hi - lo))
-        ax.set_xlabel(r"mean predicted $\langle\bar w/Z\rangle$", fontsize=13)
-        ax.set_ylabel(r"mean observed $\langle w/Z\rangle$", fontsize=13)
-
-        # the definition of spread is a legend row without a marker, i runs over the events of one class
-        handles, labels = ax.get_legend_handles_labels()
-        handles.append(Line2D([], [], linestyle="none"))
-        labels.append(r"$\mathrm{spread} = \mathrm{std}_i(\bar w_i/Z)$")
-        ax.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.0, 0.94), fontsize=9)
-        atlas_label(ax, loc=0, fontsize=14)
-        fig.tight_layout()
-        pdf.savefig(fig, bbox_inches="tight")
-        plt.close(fig)
+_D_LABEL = r"$D = \log\,p_S / p_B$"
 
 
 @handle_plot_exception
-def plot_weight_head_closure_summary_stats(
-    classes: dict[str, dict[str, Any]],
-    save_path: str,
-    save_postfix: str,
-) -> None:
-    """Closure summary drawn directly from reduced sufficient statistics."""
-    classes = {name: d for name, d in classes.items() if d.get("ratio") is not None}
-    if not classes:
-        return None
+def plot_log_ratio_linearity(result: dict[str, Any], name: str, save_path: str, save_postfix: str) -> None:
+    """Plot `log(S_b / B_b)` against `D_b` with the ideal line `D + c` and the fitted line."""
+    fig, ax = plt.subplots(figsize=(7.0, 6.25))
+    ax.errorbar(result["d"], result["log_ratio"], yerr=result["sigma"], fmt="o", color="k", markersize=4, label="MC")
 
-    names = list(classes)
-    ratio = np.asarray([float(classes[n]["ratio"]) for n in names])
-    rel_se = np.asarray([float(classes[n]["rel_se"]) for n in names])
-    pull = np.asarray([float(classes[n]["pull"]) for n in names])
-    flagged = np.asarray([bool(classes[n]["unreliable"]) for n in names])
-    x = np.arange(len(names))
+    # infinite lines, so they show across the axes even for a single point
+    # the fit goes below the dashed ideal line, so both show when they agree
+    if result["slope"] is not None:
+        fit_label = f"Fit, slope {result['slope']:.3f} $\\pm$ {result['slope_error']:.3f}"
+        ax.axline((0.0, result["intercept"]), slope=result["slope"], color="tab:blue", label=fit_label)
 
-    fig, ax = plt.subplots(figsize=(max(8.0, 0.7 * len(names) + 3.0), 5.5))
-    ax.axhline(1.0, color="grey", ls="--", lw=1.2, zorder=1, label="perfect closure")
-    ax.errorbar(
-        x,
-        np.ones_like(ratio),
-        yerr=rel_se,
-        fmt="o",
-        color="black",
-        ms=6,
-        capsize=3,
-        zorder=4,
-        label=r"$\pm 1\sigma_\mathrm{stat}$ on the ratio, $\sigma(\langle\bar w-w\rangle_k)/\langle w\rangle_k$",
-    )
-    sc = ax.scatter(
-        x,
-        ratio,
-        c=pull,
-        cmap="coolwarm",
-        vmin=-5.0,
-        vmax=5.0,
-        s=90,
-        marker="s",
-        alpha=0.8,
-        edgecolor="black",
-        linewidth=0.5,
-        zorder=3,
-        label=r"$\langle\bar w\rangle_k/\langle w\rangle_k$",
-    )
-    if bool(flagged.any()):
-        ax.scatter(
-            x[flagged],
-            ratio[flagged],
-            s=210,
-            facecolors="none",
-            edgecolors="0.4",
-            linewidth=1.3,
-            zorder=2,
-            label=r"$\langle w\rangle_k$ compatible with 0",
-        )
+        # the 1 sigma band of the fitted line, from the covariance of slope and intercept
+        low, high = ax.get_xlim()
+        x = np.linspace(low, high, 200)
+        covariance = result["fit_covariance"]
+        line = result["slope"] * x + result["intercept"]
+        band = np.sqrt(x**2 * covariance[0, 0] + 2.0 * x * covariance[0, 1] + covariance[1, 1])
+        ax.fill_between(x, line - band, line + band, color="tab:blue", alpha=0.25, linewidth=0)
+        ax.set_xlim(low, high)
 
-    # a head with a weight cap is perfect on the capped reference, not on 1
-    capped_x = []
-    capped_reference = []
-    for index, name in enumerate(names):
-        reference = classes[name].get("capped_reference")
-        if reference is not None:
-            capped_x.append(index)
-            capped_reference.append(float(reference))
-    if capped_reference:
-        ax.scatter(
-            capped_x,
-            capped_reference,
-            s=500,
-            marker="_",
-            color="black",
-            linewidth=2.5,
-            zorder=5,
-            label=r"capped reference $\langle w_\mathrm{capped}\rangle_k/\langle w\rangle_k$",
-        )
+    ax.axline((0.0, result["c"]), slope=1.0, ls="--", color="tab:red", label="Ideal (slope 1)")
 
-    cbar = fig.colorbar(sc, ax=ax, fraction=0.046, pad=0.02)
-    cbar.set_label(r"paired closure pull", fontsize=11)
-    ax.set_xticks(x)
-    ax.set_xticklabels([get_label(n).latex_name for n in names], rotation=45, ha="right", fontsize=9)
-    ax.set_xlim(-0.5, len(names) - 0.5)
-    ax.set_ylabel("predicted / true mean weight", fontsize=13)
-    ax.set_title("weight-head closure summary", fontsize=12, loc="right")
-    ax.legend(loc="best", fontsize=9)
-    ax.grid(axis="y", ls=":", alpha=0.4)
-    atlas_label(ax, loc=0, fontsize=12)
-    save_plot(fig, f"{save_path}/weight_head_closure_summary_{save_postfix}.pdf", use_format="pdf")
+    ax.set_xlabel(_D_LABEL)
+    ax.set_ylabel(r"$\log(S_b / B_b)$")
+    ax.legend(loc="lower right", title=f"{name}\n$\\chi^2$/ndf = {result['chi2ndf']:.2f}")
+    atlas_label(ax, loc=1)
+
+    save_plot(fig, f"{save_path}/linearity_{name}_{save_postfix}.pdf")
 
 
 @handle_plot_exception
-def plot_mdn_binned_diagnostics(
-    classes: dict[str, dict[str, Any]],
-    pit_edges: np.ndarray,
-    density_edges: np.ndarray,
-    save_path: str,
-    save_postfix: str,
-) -> None:
-    """PIT and posterior-predictive MDN pages from fixed histograms/grids."""
-    if not classes:
-        return None
+def plot_log_ratio_residuals(result: dict[str, Any], name: str, save_path: str, save_postfix: str) -> None:
+    """Plot the residuals `log(S_b / B_b) - (D_b + c)` to the ideal line."""
+    residual, sigma = result["residual"], result["sigma"]
 
-    pit_edges = np.asarray(pit_edges, dtype=float)
-    density_edges = np.asarray(density_edges, dtype=float)
-    density_centers = 0.5 * (density_edges[:-1] + density_edges[1:])
+    fig, ax = plt.subplots(figsize=(7.0, 6.25))
+    ax.errorbar(result["d"], residual, yerr=sigma, fmt="o", color="k", markersize=4, label="MC")
+    ax.axhline(0.0, ls="--", color="tab:red", label="Ideal")
 
-    with PdfPages(f"{save_path}/mdn_mixture_{save_postfix}.pdf") as pdf:
-        fig, ax = plt.subplots(figsize=(7.0, 6.25))
-        total = np.sum([np.asarray(d["pit_hist"], dtype=float) for d in classes.values()], axis=0)
-        n = float(total.sum())
-        density = total / n * total.size if n > 0.0 else total
-        ax.stairs(density, pit_edges, color="C0", lw=2.0)
-        ax.axhline(1.0, color="grey", ls="--", lw=1.5, label="uniform (calibrated)")
-        ax.set_xlabel("PIT", fontsize=14)
-        ax.set_ylabel("Density", fontsize=14)
-        ax.legend(loc="best", fontsize=11)
-        atlas_label(ax, loc=0, fontsize=14)
-        fig.tight_layout()
-        pdf.savefig(fig, bbox_inches="tight")
-        plt.close(fig)
+    # room above the points for the ATLAS label and the legend
+    low = min(float(np.min(residual - sigma)), 0.0)
+    high = max(float(np.max(residual + sigma)), 0.0)
+    ax.set_ylim(low - 0.1 * (high - low), high + 0.6 * (high - low))
 
-        for name, d in classes.items():
-            count = float(d["count"])
-            if count <= 0.0:
-                continue
-            true_hist = np.asarray(d["target_t_hist"], dtype=float)
-            true_width_density = true_hist / max(float(true_hist.sum()), 1.0) / np.diff(density_edges)
-            predicted_density = np.asarray(d["predicted_density"], dtype=float) / count
+    ax.set_xlabel(_D_LABEL)
+    ax.set_ylabel(r"$\log(S_b / B_b) - (D_b + c)$")
+    ax.legend(loc="upper right", title=f"{name}\n$\\chi^2$/ndf = {result['chi2ndf']:.2f}")
+    atlas_label(ax, loc=1)
 
-            fig, ax = plt.subplots(figsize=(7.0, 6.25))
-            ax.stairs(
-                true_width_density,
-                density_edges,
-                color="C1",
-                lw=2.0,
-                ls="--",
-                label="true transformed weight",
+    save_plot(fig, f"{save_path}/linearity_residual_{name}_{save_postfix}.pdf")
+
+
+@handle_plot_exception
+def plot_log_ratio_reweighting(pages: list[dict[str, Any]], name: str, save_path: str, save_postfix: str) -> None:
+    """One page per observable: the background and the signal reweighted by `e^-D`, with their ratio."""
+    with PdfPages(f"{save_path}/reweighting_{name}_{save_postfix}.pdf") as pdf:
+        for page in pages:
+            edges = page["edges"]
+            background, background_error = page["background"], page["background_error"]
+            reweighted, reweighted_error = page["reweighted"], page["reweighted_error"]
+
+            fig, (ax, ratio_ax) = plt.subplots(
+                2, 1, figsize=(7.0, 7.0), sharex=True, gridspec_kw={"height_ratios": [3, 1], "hspace": 0.05}
             )
-            ax.plot(
-                density_centers,
-                predicted_density,
-                color="C0",
-                lw=2.0,
-                label="predicted mixture (event average)",
+            hep.histplot(
+                background, edges, yerr=background_error, histtype="step", color="C0", label="Background", ax=ax
             )
-            ax.set_xlabel(r"$t=\operatorname{asinh}(w/\lambda_{sk})$", fontsize=14)
-            ax.set_ylabel("Density", fontsize=14)
-            ax.set_yscale("log")
-            ax.set_ylim(bottom=1.0e-5)
-            ax.set_title(
-                f"{get_label(name).latex_name}  PIT $\\chi^2_\\nu={float(d['pit_chi2']):.2f}$",
-                fontsize=12,
-                loc="right",
+            hep.histplot(
+                reweighted,
+                edges,
+                yerr=reweighted_error,
+                histtype="errorbar",
+                color="k",
+                label=r"Signal $\times\,e^{-D}$",
+                ax=ax,
             )
-            ax.legend(loc="best", fontsize=10)
-            atlas_label(ax, loc=0, fontsize=14)
-            fig.tight_layout()
-            pdf.savefig(fig, bbox_inches="tight")
+
+            positive = np.concatenate([background[background > 0.0], reweighted[reweighted > 0.0]])
+            if positive.size > 0:
+                ax.set_yscale("log")
+                # half the decades again above the histograms, for the ATLAS label and the legend
+                low, high = positive.min(), positive.max()
+                ax.set_ylim(low / 2.0, high * (2.0 * high / low) ** 0.5)
+
+            ax.set_ylabel("Weighted events")
+            ax.legend(loc="upper right", title=name)
+            atlas_label(ax, loc=1)
+
+            # the reweighted signal over the background, with both relative errors
+            filled = background > 0.0
+            ratio = np.divide(reweighted, background, out=np.full_like(reweighted, np.nan), where=filled)
+            reweighted_relative = np.divide(
+                reweighted_error, reweighted, out=np.zeros_like(reweighted), where=reweighted > 0.0
+            )
+            background_relative = np.divide(background_error, background, out=np.zeros_like(background), where=filled)
+            ratio_error = np.abs(ratio) * np.sqrt(reweighted_relative**2 + background_relative**2)
+
+            hep.histplot(ratio, edges, yerr=ratio_error, histtype="errorbar", color="k", ax=ratio_ax)
+            ratio_ax.axhline(1.0, ls="--", color="tab:red")
+            ratio_ax.set_ylim(0.0, 2.0)
+            ratio_ax.set_ylabel("Ratio")
+            ratio_ax.set_xlabel(page["xlabel"])
+
+            pdf.savefig(fig)
             plt.close(fig)

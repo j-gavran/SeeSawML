@@ -27,10 +27,6 @@ class TrackerTask(Metric):
     # multi-task trainings set this per-tracker so each tracker reads the correct head
     bound_task: str | None = None
 
-    # trackers combining several heads (e.g. the composed-posterior significance) set
-    # this True, the trainer then passes the full per-task logits dict to `update`
-    needs_all_logits: bool = False
-
     # `remove_priors: true` in the YAML, set by the builder: the tracker reads the scores of the classifier
     # corrected by the weight regression (`trackers_config.composition`), with the class yields removed
     remove_priors: bool = False

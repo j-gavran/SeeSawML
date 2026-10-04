@@ -27,8 +27,8 @@ Each key under `trackers` is a tracker class name. It labels the tracker's metri
 
 The `composition` block names the classifier and the weight head that correct it. A tracker opts in
 with `remove_priors: true`. It then reads the composed posterior (classifier times weight head, what
-the ONNX graph returns) instead of the classifier output, and the class yields are removed from its
-scores. The other trackers read the classifier alone, and the loss is unchanged.
+the ONNX graph returns) instead of the classifier output. The other trackers read the classifier
+alone, and the loss is unchanged.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -37,8 +37,15 @@ scores. The other trackers read the classifier alone, and the loss is unchanged.
 | `composition_eps` | `1.0e-4` | Floor of the predicted mean, as in `backbone_config.inference`. |
 
 `remove_priors` works on `MulticlassConfusionMatrix`, `MulticlassAUROC`, `BackgroundRejection` and
-`BinaryROC`. For the significance, use `composed_significance`,
-which keeps the yields, because the significance needs the physical mix of the backgrounds.
+`BinaryROC`, which remove the class yields from the scores. It also works on `Significance`,
+`LogRatioLinearity` and `LogRatioReweighting`, which keep the yields: the binned $Z$ needs the
+physical mix of the backgrounds, and the [log-ratio tests](#log-ratio-tests) test the yields too.
+
+The per-source versions `PerSourceMulticlassConfusionMatrix`, `PerSourceMulticlassAUROC` and
+`PerSourceBackgroundRejection` take `remove_priors` too. Each source then removes its own class yields,
+because the sources hold the classes in different shares (for example the analysis channels). A source
+without a positive yield for every class gets no metric, with a warning. `PerSourceSignificance`
+takes `remove_priors` too, and keeps the yields of each source.
 
 !!! example "One tracker on the classifier, one corrected"
     ```yaml
@@ -78,7 +85,7 @@ These keys apply to every tracker entry.
 | `task` | first task | Name of the task whose logits feed this tracker. Required only when `tasks_config.tasks` has more than one entry. See the warning below for which name to write. |
 | `name` | (instance key) | Optional override for the tracker's display name. Defaults to the YAML instance key. |
 | `plot` | `false` | When `true`, the tracker writes plots into `plot_dir/<name>/` at the end of each eval epoch. When `false`, only scalars are logged. |
-| `remove_priors` | `false` | Read the classifier corrected by the weight head, with the class yields removed. Needs the [`composition`](#composed-model-outputs) block. |
+| `remove_priors` | `false` | Read the classifier corrected by the weight head. Needs the [`composition`](#composed-model-outputs) block, which also says which trackers remove the class yields. |
 
 !!! warning "A task with a `task_name` answers only to that name"
     The `task_name` of a task replaces its `name`. Write the `task_name` in `task` when the task has one, and the `name` of the kind when it does not. The other string stops the run with an error that lists the names of the tasks. A weight head with `task_name: weight_reg` therefore takes `task: weight_reg`, not `task: mean_weight_regression`.
@@ -109,9 +116,8 @@ These keys apply to every tracker entry.
 | `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
 | `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
-| `predicted_weight` | [`PredictedWeightTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.PredictedWeightTrackerTask) | Distribution and closure monitoring of a weight head's conditional-mean prediction, split per source.   |
-| `composed_significance` | [`ComposedSignificanceTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.ComposedSignificanceTrackerTask) | Binned Asimov $Z$ of the composed physical posterior $\pi \propto \bar w \cdot q$. Use it as the checkpoint monitor for MC-weighted models. |
-| `per_source_composed_significance` | [`PerSourceComposedSignificanceTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.PerSourceComposedSignificanceTrackerTask) | The same composed $Z$, computed and plotted per source name. |
+| `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the corrected classifier learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
+| `LogRatioReweighting` | [`LogRatioReweightingTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioReweightingTrackerTask) | Checks that the signal weighted by $e^{-D}$ gives the background in each listed histogram. Plot-only, see [Log-Ratio Tests](#log-ratio-tests). |
 
 !!! note "Per-source variants"
     The `PerSource*` trackers key their internal accumulators on `view.source_name` (falling back to `source_<id>` when no name is set). They rely on each per-source dataloader yielding batches in `source_name`, which is the default behaviour of the data module. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys when they have different names.
@@ -122,6 +128,71 @@ These keys apply to every tracker entry.
     Each point becomes one scalar named `rej_eff<percent>_<group>`, so `working_points: [0.5, 0.995]` logs `rej_eff50_<group>` and `rej_eff99p5_<group>`.
 
     The rejection ROC uses the two-class score `p_S / (p_S + p_B)` from the ParT paper ([arXiv:2202.03772](https://arxiv.org/abs/2202.03772)). Classes outside the group do not enter the score.
+
+## Log-Ratio Tests
+
+`LogRatioLinearity` and `LogRatioReweighting` test if the corrected classifier learned
+$D(x) = \log p_S(x)/p_B(x)$, with $p_S$ and $p_B$ the MC-weighted signal and background distributions.
+Both need `remove_priors: true`.
+
+For each group of `signal_groups`, the trackers use the log-odds of the corrected posterior,
+$L = D + c$, with $c = \log Y_S/Y_B$. $Y_S$ and $Y_B$ are the sums of the MC weights $w$ of the signal
+and the background events of the group, per source, over the epoch. The trackers fill their
+histograms in $L$: set the bins with `log_odds_bins` (default `80`) and `log_odds_range` (default
+`[-30.0, 10.0]`). Each source has its own histograms, and its name ends the metrics and the files.
+
+### `LogRatioLinearity`
+
+If $D$ is right, $\log(S_b/B_b)$ against $D_b$ is a line with slope 1. A slope above 1 means the
+classifier is not sure enough, below 1 too sure. An offset means wrong class totals, for example from
+the weight head.
+
+The tracker logs `linearity_chi2ndf_<group>_<source>`, the $\chi^2$ per bin to this line, near 1 when
+$D$ is right. Neighbouring bins of $L$ add up until both sides have `neff_threshold` (default `10`)
+effective events. It plots `linearity_<group>_<source>_<postfix>.pdf` and
+`linearity_residual_<group>_<source>_<postfix>.pdf`.
+
+### `LogRatioReweighting`
+
+If $D$ is right, the signal weighted by $w\,e^{-L}$ has the distribution of the background in every
+observable. The tracker plots both, and their ratio, for each listed field. It logs no metric.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `histograms` | (required) | One entry per field: `bins`, `range`, `unit_factor` (default `1.0`, for example `1.0e-3` from MeV to GeV) and `xlabel`. |
+| `d_range` | `[-10.0, null]` | Use only the events with $D$ in this window. `null` leaves a side open. |
+| `neff_threshold` | `10.0` | Use only the bins of $L$ where the reweighted signal has this many effective events. `0` keeps every bin. |
+
+A field comes from the event metadata (`collate.modalities_metadata.events`), else from the model
+inputs, before the scalers. An object field fills once per object. The two cuts remove the region far
+into the background, where a few signal events with large weights stand in for the background. The
+plots are `reweighting_<group>_<source>_<postfix>.pdf`, one page per field.
+
+!!! tip "Many classes"
+    A group tests only the ratio of its two sides. To test every class, give one group per class
+    against the same reference class, for example `m500_vs_ttbar: {signal: [m500], background: [ttbar]}`.
+
+!!! example "The two tests on the corrected classifier"
+    ```yaml
+    linearity_corrected:
+      kind: LogRatioLinearity
+      task: classification
+      remove_priors: true
+      classes: *classes
+      signal_groups: *signal_groups
+      plot: true
+
+    reweighting_corrected:
+      kind: LogRatioReweighting
+      task: classification
+      remove_priors: true
+      classes: *classes
+      signal_groups: *signal_groups
+      plot: true
+      histograms:
+        met:   {bins: 40, range: [0.0, 500.0], xlabel: "$E_T^{miss}$ [GeV]"}
+        el_pt: {bins: 40, range: [0.0, 1000.0], unit_factor: 1.0e-3, xlabel: "Electron $p_T$ [GeV]"}
+    ```
 
 ## Putting It Together
 
