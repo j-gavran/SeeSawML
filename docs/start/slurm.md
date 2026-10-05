@@ -142,6 +142,9 @@ The chain ends as soon as any one of these happens:
 !!! tip "Make sure each job leaves a checkpoint"
     A link can only resume from a `last.ckpt` that a previous link actually wrote. By default that happens at the end of each validation epoch, so either choose `--time` comfortably larger than one epoch, or - for long epochs - turn on [periodic checkpointing](../config/training.md#periodic-checkpointing) so `last.ckpt` is refreshed every N steps or minutes regardless of epoch length. A link that produces no checkpoint stops the chain.
 
+!!! note "An epoch can be longer than a job"
+    A checkpoint keeps the position of every data loader worker in the epoch. A job that resumes from a checkpoint in the middle of an epoch continues the epoch after the last trained batch, so it does not read the start of the epoch again. Thus the chain reads each event once per epoch, also when one epoch takes several jobs. The resumed job must read the same data with the same `num_workers`, `step_size`, `batch_size` and shuffle settings, on the same number of devices. Otherwise it stops with an error. With more than one device, set `experiment_config.seed`: the checkpoint keeps one seed for all the devices, and without a set seed each device shuffles with its own.
+
 !!! tip "Works on the `preempt` queue too"
     `--n-resubmit` is also the way to use the discounted `preempt` queue. A preempted job stops in a non-success state, so Slurm releases the next link, which resumes from `last.ckpt`. Only a clean finish (training reaching `max_epochs`) ends the chain. Remember that `preempt` needs `--time` of at least 2 h.
 

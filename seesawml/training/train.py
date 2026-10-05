@@ -26,11 +26,14 @@ def _build_dm(config: Configuration) -> LightningCombinedSourcesDataModule:
         raise TypeError(f"dataset_config must resolve to a dict, got {type(sources_yaml).__name__}.")
 
     dm_name = config.experiment_config.get("experiment_name", "seesawml")
+    # a resumed run takes the seed of its checkpoint (all ranks agree), should be set for DDP jobs
+    seed = config.experiment_config.get("seed", None)
     ensure_processors_registered()
     return LightningCombinedSourcesDataModule(
         name=dm_name,
         config=sources_yaml,  # type: ignore[arg-type]
         extra_processors=list(PROCESSORS_REGISTRY.values()),
+        seed=None if seed is None else int(seed),
     )
 
 
