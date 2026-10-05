@@ -52,7 +52,7 @@ The shared network is a masked batch norm over the raw channels, a `Linear` proj
 | `pairwise_embedder.dropout` | `0.0` | Dropout inside the feed-forward blocks. |
 | `pairwise_embedder.norm_type` | `null` | Pre-normalization inside each block (`RMSNorm` or `LayerNorm`). `null` adds no norm. |
 | `pairwise_embedder.residual` | `true` | Residual connection around each stacked block. |
-| `pairwise_embedder.input_norm` | `true` | Standardise the raw pairwise channels with a masked batch norm. |
+| `pairwise_embedder.input_norm` | `true` | Standardise the raw pairwise channels with a masked batch norm. Training also normalises with the running statistics (a cumulative average), so training and evaluation apply the same transform. See [the model page](../models/particle_transformer.md#the-shared-pairwise-embedder). |
 | `pairwise_embedder.per_layer_bias` | `false` | One head projection per attention layer instead of a single shared bias. More expressive, more memory. |
 | `pairwise_embedder.per_layer_affine` | `false` | Keep the single shared head but give every attention layer its own per-head scale and shift (`scale[l] * bias + shift[l]`, starting at 1 and 0), so each layer can re-weight the shared pair bias for only `2 * depth * heads` extra numbers. |
 | `pairwise_embedder.zero_init_head` | `false` | Start the head projections at zero, so the pair bias is exactly zero until the embedder has learned one. For a network seeded by [`backbone_config.pretrained`](backbone.md#pretrained) that never saw these pair channels. |

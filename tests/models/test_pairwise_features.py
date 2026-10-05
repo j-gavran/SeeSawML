@@ -26,6 +26,7 @@ from seesawml.models.attention.particle_attention.pairwise_features import (
     enumerate_valid_pairs,
     tril_pair_indices,
 )
+from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
 from torch import nn
 
 B, N = 2, 5
@@ -1300,9 +1301,9 @@ def _mev_pair_rows(n_pairs: int, seed: int) -> torch.Tensor:
 
 
 def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
-    """In training the trunk sees each channel z-scored over the valid pairs, and only
-    over the pairs whose modalities enable the channel: masked rows and gated entries
-    stay at zero and never enter the statistics."""
+    """The first training batch sets the running statistics, so the trunk sees each channel
+    z-scored over the valid pairs, and only over the pairs whose modalities enable the channel:
+    masked rows and gated entries stay at zero and never enter the statistics."""
     n = 4096
     rows = _mev_pair_rows(n, seed=0)
     pair_mask = torch.zeros(n, dtype=torch.bool)
@@ -1332,6 +1333,89 @@ def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
         raw = plain.shared_lin(rows[~pair_mask])
         normed = embedder.shared_lin(out[~pair_mask])
     assert normed.pow(2).mean().sqrt() < raw.pow(2).mean().sqrt() / 2
+
+
+def test_input_norm_trains_with_the_running_statistics() -> None:
+    """Every training batch moves the running statistics (a cumulative average) and is then normalised
+    with them, so a training and an evaluation forward of the same batch give the same output."""
+    n = 2048
+    first = _mev_pair_rows(n, seed=1)
+    second = 5.0 + 2.0 * _mev_pair_rows(n, seed=2)
+    keep = torch.ones(n, 5, dtype=torch.bool)
+
+    embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=True).train()
+    embedder._normalise(first, keep)
+    trained = embedder._normalise(second, keep)
+
+    norm = embedder.input_norm
+    assert int(norm.num_batches_tracked) == 2
+    torch.testing.assert_close(norm.running_mean, (first.mean(0) + second.mean(0)) / 2, atol=1e-4, rtol=1e-4)
+    expected_var = (first.var(0, unbiased=False) + second.var(0, unbiased=False)) / 2
+    torch.testing.assert_close(norm.running_var, expected_var, atol=1e-3, rtol=1e-4)
+
+    # the second batch is not z-scored by its own statistics
+    assert trained.mean(0).abs().min() > 0.3
+
+    embedder.eval()
+    with torch.no_grad():
+        evaluated = embedder._normalise(second, keep)
+    torch.testing.assert_close(trained, evaluated)
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_masked_batch_norm_with_running_statistics_trains_as_it_evaluates(masked: bool) -> None:
+    """`train_with_running_stats` gives the eval output in training, with and without a mask. The
+    default keeps the batch statistics in training, as the rank-3 attention norms expect."""
+    torch.manual_seed(0)
+    batches = [torch.randn(4, 3, 50) * 2.0 + 1.0, torch.randn(4, 3, 50) * 0.5 - 2.0]
+    mask = torch.ones(4, 1, 50) if masked else None
+
+    norm = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
+    for batch in batches:
+        trained = norm(batch, mask)
+    norm.eval()
+    torch.testing.assert_close(trained, norm(batches[-1], mask))
+
+    batch_norm = MaskedBatchNorm1d(3).train()
+    standardised = batch_norm(batches[-1], mask)
+    torch.testing.assert_close(standardised.mean((0, 2)), torch.zeros(3), atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("train_with_running_stats", [True, False])
+def test_masked_batch_norm_keeps_the_statistics_of_a_channel_without_entries(train_with_running_stats: bool) -> None:
+    """A batch in which every entry of a channel is masked has no statistics for it. The channel keeps its
+    running statistics instead of moving them towards a mean and a variance of 0."""
+    torch.manual_seed(1)
+    batch = torch.randn(1, 2, 200) * 3.0 + 5.0
+    norm = MaskedBatchNorm1d(2, momentum=None, train_with_running_stats=train_with_running_stats).train()
+    norm(batch, torch.ones(1, 2, 200))
+    running_mean, running_var = norm.running_mean.clone(), norm.running_var.clone()
+
+    # channel 1 has no entry in the second batch
+    second = torch.randn(1, 2, 200) * 3.0 + 5.0
+    mask = torch.ones(1, 2, 200)
+    mask[:, 1] = 0.0
+    norm(second, mask)
+
+    torch.testing.assert_close(norm.running_mean[1], running_mean[1])
+    torch.testing.assert_close(norm.running_var[1], running_var[1])
+    assert not torch.equal(norm.running_mean[0], running_mean[0])
+
+
+def test_masked_batch_norm_without_a_mask_keeps_the_statistics_of_a_full_mask() -> None:
+    """With `train_with_running_stats`, a batch without a mask moves the running statistics as a mask that
+    keeps every entry, so the two kinds of call accumulate the same variance."""
+    torch.manual_seed(2)
+    batches = [torch.randn(4, 3, 20) * 2.0 + 1.0, torch.randn(4, 3, 20) * 0.5 - 2.0]
+
+    unmasked = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
+    masked = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
+    for batch in batches:
+        unmasked(batch)
+        masked(batch, torch.ones(4, 1, 20))
+
+    torch.testing.assert_close(unmasked.running_mean, masked.running_mean)
+    torch.testing.assert_close(unmasked.running_var, masked.running_var)
 
 
 def test_input_norm_eval_paths_agree_with_running_statistics() -> None:

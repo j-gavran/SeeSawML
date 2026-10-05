@@ -535,7 +535,8 @@ class PairwiseFeaturesEmbedder(nn.Module):
         residual : bool, optional
             Residual connection around each stacked feed-forward block. Default `True`.
         input_norm : bool, optional
-            Standardise the raw pair channels with a masked batch norm.
+            Standardise the raw pair channels with a masked batch norm. Training
+            also normalises with its cumulative running statistics.
         zero_init_head : bool, optional
             Zero the head projections, so the bias is exactly zero until the
             embedder has learned one. A pretrained encoder then starts without
@@ -560,7 +561,9 @@ class PairwiseFeaturesEmbedder(nn.Module):
         self.output_dim = num_heads
         self.num_layers = num_layers
 
-        self.input_norm = MaskedBatchNorm1d(input_dim) if input_norm else None
+        self.input_norm = (
+            MaskedBatchNorm1d(input_dim, momentum=None, train_with_running_stats=True) if input_norm else None
+        )
 
         self.shared_lin = nn.Sequential(
             nn.Linear(input_dim, hidden_dim),

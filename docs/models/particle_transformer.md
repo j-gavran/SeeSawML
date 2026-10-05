@@ -73,7 +73,7 @@ The body of the embedder has these parts:
     y_{ijc} = \gamma_c\, \frac{x_{ijc} - \mu_c}{\sqrt{\sigma^2_c + \epsilon}} + \beta_c
     $$
 
-    The mean $\mu_c$ and the variance $\sigma^2_c$ run over the pairs that count for that channel: a padded pair never enters them, and neither does a pair whose modalities leave the channel inactive (see the gating note below). Training uses the statistics of the batch, evaluation the running ones. The norm then learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel, as any batch norm with an affine does.
+    The mean $\mu_c$ and the variance $\sigma^2_c$ run over the pairs that count for that channel: a padded pair never enters them, and neither does a pair whose modalities leave the channel inactive (see the gating note below). The norm then learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel, as any batch norm with an affine does.
 
     The channels need this because they sit on very different scales.
 

@@ -595,10 +595,16 @@ def test_varlen_model_compiles_fullgraph() -> None:
         batch = _batch_to_device(_make_varlen_batch(*lens, seed=seed), device)
         batch["metadata"]["combined_max_seqlen"] = int(batch["metadata"]["combined_max_seqlen"])
 
+        # a training forward moves the running statistics of the pair norm, so both forwards start from the same ones
+        buffers = {name: buffer.clone() for name, buffer in model.named_buffers()}
+
         model.zero_grad()
         logits = next(iter(model(batch).values()))
         logits.square().sum().backward()
         grads = {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
+
+        for name, buffer in model.named_buffers():
+            buffer.copy_(buffers[name])
 
         model.zero_grad()
         logits_compiled = next(iter(compiled(batch).values()))
