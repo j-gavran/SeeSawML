@@ -144,6 +144,7 @@ All contributions are welcome. If you find a bug or have a feature request, plea
 
 Tags follow `vX.Y.Z`. Releases are made only for major (`X`) and minor (`Y`) updates - patch updates go to `main` without a formal release. Before starting a new study, check that you're on the latest release. The docs follow `main`, so some pages may describe features not yet in a tagged release. Those are flagged where applicable.
 
-## Contact
+## Contributors
 
-[jan.gavranovic@cern.ch](mailto:jan.gavranovic@cern.ch)
+- Jan Gavranovic (project owner): [jan.gavranovic@cern.ch](mailto:jan.gavranovic@cern.ch)
+- Lenart Jerala: [lenart.jerala@cern.ch](mailto:lenart.jerala@cern.ch)
