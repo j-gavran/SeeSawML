@@ -36,12 +36,8 @@ ENV PATH="/opt/python/bin:$PATH"
 COPY pyproject.toml .
 COPY uv.lock .
 
-# Install setuptools first (needed to build hydra-core from source)
-# This will get removed once hydra-core is stable for Python 3.14 and available on PyPI
-RUN uv pip install --system --break-system-packages --no-cache-dir "setuptools<81"
-
 # Install dependencies system-wide with CUDA 13.0 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir --no-build-isolation-package hydra-core -r pyproject.toml --extra torch-cu130 --extra f9columnar --group dev --group docs
+RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu130 --extra f9columnar --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

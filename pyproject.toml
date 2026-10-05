@@ -1,6 +1,6 @@
 [project]
 name = "SeeSawML"
-version = "2.1.0"
+version = "2.2.0"
 description = "A Machine Learning Toolkit for HEP Analyses"
 authors = [{ name = "Jan Gavranovic", email = "jan.gavranovic@cern.ch" }]
 readme = "README.md"
@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.13.0,<2.14.0",
+    "torch>=2.14.0,<2.15.0",
     "lightning>=2.5.3,<3",
     "mlflow==3.10.1",
     "comet_ml>=3.49.9,<4",
@@ -75,10 +75,10 @@ url = "https://download.pytorch.org/whl/rocm7.2"
 explicit = true
 
 [project.optional-dependencies]
-torch-cpu = ["torch>=2.13.0,<2.14.0"]
-torch-cu126 = ["torch>=2.13.0,<2.14.0"]
-torch-cu130 = ["torch>=2.13.0,<2.14.0"]
-torch-rocm72 = ["torch>=2.13.0,<2.14.0", "triton-rocm"]
+torch-cpu = ["torch>=2.14.0,<2.15.0"]
+torch-cu126 = ["torch>=2.14.0,<2.15.0"]
+torch-cu130 = ["torch>=2.14.0,<2.15.0"]
+torch-rocm72 = ["torch>=2.14.0,<2.15.0", "triton-rocm"]
 f9columnar = ["f9columnar"]
 jupyter = [
     "ipython>=8.21.0,<9",

@@ -66,7 +66,7 @@ Repository: https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML
 
 Python  3.12.11
 PyTorch
-  Version: 2.12.0+cu130
+  Version: 2.14.1+cu130
   CUDA:    13.0
   GPU:     NVIDIA GeForce RTX 4090
 
