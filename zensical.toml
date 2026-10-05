@@ -78,6 +78,7 @@ nav = [
   { API = [
     { Analysis = [
       { Plot = "api/analysis/plot.md" },
+      { "Pickle histograms" = "api/analysis/pickle_hists.md" },
       { Processors = "api/analysis/processors.md" },
       { Significance = "api/analysis/significance.md" },
     ] },

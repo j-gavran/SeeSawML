@@ -31,6 +31,7 @@ test:
         - tests/attention/rank3_attention/test_routing.py
         - tests/attention/rank3_attention/test_triplet_features.py
         # analysis tests
+        - tests/analysis/test_pickle_hists.py
         - tests/analysis/test_plot.py
         - tests/analysis/test_processors.py
         # inference tests

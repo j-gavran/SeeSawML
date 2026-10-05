@@ -278,6 +278,73 @@ seesawml --config-name config plot --run-name plots_v1
 seesawml --config-name config plot --plot-only --run-name plots_v1 analysis_config.plot.plot_z=true
 ```
 
+### `seesawml plot-unpickle`
+
+Write the histograms of a `seesawml plot` run as ROOT files that [TRExFitter](https://trexfitter-docs.web.cern.ch/)
+reads with `ReadFrom: HIST`. A fit can then use the regions of the plot, for example the regions that cut on the model
+score. Give the same config and `--run-name` as to the plot.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--run-name RUN_NAME` | the training run of the checkpoints | The plot run to convert, `<ANALYSIS_ML_RESULTS_DIR>/plots/<RUN_NAME>/`. Without checkpoints, give the `--run-name` of the plot. |
+| `--output-dir DIR` | `<ANALYSIS_ML_RESULTS_DIR>/plots/<RUN_NAME>/root` | The directory of the ROOT files. |
+
+Each stage, input and region gets one file for each entry:
+
+```
+<DIR>/<stage>/<input>/<region>/<entry>.Nominal.root
+    <histogram>    TH1D, one for each histogram of the plot, for example mllSS1
+```
+
+TRExFitter reads the file `HistoPath + HistoPathSuff + "/" + HistoFile + HistoFileSuff + ".root"` and in it the
+histogram `HistoName`. It adds no `/` after `HistoPath`, so end `HistoPath` with `/`. Set `HistoPath` in the `Job`
+block, `HistoPathSuff` and `HistoName` in each `Region`, and `HistoFile` and `HistoFileSuff` in each `Sample`.
+TRExFitter ignores the underflow and the overflow bins of HIST inputs, unless `MergeUnderOverFlow: TRUE` adds them to
+the edge bins.
+
+!!! example "A TRExFitter config for the 2L DLT input of a plot run"
+    ```
+    Job: "TypeII_ML"
+      ReadFrom: HIST
+      HistoPath: "/path/to/ml_results/plots/plots_v1/root/"
+      MergeUnderOverFlow: TRUE
+
+    Region: "ML_SR2L_ee"
+      Type: SIGNAL
+      HistoPathSuff: "all/DLT_2L/ML_SR2L_ee"
+      HistoName: "mllSS1"
+
+    Sample: "Data"
+      Type: DATA
+      HistoFile: "data"
+      HistoFileSuff: ".Nominal"
+
+    Sample: "Diboson"
+      Type: BACKGROUND
+      HistoFile: "diboson"
+      HistoFileSuff: ".Nominal"
+
+    Sample: "Fakes"
+      Type: BACKGROUND
+      HistoFile: "fakes"
+      HistoFileSuff: ".Nominal"
+
+    Sample: "Signal"
+      Type: SIGNAL
+      HistoFile: "signal_typeIIseesaw_fast_1000"
+      HistoFileSuff: ".Nominal"
+    ```
+
+    The `Diboson` sample of `ML_SR2L_ee` reads
+    `/path/to/ml_results/plots/plots_v1/root/all/DLT_2L/ML_SR2L_ee/diboson.Nominal.root`, histogram `mllSS1`. The
+    region is blinded in the plot, so its data file is empty: fit it with Asimov data, `FitBlind: TRUE` in the `Fit`
+    block.
+
+```bash
+seesawml --config-name config plot --run-name plots_v1
+seesawml --config-name config plot-unpickle --run-name plots_v1
+```
+
 ---
 
 ## Utilities
