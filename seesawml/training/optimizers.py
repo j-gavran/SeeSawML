@@ -4,6 +4,7 @@ from typing import Any
 import torch
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
+from torch.optim._muon import _adjust_lr
 
 from seesawml.models.tasks.base import Head
 from seesawml.utils.logging import logger
@@ -25,8 +26,81 @@ def _load_bnb_optimizer(optimizer_name: str) -> type[torch.optim.Optimizer] | No
     return getattr(bnb.optim, bnb_class_name)
 
 
+class BatchedMuon(torch.optim.Muon):
+    """`torch.optim.Muon` with one Newton-Schulz pass per matrix shape instead of one per matrix.
+
+    `torch.optim.Muon` loops over the matrices in Python, about 25 small kernels each, so a model with many
+    small matrices spends its optimizer step on kernel launches. The matrices of one shape are stacked here
+    and orthogonalised together with batched matrix products. The update is the one of `torch.optim.Muon`
+    up to bf16 rounding, and the state is the same, so the checkpoints of the two load into each other.
+    """
+
+    @torch.no_grad()
+    def step(self, closure: Callable[[], Any] | None = None) -> Any:
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+
+        for group in self.param_groups:
+            params: list[torch.Tensor] = []
+            grads: list[torch.Tensor] = []
+            momentum_buffers: list[torch.Tensor] = []
+            # skips the parameters without a gradient and makes the momentum buffers as torch does
+            self._init_group(group, params, grads, momentum_buffers)
+            if not params:
+                continue
+
+            lr = float(group["lr"])
+            momentum = float(group["momentum"])
+
+            torch._foreach_lerp_(momentum_buffers, grads, 1.0 - momentum)
+            if group["nesterov"]:
+                updates = list(torch._foreach_lerp(grads, momentum_buffers, momentum))
+            else:
+                updates = momentum_buffers
+
+            # torch.stack needs the same shape, dtype and device
+            batches: dict[tuple[torch.Size, torch.dtype, torch.device], list[int]] = {}
+            for index, param in enumerate(params):
+                batches.setdefault((param.shape, param.dtype, param.device), []).append(index)
+
+            for (shape, dtype, _), indices in batches.items():
+                batch_params = [params[i] for i in indices]
+                orthogonal = self._orthogonalize(torch.stack([updates[i] for i in indices]), group)
+
+                torch._foreach_mul_(batch_params, 1.0 - lr * float(group["weight_decay"]))
+                adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
+                torch._foreach_add_(batch_params, list(orthogonal.to(dtype).unbind(0)), alpha=-adjusted_lr)
+
+        return loss
+
+    @staticmethod
+    def _orthogonalize(batch: torch.Tensor, group: dict[str, Any]) -> torch.Tensor:
+        """`torch.optim._muon._zeropower_via_newtonschulz` on a stack of matrices, `[n, rows, cols]` in and out."""
+        a, b, c = group["ns_coefficients"]
+
+        orthogonal = batch.bfloat16()
+        # the iteration runs on the wide side, as in torch
+        tall = batch.shape[-2] > batch.shape[-1]
+        if tall:
+            orthogonal = orthogonal.mT
+
+        # a norm of at most 1 for every matrix bounds its spectral norm by 1
+        orthogonal = orthogonal / orthogonal.norm(dim=(-2, -1), keepdim=True).clamp(min=group["eps"])
+        for _ in range(int(group["ns_steps"])):
+            gram = orthogonal @ orthogonal.mT
+            gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+            orthogonal = torch.baddbmm(orthogonal, gram_update, orthogonal, beta=a)
+
+        if tall:
+            orthogonal = orthogonal.mT
+
+        return orthogonal
+
+
 class MuonAdamW(torch.optim.Optimizer):
-    """Run `torch.optim.Muon` on the hidden matrices and `torch.optim.AdamW` on every other parameter.
+    """Run `BatchedMuon` on the hidden matrices and `torch.optim.AdamW` on every other parameter.
 
     `adjust_lr_fn` defaults to `match_rms_adamw`, which scales the Muon update to the size
     of an AdamW update, so both can share `lr` and `weight_decay`.
@@ -64,7 +138,7 @@ class MuonAdamW(torch.optim.Optimizer):
 
         muon_kwargs.setdefault("adjust_lr_fn", "match_rms_adamw")
 
-        self.muon = torch.optim.Muon(
+        self.muon = BatchedMuon(
             muon_groups,
             lr=float(lr),
             weight_decay=float(weight_decay),

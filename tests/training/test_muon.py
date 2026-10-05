@@ -1,4 +1,4 @@
-"""Tests for Muon: the hidden-matrix parameter groups, `MuonAdamW`, and a train-then-resume run."""
+"""Tests for Muon: the hidden-matrix parameter groups, `BatchedMuon`, `MuonAdamW`, and a train-then-resume run."""
 
 import argparse
 import copy
@@ -10,7 +10,7 @@ from conftest import ttHcc2L
 from omegaconf import OmegaConf
 from seesawml.models.tasks.base import Head
 from seesawml.training.lr_schedulers import WSDScheduler
-from seesawml.training.optimizers import MuonAdamW, get_optimizer, split_no_decay_param_groups
+from seesawml.training.optimizers import BatchedMuon, MuonAdamW, get_optimizer, split_no_decay_param_groups
 from seesawml.training.train import _train_run
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from torch import nn
@@ -131,11 +131,115 @@ class TestMuonParamGroups:
 
 
 # ---------------------------------------------------------------------------
+# BatchedMuon
+# ---------------------------------------------------------------------------
+
+# square, tall and wide twice each, so every shape makes a batch of two, and the thin shapes of the ParT heads
+_SHAPES = [(8, 8), (8, 8), (16, 8), (16, 8), (8, 16), (8, 16), (8, 2), (2, 8)]
+
+# both run the Newton-Schulz iteration in bf16, each about 2% from an fp64 run of it (measured on CPU and GPU)
+_BF16_RTOL = 5.0e-2
+
+_DEVICES = ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="no GPU"))]
+
+
+def _matrices(device: str) -> list[nn.Parameter]:
+    generator = torch.Generator().manual_seed(0)
+    matrices: list[nn.Parameter] = []
+    for shape in _SHAPES:
+        matrices.append(nn.Parameter((torch.randn(*shape, generator=generator) * 0.05).to(device)))
+
+    return matrices
+
+
+def _muon_groups(matrices: list[nn.Parameter]) -> list[dict]:
+    """Two groups with their own lr and weight decay, as `split_no_decay_param_groups` makes per block."""
+    return [{"params": matrices[:4]}, {"params": matrices[4:], "lr": 2.0e-2, "weight_decay": 0.1}]
+
+
+def _set_grads(reference: list[nn.Parameter], batched: list[nn.Parameter], seed: int) -> None:
+    generator = torch.Generator().manual_seed(seed)
+    for ref, new in zip(reference, batched, strict=True):
+        grad = torch.randn(ref.shape, generator=generator).to(ref.device)
+        ref.grad = grad.clone()
+        new.grad = grad.clone()
+
+
+class TestBatchedMuon:
+    @pytest.mark.parametrize("device", _DEVICES)
+    @pytest.mark.parametrize("nesterov", [True, False])
+    @pytest.mark.parametrize("adjust_lr_fn", ["original", "match_rms_adamw"])
+    def test_steps_match_torch_muon(self, device: str, nesterov: bool, adjust_lr_fn: str) -> None:
+        reference, batched = _matrices(device), _matrices(device)
+        initial = [param.detach().clone() for param in reference]
+
+        settings = {"lr": 1.0e-2, "weight_decay": 0.01, "nesterov": nesterov, "adjust_lr_fn": adjust_lr_fn}
+        reference_optimizer = torch.optim.Muon(_muon_groups(reference), **settings)  # type: ignore[arg-type]
+        batched_optimizer = BatchedMuon(_muon_groups(batched), **settings)  # type: ignore[arg-type]
+
+        for step in range(3):
+            _set_grads(reference, batched, seed=step)
+            reference_optimizer.step()
+            batched_optimizer.step()
+
+            for ref, new, start in zip(reference, batched, initial, strict=True):
+                # the momentum is plain float32 arithmetic, the same as torch
+                ref_buffer = reference_optimizer.state[ref]["momentum_buffer"]
+                assert torch.equal(batched_optimizer.state[new]["momentum_buffer"], ref_buffer)
+
+                # the updates went through bf16, they agree to its rounding
+                ref_change = ref - start
+                difference = float((new - start - ref_change).norm() / ref_change.norm())
+                assert difference < _BF16_RTOL, f"shape {tuple(ref.shape)}, step {step}: {difference:.3e}"
+
+    def test_state_loads_from_torch_muon(self) -> None:
+        reference, batched = _matrices("cpu"), _matrices("cpu")
+        reference_optimizer = torch.optim.Muon(_muon_groups(reference), lr=1.0e-2)
+
+        for step in range(2):
+            _set_grads(reference, batched, seed=step)
+            reference_optimizer.step()
+
+        # the same parameter values under the batched optimizer, with the state of torch
+        for ref, new in zip(reference, batched, strict=True):
+            new.data.copy_(ref.data)
+
+        batched_optimizer = BatchedMuon(_muon_groups(batched), lr=1.0e-2)
+        batched_optimizer.load_state_dict(copy.deepcopy(reference_optimizer.state_dict()))
+
+        _set_grads(reference, batched, seed=2)
+        reference_optimizer.step()
+        batched_optimizer.step()
+
+        for ref, new in zip(reference, batched, strict=True):
+            buffer = batched_optimizer.state[new]["momentum_buffer"]
+            assert set(batched_optimizer.state[new]) == {"momentum_buffer"}
+            assert torch.equal(buffer, reference_optimizer.state[ref]["momentum_buffer"])
+            torch.testing.assert_close(new, ref, rtol=_BF16_RTOL, atol=1.0e-4)
+
+    def test_parameters_without_a_gradient_stay(self) -> None:
+        matrices = _matrices("cpu")
+        optimizer = BatchedMuon(matrices, lr=1.0e-2, weight_decay=0.1)
+        frozen = matrices[0].detach().clone()
+
+        for param in matrices[1:]:
+            param.grad = torch.ones_like(param)
+        optimizer.step()
+
+        assert torch.equal(matrices[0], frozen)
+        assert matrices[0] not in optimizer.state
+        assert matrices[1] in optimizer.state
+
+
+# ---------------------------------------------------------------------------
 # MuonAdamW
 # ---------------------------------------------------------------------------
 
 
 class TestMuonAdamW:
+    def test_hidden_matrices_run_batched_muon(self) -> None:
+        assert isinstance(_optimizer(_Model()).muon, BatchedMuon)
+
     def test_adjust_lr_fn_defaults_to_match_rms_adamw(self) -> None:
         optimizer = _optimizer(_Model())
         assert [group["adjust_lr_fn"] for group in optimizer.muon.param_groups] == ["match_rms_adamw"]
