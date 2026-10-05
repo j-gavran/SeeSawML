@@ -1,5 +1,6 @@
 import argparse
 import copy
+import gc
 
 import torch
 from omegaconf import DictConfig, open_dict
@@ -55,6 +56,12 @@ def _train_kfold_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             # one fold failing must not cost the folds that come after it
             logger.exception(f"Fold {fold} failed: {e}")
             failed[fold] = str(e)
+
+        # the next fold compiles a new model
+        torch._dynamo.reset()
+
+        # free the model and trainer of this fold
+        gc.collect()
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
