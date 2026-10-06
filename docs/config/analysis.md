@@ -33,6 +33,7 @@ F9Columnar reads: ROOT files, HDF5 piles, and the other readers of `data.reader`
 | `blind_regions` | `null` | Regions whose data stays hidden, see [Blinding](#blinding). The data events in any of them are not filled in any region. |
 | `meta_groups` | `null` | Boolean fields that move events into a group of their own, see [`FakeFactorProcessor`](../api/analysis/processors.md). |
 | `combine` | `false` | Also plot the sum of all the inputs, in `combined/`. |
+| `combined_com` | `null` | The centre-of-mass label of the `combined/` plots, for example `13+13.6` for Run 2 plus Run 3. Without it they show 13 TeV. |
 
 The plot controls are in [Plot controls](#plot-controls).
 
@@ -130,7 +131,21 @@ discriminants:
 ```
 
 The `prior_corrected_*` kinds read the class yields that the checkpoint saved for the source. The physical posterior
-already holds the class yields, so the `_corrected` output gets no `prior_corrected_*` field.
+already holds the class yields, so the `_corrected` output gets no `prior_corrected_*` field. The `prior_free_*` kinds
+divide the same yields out of the physical posterior, so only the `_corrected` output gets them, and they need a
+weight head.
+
+`prior_free_argmax` gives the regions of the largest score with every class equally likely, one region per class.
+The field holds the label index of the class in training, here `ttH_cc` is 0, `ttH_bb` 1 and `ttbar` 2:
+
+```yaml
+discriminants:
+  prior_free_argmax: {kind: prior_free_argmax, classes: [ttH_cc, ttH_bb, ttbar]}
+regions:
+  SR_ttH_cc: {classification_corrected_prior_free_argmax: [0, 0]}
+  SR_ttH_bb: {classification_corrected_prior_free_argmax: [1, 1]}
+  CR_ttbar: {classification_corrected_prior_free_argmax: [2, 2]}
+```
 
 ### Histograms
 

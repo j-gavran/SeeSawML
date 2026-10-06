@@ -53,6 +53,7 @@ kinds are not used by the plot.
 | `class_name` | `str` | one-vs-rest | Single target class name |
 | `signal_classes` | `list[str]` | group, prior-corrected, conditional | Classes treated as signal |
 | `background_classes` | `list[str]` | group, prior-corrected, conditional | Classes treated as background (auto-filled as complement of `signal_classes` when omitted) |
+| `classes` | `list[str]` | largest score | Classes compared, the field is the label index of the winning class |
 
 !!! Note "Note on Class Names"
     Class names must match training classes defined in the dataset config `classes` list, not plotting sample/dataset names.
@@ -206,6 +207,51 @@ Signal purity within the selected signal + background subset. Useful when only a
 - **Kwargs:** `signal_classes`, `background_classes`
 
 $$D = \frac{p_S}{p_S + p_B}$$
+
+---
+
+## Multiclass Discriminants - Largest Score
+
+These give the label index of one class per event, for regions that hold the events in which a class has the
+largest score. A region of the plot selects one class with equal bounds, `{classification_corrected_prior_free_argmax: [i, i]}`.
+
+**`argmax`**
+
+The most probable class of `classes`.
+
+- **Kwargs:** `classes`
+
+$$D = \arg\max_{k \in C} \; p_k$$
+
+**`prior_free_argmax`**
+
+The largest probability per unit of yield, with $w_k$ the MC event weight sum of class $k$ in training. The
+physical posterior of a weight head is $p_k \propto w_k f_k(x)$, with $f_k$ the weighted density of class $k$, so
+this is the class of the largest $f_k(x)$: every class is equally likely before the event is seen. `argmax` of the
+same output keeps the yields, so the classes with large yields take most of the events.
+
+- **Kwargs:** `classes`
+
+$$D = \arg\max_{k \in C} \; \frac{p_k}{w_k}$$
+
+The plot computes it only on the `<task>_corrected` output, the scores corrected by the weight head. The classifier
+alone holds no yields to divide out, and a model without a weight head stops the plot with an error.
+
+**`event_counts_argmax`**
+
+The largest probability per unit of mean MC event weight, with $Z_k = \mathbb{E}[W \mid k]$ the mean MC event weight
+of class $k$ in the source, the `z_per_class` of the weight head. The yield of a class is $w_k = N_k Z_k$, with $N_k$
+its number of MC events, so this weights every class by its number of MC events instead of its yield. It sits between
+`argmax` (every class weighted by its yield) and `prior_free_argmax` (every class equally likely), and it shows how
+the region choice would look with the class balance of the MC samples.
+
+- **Kwargs:** `classes`
+
+$$D = \arg\max_{k \in C} \; \frac{p_k}{Z_k}$$
+
+Like `prior_free_argmax`, the plot computes it only on the `<task>_corrected` output, and it needs a mean weight head
+(`mean_weight_regression`), whose $Z_k$ the plot reads from the checkpoint. An MDN head (`mdn_weight_regression`)
+keeps the median $|W|$ of each class instead of the mean, so it stops the plot with an error.
 
 ---
 

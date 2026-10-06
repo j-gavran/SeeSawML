@@ -26,6 +26,8 @@ from seesawml.inference.wrapper import (
     InferenceWrapper,
 )
 from seesawml.models.attention.attend import Attend, VarlenAttend
+from seesawml.models.tasks.weight_head import WeightHead
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
 from seesawml.utils.k_folding import KFolding
@@ -108,6 +110,7 @@ def _build_metadata(
     source_id: int | None = None,
     fold: int | None = None,
     n_folds: int | None = None,
+    z_per_class: list[float] | None = None,
 ) -> ONNXMetadata:
     output: Literal["probabilities", "logits", "physical_posterior"]
     if cfg.num_classes is None:
@@ -146,6 +149,10 @@ def _build_metadata(
             "weight_task": cfg.weight_task,
             "composition_eps": cfg.composition_eps,
         }
+
+        # the class means of the source, so that a consumer can take them back out of the physical posterior
+        if z_per_class is not None:
+            weight_correction["z_per_class"] = z_per_class
 
     return ONNXMetadata(
         output=output,
@@ -426,6 +433,24 @@ class ONNXExporter:
 
         return axes
 
+    def _source_z_per_class(self) -> list[float] | None:
+        """The `Z_sk = E[W | s, k]` of the exported source, in class order, which the graph multiplies into the head.
+
+        `None` without a composition, and for the MDN head, whose scale is `median|W|` and not a mean.
+        """
+        manager = self.wrapper.wbar_manager
+        if manager is None or not isinstance(manager.head, MeanWeightRegressionTask):
+            return None
+
+        rows = manager.head.floor_scale_rows()
+        if rows is None:
+            raise RuntimeError(f"weight_task={self.inference_cfg.weight_task!r} carries no resolved Z.")
+
+        # the row that the graph reads for the pinned source
+        row = WeightHead.lookup_by_source(rows, self.wrapper._source_name_index, manager.head.floor_scale_valid_rows())
+
+        return [float(z) for z in row[0].tolist()]
+
     def _make_dir(self, name: str) -> Path:
         """Create a fresh, timestamped directory under `output_dir` for this export."""
         bundle_dir = self.output_dir / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
@@ -510,6 +535,7 @@ class ONNXExporter:
             source_id=int(self.wrapper._source_id_buffer),
             fold=self.fold,
             n_folds=self.n_folds,
+            z_per_class=self._source_z_per_class(),
         )
 
         with metadata_path.open("w") as f:

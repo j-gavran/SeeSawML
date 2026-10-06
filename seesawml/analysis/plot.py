@@ -53,7 +53,8 @@ from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.backbone import Backbone
 from seesawml.models.model_builder import compile_backbone
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.models.tasks.weight_head import WeightRegressionManager
+from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.train import load_checkpoint
@@ -135,6 +136,7 @@ class PlotSettings:
         region_histograms: dict[str, dict[str, dict[str, Any]]] | None = None,
         blind_regions: list[str] | None = None,
         combine: bool = False,
+        combined_com: float | str | None = None,
         meta_groups: list[str] | None = None,
         sample_datasets: dict[str, list[str]] | None = None,
         sample_labels: dict[str, str] | None = None,
@@ -184,6 +186,8 @@ class PlotSettings:
                 )
 
         self.combine = bool(combine)
+        # the centre-of-mass label of the `combined/` plots, for example `13+13.6`
+        self.combined_com = None if combined_com is None else str(combined_com)
         self.meta_groups = [str(group) for group in meta_groups or []]
         self.per_signal_plots = bool(per_signal_plots)
         self.plot_sb = bool(plot_sb)
@@ -736,8 +740,12 @@ class Checkpoint:
 
         return task
 
-    def class_weights(self, model_source: str) -> dict[str, dict[str, Any]] | None:
-        """The class yields of the training, for the prior-corrected discriminants. `None` when the model has none."""
+    def class_weights(self, model_source: str, mean_weights: bool) -> dict[str, dict[str, Any]] | None:
+        """The class yields of the training, for the prior-corrected discriminants. `None` when the model has none.
+
+        With `mean_weights` and a mean weight head, `mean_w` also gives the mean MC event weight `Z_sk = E[W | s, k]`
+        of each class of the source that has one, for `event_counts_argmax`.
+        """
         yields = resolve_source_training_yields(self.backbone, self.task, model_source)
         if yields is None:
             return None
@@ -747,7 +755,29 @@ class Checkpoint:
             if class_name in self.labels:
                 sum_w[str(self.labels[class_name])] = weight
 
-        return {"plot": {"sum_w": sum_w}}
+        weights: dict[str, Any] = {"sum_w": sum_w}
+
+        head = None if self.composition is None else self.composition.head
+        if mean_weights and isinstance(head, MeanWeightRegressionTask):
+            rows = head.floor_scale_rows()
+            if rows is not None:
+                source_index = self.backbone.source_name_to_index[model_source]
+                row = WeightHead.lookup_by_source(rows, source_index)[0].tolist()
+
+                # a class without training events in the source has no Z
+                valid = [True] * len(row)
+                valid_rows = head.floor_scale_valid_rows()
+                if valid_rows is not None:
+                    valid = WeightHead.lookup_by_source(valid_rows, source_index)[0].tolist()
+
+                mean_w = {}
+                for class_index, z in enumerate(row):
+                    if valid[class_index]:
+                        mean_w[str(class_index)] = float(z)
+
+                weights["mean_w"] = mean_w
+
+        return {"plot": weights}
 
 
 class TrainedModel:
@@ -891,7 +921,22 @@ class TrainedModel:
         collate = dataclasses.replace(source.collate_config, modalities_metadata=metadata)
 
         outputs = [self.task]
-        output_discriminants = {self.task: discriminants}
+
+        output_discriminants: dict[str, list[DiscriminantConfig]] = {self.task: []}
+        for discriminant in discriminants:
+            kind = discriminant.kind or discriminant.name
+            if not kind.startswith("prior_free_") and kind != "event_counts_argmax":
+                output_discriminants[self.task].append(discriminant)
+
+            elif self.checkpoints[0].composition is None:
+                raise ValueError(f"{discriminant.name}: {kind!r} needs a weight head, the checkpoints have none.")
+            elif kind == "event_counts_argmax" and not isinstance(
+                self.checkpoints[0].composition.head, MeanWeightRegressionTask
+            ):
+                head = type(self.checkpoints[0].composition.head).__name__
+                raise ValueError(f"{discriminant.name}: {kind!r} needs a mean weight head, not {head}.")
+            else:
+                logger.info(f"{self.task!r} gets no {discriminant.name!r}, it holds no class yields to divide out.")
 
         if self.checkpoints[0].composition is not None:
             corrected = f"{self.task}_corrected"
@@ -907,9 +952,15 @@ class TrainedModel:
                     output_discriminants[corrected].append(discriminant)
 
         # the prior-corrected discriminants need the class yields of the training of each model
+        # only `event_counts_argmax` reads the mean weights of the weight head
+        mean_weights = False
+        for discriminant in discriminants:
+            if (discriminant.kind or discriminant.name) == "event_counts_argmax":
+                mean_weights = True
+
         fold_weights = []
         for checkpoint in self.checkpoints:
-            weights = checkpoint.class_weights(model_source)
+            weights = checkpoint.class_weights(model_source, mean_weights)
             if weights is not None:
                 fold_weights.append(weights)
 
@@ -1236,7 +1287,7 @@ class PdfJob:
 
 
 def pdf_jobs(
-    out_dir: str, settings: PlotSettings, title: str, com: float | None, scale_z: float | None
+    out_dir: str, settings: PlotSettings, title: str, com: float | str | None, scale_z: float | None
 ) -> list[PdfJob]:
     """The PDFs of one input: one per region, and one more per signal with `per_signal_plots`.
 
@@ -1661,7 +1712,7 @@ def run_plot(cfg: DictConfig, args: argparse.Namespace) -> None:
                 raise FileNotFoundError(f"{store_path} is missing. Run the plot without --plot-only first.")
 
             title = name
-            com = None
+            com: float | str | None = settings.combined_com
             if name in settings.inputs:
                 title = settings.inputs[name].title
                 com = settings.inputs[name].com

@@ -830,6 +830,8 @@ class TestComposedPosteriorExport:
         assert correction["classifier_task"] == _COMPOSED_CLS_TASK
         assert correction["weight_task"] == _COMPOSED_WEIGHT_TASK
         assert correction["composition_eps"] == pytest.approx(_COMPOSITION_EPS)
+        # the Z row of the exported source, the one the graph multiplies into the weight head
+        assert correction["z_per_class"] == pytest.approx(_COMPOSED_Z_ROWS[_COMPOSED_SOURCE_NAME_INDEX])
 
     def test_mdn_weight_head_exports_and_matches_torch(self, tmp_path: Path) -> None:
         """The MDN head's conditional mean must survive the export, `expm1` and all.
@@ -858,6 +860,23 @@ class TestComposedPosteriorExport:
         ort_out = session.run(["probs"], {"X_events": x})[0]
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-5, rtol=1e-4)
         np.testing.assert_allclose(ort_out.sum(axis=-1), np.ones(x.shape[0]), atol=1e-6)
+
+    def test_mdn_export_writes_no_class_means(self, tmp_path: Path) -> None:
+        """The MDN scale is `median|W|` and not the class mean, so the metadata holds no `z_per_class`."""
+        _onnxruntime_or_skip()
+        exporter = ONNXExporter(
+            backbone=MDNComposedExportBackbone().eval(),
+            inference_cfg=_mdn_export_cfg(),
+            output_dir=tmp_path,
+            composer_max_tokens={},
+            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
+        )
+
+        onnx_path = exporter.export("composed_mdn")
+        with (onnx_path.parent / "composed_mdn_metadata.json").open() as stream:
+            metadata = json.load(stream)
+
+        assert "z_per_class" not in metadata["weight_correction"]
 
     def test_composed_export_with_raw_logits_is_rejected(self) -> None:
         """`num_classes: null` + composition -> a graph the C++ loader refuses. Fail at export."""

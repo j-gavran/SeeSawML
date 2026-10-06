@@ -63,14 +63,14 @@ def test_valid_composed_config_parses() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _meta(**kw) -> ONNXMetadata:
+def _meta(z_per_class: list[float] | None = None, **kw) -> ONNXMetadata:
     cfg = InferenceConfig(
         source_name="run2",
         task="classification",
         flat=[InferenceFlatModality(modality="evt", columns=["a"])],
         **kw,
     )
-    return _build_metadata(cfg, max_objects={}, class_labels={"sig": 0, "bkg": 1}, source_id=0)
+    return _build_metadata(cfg, max_objects={}, class_labels={"sig": 0, "bkg": 1}, source_id=0, z_per_class=z_per_class)
 
 
 @pytest.mark.parametrize(
@@ -97,6 +97,17 @@ def test_composed_export_records_the_composition_constants() -> None:
 
 def test_uncomposed_export_omits_the_block() -> None:
     assert "weight_correction" not in _meta(num_classes=2).to_dict()
+
+
+def test_composed_export_records_the_class_means() -> None:
+    wc = _meta(z_per_class=[0.5, 2.0], num_classes=2, weight_task="weight_reg").to_dict()["weight_correction"]
+    assert wc["z_per_class"] == [0.5, 2.0]
+
+
+def test_composed_export_without_class_means_omits_them() -> None:
+    """An MDN head has no class means, its scale is `median|W|`."""
+    wc = _meta(num_classes=2, weight_task="weight_reg").to_dict()["weight_correction"]
+    assert "z_per_class" not in wc
 
 
 # --------------------------------------------------------------------------------------

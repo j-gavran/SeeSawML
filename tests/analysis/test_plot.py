@@ -14,8 +14,10 @@ import torch
 import uproot
 from f9columnar.analysis.dataset_builder import ReaderPhysicsDataset
 from f9columnar.ml.collate import CollateConfig
+from f9columnar.ml.discriminants import EventCountsArgmax
 from f9columnar.ml.inference_server import InferenceServer
 from f9columnar.ml.ml_score import KFoldModelProcessor, MLScoreProcessor
+from f9columnar.ml.sources import SourcesConfigBuilder
 from f9columnar.ml.stage_split import SourceIdProcessor
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.pipeline.readers import get_chunk_reader
@@ -45,6 +47,7 @@ from seesawml.analysis.plot import (
 )
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.registry import ensure_processors_registered
 from seesawml.training.unified import model_inputs
@@ -306,6 +309,25 @@ def test_combine_adds_the_inputs_and_plot_only_draws_again(ntuples: Path, result
     (stage_dir / "combined" / "all.pdf").unlink()
     _run(_config(_plot_config(inputs=inputs, combine=True)), plot_only=True)
     assert (stage_dir / "combined" / "all.pdf").exists()
+
+
+def test_combined_com_labels_the_combined_plots(
+    ntuples: Path, results_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inputs = {"slt": _input(_root_data(ntuples)), "dlt": _input(_root_data(ntuples))}
+    plot_config = _plot_config(inputs=inputs, combine=True, combined_com="13+13.6")
+    _run(_config(plot_config))
+
+    labels = {}
+    draw = plot_module.pdf_jobs
+
+    def spy(out_dir: str, settings: Any, title: str, com: Any, scale_z: Any) -> Any:
+        labels[title] = com
+        return draw(out_dir, settings, title, com, scale_z)
+
+    monkeypatch.setattr(plot_module, "pdf_jobs", spy)
+    _run(_config(plot_config), plot_only=True)
+    assert labels["combined"] == "13+13.6"
 
 
 def test_the_drawing_processes_draw_the_same_pdfs(ntuples: Path, results_dir: Path) -> None:
@@ -1113,7 +1135,11 @@ TRAINING_PROCESSORS = {
 
 
 def _stub_checkpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: dict[str, Any], sources: list[str] | None = None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, Any],
+    sources: list[str] | None = None,
+    composition: bool = True,
 ) -> str:
     """A checkpoint of the stub backbone, fold 1 of 2, with the hyperparameters that a training saves."""
     names = sources or ["toy"]
@@ -1129,7 +1155,7 @@ def _stub_checkpoint(
         }
         training_sources.append(source)
 
-    hparams = {
+    hparams: dict[str, Any] = {
         "run_name": "toy_run_fold1",
         "model_conf": {
             "backbone": {"compile_kwargs": {"backend": "eager"}, "recompile_limit": 4},
@@ -1139,6 +1165,10 @@ def _stub_checkpoint(
         "sources_conf": {"sources": training_sources},
         "dataset_conf": {"k_folding": {"current_fold": 1, "n_folds": 2, "skip_val": True}},
     }
+
+    # without the tracker composition the checkpoint has no weight head to correct the classifier
+    if not composition:
+        del hparams["model_conf"]["tracker_composition"]
 
     path = tmp_path / "toy_run_fold1.ckpt"
     torch.save({"hyper_parameters": hparams}, path)
@@ -1185,6 +1215,144 @@ def test_a_checkpoint_gives_the_inputs_their_training_source_and_fold(
     # the tracker composition of the checkpoint gives the corrected scores
     corrected = store["ttZ"]["all"]["nominal"]["classification_corrected_background"]
     np.testing.assert_allclose(corrected.values(flow=True).sum(), sum(weights), atol=1e-6)
+
+
+def _region_processor(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discriminants: dict[str, Any], composition: bool
+) -> MLScoreProcessor:
+    """The score processor of the stub checkpoint, whose training yields are 1 for signal and 4 for background."""
+    path = _stub_checkpoint(tmp_path, monkeypatch, _root_data(ntuples), composition=composition)
+    monkeypatch.setattr(plot_module, "resolve_source_training_yields", lambda *args: {"signal": 1.0, "background": 4.0})
+
+    settings = PlotSettings(**_plot_config(inputs={"slt": {}}, checkpoints=[path], discriminants=discriminants))
+    model = TrainedModel(settings)
+    source = SourcesConfigBuilder.build_source(model.input_source(settings.inputs["slt"]))
+
+    # one checkpoint scores with one processor, the folds of several checkpoints with a KFoldModelProcessor
+    processor = model.score_processor(source, "toy", settings.discriminants)
+    assert isinstance(processor, MLScoreProcessor)
+
+    return processor
+
+
+def test_a_prior_free_kind_scores_only_the_corrected_output(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    discriminants = {
+        "region_physical": {"kind": "argmax", "classes": ["signal", "background"]},
+        "region": {"kind": "prior_free_argmax", "classes": ["signal", "background"]},
+    }
+    processor = _region_processor(ntuples, tmp_path, monkeypatch, discriminants, composition=True)
+
+    assert processor.discriminant_names == {
+        "classification": ["region_physical"],
+        "classification_corrected": ["region_physical", "region"],
+    }
+
+
+def test_a_prior_free_kind_needs_a_weight_head(ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    discriminants = {"region": {"kind": "prior_free_argmax", "classes": ["signal", "background"]}}
+    with pytest.raises(ValueError, match="needs a weight head"):
+        _region_processor(ntuples, tmp_path, monkeypatch, discriminants, composition=False)
+
+
+class MeanHeadStubBackbone(StubBackbone):
+    """The stub backbone with the mean weight head `weight_head`."""
+
+    def __init__(self, weight_head: MeanWeightRegressionTask) -> None:
+        super().__init__()
+        self.tasks = [ClassificationTask(n_classes=2), weight_head]
+
+
+def _mean_head_processor(
+    ntuples: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    discriminants: dict[str, Any],
+    weight_head: MeanWeightRegressionTask,
+) -> MLScoreProcessor:
+    """The score processor of the stub checkpoint with the mean weight head `weight_head`."""
+    path = _stub_checkpoint(tmp_path, monkeypatch, _root_data(ntuples))
+    hparams = torch.load(path, weights_only=False)["hyper_parameters"]
+    monkeypatch.setattr(
+        plot_module,
+        "load_checkpoint",
+        lambda *args, **kwargs: SimpleNamespace(model=MeanHeadStubBackbone(weight_head), hparams=hparams),
+    )
+    monkeypatch.setattr(plot_module, "resolve_source_training_yields", lambda *args: {"signal": 1.0, "background": 4.0})
+
+    settings = PlotSettings(**_plot_config(inputs={"slt": {}}, checkpoints=[path], discriminants=discriminants))
+    model = TrainedModel(settings)
+    source = SourcesConfigBuilder.build_source(model.input_source(settings.inputs["slt"]))
+    processor = model.score_processor(source, "toy", settings.discriminants)
+    assert isinstance(processor, MLScoreProcessor)
+
+    return processor
+
+
+def _head_without_background_z() -> MeanWeightRegressionTask:
+    """A mean weight head whose only source `toy` has no Z for background, a class without training events there."""
+    return MeanWeightRegressionTask(
+        n_classes=2,
+        task_name="weight_reg",
+        z_per_source_class=[[0.5, 0.0]],
+        z_per_source_class_valid=[[True, False]],
+        z_source_names=["toy"],
+    )
+
+
+def test_event_counts_argmax_divides_by_the_mean_weights_of_the_weight_head(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    weight_head = MeanWeightRegressionTask(n_classes=2, task_name="weight_reg", z_per_class=[0.5, 2.0])
+    discriminants = {"region": {"kind": "event_counts_argmax", "classes": ["signal", "background"]}}
+    processor = _mean_head_processor(ntuples, tmp_path, monkeypatch, discriminants, weight_head)
+
+    # the classifier alone holds no mean weights to divide out, only the corrected output gets the field
+    assert processor.discriminant_names == {"classification": [], "classification_corrected": ["region"]}
+
+    instances = processor.ml_discriminants["classification_corrected"]._discriminant_instances
+    assert instances is not None
+    region = instances["region"]
+    assert isinstance(region, EventCountsArgmax)
+    assert region.class_means == [0.5, 2.0]
+
+
+def test_event_counts_argmax_needs_a_mean_weight_head(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MDN head of the stub scales by median|W|, it gives no mean weights."""
+    discriminants = {"region": {"kind": "event_counts_argmax", "classes": ["signal", "background"]}}
+    with pytest.raises(ValueError, match="needs a mean weight head"):
+        _region_processor(ntuples, tmp_path, monkeypatch, discriminants, composition=True)
+
+
+def test_a_class_without_mean_weight_does_not_stop_the_other_discriminants(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without `event_counts_argmax` the plot never reads the Z table of the weight head."""
+    discriminants = {"region": {"kind": "prior_free_argmax", "classes": ["signal", "background"]}}
+    processor = _mean_head_processor(ntuples, tmp_path, monkeypatch, discriminants, _head_without_background_z())
+
+    assert processor.discriminant_names == {"classification": [], "classification_corrected": ["region"]}
+
+
+def test_event_counts_argmax_names_a_class_without_mean_weight(
+    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal_only = {"region": {"kind": "event_counts_argmax", "classes": ["signal"]}}
+    processor = _mean_head_processor(ntuples, tmp_path, monkeypatch, signal_only, _head_without_background_z())
+
+    instances = processor.ml_discriminants["classification_corrected"]._discriminant_instances
+    assert instances is not None
+    region = instances["region"]
+    assert isinstance(region, EventCountsArgmax)
+    assert region.class_means == [0.5]
+
+    # background, label index 1, has no Z in the source
+    both = {"region": {"kind": "event_counts_argmax", "classes": ["signal", "background"]}}
+    with pytest.raises(ValueError, match=r"\[1\] have no mean MC weight"):
+        _mean_head_processor(ntuples, tmp_path, monkeypatch, both, _head_without_background_z())
 
 
 def test_training_split_gives_an_input_the_fold_of_the_checkpoint() -> None:
