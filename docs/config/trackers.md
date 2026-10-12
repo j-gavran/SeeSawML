@@ -116,7 +116,7 @@ These keys apply to every tracker entry.
 | `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
 | `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
-| `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the corrected classifier learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
+| `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the classifier, corrected or alone, learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
 | `LogRatioReweighting` | [`LogRatioReweightingTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioReweightingTrackerTask) | Checks that the signal weighted by $e^{-D}$ gives the background in each listed histogram. Plot-only, see [Log-Ratio Tests](#log-ratio-tests). |
 
 !!! note "Per-source variants"
@@ -133,7 +133,8 @@ These keys apply to every tracker entry.
 
 `LogRatioLinearity` and `LogRatioReweighting` test if the corrected classifier learned
 $D(x) = \log p_S(x)/p_B(x)$, with $p_S$ and $p_B$ the MC-weighted signal and background distributions.
-Both need `remove_priors: true`.
+`LogRatioReweighting` needs `remove_priors: true`. `LogRatioLinearity` also reads the classifier alone,
+on the MC weights or on the event counts.
 
 For each group of `signal_groups`, the trackers use the log-odds of the corrected posterior,
 $L = D + c$, with $c = \log Y_S/Y_B$. $Y_S$ and $Y_B$ are the sums of the MC weights $w$ of the signal
@@ -151,6 +152,41 @@ The tracker logs `linearity_chi2ndf_<group>_<source>`, the $\chi^2$ per bin to t
 $D$ is right. Neighbouring bins of $L$ add up until both sides have `neff_threshold` (default `10`)
 effective events. It plots `linearity_<group>_<source>_<postfix>.pdf` and
 `linearity_residual_<group>_<source>_<postfix>.pdf`.
+
+Without `remove_priors` the tracker reads the classifier alone. Its class priors (class weights,
+sampling) shift $L$ by an unknown constant, which the tracker fits, with one degree of freedom less.
+The line still bends for a perfect unweighted classifier: it learns the ratio of the event counts, not
+of the MC weights, and its class weights change the mix of the backgrounds. The plot shows how much
+the weight head has to correct.
+
+#### Event counts
+
+`weighted: false` counts every event once and removes the class weights of the loss from the logits,
+so an unweighted classifier is tested on what it learned. The offset $c = \log N_S/N_B$ is known and
+nothing is fitted. If this gives the line and the `remove_priors` copy does not, the weight head is
+wrong. The metrics and the plots end in `_counts`. It does not work with `remove_priors`.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `weighted` | `true` | `false` counts every event once and reads the classifier without the class weights of its loss. |
+
+!!! example "The classifier alone, on the MC weights and on the event counts"
+    ```yaml
+    linearity:
+      kind: LogRatioLinearity
+      task: classification
+      classes: *classes
+      signal_groups: *signal_groups
+      plot: true
+
+    linearity_counts:
+      kind: LogRatioLinearity
+      task: classification
+      classes: *classes
+      signal_groups: *signal_groups
+      weighted: false
+      plot: true
+    ```
 
 ### `LogRatioReweighting`
 

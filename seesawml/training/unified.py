@@ -606,7 +606,31 @@ class UnifiedLightningModule(L.LightningModule):
                 tracker.update(task_logits, view)
                 continue
 
-            tracker.update(self._convert_binary_logits(tracker, task_name, logits[task_name]), view)
+            task_logits = self._convert_binary_logits(tracker, task_name, logits[task_name])
+            if getattr(tracker, "remove_class_weights", False):
+                task_logits = self._remove_class_weights(task_name, task_logits, view)
+
+            tracker.update(task_logits, view)
+
+    def _remove_class_weights(self, task_name: str, task_logits: torch.Tensor, view: SourceBatchView) -> torch.Tensor:
+        """Return the classifier logits without the class weights of its loss, `(B, K)`.
+
+        Their softmax is the posterior of the event counts.
+        """
+        classifier = WeightRegressionManager.find_task(self._tasks, task_name)
+
+        # `class_weights: auto` gives a weight per source and class, a manual dict one per class
+        per_source = getattr(classifier, "per_source_class_weight", None)
+        manual = getattr(classifier, "loss_params", {}).get("weight")
+        if per_source is not None:
+            class_weight = per_source[view.source_name_indices.long().view(-1)]
+        elif manual is not None:
+            class_weight = manual.to(task_logits.device).expand_as(task_logits)
+        else:
+            return task_logits
+
+        # `class_weights: auto` gives 0 to a class a source has no events of, it has no posterior there
+        return torch.where(class_weight > 0.0, task_logits - torch.log(class_weight), float("-inf"))
 
     def _convert_binary_logits(self, tracker: Any, task_name: str, task_logits: torch.Tensor) -> torch.Tensor:
         # keep logits that do not have the one column shape

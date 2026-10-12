@@ -40,9 +40,14 @@ def plot_log_ratio_linearity(result: dict[str, Any], name: str, save_path: str, 
 
     ax.axline((0.0, result["c"]), slope=1.0, ls="--", color="tab:red", label="Ideal (slope 1)")
 
+    title = f"{name}\n$\\chi^2$/ndf = {result['chi2ndf']:.2f}"
+    # the classifier read without the weight head has its prior shift `L - (D + c)` fitted
+    if result["shift"] is not None:
+        title += f"\nFitted shift {result['shift']:.2f}"
+
     ax.set_xlabel(_D_LABEL)
     ax.set_ylabel(r"$\log(S_b / B_b)$")
-    ax.legend(loc="lower right", title=f"{name}\n$\\chi^2$/ndf = {result['chi2ndf']:.2f}")
+    ax.legend(loc="lower right", title=title)
     atlas_label(ax, loc=1)
 
     save_plot(fig, f"{save_path}/linearity_{name}_{save_postfix}.pdf")

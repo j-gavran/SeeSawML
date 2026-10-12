@@ -396,10 +396,163 @@ def test_linearity_state_does_not_grow_and_two_batches_fill_as_one() -> None:
     assert torch.allclose(one._background_exp, two._background_exp)
 
 
-def test_log_ratio_trackers_need_remove_priors() -> None:
-    tracker = LogRatioLinearityTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY)
+def test_reweighting_needs_remove_priors() -> None:
+    histograms = {"x": {"bins": 20, "range": [-3.0, 5.0]}}
+    tracker = LogRatioReweightingTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY, histograms=histograms)
     with pytest.raises(ValueError, match="remove_priors"):
         tracker.bind_source_names({0: "Run2"})
+
+
+def _uncorrected_linearity(**kwargs: Any) -> LogRatioLinearityTrackerTask:
+    tracker = LogRatioLinearityTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY, **kwargs)
+    tracker.bind_source_names({0: "Run2"})
+    return tracker
+
+
+def test_linearity_fits_the_shift_of_the_classifier_alone() -> None:
+    """The classifier alone holds its own class priors: a right `D` shifted by a constant passes,
+    and the fitted shift is that constant."""
+    tracker = _uncorrected_linearity()
+    logits, view = _binary_toy(200_000, seed=0)
+    logits[:, 0] += 3.0
+    tracker.update(logits, view)
+
+    chi2ndf = float(tracker.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"])
+    result = tracker._cached[("Run2", "sig_vs_bkg")]
+
+    assert 0.3 < chi2ndf < 2.5
+    assert result["shift"] == pytest.approx(3.0, abs=0.02)
+    assert result["slope"] == pytest.approx(1.0, abs=0.03)
+
+
+def test_linearity_of_the_classifier_alone_finds_a_stretched_log_ratio() -> None:
+    tracker = _uncorrected_linearity()
+    logits, view = _binary_toy(200_000, seed=0, log_odds_scale=0.5)
+    tracker.update(logits, view)
+
+    assert float(tracker.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"]) > 10.0
+
+
+def test_corrected_linearity_keeps_the_shift_fixed() -> None:
+    tracker = _linearity()
+    logits, view = _binary_toy(200_000, seed=0)
+    logits[:, 0] += 3.0
+    tracker.update(logits, view)
+
+    assert float(tracker.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"]) > 10.0
+    assert tracker._cached[("Run2", "sig_vs_bkg")]["shift"] is None
+
+
+def test_linearity_on_event_counts_ignores_the_weights() -> None:
+    """The logits `[2x, 0]` hold the log-ratio of the event counts. The signal weights `e^(x/2)` move the
+    MC-weighted signal to `N(1.5, 1)`, so the counts give the line and the weights do not."""
+    generator = torch.Generator().manual_seed(5)
+    n = 200_000
+    x = torch.cat([torch.randn(n, generator=generator) + 1.0, torch.randn(n, generator=generator) - 1.0])
+    y = torch.cat([torch.zeros(n), torch.ones(n)])
+    w = torch.cat([torch.exp(0.5 * x[:n]), torch.ones(n)])
+    logits = torch.stack([2.0 * x.double(), torch.zeros(2 * n, dtype=torch.float64)], dim=1)
+
+    counts = _uncorrected_linearity(weighted=False)
+    weighted = _uncorrected_linearity()
+    for tracker in (counts, weighted):
+        tracker.update(logits, _View(y=y, w=w))
+
+    chi2ndf = float(counts.compute()["linearity_chi2ndf_sig_vs_bkg_Run2_counts"])
+    assert 0.3 < chi2ndf < 2.5
+    assert counts._cached[("Run2", "sig_vs_bkg")]["shift"] is None
+    assert float(weighted.compute()["linearity_chi2ndf_sig_vs_bkg_Run2"]) > 10.0
+
+
+def test_linearity_on_event_counts_needs_the_classifier_alone() -> None:
+    tracker = LogRatioLinearityTrackerTask(signal_groups=_BINARY_GROUPS, classes=_BINARY, weighted=False)
+    tracker.remove_priors = True
+    with pytest.raises(ValueError, match="weighted: false"):
+        tracker.bind_source_names({0: "Run2"})
+
+
+class _CountRecorder:
+    def __init__(self, name: str, remove_class_weights: bool, seen: dict[str, torch.Tensor]) -> None:
+        self.kind = "LogRatioLinearity"
+        self.name = name
+        self.remove_class_weights = remove_class_weights
+        self.seen = seen
+
+    def update(self, logits: torch.Tensor, view: Any) -> None:
+        self.seen[self.name] = logits
+
+
+def _count_shim(trackers: list[Any], classifier: ClassificationTask) -> Any:
+    """The trainer parts that hand the logits to the trackers."""
+
+    class _Shim:
+        _tasks = [classifier]
+        _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
+        _remove_class_weights = UnifiedLightningModule._remove_class_weights
+
+        def _resolve_tracker_task_name(self, tracker: Any) -> str:
+            return "classification"
+
+    shim = _Shim()
+    shim.trackers = trackers  # type: ignore[attr-defined]
+    return shim
+
+
+def test_trainer_removes_the_auto_class_weights_for_the_count_trackers() -> None:
+    """The count tracker reads `z - log a_sk` of its source, `-inf` for a class without events in the source."""
+    seen: dict[str, torch.Tensor] = {}
+    trackers = [_CountRecorder("plain", False, seen), _CountRecorder("counts", True, seen)]
+    classifier = ClassificationTask(n_classes=_K, per_source_class_weight=[[2.0, 0.5, 1.0], [4.0, 0.0, 1.0]])
+
+    view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
+    view.source_name_indices = torch.tensor([0, 1])
+    logits = {"classification": torch.randn(2, _K)}
+    UnifiedLightningModule._update_trackers(_count_shim(trackers, classifier), logits, view)  # type: ignore[arg-type]
+
+    expected = logits["classification"] - torch.log(torch.tensor([[2.0, 0.5, 1.0], [4.0, 1.0, 1.0]]))
+    expected[1, 1] = float("-inf")
+    assert torch.equal(seen["plain"], logits["classification"])
+    assert torch.equal(seen["counts"], expected)
+
+
+def test_trainer_removes_the_manual_class_weights_for_the_count_trackers() -> None:
+    seen: dict[str, torch.Tensor] = {}
+    weight = torch.tensor([2.0, 0.5, 1.0])
+    classifier = ClassificationTask(n_classes=_K, loss_params={"weight": weight})
+
+    view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
+    logits = {"classification": torch.randn(2, _K)}
+    shim = _count_shim([_CountRecorder("counts", True, seen)], classifier)
+    UnifiedLightningModule._update_trackers(shim, logits, view)  # type: ignore[arg-type]
+
+    assert torch.equal(seen["counts"], logits["classification"] - torch.log(weight))
+
+
+def test_counts_linearity_of_a_class_weighted_classifier() -> None:
+    """The background holds two classes in a 5:1 mix. `class_weights: auto` gives them to the classifier 1:1,
+    so its log-odds miss the counts until the trainer removes the class weights."""
+    counts = (20_000, 100_000, 20_000)
+    means = torch.tensor([1.0, -1.0, -3.0])
+    generator = torch.Generator().manual_seed(6)
+    y = torch.cat([torch.full((n,), k) for k, n in enumerate(counts)])
+    x = torch.randn(y.shape[0], generator=generator) + means[y]
+    view = _View(y=y, w=torch.ones(y.shape[0]))
+
+    # the class-balanced posterior: the Gaussian log densities, every class with the same share
+    logits = -0.5 * (x.view(-1, 1) - means.view(1, -1)) ** 2
+    classifier = ClassificationTask(n_classes=_K, per_source_class_weight=[[1.0 / n for n in counts]])
+
+    corrected = LogRatioLinearityTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weighted=False)
+    raw = LogRatioLinearityTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, weighted=False)
+    for tracker in (corrected, raw):
+        tracker.bind_source_names({0: "Run2"})
+
+    shim = _count_shim([corrected], classifier)
+    UnifiedLightningModule._update_trackers(shim, {"classification": logits}, view)  # type: ignore[arg-type]
+    raw.update(logits, view)
+
+    assert 0.3 < float(corrected.compute()["linearity_chi2ndf_grp_Run2_counts"]) < 2.5
+    assert float(raw.compute()["linearity_chi2ndf_grp_Run2_counts"]) > 10.0
 
 
 def test_linearity_plots(tmp_path) -> None:

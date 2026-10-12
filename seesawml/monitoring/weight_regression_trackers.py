@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from seesawml.monitoring.tracker_tasks import _parse_signal_groups, _resolve_optional_class_labels
+from seesawml.monitoring.tracker_tasks import _batch_weights, _parse_signal_groups, _resolve_optional_class_labels
 from seesawml.monitoring.trackers import TrackerTask
 from seesawml.monitoring.weight_regression_plotting import (
     plot_log_ratio_linearity,
@@ -19,13 +19,16 @@ from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
 class _LogRatioTracker(TrackerTask):
     """Shared setup of the two tests of the log-ratio score `D = log p_S(x) / p_B(x)`.
 
-    Both read the classifier corrected by the weight head (`remove_priors`). Per signal group the score is
-    the log-odds `L = log sum_S pi_k - log sum_B pi_k` of the composed posterior, which holds the class
-    yields, so `L = D + c` with `c = log Y_S / Y_B`. The histograms are filled on the device, per source,
-    with an underflow and an overflow bin, so no event is kept.
+    Per signal group the score is the log-odds `L = log sum_S pi_k - log sum_B pi_k` of the posterior. The
+    classifier corrected by the weight head (`remove_priors`) holds the class yields, so `L = D + c` with
+    `c = log Y_S / Y_B`. The histograms are filled on the device, per source, with an underflow and an
+    overflow bin, so no event is kept.
     """
 
     supports_remove_priors = True
+
+    # the kinds that read only the classifier corrected by the weight head
+    requires_remove_priors = True
 
     def __init__(
         self,
@@ -58,7 +61,7 @@ class _LogRatioTracker(TrackerTask):
         """Map the source indices to names and size the histograms for every source."""
         super().bind_source_names(mapping)
 
-        if not self.remove_priors:
+        if self.requires_remove_priors and not self.remove_priors:
             raise ValueError(
                 f"{self.task_name}: {type(self).__name__} tests the classifier corrected by the weight head, "
                 "set `remove_priors: true` on it."
@@ -128,6 +131,14 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
     bins can add up where the classes hardly overlap, until both sides have `neff_threshold` effective
     events.
 
+    Without `remove_priors` the tracker reads the classifier alone and fits the shift its class priors add
+    to `L`. It is a line with slope one only for a classifier that learned `D` up to that shift. An
+    unweighted classifier learns the ratio of the event counts instead.
+
+    `weighted: false` tests an unweighted classifier on what it learned: every event counts once, and the
+    trainer removes the class weights of its loss from `L`. Then `c = log N_S / N_B`, nothing is fitted,
+    and the metrics end in `_counts`.
+
     YAML
     ----
     ```yaml
@@ -145,6 +156,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
     """
 
     kind = "LogRatioLinearity"
+    requires_remove_priors = False
 
     _histogram: torch.Tensor
     _background_exp: torch.Tensor
@@ -159,6 +171,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
         log_odds_bins: int = 80,
         log_odds_range: Sequence[float] = (-30.0, 10.0),
         neff_threshold: float = 10.0,
+        weighted: bool = True,
     ) -> None:
         super().__init__(
             signal_groups,
@@ -171,8 +184,23 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
         )
         self.neff_threshold = float(neff_threshold)
 
+        # the event counts test the classifier without the class weights of its loss
+        self.weighted = bool(weighted)
+        self.remove_class_weights = not self.weighted
+        self.counts_suffix = "" if self.weighted else "_counts"
+
         # (source label, group) -> results, cached for plotting
         self._cached: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def bind_source_names(self, mapping: dict[int, str | list[str]]) -> None:
+        # the builder sets `remove_priors` after `__init__`
+        if self.remove_priors and not self.weighted:
+            raise ValueError(
+                f"{self.task_name}: `weighted: false` counts the events, which tests the classifier alone, but the "
+                "corrected classifier holds the MC-weighted yields. Drop `remove_priors` or set `weighted: true`."
+            )
+
+        super().bind_source_names(mapping)
 
     def _add_histograms(self) -> None:
         # [source, group, side (signal, background), sum (w, w^2), L bin]
@@ -187,7 +215,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
         self._check_bound()
 
         target = view.y.detach().long()
-        weights = view.w.detach().to(torch.float64)
+        weights = _batch_weights(view, target, self.weighted)
         source = view.source_name_indices.detach().long()
         histogram = self._histogram.view(-1)
         n_bins = self.log_odds_bins + 2
@@ -236,7 +264,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
                 if result is None:
                     continue
 
-                out[f"linearity_chi2ndf_{group}_{label}"] = torch.tensor(result["chi2ndf"])
+                out[f"linearity_chi2ndf_{group}_{label}{self.counts_suffix}"] = torch.tensor(result["chi2ndf"])
                 self._cached[(label, group)] = result
 
         return out
@@ -272,8 +300,21 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
         log_ratio = np.log(signal / background)
         sigma = np.sqrt(signal_w2 / signal**2 + background_w2 / background**2)
         d = np.log(background_exp_sum / background) - c
+        ndf = len(merged)
+
+        # the classifier alone holds its own class priors, `L = D + c + shift`: fit the shift to the points.
+        # Without its class weights, on the event counts, it holds `c = log N_S / N_B` itself
+        shift: float | None = None
+        if self.weighted and not self.remove_priors:
+            shift = float(np.sum((d + c - log_ratio) / sigma**2) / np.sum(1.0 / sigma**2))
+            d = d - shift
+            ndf -= 1
+
+        if ndf < 1:
+            return None
+
         residual = log_ratio - (d + c)
-        chi2ndf = float(np.sum((residual / sigma) ** 2) / len(merged))
+        chi2ndf = float(np.sum((residual / sigma) ** 2) / ndf)
 
         # the fitted line only labels the plot, the chi2 is to the line with slope one
         slope: float | None = None
@@ -294,6 +335,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
             "sigma": sigma,
             "residual": residual,
             "c": c,
+            "shift": shift,
             "chi2ndf": chi2ndf,
             "slope": slope,
             "slope_error": slope_error,
@@ -310,7 +352,7 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
             return None
 
         for (label, group), result in self._cached.items():
-            name = f"{group}_{label}"
+            name = f"{group}_{label}{self.counts_suffix}"
             plot_log_ratio_linearity(result, name, save_dir, postfix)
             plot_log_ratio_residuals(result, name, save_dir, postfix)
 

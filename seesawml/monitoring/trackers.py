@@ -34,6 +34,10 @@ class TrackerTask(Metric):
     # the kinds that can read the corrected scores
     supports_remove_priors: bool = False
 
+    # set by the tracker: it reads the classifier without the class weights of its loss, whose softmax is the
+    # posterior of the event counts
+    remove_class_weights: bool = False
+
     # when a tracker emits several scalars, the one named here keeps the bare
     # (monitorable) key `<stage>_metrics/<name>`, the rest get `_<metric>` suffixes
     primary_metric: str | None = None
