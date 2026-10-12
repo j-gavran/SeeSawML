@@ -60,6 +60,9 @@ nav = [
     { "Training Config" = [
       { Overview = "config/training.md" },
     ] },
+    { "Tune Config" = [
+      { Overview = "config/tune.md" },
+    ] },
     { "Trackers Config" = [
       { Overview = "config/trackers.md" },
     ] },
@@ -147,6 +150,8 @@ nav = [
       { "Source Weights" = "api/training/source_weights.md" },
       { Train = "api/training/train.md" },
       { "Trainer Utils" = "api/training/trainer_utils.md" },
+      { Tune = "api/training/tune.md" },
+      { Tuning = "api/training/tuning.md" },
       { "Unified Module" = "api/training/unified.md" },
       { "Z per Class" = "api/training/z_per_class.md" },
     ] },
@@ -163,7 +168,6 @@ nav = [
       { "Run Setup" = "api/utils/run_setup.md" },
       { "Slurm Handler" = "api/utils/slurm_handler.md" },
       { "Slurm Submit" = "api/utils/slurm_submit.md" },
-      { Tuning = "api/utils/tuning.md" },
       { "Varlen Ops" = "api/utils/varlen_ops.md" },
     ] },
   ] },

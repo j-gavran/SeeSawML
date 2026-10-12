@@ -13,6 +13,7 @@ Everything the framework does is driven by YAML. Each config group lives in a su
 | [`trackers_config`](trackers.md) | Per-epoch metric trackers and plots. | no |
 | [`hdf5_config`](hdf5.md) | HDF5 conversion settings (branches, pile layout). | yes - `convert` only |
 | [`analysis_config`](analysis.md) | Block `plot`: inputs, observables, regions and model scores of the plots. Other blocks for analysis scripts. | yes - `plot` only |
+| [`tune_config`](tune.md) | The optuna study: the hyperparameters to sample, their ranges, and the score a trial reports. | yes - `tune` only |
 
 ## Architectures
 

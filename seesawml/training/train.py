@@ -139,7 +139,7 @@ def load_checkpoint(
     return model
 
 
-def _build_trainer(config: Configuration) -> L.Trainer:
+def _build_trainer(config: Configuration, extra_callbacks: list[L.Callback] | None = None) -> L.Trainer:
     exp = config.experiment_config
     training = config.training_config.training
     save_path = config.backbone_config.checkpoint.save_path
@@ -153,6 +153,9 @@ def _build_trainer(config: Configuration) -> L.Trainer:
         refresh_rate=int(exp.get("refresh_rate", 10)),
         epoch_progress_bar=bool(exp.get("epoch_progress_bar", False)),
     )
+
+    if extra_callbacks:
+        callbacks.extend(extra_callbacks)
 
     experiment_name = exp.get("experiment_name", "seesawml")
     save_dir = exp.get("save_dir", None) or os.environ.get("ANALYSIS_ML_LOGS_DIR")
@@ -184,7 +187,11 @@ def _should_load_checkpoint(ckpt: str | None, resume_if_exists: bool) -> str | N
     return ckpt
 
 
-def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Callback] | None = None) -> L.Trainer:
+    """Run one training job and return the fitted trainer.
+
+    `tune` reads the monitored score off the returned trainer, `_train_run` is the CLI entry point.
+    """
     config = Configuration.from_omegaconf(cfg)
     _prepare_config(config)  # _build_trainer reads run_name, must be set first
 
@@ -223,7 +230,7 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         if pretrained is not None:
             pretrained.load_weights(model)
 
-    trainer = _build_trainer(config)
+    trainer = _build_trainer(config, extra_callbacks)
 
     # save the fully-resolved config next to the checkpoints
     save_path = config.backbone_config.checkpoint.get("save_path", None)
@@ -241,6 +248,12 @@ def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         if ckpt:
             logger.info(f"Loading weights from {ckpt} (no resume)")
         trainer.fit(model, dm)
+
+    return trainer
+
+
+def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
+    _fit(cfg, args)
 
 
 def _validate_or_test_run(cfg: DictConfig, *, mode: str) -> None:

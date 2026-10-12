@@ -1,5 +1,5 @@
 # Tuning
 
-::: seesawml.utils.tuning
+::: seesawml.training.tuning
     options:
         show_root_heading: true

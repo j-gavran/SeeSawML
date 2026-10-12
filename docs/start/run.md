@@ -191,6 +191,49 @@ seesawml train-kfold --folds 2          # just fold 2, after it failed
     done
     ```
 
+### `seesawml tune`
+
+Search for hyperparameters with an [optuna](https://optuna.org) study, one training run per trial.
+
+Each trial samples the hyperparameters listed in [`tune_config`](../config/tune.md), trains under
+the run name `<run_name>_trial<n>` with its own checkpoint directory and logs, and reports the best
+`tune_config.monitor` score of that run to the study. The study then picks the next trial from what
+the ones before it scored. At the end the command logs the best trial and its parameters. The
+resolved config next to each trial's checkpoints records what that trial actually trained.
+
+!!! note "Cap the budget of a trial"
+    Each trial must terminate for the study to move on, and the WSD schedule has no fixed length.
+    [`tune_config.max_epochs`](../config/tune.md#the-study) gives every trial the same bounded
+    budget, for the study only, so the model you train afterwards keeps its own schedule.
+
+A `tune_config.storage` makes the study resumable, which is also how it is run on more than one GPU:
+
+```bash
+seesawml tune                                   # 20 trials, or whatever n_trials says
+seesawml tune tune_config.n_trials=10           # 10 more trials in the same study
+optuna-dashboard sqlite:///<path>/2L_ParT.db    # plot the study in a browser
+```
+
+Start the command a second time with the same `storage` and it joins the study instead of beginning
+a new one. The two run at the same time, and each one picks its next trial knowing what the other
+has already scored. That is how a study is spread over several GPUs.
+
+One trial trains just like `seesawml train`, so `experiment_config.devices` can still give a single
+trial more than one GPU. To prune a trial like that, `storage` has to be a database file, because
+that file is where its GPUs agree on the decision to stop. An in-memory study has nowhere to write
+it, and optuna refuses.
+
+!!! tip "One trial per GPU, from one shell"
+    Give each worker its own GPU and let them share the study:
+
+    ```bash
+    for i in 0 1 2 3; do CUDA_VISIBLE_DEVICES=$i seesawml --config-name 2L_config tune & done; wait
+    ```
+
+    Each worker runs `n_trials` of its own, so four workers of `n_trials: 20` fill the study with 80
+    trials. There is no `n_jobs` to set instead: optuna parallelises in one process with threads,
+    which does not hold for a training run.
+
 ### `seesawml validate`
 
 Run the validation loop only. Requires `backbone_config.checkpoint.load`.
