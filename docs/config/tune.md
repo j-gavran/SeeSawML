@@ -22,7 +22,7 @@ Every other command ignores the group, so one entry point serves both a plain `t
 | `storage` | required (may be `null`) | Where optuna keeps the trials, usually a `sqlite:///<file>.db`. The directory is created if it does not exist. `null` keeps the study in memory, so it is lost when the command exits. |
 | `monitor` | required | The metric a trial reports. The best value a monitored checkpoint saw during that run, which is the same signal `training_config.training.monitor` watches. |
 | `direction` | `minimize` | `minimize` for a loss, `maximize` for an accuracy or an AUC. |
-| `max_epochs` | `null` | Epochs of one trial. It overrides `training_config.training.epochs` for the study only, so the trained model keeps its own schedule. `null` leaves the schedule alone. |
+| `max_epochs` | `null` | Epochs of one trial. It overrides `training_config.training.epochs` for the study only, so the model you train afterwards keeps its own schedule. `null` leaves the schedule alone. |
 | `sampler` | `TPESampler` | Any class of `optuna.samplers`. `TPESampler` learns from the trials so far, `RandomSampler` is a plain scan. |
 | `pruner` | `null` | Any class of `optuna.pruners`, for example `MedianPruner` to stop a trial whose score trails the trials before it. `null` runs every trial to the end. |
 | `n_trials` | required | How many trials this process runs. |
@@ -50,6 +50,16 @@ arguments to build it with.
     A trial has to finish for the study to move on, and the WSD schedule has no fixed length: it
     trains until the validation loss stalls and the cooldown has run. Set `max_epochs` to give every
     trial the same, bounded budget. Without it the first trial can run for days.
+
+    Hold off the cooldown as well, by raising the plateau patience to the same budget. A patience of
+    the whole budget never fires, so no trial cools down early and scores well by luck:
+
+    ```bash
+    seesawml --config-name 2L_config tune ++training_config.training.lr_plateau.patience=10
+    ```
+
+    `++` writes the key whether or not the config already has one. A plain `key=value` fails when
+    the `lr_plateau` block leaves `patience` out.
 
 ## The hyperparameters
 
@@ -122,3 +132,54 @@ written to.
     A key that reads another through an interpolation (`${backbone_config.embedding_dim}`) needs no
     target, it follows whatever the trial wrote. A target that is not a key of the composed config
     fails the trial by name, so a typo cannot quietly tune nothing.
+
+## The variants
+
+A hyperparameter writes one value. A variant picks one block of config keys, for settings that
+only work together.
+
+A variant is a categorical whose choices are blocks. Optuna records which block it picked, so the
+study says which one scored better.
+
+| Key | Description |
+|---|---|
+| `<variant>` | Name of the choice optuna records, for example `pooling`. It takes two or more blocks. |
+| `<variant>.<choice>` | Name of one block, and under it the dotted config keys that block sets. |
+
+Blocks are applied before the hyperparameters, so a hyperparameter sharing a key wins. A block may
+write a key the config does not have yet, and a `null` counts as absent, which is how a block drops
+a key that belongs to another choice.
+
+A study needs `hyperparameters`, `variants`, or both. Two rules come with that, both checked before
+the study starts:
+
+- A name is either a hyperparameter or a variant, never both.
+- Nothing writes a `tune_config` key. The study is built from them before the first trial, so a
+  trial cannot change them.
+
+!!! example "Pooling after the encoder, against a global token"
+    ```yaml
+    variants:
+      pooling:
+        multi_query:
+          backbone_config.backbone.pooling.kind: cross
+          backbone_config.backbone.pooling.mode: multi_query
+          backbone_config.backbone.pooling.n_queries: 4
+          backbone_config.backbone.pooling.combine: concat
+          features_config.composer.add_cls: false
+          features_config.stream_fuser.pre_backbone_groups: [met]
+
+        global_token:
+          backbone_config.backbone.pooling.kind: class
+          backbone_config.backbone.pooling.mode: shared
+          backbone_config.backbone.pooling.group: cls
+          backbone_config.backbone.pooling.n_queries: null
+          backbone_config.backbone.pooling.combine: null
+          backbone_config.backbone.pooling.query_dropout: null
+          features_config.composer.add_cls: true
+          features_config.stream_fuser.pre_backbone_groups: [met, cls]
+    ```
+
+    Both readouts are described under [`backbone.pooling`](backbone.md#backbonepooling). The `null`
+    keys matter: the cross-pool keys are only valid with `mode: multi_query`, so leaving them set
+    would fail every `global_token` trial.

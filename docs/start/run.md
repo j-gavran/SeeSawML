@@ -204,7 +204,13 @@ resolved config next to each trial's checkpoints records what that trial actuall
 !!! note "Cap the budget of a trial"
     Each trial must terminate for the study to move on, and the WSD schedule has no fixed length.
     [`tune_config.max_epochs`](../config/tune.md#the-study) gives every trial the same bounded
-    budget, for the study only, so the model you train afterwards keeps its own schedule.
+    budget, for the study only, so the model you train afterwards keeps its own schedule. Raise the
+    plateau patience to the same budget to hold off the cooldown, which a trial would otherwise
+    enter early by luck and score well for the wrong reason:
+
+    ```bash
+    seesawml --config-name 2L_config tune ++training_config.training.lr_plateau.patience=10
+    ```
 
 A `tune_config.storage` makes the study resumable, which is also how it is run on more than one GPU:
 

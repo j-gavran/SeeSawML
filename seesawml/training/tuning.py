@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from typing import Any
 
 import optuna
@@ -108,7 +109,7 @@ def suggest_to_config(config: DictConfig, trial: optuna.trial.BaseTrial) -> Dict
     """
     hyperparameters = config.tune_config.get("hyperparameters", None)
     if not hyperparameters:
-        raise ValueError("tune_config.hyperparameters is empty.")
+        return config
 
     with open_dict(config):
         for name, spec in hyperparameters.items():
@@ -152,3 +153,82 @@ def suggest_to_config(config: DictConfig, trial: optuna.trial.BaseTrial) -> Dict
             logger.info(f"Trial {trial.number}: {name} = {value} -> {list(targets)}")
 
     return config
+
+
+def variants_to_config(config: DictConfig, trial: optuna.trial.BaseTrial) -> DictConfig:
+    """Sample every `tune_config.variants` entry of `config` into `config`, in place.
+
+    A variant is one categorical whose choices are whole blocks of config keys, for settings that
+    only mean anything together. It is applied before the hyperparameters, so a hyperparameter that
+    writes to the same key wins.
+
+    Parameters
+    ----------
+    config : DictConfig
+        The composed config of one trial. Unlike a hyperparameter `target`, a variant writes keys
+        the config does not have yet, since a block names the keys its choice needs.
+    trial : optuna.trial.BaseTrial
+        The trial the choices are drawn from.
+
+    Returns
+    -------
+    DictConfig
+        The same `config` object, with the keys of the chosen block written.
+
+    """
+    variants = config.tune_config.get("variants", None)
+    if not variants:
+        return config
+
+    with open_dict(config):
+        for name, choices in variants.items():
+            block = OmegaConf.to_container(choices, resolve=True)
+            if not isinstance(block, dict) or len(block) < 2:
+                raise ValueError(
+                    f"Variant {name!r} must be a mapping of two or more choice names, each holding the config "
+                    f"keys that choice sets."
+                )
+
+            # sorted so the choices of a study keep their order when the YAML is reordered
+            chosen = str(trial.suggest_categorical(str(name), sorted(block)))
+            overrides = block[chosen]
+
+            if not isinstance(overrides, dict) or not overrides:
+                raise ValueError(
+                    f"Variant {name!r}, choice {chosen!r} must be a non-empty mapping of dotted config keys to "
+                    f"the values that choice sets."
+                )
+
+            for key, value in overrides.items():
+                OmegaConf.update(config, str(key), value)
+
+            logger.info(f"Trial {trial.number}: {name} = {chosen} -> {sorted(overrides)}")
+
+    return config
+
+
+def _reject_tune_config_keys(what: str, keys: Iterable[Any]) -> None:
+    """Refuse config keys of the `tune_config` group itself, which a trial cannot change."""
+    offenders = sorted(str(key) for key in keys if str(key).startswith("tune_config."))
+    if offenders:
+        raise ValueError(f"{what} writes {offenders}, which the study reads before the first trial.")
+
+
+def validate_tune_config(tune_conf: DictConfig) -> None:
+    """Check the blocks of `tune_config` once, before the study spends a trial on a mistake."""
+    hyperparameters = tune_conf.get("hyperparameters", None) or {}
+    variants = tune_conf.get("variants", None) or {}
+
+    if not hyperparameters and not variants:
+        raise ValueError("tune_config has neither `hyperparameters` nor `variants`, so there is nothing to tune.")
+
+    shared = sorted(set(hyperparameters) & set(variants))
+    if shared:
+        raise ValueError(f"tune_config: {shared} name both a hyperparameter and a variant, rename one of the two.")
+
+    for name, spec in hyperparameters.items():
+        _reject_tune_config_keys(f"Hyperparameter {name!r}", spec.get("targets", None) or [])
+
+    for name, choices in variants.items():
+        for choice, block in choices.items():
+            _reject_tune_config_keys(f"Variant {name!r}, choice {choice!r}", block or [])

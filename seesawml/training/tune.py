@@ -15,7 +15,7 @@ from optuna_integration import PyTorchLightningPruningCallback
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.training.train import _fit
-from seesawml.training.tuning import suggest_to_config
+from seesawml.training.tuning import suggest_to_config, validate_tune_config, variants_to_config
 from seesawml.utils.logging import logger
 
 SQLITE_PREFIX = "sqlite:///"
@@ -131,6 +131,8 @@ def _tune_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     if tune_conf is None:
         raise ValueError("`seesawml tune` needs a tune_config group.")
 
+    validate_tune_config(tune_conf)
+
     monitor = str(tune_conf.monitor)
     prune = tune_conf.get("pruner", None) is not None
     study = _build_study(tune_conf)
@@ -140,6 +142,9 @@ def _tune_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     def objective(trial: optuna.trial.Trial) -> float:
         trial_cfg = _trial_config(cfg, base_run_name, trial.number)
+
+        # the variants first, so a hyperparameter writing to the same key wins
+        variants_to_config(trial_cfg, trial)
         suggest_to_config(trial_cfg, trial)
 
         # the pruning callback reports the monitored metric at every validation and raises TrialPruned

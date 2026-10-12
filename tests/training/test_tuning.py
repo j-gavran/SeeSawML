@@ -6,7 +6,12 @@ import optuna
 import pytest
 from omegaconf import DictConfig, OmegaConf
 
-from seesawml.training.tuning import get_optuna_suggest, suggest_to_config
+from seesawml.training.tuning import (
+    get_optuna_suggest,
+    suggest_to_config,
+    validate_tune_config,
+    variants_to_config,
+)
 
 
 def _config(hyperparameters: dict[str, Any]) -> DictConfig:
@@ -151,8 +156,125 @@ def test_unknown_spec_key_raises() -> None:
         suggest_to_config(config, optuna.trial.FixedTrial({"attn_dropout": 0.1}))
 
 
-def test_empty_hyperparameters_raises() -> None:
+def test_no_hyperparameters_is_a_no_op() -> None:
+    """A study may tune variants alone, so an absent block is not an error here."""
     config = _config({})
 
-    with pytest.raises(ValueError, match="hyperparameters is empty"):
-        suggest_to_config(config, optuna.trial.FixedTrial({}))
+    assert suggest_to_config(config, optuna.trial.FixedTrial({})) is config
+
+
+def _variant_config(variants: dict[str, Any]) -> DictConfig:
+    config = _config({"lr": {"suggest": "float", "low": 1.0e-5, "high": 1.0e-2, "targets": ["x"]}})
+    config.tune_config.variants = variants
+    return config
+
+
+def test_variant_writes_every_key_of_the_chosen_block() -> None:
+    config = _variant_config(
+        {
+            "pooling": {
+                "cross": {"backbone_config.backbone.pooling.kind": "cross"},
+                "global_token": {
+                    "backbone_config.backbone.pooling.kind": "class",
+                    "backbone_config.backbone.pooling.group": "cls",  # a key the config does not have
+                    "backbone_config.backbone.attention.attn_dropout": 0.0,
+                },
+            }
+        }
+    )
+
+    variants_to_config(config, optuna.trial.FixedTrial({"pooling": "global_token"}))
+
+    assert config.backbone_config.backbone.pooling.kind == "class"
+    assert config.backbone_config.backbone.pooling.group == "cls"
+
+
+def test_variant_leaves_the_blocks_not_chosen_alone() -> None:
+    config = _variant_config(
+        {
+            "pooling": {
+                "cross": {"backbone_config.backbone.pooling.kind": "cross", "backbone_config.embedding_dim": 64},
+                "global_token": {"backbone_config.backbone.pooling.kind": "class"},
+            }
+        }
+    )
+
+    variants_to_config(config, optuna.trial.FixedTrial({"pooling": "global_token"}))
+
+    assert config.backbone_config.backbone.pooling.kind == "class"
+    assert config.backbone_config.embedding_dim == 128  # the key of the other block is untouched
+
+
+def test_variant_can_unset_a_key_with_null() -> None:
+    """The pooling parser reads a `null` key as absent, which is how a block drops one."""
+    config = _variant_config(
+        {
+            "pooling": {
+                "cross": {"backbone_config.backbone.depth": 6},
+                "shallow": {"backbone_config.backbone.depth": None},
+            }
+        }
+    )
+
+    variants_to_config(config, optuna.trial.FixedTrial({"pooling": "shallow"}))
+
+    assert config.backbone_config.backbone.depth is None
+
+
+def test_variant_with_one_choice_raises() -> None:
+    config = _variant_config({"pooling": {"cross": {"backbone_config.backbone.pooling.kind": "cross"}}})
+
+    with pytest.raises(ValueError, match="two or more choice names"):
+        variants_to_config(config, optuna.trial.FixedTrial({"pooling": "cross"}))
+
+
+def test_variant_choice_must_be_a_mapping() -> None:
+    config = _variant_config({"pooling": {"cross": "kind=cross", "global_token": {"a.b": 1}}})
+
+    with pytest.raises(ValueError, match="non-empty mapping of dotted config keys"):
+        variants_to_config(config, optuna.trial.FixedTrial({"pooling": "cross"}))
+
+
+def test_no_variants_block_is_a_no_op() -> None:
+    config = _config({"lr": {"suggest": "float", "low": 1.0e-5, "high": 1.0e-2, "targets": ["x"]}})
+
+    assert variants_to_config(config, optuna.trial.FixedTrial({})) is config
+
+
+def test_validate_accepts_variants_alone() -> None:
+    """The point of a variant is to be tunable on its own, with no hyperparameter."""
+    config = _config({})
+    config.tune_config.variants = {"pooling": {"a": {"backbone_config.backbone.depth": 4}, "b": {"x": 1}}}
+
+    validate_tune_config(config.tune_config)
+
+
+def test_validate_rejects_a_study_with_neither_block() -> None:
+    config = _config({})
+
+    with pytest.raises(ValueError, match="neither `hyperparameters` nor `variants`"):
+        validate_tune_config(config.tune_config)
+
+
+def test_validate_rejects_a_name_used_by_both() -> None:
+    """Optuna records one value per name, and the collision error it raises names neither entry."""
+    config = _config({"depth": {"suggest": "int", "low": 4, "high": 8, "targets": ["backbone_config.backbone.depth"]}})
+    config.tune_config.variants = {"depth": {"a": {"backbone_config.backbone.depth": 4}, "b": {"x": 1}}}
+
+    with pytest.raises(ValueError, match="name both a hyperparameter and a variant"):
+        validate_tune_config(config.tune_config)
+
+
+def test_validate_rejects_a_target_in_the_tune_config() -> None:
+    config = _config({"budget": {"suggest": "int", "low": 1, "high": 9, "targets": ["tune_config.max_epochs"]}})
+
+    with pytest.raises(ValueError, match="before the first trial"):
+        validate_tune_config(config.tune_config)
+
+
+def test_validate_rejects_a_variant_key_in_the_tune_config() -> None:
+    config = _config({})
+    config.tune_config.variants = {"budget": {"short": {"tune_config.max_epochs": 5}, "long": {"x": 1}}}
+
+    with pytest.raises(ValueError, match="before the first trial"):
+        validate_tune_config(config.tune_config)

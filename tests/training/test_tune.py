@@ -245,3 +245,30 @@ def test_objective_value_errors_when_the_monitor_was_never_logged() -> None:
 
     with pytest.raises(RuntimeError, match="which the run never logged"):
         _objective_value(trainer, MONITOR)
+
+
+def test_a_study_of_variants_alone_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tuning only variants is the point of the feature, so it must not need a hyperparameter."""
+    seen: list[DictConfig] = []
+    monkeypatch.setattr(tune_module, "_fit", _stub_fit([0.5, 0.3], seen))
+
+    cfg = _cfg(n_trials=2)
+    del cfg.tune_config.hyperparameters
+    cfg.tune_config.variants = {
+        "depth": {
+            "shallow": {"backbone_config.backbone.depth": 2},
+            "deep": {"backbone_config.backbone.depth": 12},
+        }
+    }
+    _tune_run(cfg, argparse.Namespace())
+
+    assert len(seen) == 2
+    assert all(trial_cfg.backbone_config.backbone.depth in (2, 12) for trial_cfg in seen)
+
+
+def test_a_study_with_nothing_to_tune_raises() -> None:
+    cfg = _cfg()
+    del cfg.tune_config.hyperparameters
+
+    with pytest.raises(ValueError, match="neither `hyperparameters` nor `variants`"):
+        _tune_run(cfg, argparse.Namespace())
