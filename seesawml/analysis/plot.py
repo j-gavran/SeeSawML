@@ -116,7 +116,7 @@ class PlotSettings:
 
     def __init__(
         self,
-        histograms: dict[str, dict[str, Any]],
+        histograms: dict[str, dict[str, Any] | None],
         inputs: dict[str, dict[str, Any] | None],
         stages: list[str] | None = None,
         checkpoints: list[str] | None = None,
@@ -251,12 +251,13 @@ class PlotSettings:
             raise ValueError("analysis_config.plot.per_signal_plots needs analysis_config.plot.plot_signals.")
 
     @staticmethod
-    def _plot_configs(histograms: dict[str, dict[str, Any]]) -> dict[str, PlotConfig]:
-        if not histograms:
-            raise ValueError("analysis_config.plot.histograms is empty, give at least one observable to plot.")
-
+    def _plot_configs(histograms: dict[str, dict[str, Any] | None]) -> dict[str, PlotConfig]:
         configs: dict[str, PlotConfig] = {}
         for name, kwargs in histograms.items():
+            # a histogram set to null is dropped, so that a config can remove one that its defaults give
+            if kwargs is None:
+                continue
+
             conf = PlotConfig(**{"var_name": str(name), **kwargs})
 
             if conf.hist_edges is None and (conf.hist_bins is None or conf.hist_range is None):
@@ -265,6 +266,9 @@ class PlotSettings:
                 )
 
             configs[str(name)] = conf
+
+        if not configs:
+            raise ValueError("analysis_config.plot.histograms is empty, give at least one observable to plot.")
 
         return configs
 
@@ -999,12 +1003,14 @@ class TrainedModel:
 
         models: dict[str, torch.nn.Module] = {}
         for model_key, checkpoint in zip(self.model_keys, self.checkpoints):
+            # the folds run one compiled `forward` and torch counts its recompiles over all of them, so each fold
+            # brings the limit it trained with
             models[model_key] = BatchModel(
                 checkpoint.backbone,
                 self.task,
                 checkpoint.composition,
                 checkpoint.compile_kwargs,
-                checkpoint.recompile_limit,
+                checkpoint.recompile_limit * len(self.checkpoints),
             )
 
         return models

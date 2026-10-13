@@ -116,13 +116,27 @@ The C++ code resolves files by convention from the model name:
 - `$ANALYSIS_MODELS_DIR/<model_name>.onnx`
 - `$ANALYSIS_MODELS_DIR/<model_name>_metadata.json`
 
-In the Python analysis job config (subclass of `JobConfigBase`), set the model name as a class attribute:
+In the Python analysis job config (subclass of `JobConfigBase`), set the model name as the class attribute
+`classifierModel` (TNAnalysis rejects the old name `binaryClassifierModel`). Flat or jagged, binary or multiclass is
+read from the metadata:
 
 ```python
 class JobConfig(JobConfigBase):
-    # Signal/background classifier (flat or jagged - auto-detected from metadata)
-    # For multiclass models, also use `binaryClassifierModel` since there is no other dedicated attribute for multiclass models
-    binaryClassifierModel = "sigBkgClassifier_ParticleTransformer_Mon_Mar_30_20_28_10_2026_jagged"
+    # one model
+    classifierModel = "sigBkgClassifier_ParticleTransformer_Mon_Mar_30_20_28_10_2026_jagged"
 ```
+
+A k-fold training gives one model per fold. List them all, TNAnalysis places each by the `fold` of its metadata and
+scores every event with the fold that held its bucket out. A dictionary by run gives the models of Run 2 and Run 3
+separately, `None` for a run without models:
+
+```python
+class JobConfig(JobConfigBase):
+    classifierModel = {"Run2": [f"myClassifier_fold{k}" for k in range(10)], "Run3": None}
+```
+
+TNAnalysis gives an event its bucket with `EventReader::eventModulo`, a hash of the event number and the MC sample
+identifier, not `eventNumber % n_folds`. The folds of a model that runs in TNAnalysis must hold out the same events:
+split its piles and score its plots with [`EventModuloProcessor`](dataset.md#eventmoduloprocessor).
 
 This is an optional attribute - omit it (or set to `None`) to disable ML inference. Setting it causes `useML()` to return `true` in the C++ job, which initializes the ONNX Runtime environment and loads the models.

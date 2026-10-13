@@ -672,6 +672,70 @@ class EventIndexProcessor(Processor):
 
 
 @register_processor
+class EventModuloProcessor(Processor):
+    """Add the event modulo, the bucket in `[0, n)` of each event from a hash of its event number."""
+
+    SPLITMIX64_GAMMA = np.uint64(0x9E3779B97F4A7C15)
+    SPLITMIX64_MULTIPLIER_1 = np.uint64(0xBF58476D1CE4E5B9)
+    SPLITMIX64_MULTIPLIER_2 = np.uint64(0x94D049BB133111EB)
+
+    def __init__(
+        self,
+        n: int,
+        field: str = "eventModulo",
+        event_field: str = "eventNumber",
+        channel_field: str = "mcChannelNumber",
+        data_datasets: list[str] | None = None,
+        name: str = "eventModuloProcessor",
+    ) -> None:
+        super().__init__(name=name)
+        self.n = int(n)
+        self.field = str(field)
+        self.event_field = str(event_field)
+        self.channel_field = str(channel_field)
+        self.data_datasets = ["data"] if data_datasets is None else [str(pattern) for pattern in data_datasets]
+
+        if self.n < 1:
+            raise ValueError(f"EventModuloProcessor: n is {self.n}, give the number of buckets, 1 or more.")
+
+        logger.info(f"[EventModuloProcessor] {self.field!r} in {self.n} buckets, data datasets {self.data_datasets}.")
+
+    def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
+        file_path = self.reports.get("file_path")
+        if file_path is None:
+            raise RuntimeError("EventModuloProcessor requires `reports['file_path']`!")
+
+        dataset = _dataset_name_from_path(file_path)
+        is_data = False
+        for pattern in self.data_datasets:
+            if re.fullmatch(pattern, dataset) is not None:
+                is_data = True
+
+        channels = None if is_data else ak.to_numpy(arrays[self.channel_field])
+        arrays[self.field] = self.event_modulo(ak.to_numpy(arrays[self.event_field]), channels, self.n)
+        return {"arrays": arrays}
+
+    @staticmethod
+    def splitmix64(values: np.ndarray) -> np.ndarray:
+        """Return the splitmix64 hash of each value, as uint64."""
+        x = np.asarray(values).astype(np.uint64)
+        # uint64 arithmetic wraps around, as in C++
+        with np.errstate(over="ignore"):
+            x = x + EventModuloProcessor.SPLITMIX64_GAMMA
+            x = (x ^ (x >> np.uint64(30))) * EventModuloProcessor.SPLITMIX64_MULTIPLIER_1
+            x = (x ^ (x >> np.uint64(27))) * EventModuloProcessor.SPLITMIX64_MULTIPLIER_2
+        return x ^ (x >> np.uint64(31))
+
+    @staticmethod
+    def event_modulo(event_number: np.ndarray, mc_channel_number: np.ndarray | None, n: int) -> np.ndarray:
+        """Return the bucket of each event in `[0, n)`, as int64."""
+        hashed = EventModuloProcessor.splitmix64(event_number)
+        if mc_channel_number is not None:
+            hashed = EventModuloProcessor.splitmix64(hashed ^ np.asarray(mc_channel_number).astype(np.uint64))
+        return (hashed % np.uint64(n)).astype(np.int64)
+
+
+@register_processor
 class Weights2DProcessor(Processor):
     """Apply a fitted `WeightMap2D` to each event, into the branch `w_2d`. The MC weight `w` stays as it is.
 

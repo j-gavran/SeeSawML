@@ -72,7 +72,7 @@ PILES: dict[str, dict[str, list[float]]] = {
     "p1.hdf5": {"y": [1, 1, 0], "w": [0.5, -0.5, 1.0], "met": [35.0, 55.0, 65.0]},
 }
 
-HISTOGRAMS = {
+HISTOGRAMS: dict[str, dict[str, Any] | None] = {
     "met": {"hist_bins": 7, "hist_range": [0.0, 70.0], "xlabel": "met"},
     "el_pt": {"hist_bins": 8, "hist_range": [0.0, 8.0], "xlabel": "electron pt"},
 }
@@ -981,6 +981,7 @@ def test_user_processors_must_be_one_chain() -> None:
     ("changes", "message"),
     [
         ({"histograms": {}}, "histograms is empty"),
+        ({"histograms": {"met": None}}, "histograms is empty"),
         ({"histograms": {"met": {"hist_bins": 5}}}, "hist_edges"),
         ({"inputs": {}}, "inputs is empty"),
         ({"stages": ["validation"]}, "the stages are"),
@@ -1010,6 +1011,13 @@ def test_settings_refuse_bad_values(changes: dict[str, Any], message: str) -> No
 
     with pytest.raises(ValueError, match=message):
         PlotSettings(**kwargs)
+
+
+def test_a_null_histogram_is_dropped() -> None:
+    # a config removes a histogram of its defaults by setting it to null
+    settings = PlotSettings(histograms={**HISTOGRAMS, "ht": None}, inputs={"toy": None})
+
+    assert list(settings.histograms) == ["met", "el_pt"]
 
 
 def test_per_signal_plots_draw_no_copy_for_one_signal() -> None:
@@ -1100,6 +1108,33 @@ def test_fold_checkpoints_must_hold_out_every_fold_once(
 
     with pytest.raises(error, match=message):
         TrainedModel._fold_checkpoints(_fold_paths(tmp_path, names), settings)
+
+
+class ServedCheckpoint(FoldCheckpoint):
+    """A fold checkpoint with what `served_models` reads, trained with a recompile limit of 4."""
+
+    def __init__(self, path: str, settings: PlotSettings) -> None:
+        super().__init__(path, settings)
+        self.backbone = torch.nn.Identity()
+        self.backbone.source_names = ["toy"]
+        self.labels = {"signal": 0, "background": 1}
+        self.task = "classification"
+        self.composition = None
+        self.compile_kwargs = {"backend": "eager"}
+        self.recompile_limit = 4
+
+
+@pytest.mark.parametrize(("names", "limit"), [(["f0_of_3", "f1_of_3", "f2_of_3"], 12), (["single"], 4)])
+def test_each_fold_brings_its_recompile_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: list[str], limit: int
+) -> None:
+    # the folds run one compiled `forward`, torch counts the recompiles of a function over all the models
+    monkeypatch.setattr(plot_module, "Checkpoint", ServedCheckpoint)
+    settings = PlotSettings(histograms=HISTOGRAMS, inputs={"toy": None}, checkpoints=_fold_paths(tmp_path, names))
+
+    for batch_model in TrainedModel(settings).served_models().values():
+        assert isinstance(batch_model, BatchModel)
+        assert batch_model.recompile_limit == limit
 
 
 def test_a_missing_checkpoint_is_named() -> None:

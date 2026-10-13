@@ -306,6 +306,29 @@ Numbers the events of each input file, for a dataset that has no event number. `
 
 Put it in front of `StageSplitProcessor` in the chain, and set `branch: event_index` there. See [Splits](hdf5.md#splits) for an example.
 
+##### `EventModuloProcessor`
+
+Gives each event a fold number, called its bucket.
+
+Why: each event must be scored by the fold that did not train on it. This is a better version of splitting simply on `eventNumber % n`.
+
+What it does: it hashes the event number into a bucket from 0 to `n - 1`. For MC, it also mixes in the sample identifier. Data has no sample identifier, so a data event gets its bucket from the event number only. The bucket of an event is the same in every run, and the buckets hold about the same number of events. For example:
+
+```text
+MC:    bucket = splitmix64(splitmix64(eventNumber) ^ mcChannelNumber) % n
+data:  bucket = splitmix64(eventNumber) % n
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `n` | (required) | Number of buckets. Set it to the number of folds. |
+| `field` | `eventModulo` | Name of the new branch that holds the bucket. |
+| `event_field` | `eventNumber` | Branch with the event number. |
+| `channel_field` | `mcChannelNumber` | Branch with the MC sample identifier. Read it with the inputs, for example in `flat.extra_input`. |
+| `data_datasets` | `[data]` | Names of the data datasets. Their events use the event number only. Each entry is a regular expression that must match the whole dataset name. |
+
+Put it in front of `PileWriterProcessor` with `kfolds_field: eventModulo`, and in front of `StageSplitProcessor` with `branch: eventModulo`. A plot then scores the folds with `fold_field: eventModulo`. A plot input with its own `processors` replaces the training processors, so its chain needs this processor too.
+
 ##### `LabelProcessor`
 
 Assigns an integer class label to each event. The processor reads the dataset name out of the path of the file and compares it with each entry of `labels`. It does not read `partitioned.partitions`.

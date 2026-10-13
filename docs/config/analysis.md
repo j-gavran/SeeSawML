@@ -17,10 +17,10 @@ F9Columnar reads: ROOT files, HDF5 piles, and the other readers of `data.reader`
 | `histograms` | (required) | The observables to fill, see [Histograms](#histograms). |
 | `stages` | `null` | The stages to read: a list of `train`, `val` and `test`, of the training split of the checkpoint. The command runs one event loop for each stage. `null` reads all the events. |
 | `checkpoints` | `null` | The checkpoints that score the events. One checkpoint is one model. Several checkpoints are the folds of a k-fold training, see [K-fold scoring](#k-fold-scoring). `null` plots the inputs only. |
-| `fold_field` | `eventNumber` | The integer field that gives the fold of an event, `fold_field % n_folds`. |
+| `fold_field` | `eventNumber` | The integer field that gives the fold of an event, `fold_field % n_folds`. It can be a field that a processor of the input writes, such as `eventModulo` of `EventModuloProcessor`. |
 | `task` | `null` | The classification task to score. `null` takes the task of the training trackers' composition (`trackers_config.composition`, which the checkpoint keeps), else the only classification task. |
 | `weight_task` | `null` | The weight head that composes the physical posterior, see [Model fields](#model-fields). `null` takes the one of the trackers' composition. |
-| `compile` | `false` | Compile the model with `torch.compile` and the `compile_kwargs` and `recompile_limit` of the training. The model compiles in the server process on its first batch. |
+| `compile` | `false` | Compile the model with `torch.compile` and the `compile_kwargs` and `recompile_limit` of the training. The model compiles in the server process on its first batch. The folds of a k-fold training share one compiled `forward`, and torch counts its recompiles over all of them, so the limit is that of the training times the number of folds. |
 | `precision` | `null` | The precision of the training: `bf16-mixed` or `16-mixed` autocast the model on the server, `null`, `32` or `32-true` run it in float32. The checkpoint does not keep its precision, so set it here. |
 | `accelerator`, `devices` | `auto` | The devices of the inference server, with the values of `experiment_config`. |
 | `discriminants` | `null` | Extra model fields, see [Discriminants](#discriminants). |
@@ -152,7 +152,9 @@ regions:
 Each entry of `histograms` is one observable. The keys are the keys of F9Columnar `PlotConfig`. `var_name` is the
 field to fill and defaults to the entry name. The binning is `hist_bins` with `hist_range`, or `hist_edges`, with
 `log_hist_bins: true` for log bins. The other keys only change the plot: `xlabel`, `ylabel`, `xscale`, `yscale`,
-`xlim`, `ylim`, `underflow`, `overflow`, `mc_only`, `data_only`, `title`.
+`xlim`, `ylim`, `underflow`, `overflow`, `mc_only`, `data_only`, `title`. An entry set to `null` is not filled. A
+config uses this to remove a histogram that its defaults give, because Hydra merges the `histograms` of the defaults
+into it and cannot remove a key otherwise.
 
 ```yaml
 histograms:
