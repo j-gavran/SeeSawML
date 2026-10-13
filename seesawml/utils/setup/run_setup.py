@@ -57,8 +57,8 @@ def forwarded_exports() -> list[str]:
 
 
 def print_motd() -> None:
-    current_file_path = Path(__file__).resolve()
-    motd_file = current_file_path.parent / "motd.txt"
+    repo_root = Path(__file__).resolve().parents[3]
+    motd_file = repo_root / "docker" / "motd.txt"
 
     if motd_file.exists():
         motd = motd_file.read_text().rstrip()

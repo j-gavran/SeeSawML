@@ -22,10 +22,12 @@ build-image:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         - Dockerfile
+        - docker/**/*
         - pyproject.toml
         - uv.lock
     - if: '$CI_COMMIT_BRANCH'
       changes:
         - Dockerfile
+        - docker/**/*
         - pyproject.toml
         - uv.lock

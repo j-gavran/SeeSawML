@@ -37,7 +37,7 @@ COPY pyproject.toml .
 COPY uv.lock .
 
 # Install dependencies system-wide with CUDA 13.0 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu130 --extra f9columnar --group dev --group docs
+RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu130 --extra f9columnar --extra jupyter --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1
@@ -49,5 +49,14 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 # Flag for setup.sh to detect Docker environment
 ENV SEESAWML_DOCKER=1
 
-# Default command
-CMD ["python"]
+# Start script: Jupyter on Kubeflow (ml.cern.ch), python otherwise
+COPY docker/kubeflow_cern.sh /usr/local/bin/kubeflow_cern.sh
+RUN chmod +x /usr/local/bin/kubeflow_cern.sh && mkdir -p /home/jovyan && chmod 777 /home/jovyan
+
+# Welcome banner for interactive shells
+COPY docker/motd.txt /etc/motd
+RUN echo 'if [[ $- == *i* ]]; then cat /etc/motd; fi' >> /etc/bash.bashrc
+
+# Default command, the NVIDIA base image ENTRYPOINT is kept
+EXPOSE 8888
+CMD ["/usr/local/bin/kubeflow_cern.sh"]
