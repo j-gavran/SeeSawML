@@ -171,6 +171,8 @@ class UnifiedLightningModule(L.LightningModule):
         trackers: list[TrackerTask] | None = None,
         plot_dir: str | None = None,
         composer_aux: ComposerAux | None = None,
+        check_metrics_n_epoch: int | None = 1,
+        plot_metrics_n_epoch: int | None = 1,
     ) -> None:
         super().__init__()
         self.save_hyperparameters(ignore=["tasks", "trackers", "composer_aux"])
@@ -241,6 +243,19 @@ class UnifiedLightningModule(L.LightningModule):
 
         self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
         self.plot_dir = plot_dir
+
+        # the validation trackers run and plot every N epochs, `None` never
+        self.check_metrics_n_epoch = None if check_metrics_n_epoch is None else int(check_metrics_n_epoch)
+        self.plot_metrics_n_epoch = None if plot_metrics_n_epoch is None else int(plot_metrics_n_epoch)
+        for name, n_epoch in [
+            ("check_metrics_n_epoch", self.check_metrics_n_epoch),
+            ("plot_metrics_n_epoch", self.plot_metrics_n_epoch),
+        ]:
+            if n_epoch is not None and n_epoch < 1:
+                raise ValueError(f"Invalid {name}={n_epoch}, must be None or a positive integer.")
+
+        # set in `on_validation_start` from `check_metrics_n_epoch`
+        self._track_val = True
 
         # weight regression tracker setup
         self._tracker_composition: dict[str, WeightRegressionManager] = {}
@@ -490,7 +505,8 @@ class UnifiedLightningModule(L.LightningModule):
 
             for view, logits_dict in zip(all_views, all_logits):
                 self._log_task_metrics("val", logits_dict, view)
-                self._update_trackers(logits_dict, view)
+                if self._track_val:
+                    self._update_trackers(logits_dict, view)
 
         elif stage == "test":
             self.log("test_metrics/loss", loss, batch_size=total_bs, sync_dist=True)
@@ -650,7 +666,7 @@ class UnifiedLightningModule(L.LightningModule):
 
         return task_logits
 
-    def _flush_trackers(self, stage: str) -> None:
+    def _flush_trackers(self, stage: str, plot: bool = True) -> None:
         if not self.trackers:
             return None
 
@@ -671,7 +687,7 @@ class UnifiedLightningModule(L.LightningModule):
                 self.log(key, value, on_epoch=True, sync_dist=True)
 
         # phase 2 (rank 0 only)
-        if is_rank_zero and self.plot_dir is not None:
+        if plot and is_rank_zero and self.plot_dir is not None:
             plot_base = os.path.join(self.plot_dir, self.run_name) if self.run_name else self.plot_dir
             for tracker in self.trackers:
                 if tracker.plot_enabled:
@@ -756,6 +772,7 @@ class UnifiedLightningModule(L.LightningModule):
         self._epoch_loss_sum.pop("val", None)
         self._epoch_loss_n.pop("val", None)
 
+        self._track_val = self._every_n_epoch(self.check_metrics_n_epoch)
         for tracker in self.trackers:
             tracker.reset()
 
@@ -862,6 +879,10 @@ class UnifiedLightningModule(L.LightningModule):
                     rank_zero_only=True,
                 )
 
+    def _every_n_epoch(self, n_epoch: int | None) -> bool:
+        """Return whether the current epoch, counted from 1, is a multiple of `n_epoch`. `None` is never."""
+        return n_epoch is not None and (self.current_epoch + 1) % n_epoch == 0
+
     def on_train_start(self) -> None:
         self._log_model_str_artifact()
 
@@ -958,7 +979,10 @@ class UnifiedLightningModule(L.LightningModule):
             pass
 
     def on_validation_epoch_end(self) -> None:
-        self._flush_trackers("val")
+        if self._track_val:
+            # plots only come on the epochs that also run the trackers
+            self._flush_trackers("val", plot=self._every_n_epoch(self.plot_metrics_n_epoch))
+
         self._flush_moe_block_metrics("val")
         self._reset_moe_block_metrics()
         self._log_rel_gen_gap()
@@ -1118,6 +1142,8 @@ def build_unified_module(
     extra_tasks: list[type[Task]] | None = None,
     extra_trackers: list[type[TrackerTask]] | None = None,
     composer_aux: ComposerAux | None = None,
+    check_metrics_n_epoch: int | None = 1,
+    plot_metrics_n_epoch: int | None = 1,
 ) -> UnifiedLightningModule:
     """Build a (general, multi-task) `UnifiedLightningModule` from configs.
 
@@ -1167,6 +1193,8 @@ def build_unified_module(
         trackers=trackers,
         plot_dir=plot_dir,
         composer_aux=composer_aux,
+        check_metrics_n_epoch=check_metrics_n_epoch,
+        plot_metrics_n_epoch=plot_metrics_n_epoch,
     )
 
     return module

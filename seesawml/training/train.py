@@ -64,6 +64,8 @@ def _build_module_and_dm(
         dataset_conf=config.dataset_config,
         run_name=run_name,
         plot_dir=plot_dir,
+        check_metrics_n_epoch=config.experiment_config.get("check_metrics_n_epoch", 1),
+        plot_metrics_n_epoch=config.experiment_config.get("plot_metrics_n_epoch", 1),
     )
 
     return model, _build_dm(config)
@@ -75,6 +77,8 @@ def load_checkpoint(
     run_name: str | None = None,
     disable_compile: bool = False,
     disable_trackers: bool = False,
+    check_metrics_n_epoch: int | None = 1,
+    plot_metrics_n_epoch: int | None = 1,
 ) -> UnifiedLightningModule:
     """Build a `UnifiedLightningModule` from a self-contained Lightning checkpoint.
 
@@ -123,6 +127,8 @@ def load_checkpoint(
         run_name=run_name,
         plot_dir=plot_dir,
         composer_aux=composer_aux,
+        check_metrics_n_epoch=check_metrics_n_epoch,
+        plot_metrics_n_epoch=plot_metrics_n_epoch,
     )
 
     if "ensemble" in blob:
@@ -223,6 +229,8 @@ def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Call
             ckpt,
             plot_dir=config.experiment_config.get("tracker_path", None),
             run_name=config.experiment_config.get("run_name", None),
+            check_metrics_n_epoch=config.experiment_config.get("check_metrics_n_epoch", 1),
+            plot_metrics_n_epoch=config.experiment_config.get("plot_metrics_n_epoch", 1),
         )
         dm = _build_dm(config)
     else:
