@@ -49,6 +49,9 @@ ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 # Flag for setup.sh to detect Docker environment
 ENV SEESAWML_DOCKER=1
 
+# Let setup.sh install SeeSawML in editable mode as a non-root user (ml.cern.ch)
+RUN chmod a+w $(python -c "import sysconfig; print(sysconfig.get_path('purelib'), sysconfig.get_path('scripts'))")
+
 # Start script: Jupyter on Kubeflow (ml.cern.ch), python otherwise
 COPY docker/kubeflow_cern.sh /usr/local/bin/kubeflow_cern.sh
 RUN chmod +x /usr/local/bin/kubeflow_cern.sh && mkdir -p /home/jovyan && chmod 777 /home/jovyan
