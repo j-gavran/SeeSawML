@@ -96,7 +96,7 @@ dev = [
 ]
 docs = [
     "mkdocs-glightbox>=0.5.2,<1",
-    "mkdocstrings[python]>=0.28.0,<1",
+    "mkdocstrings[python]>=1.0.7,<2",
     "zensical==0.0.29",
 ]
 
