@@ -261,6 +261,68 @@ class SmoothedWeightedCrossEntropy(nn.Module):
         return loss
 
 
+class FactorizedCrossEntropy(nn.Module):
+    """Cross-entropy with a separate weight on the split between the signal classes.
+
+    The cross-entropy of an event of class `y` is `-log p_y = -log p_G - log(p_y / p_G)`. `p_y` is the softmax
+    probability of the class `y`. `G` is the group of `y`, the signal classes or the background classes, and `p_G` is
+    the sum of the probabilities of the classes in `G`. The first term separates the signal from the background, the
+    second picks the class inside the group. `weight` scales the second term of the signal events, and `weight = 1`
+    is the plain cross-entropy.
+    """
+
+    is_signal: torch.Tensor
+
+    def __init__(
+        self,
+        n_classes: int,
+        signal_classes: list[int],
+        weight: float = 1.0,
+        reduction: str = "none",
+    ) -> None:
+        super().__init__()
+        self.weight = float(weight)
+        self.reduction = reduction
+
+        if self.weight <= 0:
+            raise ValueError(f"factorized_ce: weight is {self.weight}, it must be above 0.")
+
+        is_signal = torch.zeros(int(n_classes), dtype=torch.bool)
+        for index in signal_classes:
+            if not 0 <= int(index) < n_classes:
+                raise ValueError(f"Signal class {index} is not a class index, 0 to {n_classes - 1}.")
+
+            is_signal[int(index)] = True
+
+        n_signal = int(is_signal.sum().item())
+        if n_signal == 0 or n_signal == n_classes:
+            raise ValueError("Give at least one signal class and leave at least one background class.")
+
+        self.register_buffer("is_signal", is_signal, persistent=False)
+
+    def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        log_p = F.log_softmax(logits, dim=-1)
+
+        # log p_G of the signal and of the background group
+        log_p_signal = torch.logsumexp(log_p.masked_fill(~self.is_signal, float("-inf")), dim=-1)
+        log_p_background = torch.logsumexp(log_p.masked_fill(self.is_signal, float("-inf")), dim=-1)
+
+        event_is_signal = self.is_signal[target]
+        log_p_group = torch.where(event_is_signal, log_p_signal, log_p_background)
+        log_p_class = log_p.gather(-1, target.unsqueeze(-1)).squeeze(-1)
+
+        split_weight = torch.where(event_is_signal, self.weight, 1.0)
+        loss = -log_p_group - split_weight * (log_p_class - log_p_group)
+
+        if self.reduction == "mean":
+            return loss.mean()
+
+        if self.reduction == "sum":
+            return loss.sum()
+
+        return loss
+
+
 def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
     if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
         return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
@@ -276,6 +338,8 @@ def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
         return FocalLoss(reduction=reduction, **kwargs)
     if loss_name == "multiclass_focal" or loss_name == "MulticlassFocalLoss":
         return MulticlassFocalLoss(reduction=reduction, **kwargs)
+    if loss_name == "factorized_ce":
+        return FactorizedCrossEntropy(reduction=reduction, **kwargs)
     if loss_name.lower() in get_supported_loss_functions():
         return load_loss_function(loss_name)(reduction=reduction, **kwargs)
     logger.info(f"Supported pytorch-optimizer loss functions: {get_supported_loss_functions()}")

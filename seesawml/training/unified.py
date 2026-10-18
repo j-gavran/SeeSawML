@@ -637,7 +637,7 @@ class UnifiedLightningModule(L.LightningModule):
 
         # `class_weights: auto` gives a weight per source and class, a manual dict one per class
         per_source = getattr(classifier, "per_source_class_weight", None)
-        manual = getattr(classifier, "loss_params", {}).get("weight")
+        manual = getattr(classifier, "manual_class_weight", None)
         if per_source is not None:
             class_weight = per_source[view.source_name_indices.long().view(-1)]
         elif manual is not None:

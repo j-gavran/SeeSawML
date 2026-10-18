@@ -298,6 +298,15 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
             target_field = "per_source_class_weight"
             mode = "auto"
         elif isinstance(cw_spec, dict) or (OmegaConf.is_config(cw_spec) and OmegaConf.is_dict(cw_spec)):
+            loss_block = task_cfg.get("loss", None)
+            loss_name = loss_block if isinstance(loss_block, str) else (loss_block or {}).get("loss_name", None)
+            if loss_name == "factorized_ce":
+                raise ValueError(
+                    f"class_weights on task {task_cfg.get('name', '?')!r}: `factorized_ce` takes its own "
+                    "`loss_params.weight`, the weight of the split between the signal classes, so it has no manual "
+                    "class weights. Use `class_weights: auto`."
+                )
+
             spec_dict = (
                 dict(OmegaConf.to_container(cw_spec, resolve=True))  # type: ignore[arg-type]
                 if OmegaConf.is_config(cw_spec)

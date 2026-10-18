@@ -94,8 +94,54 @@ The main supervised task. Multiclass when `len(classes) > 2`, binary otherwise.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `loss_name` | `ce` | Loss function. `ce` = cross-entropy, `sigmoid_focal` = binary focal loss, `multiclass_focal` = multiclass focal loss, or any supported class name exposed by the [losses module](../api/training/losses/#seesawml.training.losses). |
-| `loss_params` | `{}` | Kwargs forwarded to the loss, e.g. `label_smoothing` for `ce` or `gamma` for the focal losses. |
+| `loss_name` | `ce` | Loss function. `ce` = cross-entropy, `sigmoid_focal` = binary focal loss, `multiclass_focal` = multiclass focal loss, `factorized_ce` = cross-entropy with a separate weight on the split between the signal classes (see [factorized cross-entropy](#factorized-cross-entropy)), or any supported class name exposed by the [losses module](../api/training/losses/#seesawml.training.losses). |
+| `loss_params` | `{}` | Kwargs forwarded to the loss, e.g. `label_smoothing` for `ce`, `gamma` for the focal losses, or `signal_classes` and `weight` for `factorized_ce`. |
+
+#### Factorized Cross-Entropy
+
+A search for a particle of unknown mass can train one class for each simulated mass point, plus the background
+classes. The cross-entropy of an event of class $y$ splits into two terms:
+
+$$
+-\log p_y = -\log p_G - \log \frac{p_y}{p_G},
+$$
+
+where $p_y$ is the softmax probability of the class $y$, $G$ is the group of $y$ (the signal classes or the
+background classes), and $p_G$ is the sum of the probabilities of the classes in $G$. The first term separates the signal from the background. The second term picks the
+class inside the group. Neighbouring mass points look alike, so the second term stays large and takes most of the
+training.
+
+`factorized_ce` multiplies the second term of the signal events by $\mu$, `weight`:
+
+$$
+\ell = -\log p_G - \mu \log \frac{p_y}{p_G} \quad \text{(signal event)}, \qquad
+\ell = -\log p_y \quad \text{(background event)}.
+$$
+
+A small $\mu$ puts more of the training on the separation from the background. For every $\mu > 0$ the loss is
+smallest at the true class probabilities, so the outputs keep their meaning. `weight: 1` is the plain
+cross-entropy.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `signal_classes` | (required) | The signal classes, by name. All other classes are the background. The task must have 3 or more classes, with at least one signal and one background class. |
+| `weight` | `1.0` | The weight $\mu$ of the split between the signal classes. It must be above 0. It is not a class weight: `factorized_ce` takes no manual `class_weights` dict, use `class_weights: auto`. |
+
+```yaml
+tasks:
+  - name: classification
+    classes: [signal_500, signal_600, signal_700, background]
+    loss:
+      loss_name: factorized_ce
+      loss_params:
+        signal_classes: [signal_500, signal_600, signal_700]
+        weight: 0.03
+```
+
+To choose $\mu$, train with a few values, for example 0.01, 0.03 and 0.1. Compare the background rejection of each
+mass point, with a [`BackgroundRejection`](trackers.md#registered-tracker-kinds) tracker and one `signal_groups`
+entry per mass point (`signal: [signal_500]`, `background: [background]`). Do not compare the validation loss: it
+changes with $\mu$.
 
 ## Auxiliary Regression Tasks
 
@@ -333,6 +379,7 @@ $$
 
 !!! warning "Composition needs an unweighted count posterior"
     `class_weights: auto` is fine because the wrapper removes its stored bias exactly at inference.
+    [`factorized_ce`](#factorized-cross-entropy) is fine too, its minimum is the true class posterior.
     A classifier trained with `use_2d_weights`, manual class weights, label smoothing or focal loss
     makes the wrapper and the composed trackers raise.
 

@@ -1,7 +1,7 @@
 # `analysis_config`
 
-`analysis_config` is an optional group for the analysis steps after the training. SeeSawML reads its block `plot`.
-Other blocks are free for the scripts of the analysis.
+`analysis_config` is an optional group for the analysis steps after the training. SeeSawML reads its blocks `plot`
+and [`cut_scan`](#cut_scan). Other blocks are free for the scripts of the analysis.
 
 ## `plot`
 
@@ -30,6 +30,7 @@ F9Columnar reads: ROOT files, HDF5 piles, and the other readers of `data.reader`
 | `processors` | `null` | One chain of processors that runs after the scoring, in the format of the `processors` blocks. Use it for observables that no column holds. A processor that runs a model, such as `FakeFactorProcessor` with [neural fake factors](../api/analysis/processors.md), gets it on the inference server of the plot. |
 | `regions` | `null` | The selections, see [Regions](#regions). `null` gives one region `all`. |
 | `region_histograms` | `null` | Histograms that a region draws differently, for example with the binning of a fit, see [Per-region histograms](#per-region-histograms). |
+| `expand` | `null` | Copy the entries whose name holds a placeholder once for each value, see [Copies for each value](#copies-for-each-value). |
 | `blind_regions` | `null` | Regions whose data stays hidden, see [Blinding](#blinding). The data events in any of them are not filled in any region. |
 | `meta_groups` | `null` | Boolean fields that move events into a group of their own, see [`FakeFactorProcessor`](../api/analysis/processors.md). |
 | `combine` | `false` | Also plot the sum of all the inputs, in `combined/`. |
@@ -233,6 +234,32 @@ replaces `hist_bins` and `hist_range`, and the reverse. The binning applies when
 binning needs a new event loop, not only `--plot-only`. The field of a histogram, `var_name`, is the same in every
 region.
 
+### Copies for each value
+
+Some entries differ only by one value, for example one discriminant, one histogram and one region for each signal
+mass. Write such an entry once, with a placeholder in its name, and list the values in `expand`:
+
+```yaml
+expand:
+  mass: [500, 600, 700]
+discriminants:
+  log_ratio_m{mass}:
+    kind: groups_log_ratio
+    signal_classes: ["signal_{mass}"]
+    background_classes: [ttbar, diboson]
+histograms:
+  classification_corrected_log_ratio_m{mass}: {hist_bins: 45, hist_range: [-20.0, 25.0], xlabel: "$\\ln(s_{{mass}}/b)$"}
+```
+
+The plot gets one copy of each entry for each value: `log_ratio_m500`, `log_ratio_m600` and `log_ratio_m700`. A copy
+has the value in its name and in everything below it, so the discriminant `log_ratio_m600` reads `signal_600`. The
+rule holds for every block of `plot`: the regions, `region_histograms`, `sample_labels`, and the names in a list such
+as `blind_regions`. `{{mass}}` in a label keeps the braces of the LaTeX: `s_{{mass}}` becomes `s_{600}`.
+
+A placeholder in a value of an entry whose name does not hold it is an error, because nothing would replace it. A
+copy with the name of another entry is an error too. YAML reads `{` inside `[...]` and `{...}` as a new mapping, so
+quote a name with a placeholder there: `["signal_{mass}"]`.
+
 ### Groups
 
 The groups are the entries of the stacked plots:
@@ -250,6 +277,7 @@ A group with no events gets no entry. A group whose name starts with `data` is d
 |-----|---------|-------------|
 | `sample_datasets` | `null` | Merge groups into one entry: `{entry: [group, ...]}`. Only the listed groups are drawn. `null` draws each group as its own entry. For piles, keep `null` or list the class names. |
 | `plot_signals` | `null` | The groups that are drawn as signals, for example `signal_500`. A signal group is drawn on its own and not in its `sample_datasets` entry. |
+| `histogram_signals` | `null` | The signals of the pages of one histogram, in place of `plot_signals`: `{histogram: [signal, ...]}`. Use it when each signal has its own score, for example `classification_corrected_log_ratio_m{mass}: ["signal_{mass}"]` with [Copies for each value](#copies-for-each-value). A page shows no signal of other pages, so a signal is never stacked with the backgrounds. |
 | `sample_labels` | `null` | The legend name of an entry: `{entry: name}`, for the `sample_datasets` entries, the signals and `data`. Matplotlib math text works, for example `"$t\bar{t}$"`. An entry without a name gets the one of F9Columnar `switch_on_label`. |
 | `sample_colors` | `null` | The colour of an entry: `{entry: colour}`, any Matplotlib colour such as `"#56B4E9"`, or a colour name of F9Columnar `get_color`. The names `AtlasCvdVermilion`, `AtlasCvdSkyBlue`, `AtlasCvdOrange`, `AtlasCvdYellow`, `AtlasCvdBluishGreen`, `AtlasCvdReddishPurple` and `AtlasCvdBlue` are the colours that ATLAS recommends so that readers with colour vision deficiency can tell the entries apart (the Okabe-Ito palette). Give vermilion to the signal. `AtlasCvdGray`, `AtlasCvdPurple`, `AtlasCvdRed`, `AtlasCvdBrown` and `AtlasCvdPink` are extra colours for an eighth to a twelfth entry. Colour-blind readers can confuse `AtlasCvdRed` with `AtlasCvdBrown` and with vermilion, so do not put them on neighbouring entries. An entry without a colour gets the one of `switch_on_label`, or a colour of the cycle, which can change from page to page because the stack is sorted by yield. |
 | `per_signal_plots` | `false` | Also draw one PDF for each signal, with only that signal. With one signal there is no such PDF, because it would be a copy of the PDF of the region. |
@@ -276,3 +304,73 @@ yields table. The log names each of them.
 
 `seesawml plot --plot-only --run-name <name>` reads the `hists.p` files of that run and draws the plots again. It
 does not run the event loops, so a change of the plot controls or of the labels takes seconds.
+
+## `cut_scan`
+
+[`seesawml cut-scan`](../start/run.md#seesawml-cut-scan) finds the score cut of the signal region of each signal
+mass. The signal region keeps the events at or above the cut, and the validation region keeps the events below it.
+
+The command reads the `hists.p` of a [`seesawml plot`](#plot) run, so the model scores every event once and the scan
+takes seconds. Give it the same config and `--run-name` as the plot.
+
+### How the scan works
+
+The cut is the highest edge of the score histogram that keeps `signal_fraction` of the signal of the mass in the
+region, 95 % by default. The scan reads only the signal, so a single background event of large weight cannot move the
+cut. The fit bins the signal region afterwards, so a looser cut only adds low-score bins with little signal.
+
+Every cut is an edge of the score histogram, so give the scanned regions a fine binning with
+[Per-region histograms](#per-region-histograms).
+
+### Keys
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `observable` | (required) | The score histogram of the plot. With `{mass}` each mass reads its own score, for example `classification_corrected_log_ratio_m{mass}`. |
+| `regions` | (required) | The regions to scan: `{column: region}`. Each region has one block, for example one channel. |
+| `masses` | (required) | The signal masses. |
+| `signal` | (required) | The plot entry of each mass, with `{mass}`, for example `signal_{mass}`. |
+| `inputs` | (required) | The scans to make: `{name: [plot input, ...]}`. Each scan sums the histograms of its plot inputs, for example `{Run2: [DLT_2L_Run2, SLT_2L_Run2]}`. |
+| `signal_fraction` | `0.95` | The fraction of the signal of a mass that the signal region keeps. |
+
+!!! example "The cut of each mass in two channels, each mass with its own score"
+    ```yaml
+    plot:
+      expand:
+        mass: [500, 600]
+      discriminants:
+        log_ratio_m{mass}:
+          kind: groups_log_ratio
+          signal_classes: ["signal_{mass}"]
+          background_classes: [diboson, ttbar]
+      histograms:
+        classification_corrected_log_ratio_m{mass}: {hist_bins: 45, hist_range: [-20.0, 25.0]}
+      regions:
+        ML_SR2L_ee: {nelectrons: [2, 2]}
+        ML_SR2L_mm: {nmuons: [2, 2]}
+      # bins of 0.25 for the scan
+      region_histograms:
+        ML_SR2L_ee: {"classification_corrected_log_ratio_m{mass}": &fine {hist_bins: 180, hist_range: [-20.0, 25.0]}}
+        ML_SR2L_mm: {"classification_corrected_log_ratio_m{mass}": *fine}
+
+    cut_scan:
+      observable: classification_corrected_log_ratio_m{mass}
+      regions: {ee: ML_SR2L_ee, mm: ML_SR2L_mm}
+      masses: ${analysis_config.plot.expand.mass}
+      signal: signal_{mass}
+      inputs: {Run2: [DLT_2L_Run2, SLT_2L_Run2]}
+    ```
+
+    The scan of the mass 600 reads `classification_corrected_log_ratio_m600`.
+
+### Outputs
+
+Each scan of `inputs` writes its cuts to `<ANALYSIS_ML_RESULTS_DIR>/plots/<run_name>/<stage>/cut_scan_<name>.json`
+and to the log. The file has a line for each mass, `{mass: {region: cut}}`, and `null` for a mass without signal in
+the region:
+
+```json
+{
+  "500": {"ee": 5.25, "mm": 4.0}
+}
+```

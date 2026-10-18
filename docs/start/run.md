@@ -394,6 +394,25 @@ seesawml --config-name config plot --run-name plots_v1
 seesawml --config-name config plot-unpickle --run-name plots_v1
 ```
 
+### `seesawml cut-scan`
+
+Find the score cut of a signal region for each signal mass, from the histograms of a `seesawml plot` run. The cut is
+the highest one that keeps a fraction of the signal of the mass, 95 % by default. Configure it in
+[`analysis_config.cut_scan`](../config/analysis.md#cut_scan). Give the same config and `--run-name` as to the plot.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--run-name RUN_NAME` | the training run of the checkpoints | The plot run to scan, `<ANALYSIS_ML_RESULTS_DIR>/plots/<RUN_NAME>/`. Without checkpoints, give the `--run-name` of the plot. |
+
+Each scan of `analysis_config.cut_scan.inputs` writes its cuts to
+`<ANALYSIS_ML_RESULTS_DIR>/plots/<RUN_NAME>/<stage>/cut_scan_<name>.json` and to the log.
+Hydra overrides change the scan without a new plot run:
+
+```bash
+seesawml --config-name config plot --run-name plots_v1
+seesawml --config-name config cut-scan --run-name plots_v1 analysis_config.cut_scan.signal_fraction=0.98
+```
+
 ---
 
 ## Utilities

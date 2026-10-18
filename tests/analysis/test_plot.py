@@ -40,6 +40,7 @@ from seesawml.analysis.plot import (
     make_store,
     plot,
     plot_run_name,
+    plot_settings,
     plot_sources,
     training_split,
     user_processors,
@@ -369,17 +370,44 @@ def test_draw_pdf_returns_each_warning_of_the_drawing_once(
     plot_config = _plot_config(inputs={"toy": _input(_root_data(ntuples))})
     _run(_config(plot_config))
 
-    def multi_plot(self: Any, **kwargs: Any) -> str:
-        # for example an empty panel on a log scale, on two pages
+    def plot(self: Any, **kwargs: Any) -> tuple[Any, None, None, str]:
+        # for example an empty panel on a log scale, on every page
         warnings.warn("Data has no positive values", UserWarning)
-        warnings.warn("Data has no positive values", UserWarning)
-        return ""
+        return plot_module.plt.figure(), None, None, ""
 
-    monkeypatch.setattr(plot_module.MergedHistsPlotter, "multi_plot", multi_plot)
+    monkeypatch.setattr(plot_module.MergedHistsPlotter, "plot", plot)
 
     settings = PlotSettings(**plot_config)
     job = plot_module.pdf_jobs(str(results_dir / "plots" / "test" / "all" / "toy"), settings, "toy", None, None)[0]
     assert plot_module.draw_pdf(job, settings) == ["Data has no positive values"]
+
+
+def test_a_histogram_overlays_its_own_signals_and_hides_the_others(
+    ntuples: Path, results_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The el_pt pages overlay ttZ, the other pages signal_500. A signal of other pages is not stacked as background."""
+    pages: list[tuple[str, list[str], set[str]]] = []
+
+    def plot(self: Any, **kwargs: Any) -> tuple[Any, None, None, str]:
+        pages.append((kwargs["variable"], kwargs["plot_signals"], set(kwargs["datasets"])))
+        return plot_module.plt.figure(), None, None, ""
+
+    monkeypatch.setattr(plot_module.MergedHistsPlotter, "plot", plot)
+
+    plot_config = _plot_config(
+        inputs={"toy": _input(_root_data(ntuples))},
+        plot_signals=["signal_500"],
+        histogram_signals={"el_pt": ["ttZ"]},
+    )
+    _run(_config(plot_config))
+
+    assert ("met", ["signal_500"], {"^signal_500$", "^data$"}) in pages
+    assert ("el_pt", ["ttZ"], {"^ttZ$", "^data$"}) in pages
+
+
+def test_histogram_signals_name_a_histogram() -> None:
+    with pytest.raises(ValueError, match="histogram_signals names 'mll', which is not in"):
+        PlotSettings(histograms=HISTOGRAMS, inputs={"toy": None}, histogram_signals={"mll": ["signal_500"]})
 
 
 def test_a_region_bins_on_its_own_and_the_plotter_gets_the_names_and_colours(
@@ -1463,3 +1491,75 @@ def test_an_input_without_checkpoints_needs_its_files_and_processors() -> None:
     settings = PlotSettings(histograms=HISTOGRAMS, inputs={"toy": {"source": "run2"}})
     with pytest.raises(ValueError, match="`source` names a training source"):
         plot_sources(settings, None)
+
+
+def _expand_config(**changes: Any) -> DictConfig:
+    """A plot block with one copy of each `{mass}` entry for the masses 500 and 600."""
+    # the discriminants need a model, the settings do not open the checkpoint
+    plot_config: dict[str, Any] = {
+        "inputs": {"toy": None},
+        "checkpoints": ["model.ckpt"],
+        "expand": {"mass": [500, 600]},
+        "discriminants": {
+            "log_ratio_m{mass}": {
+                "kind": "groups_log_ratio",
+                "signal_classes": ["signal_{mass}"],
+                "background_classes": ["ttbar"],
+            },
+        },
+        "histograms": {
+            "met": {"hist_bins": 10, "hist_range": [0.0, 500.0]},
+            "classification_log_ratio_m{mass}": {"hist_bins": 4, "hist_range": [-2.0, 2.0], "xlabel": "$s_{{mass}}$"},
+        },
+        "regions": {"SR": {"met": [100, None]}},
+        "region_histograms": {"SR": {"classification_log_ratio_m{mass}": {"hist_bins": 8}}},
+        "blind_regions": ["SR"],
+        "sample_labels": {"signal_{mass}": "$H_{{mass}}$"},
+    }
+    plot_config.update(changes)
+    return _config(plot_config)
+
+
+def test_expand_copies_every_entry_with_the_placeholder() -> None:
+    """A copy has the value in its name and in everything below it, the other entries stay as they are."""
+    settings = plot_settings(_expand_config())
+
+    assert list(settings.histograms) == ["met", "classification_log_ratio_m500", "classification_log_ratio_m600"]
+    assert settings.histograms["classification_log_ratio_m600"].xlabel == "$s_{600}$"
+    assert settings.region_histograms["SR"]["classification_log_ratio_m500"].hist_bins == 8
+    assert settings.sample_labels == {"signal_500": "$H_{500}$", "signal_600": "$H_{600}$"}
+
+    names = [discriminant.name for discriminant in settings.discriminants]
+    assert names == ["log_ratio_m500", "log_ratio_m600"]
+    assert settings.discriminants[1].signal_classes == ["signal_600"]
+
+
+def test_expand_copies_the_strings_of_a_list() -> None:
+    settings = plot_settings(
+        _expand_config(
+            regions={"SR_m{mass}": {"met": [100, None]}}, blind_regions=["SR_m{mass}"], region_histograms=None
+        )
+    )
+
+    assert list(settings.regions) == ["SR_m500", "SR_m600"]
+    assert settings.blind_regions == ["SR_m500", "SR_m600"]
+
+
+def test_expand_refuses_a_placeholder_outside_a_copied_entry() -> None:
+    """A placeholder in the value of an entry without it in the name would stay in the config."""
+    with pytest.raises(ValueError, match="only an entry whose name holds \\{mass\\}"):
+        plot_settings(_expand_config(weight_field="w_{mass}"))
+
+
+def test_expand_refuses_a_copy_with_the_name_of_an_entry() -> None:
+    histograms = {
+        "classification_log_ratio_m500": {"hist_bins": 4, "hist_range": [-2.0, 2.0]},
+        "classification_log_ratio_m{mass}": {"hist_bins": 4, "hist_range": [-2.0, 2.0]},
+    }
+    with pytest.raises(ValueError, match="'classification_log_ratio_m500' twice"):
+        plot_settings(_expand_config(histograms=histograms))
+
+
+def test_expand_refuses_empty_values() -> None:
+    with pytest.raises(ValueError, match="expand.mass is empty"):
+        plot_settings(_expand_config(expand={"mass": []}))

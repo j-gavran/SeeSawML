@@ -31,6 +31,7 @@ test:
         - tests/attention/rank3_attention/test_routing.py
         - tests/attention/rank3_attention/test_triplet_features.py
         # analysis tests
+        - tests/analysis/test_cut_scan.py
         - tests/analysis/test_pickle_hists.py
         - tests/analysis/test_plot.py
         - tests/analysis/test_processors.py
@@ -82,6 +83,7 @@ test:
         - tests/training/test_pretrained.py
         - tests/training/test_topk_model_average.py
         - tests/training/test_tracker_tasks.py
+        - tests/training/test_losses.py
         - tests/training/test_tune.py
         - tests/training/test_tuning.py
         - tests/training/test_z_per_class.py

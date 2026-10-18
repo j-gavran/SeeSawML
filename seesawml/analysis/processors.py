@@ -361,20 +361,72 @@ class FakeFactorHistogram:
         return self.lookup(columns)
 
 
-def _load_fake_factor_checkpoint(path: str) -> Any:
-    """The checkpoint of a fake-factor model. Its backbone must have the method `fake_factor(batch, source_name)`."""
-    # deferred: keeps the processors registry, which the data commands load, free of the training stack
-    from seesawml.training.train import load_checkpoint
+class RunPeriodFakeFactors:
+    """The fake-factor histograms `<period>/<histogram>` of several run periods, as in the TNAnalysis files.
 
-    lmodule = load_checkpoint(path, disable_compile=True, disable_trackers=True)
+    An object takes the fake factor of the run period of its event. That period is the last one whose first run is at
+    or below the run number of the event.
+    """
 
-    if not callable(getattr(lmodule.model, "fake_factor", None)):
-        raise TypeError(
-            f"{path}: the backbone {type(lmodule.model).__name__} has no `fake_factor(batch, source_name)` method. "
-            "Use a fake-factor model of nnsf, its ClassifierSF backbone has it."
-        )
+    def __init__(
+        self, file: str, histogram: str, axes: list[dict[str, Any]], run_field: str, first_runs: dict[str, int]
+    ) -> None:
+        """Read the histogram of each run period from `file`.
 
-    return lmodule
+        Parameters
+        ----------
+        file : str
+            The ROOT file with one directory per run period.
+        histogram : str
+            The histogram path inside a period directory, for example `e/FF`.
+        axes : list[dict[str, Any]]
+            The axes of the histogram, as in `FakeFactorHistogram`. Every period uses the same axes.
+        run_field : str
+            The event field with the run number, for example `run`.
+        first_runs : dict[str, int]
+            The first run of each period, for example `{"Run2": 0, "Run3": 400000}`. The order does not matter.
+        """
+        self.run = FakeFactorInput(run_field)
+
+        # the periods in the order of their first runs
+        self.first_runs: list[int] = []
+        self.histograms: list[FakeFactorHistogram] = []
+        for period in sorted(first_runs, key=lambda period: first_runs[period]):
+            self.first_runs.append(int(first_runs[period]))
+            self.histograms.append(FakeFactorHistogram(file, f"{period}/{histogram}", axes))
+
+    @property
+    def fields(self) -> list[str]:
+        """The run field and the fields that the axes read."""
+        return [self.run.field, *self.histograms[0].fields]
+
+    def fake_factors(self, arrays: ak.Array, loose: ak.Array) -> np.ndarray:
+        """The fake factor of each loose object, from the histogram of the run period of its event."""
+        runs = self.run.values(arrays, loose)
+        periods = np.searchsorted(self.first_runs, runs, side="right") - 1
+
+        if np.any(periods < 0):
+            raise ValueError(
+                f"An event of run {runs[periods < 0][0]} is before the first run period, which starts at run "
+                f"{self.first_runs[0]}. Lower the first run of run_periods."
+            )
+
+        # every period has the same axes
+        columns = []
+        for axis in self.histograms[0].axes:
+            columns.append(axis.values(arrays, loose).astype(np.float64))
+
+        factors = np.zeros(len(runs))
+        for index, histogram in enumerate(self.histograms):
+            in_period = periods == index
+
+            period_columns = []
+            for column in columns:
+                period_columns.append(column[in_period])
+
+            factors[in_period] = histogram.lookup(period_columns)
+
+        return factors
 
 
 class ServedFakeFactor(torch.nn.Module):
@@ -405,11 +457,25 @@ class NominalFakeFactorModel:
     def __init__(
         self, model: str, model_key: str, inputs: dict[str, dict[str, Any]] | None = None, source: str | None = None
     ) -> None:
+        """Read the input fields and the training source of the model from its checkpoint.
+
+        Parameters
+        ----------
+        model : str
+            The path of the nnsf checkpoint.
+        model_key : str
+            The key of the model on the inference server.
+        inputs : dict[str, dict[str, Any]] | None, optional
+            How to read a model field from the arrays, `{model field: {field, unit_factor, absolute}}`. A model field
+            without an entry reads the field of the same name.
+        source : str | None, optional
+            The training source whose scalers the model uses. Required when the model trained on several sources.
+        """
         self.path = str(model)
         self.model_key = str(model_key)
 
         # the checkpoint gives the fields and the sources here, the model itself runs on the server
-        lmodule = _load_fake_factor_checkpoint(self.path)
+        lmodule = self._load_checkpoint(self.path)
 
         sources_conf = lmodule.hparams["sources_conf"]
         if OmegaConf.is_config(sources_conf):
@@ -449,6 +515,19 @@ class NominalFakeFactorModel:
         if unknown:
             raise ValueError(f"{self.path}: `inputs` names {unknown}, but the model reads {model_fields}.")
 
+    @staticmethod
+    def _load_checkpoint(path: str) -> Any:
+        """The checkpoint of a fake-factor model. Its backbone must have `fake_factor(batch, source_name)`."""
+        # deferred: keeps the processors registry, which the data commands load, free of the training stack
+        from seesawml.training.train import load_checkpoint
+
+        lmodule = load_checkpoint(path, disable_compile=True, disable_trackers=True)
+
+        if not callable(getattr(lmodule.model, "fake_factor", None)):
+            raise TypeError(f"{path}: {type(lmodule.model).__name__} has no `fake_factor` method, use an nnsf model.")
+
+        return lmodule
+
     @property
     def fields(self) -> list[str]:
         """The fields that the model inputs read."""
@@ -461,7 +540,7 @@ class NominalFakeFactorModel:
 
     def served_model(self) -> ServedFakeFactor:
         """The model for the inference server, which the processor asks under `model_key`."""
-        return ServedFakeFactor(_load_fake_factor_checkpoint(self.path).model)
+        return ServedFakeFactor(self._load_checkpoint(self.path).model)
 
     def fake_factors(self, arrays: ak.Array, loose: ak.Array, server: InferenceServer) -> np.ndarray:
         """The fake factor of each loose object, from the nominal fit of the model on the server."""
@@ -504,6 +583,13 @@ class FakeFactorProcessor(Processor):
     `mc_weight_fields` (or `weight_field`) for MC. The fake events of the MC samples in `subtracted_samples` enter
     with the opposite sign, so a meta sample holds data minus prompt MC. The fake events of other MC samples get
     weight 0.
+
+    `missing_weights` gives a value for a field of `mc_weight_fields` that some ntuples do not hold. For example the
+    Run 3 ntuples have no `weight_beamspot`, which TNAnalysis applies to Run 2 only, so it stands in as 1.
+
+    `run_periods` gives the first run of each run period, for example `{Run2: 0, Run3: 400000}`. A flavour then reads
+    the histogram `<period>/<histogram>` of each period, and an event takes the fake factors of the period of its
+    `run_field`. So one file holds the fake factors of Run 2 and Run 3, as in TNAnalysis.
     """
 
     def __init__(
@@ -514,12 +600,27 @@ class FakeFactorProcessor(Processor):
         weight_field: str,
         file: str | None = None,
         mc_weight_fields: list[str] | None = None,
+        missing_weights: dict[str, float] | None = None,
+        run_field: str | None = None,
+        run_periods: dict[str, int] | None = None,
         loose_type: int = 1,
         name: str = "fakeFactorProcessor",
     ) -> None:
         super().__init__(name=name)
 
-        self.fake_factors: dict[str, FakeFactorHistogram | NominalFakeFactorModel] = {}
+        if (run_field is None) != (run_periods is None):
+            raise ValueError(
+                f"FakeFactorProcessor: run_field is {run_field!r} and run_periods is {run_periods}. Give both to read "
+                "the histograms of each run period, or neither."
+            )
+
+        if run_periods is not None and file is None:
+            raise ValueError(
+                "FakeFactorProcessor: run_periods selects the histograms of `file`, the fake-factor models have no run "
+                "periods. Remove run_field and run_periods."
+            )
+
+        self.fake_factors: dict[str, FakeFactorHistogram | RunPeriodFakeFactors | NominalFakeFactorModel] = {}
         for flavour, config in fake_factors.items():
             if file is not None and "model" in config:
                 raise ValueError(
@@ -533,7 +634,11 @@ class FakeFactorProcessor(Processor):
                     "Give either `file` and a histogram per flavour, or a model per flavour and no `file`."
                 )
 
-            if file is not None:
+            if file is not None and run_periods is not None:
+                self.fake_factors[str(flavour)] = RunPeriodFakeFactors(
+                    str(file), run_field=str(run_field), first_runs=run_periods, **config
+                )
+            elif file is not None:
                 self.fake_factors[str(flavour)] = FakeFactorHistogram(str(file), **config)
             else:
                 self.fake_factors[str(flavour)] = NominalFakeFactorModel(model_key=f"{name}_{flavour}", **config)
@@ -560,6 +665,17 @@ class FakeFactorProcessor(Processor):
         self.subtracted_samples = [str(sample) for sample in subtracted_samples]
         self.weight_field = str(weight_field)
         self.mc_weight_fields = [str(field) for field in mc_weight_fields or []]
+
+        self.missing_weights: dict[str, float] = {}
+        for field, value in (missing_weights or {}).items():
+            if field not in self.mc_weight_fields:
+                raise ValueError(
+                    f"FakeFactorProcessor: missing_weights names {field!r}, which is not in mc_weight_fields "
+                    f"{self.mc_weight_fields}. Give a value only to a field of mc_weight_fields."
+                )
+
+            self.missing_weights[str(field)] = float(value)
+
         self.loose_type = int(loose_type)
 
         # the graph fills this from `global_attributes`, the attribute must exist
@@ -593,11 +709,20 @@ class FakeFactorProcessor(Processor):
         if not self.mc_weight_fields:
             return ak.to_numpy(arrays[self.weight_field]).astype(np.float64)
 
-        _check_fields(arrays, self.mc_weight_fields, "FakeFactorProcessor")
+        # a field that the ntuples do not hold takes its value of `missing_weights`
+        read = []
+        for field in self.mc_weight_fields:
+            if field in arrays.fields or field not in self.missing_weights:
+                read.append(field)
+
+        _check_fields(arrays, read, "FakeFactorProcessor")
 
         base = np.ones(len(arrays))
         for field in self.mc_weight_fields:
-            base = base * ak.to_numpy(arrays[field])
+            if field in read:
+                base = base * ak.to_numpy(arrays[field])
+            else:
+                base = base * self.missing_weights[field]
 
         return base
 

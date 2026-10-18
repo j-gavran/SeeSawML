@@ -60,8 +60,21 @@ class ClassificationTask(Task):
         self._per_source_mc_weight_yields = per_source_mc_weight_yields
 
         loss_params_d = dict(loss_params or {})
-        if per_source_class_weight is not None and loss_params_d.get("weight", None) is not None:
+
+        # the manual class weights of the loss, `factorized_ce` takes its own `weight` for the split of the signal
+        self.manual_class_weight: torch.Tensor | None = None
+        if str(loss_name) != "factorized_ce":
+            self.manual_class_weight = loss_params_d.get("weight", None)
+
+        if per_source_class_weight is not None and self.manual_class_weight is not None:
             raise ValueError("Pick `class_weights: auto` or a manual dict, not both.")
+
+        # a binary task has one logit, the loss needs one per class
+        if str(loss_name) == "factorized_ce":
+            if not self.is_multiclass:
+                raise ValueError(f"`factorized_ce` needs a multiclass task with 3 or more classes, got {n_classes}.")
+
+            loss_params_d["n_classes"] = self.n_classes
 
         self.loss_func: Callable[..., torch.Tensor] = select_nn_loss(loss_name, **loss_params_d)
 
@@ -180,8 +193,23 @@ class ClassificationTask(Task):
                 else:
                     loss_params = dict(raw_params)
 
-        if "weight" in loss_params and not isinstance(loss_params["weight"], torch.Tensor):
+        manual_class_weight = loss_name != "factorized_ce" and "weight" in loss_params
+        if manual_class_weight and not isinstance(loss_params["weight"], torch.Tensor):
             loss_params["weight"] = torch.tensor(list(loss_params["weight"]), dtype=torch.float32)
+
+        # the config names the signal classes of `factorized_ce`, the loss takes their indices
+        if loss_name == "factorized_ce":
+            if not classes:
+                raise ValueError("`factorized_ce` needs the class names, `classes`, to find its `signal_classes`.")
+
+            indices = []
+            for name in loss_params.get("signal_classes", []):
+                if str(name) not in classes:
+                    raise ValueError(f"Signal class {name!r} is not one of the classes {classes}.")
+
+                indices.append(classes.index(str(name)))
+
+            loss_params["signal_classes"] = indices
 
         cfg.pop("class_weights", None)
 

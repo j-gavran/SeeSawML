@@ -249,19 +249,25 @@ def test_average_same_sign_mass_refuses_bad_settings() -> None:
 
 @pytest.fixture
 def fake_factor_file(tmp_path: Path) -> str:
-    """Electron fake factors in (pT, |eta|) and tau fake factors in (pT, MET), the value of bin (i, j) is unique."""
+    """Electron fake factors in (pT, |eta|) and tau fake factors in (pT, MET), the value of bin (i, j) is unique.
+
+    The Run 3 electron fake factors are those of Run 2 plus 100.
+    """
     electrons = Hist.new.Var([10.0, 20.0, 40.0], name="pt").Var([0.0, 1.5, 2.5], name="eta").Double()
+    electrons_run3 = Hist.new.Var([10.0, 20.0, 40.0], name="pt").Var([0.0, 1.5, 2.5], name="eta").Double()
     taus = Hist.new.Var([20.0, 40.0, 1000.0], name="pt").Var([0.0, 50.0, 1000.0], name="met").Double()
 
     # the flow bins too: index 0 is below the axis and index 3 above it
     for i in range(4):
         for j in range(4):
             electrons.view(flow=True)[i, j] = 10.0 * i + j
+            electrons_run3.view(flow=True)[i, j] = 100.0 + 10.0 * i + j
             taus.view(flow=True)[i, j] = i + j / 10.0
 
     path = tmp_path / "ff.root"
     with uproot.recreate(path) as root_file:
         root_file["Run2/e/FF"] = electrons
+        root_file["Run3/e/FF"] = electrons_run3
         root_file["t/FF"] = taus
 
     return str(path)
@@ -352,6 +358,35 @@ def test_fake_factor_weights_give_data_minus_prompt_mc(
     np.testing.assert_allclose(out["w"].to_numpy(), expected)
 
 
+def test_a_missing_mc_weight_takes_its_value(fake_factor_file: str) -> None:
+    """The Run 3 ntuples have no weight_beamspot: it stands in as its value, and a field without a value still raises."""
+    events = _fake_events()
+    processor = _fake_factor_processor(
+        fake_factor_file,
+        mc_weight_fields=["weight_mc", "weight_luminosity", "weight_beamspot"],
+        missing_weights={"weight_beamspot": 2.0},
+    )
+    processor.reports = {"file": "/ntuples/ttZ.Nominal.root"}
+
+    out = processor.run(events)["arrays"]
+    np.testing.assert_allclose(out["w"].to_numpy(), [2.0, -22.0, 242.0, 13.2])
+
+    # a file that holds the field reads it
+    with_field = ak.with_field(events, np.full(len(events), 0.5), "weight_beamspot")
+    out = processor.run(with_field)["arrays"]
+    np.testing.assert_allclose(out["w"].to_numpy(), [2.0, -5.5, 60.5, 3.3])
+
+    processor = _fake_factor_processor(fake_factor_file, mc_weight_fields=["weight_mc", "weight_beamspot"])
+    processor.reports = {"file": "/ntuples/ttZ.Nominal.root"}
+    with pytest.raises(RuntimeError, match="no \\['weight_beamspot'\\]"):
+        processor.run(events)
+
+
+def test_a_missing_weight_must_be_a_mc_weight_field(fake_factor_file: str) -> None:
+    with pytest.raises(ValueError, match="'weight_beamspot', which is not in mc_weight_fields"):
+        _fake_factor_processor(fake_factor_file, missing_weights={"weight_beamspot": 1.0})
+
+
 def test_a_fake_event_goes_to_the_first_meta_sample_of_its_loose_flavours(fake_factor_file: str) -> None:
     processor = _fake_factor_processor(fake_factor_file)
     processor.reports = {"file": "/ntuples/data.Nominal.root"}
@@ -361,6 +396,47 @@ def test_a_fake_event_goes_to_the_first_meta_sample_of_its_loose_flavours(fake_f
     # the last event has a loose electron and a loose tau, tau_fakes comes first
     np.testing.assert_array_equal(out["tau_fakes"].to_numpy(), [False, False, False, True])
     np.testing.assert_array_equal(out["fakes"].to_numpy(), [False, True, True, False])
+
+
+def _run_period_processor(file: str, run_periods: dict[str, int]) -> FakeFactorProcessor:
+    return _fake_factor_processor(
+        file,
+        fake_factors={
+            "el": {"histogram": "e/FF", "axes": [{"field": "el_pt", "unit_factor": 1.0e-3}, {"field": "el_eta"}]}
+        },
+        meta_samples={"fakes": ["el"]},
+        run_field="run",
+        run_periods=run_periods,
+    )
+
+
+def test_an_event_takes_the_fake_factors_of_its_run_period(fake_factor_file: str) -> None:
+    # the periods in any order, a period starts at its first run
+    processor = _run_period_processor(fake_factor_file, {"Run3": 400000, "Run2": 0})
+    processor.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    events = ak.Array(
+        {
+            "el_pt": [[15.0e3], [15.0e3], [30.0e3, 15.0e3]],
+            "el_eta": [[0.5], [0.5], [2.0, 0.5]],
+            "el_type": [[1], [1], [1, 1]],
+            "run": np.array([364292, 400000, 276262], dtype=np.uint32),
+            "w": np.array([1.0, 1.0, 1.0]),
+        }
+    )
+    out = processor.run(events)["arrays"]
+
+    # data: -prod(-FF), the Run 3 fake factor is 111 and the Run 2 ones are 11 and 22
+    np.testing.assert_allclose(out["w"].to_numpy(), [11.0, 111.0, -242.0])
+
+
+def test_a_run_before_the_first_period_has_no_fake_factors(fake_factor_file: str) -> None:
+    processor = _run_period_processor(fake_factor_file, {"Run2": 276262, "Run3": 400000})
+    processor.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    events = ak.Array({"el_pt": [[15.0e3]], "el_eta": [[0.5]], "el_type": [[1]], "run": [0], "w": [1.0]})
+    with pytest.raises(ValueError, match="run 0 is before the first run period"):
+        processor.run(events)
 
 
 def test_fake_factors_handle_an_empty_chunk(fake_factor_file: str) -> None:
@@ -390,6 +466,18 @@ def test_fake_factors_handle_an_empty_chunk(fake_factor_file: str) -> None:
             },
             ValueError,
             "has 2 axes, but 1 are configured",
+        ),
+        ({"run_field": "run"}, ValueError, "Give both"),
+        ({"run_periods": {"Run2": 0}}, ValueError, "Give both"),
+        (
+            {
+                "fake_factors": {"el": {"histogram": "e/FF", "axes": [{"field": "el_pt"}, {"field": "el_eta"}]}},
+                "meta_samples": {"fakes": ["el"]},
+                "run_field": "run",
+                "run_periods": {"Run2": 0, "Run4": 500000},
+            },
+            KeyError,
+            "no histogram 'Run4/e/FF'",
         ),
     ],
 )
@@ -608,6 +696,18 @@ def test_the_fake_factors_come_from_the_file_or_the_models_not_both(
             subtracted_samples=[],
             weight_field="w",
             file=file,
+        )
+
+
+def test_the_fake_factor_models_have_no_run_periods(tau_backbone: FakeFactorBackbone) -> None:
+    with pytest.raises(ValueError, match="the fake-factor models have no run periods"):
+        FakeFactorProcessor(
+            fake_factors={"tau": {"model": "tau.ckpt"}},
+            meta_samples={"tau_fakes": ["tau"]},
+            subtracted_samples=[],
+            weight_field="w",
+            run_field="run",
+            run_periods={"Run2": 0},
         )
 
 

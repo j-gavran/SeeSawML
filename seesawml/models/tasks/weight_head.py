@@ -247,7 +247,7 @@ class WeightRegressionManager(nn.Module):
         smoothing = loss_params.get("smoothing", loss_params.get("label_smoothing", 0.0))
         if (
             bool(getattr(self.classifier, "use_2d_weights", False))
-            or loss_params.get("weight", None) is not None
+            or getattr(self.classifier, "manual_class_weight", None) is not None
             or float(smoothing or 0.0) > 0.0
             or "focal" in str(getattr(self.classifier, "loss_name", "")).lower()
         ):

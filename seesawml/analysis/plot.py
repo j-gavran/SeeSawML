@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import awkward as ak
 import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
@@ -39,6 +40,7 @@ from f9columnar.utils.helpers import dump_pickle, load_pickle, resolve_num_worke
 from f9columnar.utils.loggers import get_progress
 from f9columnar.utils.pile_helpers import get_pile_metadata
 from hist import Hist
+from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig, OmegaConf
 from rich.progress import Progress
 
@@ -84,8 +86,9 @@ Block = dict[str, Window]
 # a region in the YAML: one block as a mapping, or several blocks as a list of mappings
 RawRegion = dict[str, list[float | None]] | list[dict[str, list[float | None]]] | None
 
-# the plotter of each `hists.p` that a process draws from, so that a store loads once per process
-_PLOTTERS: dict[str, tuple[MergedHistsPlotter, list[str] | None]] = {}
+# the plotter of each `hists.p` that a process draws from, and the group patterns of its entries, so that a store
+# loads once per process
+_PLOTTERS: dict[str, tuple[MergedHistsPlotter, dict[str, list[str]]]] = {}
 
 
 class PlotInput:
@@ -142,6 +145,7 @@ class PlotSettings:
         sample_labels: dict[str, str] | None = None,
         sample_colors: dict[str, str] | None = None,
         plot_signals: list[str] | None = None,
+        histogram_signals: dict[str, list[str]] | None = None,
         per_signal_plots: bool = False,
         plot_sb: bool = False,
         plot_z: bool = False,
@@ -246,6 +250,17 @@ class PlotSettings:
         self.sample_colors = {str(entry): str(color) for entry, color in (sample_colors or {}).items()}
 
         self.plot_signals = None if plot_signals is None else [str(signal) for signal in plot_signals]
+
+        # the signals of the pages of one histogram, in place of `plot_signals`
+        self.histogram_signals: dict[str, list[str]] = {}
+        for name, signals in (histogram_signals or {}).items():
+            if name not in self.histograms:
+                raise ValueError(
+                    f"analysis_config.plot.histogram_signals names {name!r}, which is not in "
+                    f"analysis_config.plot.histograms {list(self.histograms)}."
+                )
+
+            self.histogram_signals[str(name)] = [str(signal) for signal in signals]
 
         if self.per_signal_plots and not self.plot_signals:
             raise ValueError("analysis_config.plot.per_signal_plots needs analysis_config.plot.plot_signals.")
@@ -405,6 +420,15 @@ class PlotSettings:
             fields.append(self.fold_field)
 
         return fields
+
+    @property
+    def signals(self) -> set[str]:
+        """Every entry that a page overlays as a signal."""
+        signals = set(self.plot_signals or [])
+        for histogram_signals in self.histogram_signals.values():
+            signals.update(histogram_signals)
+
+        return signals
 
     @property
     def signal_sets(self) -> list[tuple[str, list[str] | None]]:
@@ -1384,8 +1408,8 @@ def pdf_jobs(
     return jobs
 
 
-def store_plotter(store_path: str, settings: PlotSettings) -> tuple[MergedHistsPlotter, list[str] | None]:
-    """The plotter of a `hists.p`, and the patterns of the groups that its plots show."""
+def store_plotter(store_path: str, settings: PlotSettings) -> tuple[MergedHistsPlotter, dict[str, list[str]]]:
+    """The plotter of a `hists.p`, and the patterns of the groups of each entry that its plots can show."""
     if store_path in _PLOTTERS:
         return _PLOTTERS[store_path]
 
@@ -1394,15 +1418,33 @@ def store_plotter(store_path: str, settings: PlotSettings) -> tuple[MergedHistsP
     plotter = MergedHistsPlotter(builder, labels=settings.sample_labels, colors=settings.sample_colors)
 
     # the plots show only the samples that `sample_datasets` groups, `pdf_jobs` checked that the store has one
-    datasets = None
+    entries: dict[str, list[str]] = {}
     if settings.sample_datasets is not None:
-        datasets = []
-        for samples in settings.sample_datasets.values():
+        for entry, samples in settings.sample_datasets.items():
+            entries[entry] = []
             for sample in samples:
-                datasets.append(f"^{re.escape(sample)}$")
+                entries[entry].append(f"^{re.escape(sample)}$")
+    else:
+        for group in builder.merged_hists:
+            entries[str(group)] = [f"^{re.escape(str(group))}$"]
 
-    _PLOTTERS[store_path] = (plotter, datasets)
-    return plotter, datasets
+    _PLOTTERS[store_path] = (plotter, entries)
+    return plotter, entries
+
+
+def page_datasets(entries: dict[str, list[str]], signals: list[str] | None, settings: PlotSettings) -> list[str]:
+    """Return the group patterns of a page: every entry but the signals of other pages.
+
+    F9 stacks a shown entry that the page does not overlay as a signal with the backgrounds.
+    """
+    datasets = []
+    for entry, patterns in entries.items():
+        if entry in settings.signals and entry not in (signals or []):
+            continue
+
+        datasets.extend(patterns)
+
+    return datasets
 
 
 def draw_pdf(job: PdfJob, settings: PlotSettings, progress: Progress | None = None) -> list[str]:
@@ -1417,27 +1459,42 @@ def draw_pdf(job: PdfJob, settings: PlotSettings, progress: Progress | None = No
     if progress is None:
         progress = Progress(disable=True)
 
-    plotter, datasets = store_plotter(job.store_path, settings)
+    plotter, entries = store_plotter(job.store_path, settings)
 
-    with warnings.catch_warnings(record=True) as caught:
+    # the pages as F9 `multi_plot` draws them, each with the signals of its histogram
+    task = progress.add_task("Creating plots", total=len(job.plot_configs))
+    yields = ""
+    with warnings.catch_warnings(record=True) as caught, PdfPages(job.save_path) as pdf:
         warnings.simplefilter("always")
-        yields = plotter.multi_plot(
-            plot_configs=job.plot_configs,
-            datasets=datasets,
-            plot_signals=job.plot_signals,
-            yields=True,
-            plot_sb=settings.plot_sb,
-            plot_z=settings.plot_z,
-            z_mode=settings.z_mode,
-            scale_z=job.scale_z,
-            neff_threshold=settings.neff_threshold,
-            sb_threshold=settings.sb_threshold,
-            save_path=job.save_path,
-            progress=progress,
-        )
+        for name, configs in job.plot_configs.items():
+            signals = settings.histogram_signals.get(name, job.plot_signals)
+            for config in configs:
+                fig, _, _, page_yields = plotter.plot(
+                    variable=name,
+                    datasets=page_datasets(entries, signals, settings),
+                    plot_signals=signals,
+                    plot_config=config,
+                    yields=True,
+                    plot_sb=settings.plot_sb,
+                    plot_z=settings.plot_z,
+                    z_mode=settings.z_mode,
+                    scale_z=job.scale_z,
+                    neff_threshold=settings.neff_threshold,
+                    sb_threshold=settings.sb_threshold,
+                )
+                pdf.savefig(fig)
+                plt.close(fig)
 
+                if page_yields is not None:
+                    yields += f"config: {config}\n\n{page_yields}\n\n"
+
+            progress.advance(task)
+
+    progress.remove_task(task)
+
+    # one final newline, as F9 `multi_plot` writes the table
     with open(job.yields_path, "w") as f:
-        f.write(yields)
+        f.write(yields.rstrip("\n") + "\n" if yields else yields)
 
     messages: list[str] = []
     for warning in caught:
@@ -1663,8 +1720,73 @@ def plot_run_name(run_name: str | None, settings: PlotSettings, hparams: Any) ->
     return str(training_run)
 
 
+def replace_placeholder(node: Any, placeholder: str, text: str) -> Any:
+    """Return a copy of `node` with `placeholder` replaced by `text` in every key and string."""
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            out[str(key).replace(placeholder, text)] = replace_placeholder(value, placeholder, text)
+
+        return out
+
+    if isinstance(node, list):
+        return [replace_placeholder(item, placeholder, text) for item in node]
+
+    if isinstance(node, str):
+        return node.replace(placeholder, text)
+
+    return node
+
+
+def expand_placeholder(node: Any, name: str, values: list[Any], where: str) -> Any:
+    """Return `node` with each key and list string that holds `{name}` copied once for every value.
+
+    A copy has `{name}` replaced by the value in its key and in everything below it.
+    """
+    placeholder = "{" + name + "}"
+
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            copies = {}
+            if placeholder in str(key):
+                for item in values:
+                    copies[str(key).replace(placeholder, str(item))] = replace_placeholder(
+                        value, placeholder, str(item)
+                    )
+            else:
+                copies[str(key)] = expand_placeholder(value, name, values, f"{where}.{key}")
+
+            for copy_key, copy_value in copies.items():
+                if copy_key in out:
+                    raise ValueError(f"{where} has {copy_key!r} twice after the copies for each {name}.")
+
+                out[copy_key] = copy_value
+
+        return out
+
+    if isinstance(node, list):
+        items = []
+        for item in node:
+            if isinstance(item, str) and placeholder in item:
+                for value in values:
+                    items.append(item.replace(placeholder, str(value)))
+            else:
+                items.append(expand_placeholder(item, name, values, where))
+
+        return items
+
+    if isinstance(node, str) and placeholder in node:
+        raise ValueError(
+            f"{where} is {node!r}, but only an entry whose name holds {placeholder} gets a copy for each {name}. Put "
+            f"{placeholder} in the name of the entry."
+        )
+
+    return node
+
+
 def plot_settings(cfg: DictConfig) -> PlotSettings:
-    """The `analysis_config.plot` block of the config."""
+    """The `analysis_config.plot` block of the config, with the copies of `expand`."""
     analysis_config = cfg.get("analysis_config", None)
     if analysis_config is None or analysis_config.get("plot", None) is None:
         raise ValueError("The config has no analysis_config.plot block, add an analysis_config to the entry point.")
@@ -1676,6 +1798,14 @@ def plot_settings(cfg: DictConfig) -> PlotSettings:
     settings_kwargs: dict[str, Any] = {}
     for key, value in raw_settings.items():
         settings_kwargs[str(key)] = value
+
+    # every entry whose name holds `{name}` is copied for each value of `expand.name`
+    expand = settings_kwargs.pop("expand", None) or {}
+    for name, values in expand.items():
+        if not values:
+            raise ValueError(f"analysis_config.plot.expand.{name} is empty, give the values of {{{name}}}.")
+
+        settings_kwargs = expand_placeholder(settings_kwargs, str(name), list(values), "analysis_config.plot")
 
     return PlotSettings(**settings_kwargs)
 
