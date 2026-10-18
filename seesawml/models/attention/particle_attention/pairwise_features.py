@@ -101,6 +101,7 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         quantities: list[str] | None = None,
         met: METPairwiseFeatures | None = None,
         ftag: FTagPairwiseFeatures | None = None,
+        kinematics_dtype: torch.dtype = torch.float32,
     ) -> None:
         """Pairwise features calculator.
 
@@ -130,9 +131,13 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         ftag : FTagPairwiseFeatures | None, optional
             Static flavor-tag pair-channel builder. When set, `forward`
             requires `flavor` and appends the ftag channels last.
+        kinematics_dtype : torch.dtype, optional
+            The dtype the kinematic channels are computed in, float32 by
+            default. The channels come out in float32 either way.
 
         """
         super().__init__(epsilon=epsilon)
+        self.kinematics_dtype = kinematics_dtype
         self.use_log = use_log
 
         self.log_kind = str(log_kind)
@@ -242,10 +247,10 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         if self.is_in_onnx_export():
             with torch.amp.autocast(device_type=pt.device.type, enabled=False):
                 return self._forward_full_matrix(
-                    pt.float(),
-                    eta.float(),
-                    phi.float(),
-                    energy.float(),
+                    pt.to(self.kinematics_dtype),
+                    eta.to(self.kinematics_dtype),
+                    phi.to(self.kinematics_dtype),
+                    energy.to(self.kinematics_dtype),
                     mask,
                     flavor.float() if flavor is not None else None,
                     met_features.float() if met_features is not None else None,
@@ -281,10 +286,10 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         """
         with torch.amp.autocast(device_type=pt.device.type, enabled=False):
             return self._forward_pairs(
-                pt.float(),
-                eta.float(),
-                phi.float(),
-                energy.float(),
+                pt.to(self.kinematics_dtype),
+                eta.to(self.kinematics_dtype),
+                phi.to(self.kinematics_dtype),
+                energy.to(self.kinematics_dtype),
                 mask,
                 batch_idx,
                 row_idx,
@@ -292,6 +297,31 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
                 flavor.float() if flavor is not None else None,
                 met_features.float() if met_features is not None else None,
             )
+
+    @staticmethod
+    def _pair_mass_squared(
+        pt: torch.Tensor,
+        eta: torch.Tensor,
+        phi: torch.Tensor,
+        energy: torch.Tensor,
+        pair: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]],
+    ) -> torch.Tensor:
+        """The squared invariant mass of each pair from float64 kinematics, exact for a light particle with itself."""
+        exp_eta, exp_minus_eta = torch.exp(eta), torch.exp(-eta)
+        sinh_eta = (exp_eta - exp_minus_eta) * 0.5
+        cosh_eta = (exp_eta + exp_minus_eta) * 0.5
+        mass_sq = energy.square() - (pt * cosh_eta).square()
+
+        pt_i, pt_j = pair(pt)
+        energy_i, energy_j = pair(energy)
+        sinh_i, sinh_j = pair(sinh_eta)
+        mass_i, mass_j = pair(mass_sq)
+        phi_i, phi_j = pair(phi)
+        # cos(dphi) as 1 - 2 sin^2(dphi / 2), whose float32 sin keeps the precision of a pair close in phi
+        sin_half_dphi = torch.sin((0.5 * (phi_i - phi_j)).float()).to(pt.dtype)
+        cos_dphi = 1 - 2 * sin_half_dphi.square()
+
+        return mass_i + mass_j + 2 * (energy_i * energy_j - pt_i * pt_j * (cos_dphi + sinh_i * sinh_j))
 
     def _pair_channels(
         self,
@@ -313,6 +343,9 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
         `(B, N, N)` matrix through broadcasting. On the pair path the views
         are `(T,)` rows, one entry for each enumerated pair.
         """
+        precise = (pt, eta, phi, energy)
+        pt, eta, phi, energy = (t.float() for t in precise)
+
         need_m2_raw = self.use_m2 or (self.ftag is not None and self.ftag.needs_mass)
         need_momenta = need_m2_raw or self._need_fw
 
@@ -362,22 +395,29 @@ class PairwiseFeaturesCalculator(ParticleFeatureCalculator):
             calculated.append(z)
 
         if need_m2_raw:
-            energy_i, energy_j = pair(energy)
+            if self.kinematics_dtype == torch.float64:
+                m2_raw = self._pair_mass_squared(*precise, pair).float()
+            else:
+                energy_i, energy_j = pair(energy)
 
-            sum_px = px_i + px_j
-            sum_py = py_i + py_j
-            sum_pz = pz_i + pz_j
-            sum_energy = energy_i + energy_j
+                sum_px = px_i + px_j
+                sum_py = py_i + py_j
+                sum_pz = pz_i + pz_j
+                sum_energy = energy_i + energy_j
 
-            # invariant mass squared
-            m2_raw = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
+                # invariant mass squared
+                m2_raw = sum_energy.square() - sum_px.square() - sum_py.square() - sum_pz.square()
 
             if self.use_m2:
                 calculated.append(self._log_kinematic(m2_raw) if self.use_log else m2_raw)
 
         if self.use_m_t:
             # transverse mass squared: m_T^2 = 2 * pt_i * pt_j * (1 - cos(delta_phi))
-            m_t_sq = 2 * pt_i * pt_j * (1 - torch.cos(delta_phi))
+            if self.kinematics_dtype == torch.float64:
+                # 1 - cos(delta_phi) as 2 sin^2(delta_phi / 2): precise even in float32, so m_t stays float32
+                m_t_sq = 4 * pt_i * pt_j * torch.sin(0.5 * (phi_i - phi_j)).square()
+            else:
+                m_t_sq = 2 * pt_i * pt_j * (1 - torch.cos(delta_phi))
 
             if self.use_log:
                 m_t_sq = self._log_kinematic(m_t_sq)

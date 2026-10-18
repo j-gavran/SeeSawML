@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
+import onnx
 import pytest
 import torch
 from omegaconf import OmegaConf
@@ -10,6 +11,7 @@ from seesawml.inference.onnx_export import (
     ONNXExporter,
     _force_math_sdp_backend,
     _is_varlen_backbone,
+    dense_backbone,
     resolve_source_training_yields,
 )
 from seesawml.inference.wrapper import (
@@ -284,7 +286,7 @@ def _make_real_dnn() -> DNN:
     return model
 
 
-def _make_real_particle_transformer_prepended_events() -> ParticleTransformer:
+def _make_real_particle_transformer_prepended_events(kinematics_dtype: str = "float32") -> ParticleTransformer:
     """ParticleTransformer whose stream carries a prepended event token.
 
     The pairwise bias then covers fewer tokens than the stream, so it has to be
@@ -336,6 +338,7 @@ def _make_real_particle_transformer_prepended_events() -> ParticleTransformer:
                 quantities=("delta_r", "kt", "z", "m2"),
             ),
         ],
+        kinematics_dtype=kinematics_dtype,
     )
     model = ParticleTransformer(
         attn_config=AttentionEncoderConfig(block=block, depth=1),
@@ -513,6 +516,41 @@ class TestRealBackboneExport:
         assert "fold" not in md
         assert "n_folds" not in md
 
+    def test_untimestamped_export_lands_in_output_dir(self, tmp_path: Path) -> None:
+        """`timestamped=False` moves the checked files into `output_dir` itself and leaves no other directory."""
+        exporter = ONNXExporter(
+            backbone=_make_real_particle_transformer(),
+            inference_cfg=_real_jagged_only_cfg(),
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+        )
+
+        onnx_path = exporter.export("live", timestamped=False)
+
+        assert onnx_path == tmp_path / "live.onnx"
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["live.onnx", "live_metadata.json"]
+
+    def test_a_failed_check_keeps_the_previous_untimestamped_export(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An export that fails the torch/onnxruntime check never replaces the model in `output_dir`."""
+        (tmp_path / "live.onnx").write_bytes(b"previous model")
+        exporter = ONNXExporter(
+            backbone=_make_real_particle_transformer(),
+            inference_cfg=_real_jagged_only_cfg(),
+            output_dir=tmp_path,
+            composer_max_tokens={"jets": _MAX_OBJECTS},
+        )
+
+        def failed_check(**kwargs: Any) -> None:
+            raise AssertionError("torch and onnxruntime disagree")
+
+        monkeypatch.setattr(exporter, "_verify_onnx_match", failed_check)
+        with pytest.raises(AssertionError, match="disagree"):
+            exporter.export("live", timestamped=False)
+
+        assert (tmp_path / "live.onnx").read_bytes() == b"previous model"
+
     def test_resolve_source_training_yields_unknown_source_raises(self) -> None:
         backbone = _make_real_particle_transformer()
         backbone.tasks[0]._per_source_mc_weight_yields = {"2L_Run2": {"c0": 1.0}}
@@ -602,6 +640,34 @@ def test_prepended_event_token_onnx_matches_torch(tmp_path: Path) -> None:
     ort_out = sess.run(["probs"], ort_inputs)[0]
 
     np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
+
+
+def test_float64_kinematics_export_matches_torch_without_float64_cos(tmp_path: Path) -> None:
+    """A `kinematics_dtype: float64` model exports, matches torch in onnxruntime and has no float64 `Cos`."""
+    exporter = ONNXExporter(
+        backbone=_make_real_particle_transformer_prepended_events(kinematics_dtype="float64"),
+        inference_cfg=_real_flat_plus_jagged_cfg(),
+        output_dir=tmp_path,
+        composer_max_tokens={"jets": _MAX_OBJECTS},
+    )
+
+    # `export` runs torch and onnxruntime on the same batch and raises when they disagree
+    onnx_path = exporter.export("float64")
+
+    graph = onnx.shape_inference.infer_shapes(onnx.load(str(onnx_path))).graph
+    dtypes: dict[str, int] = {}
+    for value in [*graph.input, *graph.value_info]:
+        dtypes[value.name] = value.type.tensor_type.elem_type
+
+    float64_ops: set[str] = set()
+    for node in graph.node:
+        for name in node.input:
+            if dtypes.get(name) == onnx.TensorProto.DOUBLE:
+                float64_ops.add(node.op_type)
+
+    # the pair kinematics run in float64, and onnxruntime 1.20 has no float64 `Cos`
+    assert "Exp" in float64_ops
+    assert "Cos" not in float64_ops
 
 
 # ---------------------------------------------------------------------------
@@ -1362,6 +1428,24 @@ class TestVarlenToDenseRebuild:
         rebuilt = exporter.wrapper.backbone
         assert getattr(rebuilt, "use_varlen", False) is False
         assert not any(isinstance(m, VarlenAttend) for m in rebuilt.modules())
+
+    def test_dense_backbone_rebuilds_a_varlen_backbone_with_its_weights(self) -> None:
+        varlen_bb = _make_varlen_particle_transformer()
+
+        dense = dense_backbone(varlen_bb)
+
+        assert dense is not varlen_bb
+        assert type(dense) is type(varlen_bb)
+        assert not _is_varlen_backbone(dense)
+        assert not dense.training
+        trained = varlen_bb.state_dict()
+        for name, weight in dense.state_dict().items():
+            assert torch.equal(weight, trained[name]), name
+
+    def test_dense_backbone_returns_a_dense_backbone_as_it_is(self) -> None:
+        dense_bb = _make_real_particle_transformer()
+
+        assert dense_backbone(dense_bb) is dense_bb
 
 
 # ---------------------------------------------------------------------------

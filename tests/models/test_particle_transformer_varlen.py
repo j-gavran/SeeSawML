@@ -60,7 +60,7 @@ def _make_particle_embedder(short: str, dim: int) -> ParticleEmbedder:
     return ParticleEmbedder(fields=fields, dim=dim, modality_name=short)
 
 
-def _make_specs(only_modalities: list[str] | None = None) -> ParticleAttentionConfig:
+def _make_specs(only_modalities: list[str] | None = None, kinematics_dtype: str = "float32") -> ParticleAttentionConfig:
     """Build a `ParticleAttentionConfig` with no MET, full or partial participation."""
     if only_modalities is None:
         only_modalities = list(FIELDS_PER_OBJ.keys())
@@ -76,7 +76,7 @@ def _make_specs(only_modalities: list[str] | None = None) -> ParticleAttentionCo
         for name, short in FIELDS_PER_OBJ.items()
         if name in only_modalities
     ]
-    return ParticleAttentionConfig(specs=specs)
+    return ParticleAttentionConfig(specs=specs, kinematics_dtype=kinematics_dtype)
 
 
 def _make_model(
@@ -87,6 +87,7 @@ def _make_model(
     heads: int = 2,
     dim_head: int = 8,
     n_classes: int = 3,
+    kinematics_dtype: str = "float32",
 ) -> ParticleTransformer:
     embedders: dict[str, torch.nn.Module] = {
         name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()
@@ -101,7 +102,7 @@ def _make_model(
         needs_kinematics=False,
     )
 
-    model_config = ParticleTransformerConfig(particle_attention=_make_specs(only_modalities))
+    model_config = ParticleTransformerConfig(particle_attention=_make_specs(only_modalities, kinematics_dtype))
 
     attn_block = AttentionBlockConfig(
         embedding_dim=dim,
@@ -294,6 +295,26 @@ def test_varlen_extract_kinematics_matches_compact_layout() -> None:
     torch.testing.assert_close(phi_d, expected["phi"])
     torch.testing.assert_close(energy_d, expected["energy"])
     assert torch.equal(invalid_d, expected["invalid"])
+
+
+@pytest.mark.parametrize("only_modalities", [None, ["jets", "electrons"]])
+def test_varlen_extract_kinematics_keeps_float64_energy(only_modalities: list[str] | None) -> None:
+    """With `kinematics_dtype: float64` the compact layout keeps the energies in float64."""
+    jet_lens = [3, 1, 4, 2]
+    el_lens = [1, 2, 0, 1]
+    mu_lens = [0, 1, 2, 2]
+
+    model = _make_model(use_varlen=True, only_modalities=only_modalities, kinematics_dtype="float64")
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=7)
+
+    pt_d, _eta_d, _phi_d, energy_d, invalid_d, _modality_ids_d, _flavor_d = model._extract_kinematics(batch)
+
+    assert pt_d.dtype == torch.float32
+    assert energy_d.dtype == torch.float64
+
+    # the energies of the participating modalities are the float32 columns, exact in float64
+    expected = _expected_compact_kin(batch, jet_lens, el_lens, mu_lens)
+    torch.testing.assert_close(energy_d[~invalid_d], expected["energy"][~invalid_d].double())
 
 
 def test_varlen_scatter_index_is_contiguous_arange_from_n_pre() -> None:

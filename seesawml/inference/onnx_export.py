@@ -286,6 +286,16 @@ def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
     return dense
 
 
+def dense_backbone(backbone: nn.Module) -> nn.Module:
+    """Return `backbone` on the dense SDP path, which reads padded `(B, N, F)` objects with a valid mask."""
+    if not _is_varlen_backbone(backbone):
+        return backbone
+
+    logger.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
+    device = next(backbone.parameters()).device
+    return _rebuild_dense_for_export(backbone).to(device)
+
+
 def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
     """Swap a varlen-built backbone to the dense SDP path in-place.
 
@@ -302,8 +312,7 @@ def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
     if not _is_varlen_backbone(wrapper.backbone):
         return False
 
-    logger.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
-    wrapper.backbone = _rebuild_dense_for_export(wrapper.backbone)
+    wrapper.backbone = dense_backbone(wrapper.backbone)
     return True
 
 
@@ -345,6 +354,12 @@ class ONNXExporter:
     dummy_batch_size : int
         Trace-time batch dimension. The exported graph keeps axis 0 dynamic
         regardless, so this only affects tracing.
+    wrapper : InferenceWrapper or None
+        Exported instead of the default wrapper. Same inputs, one output tensor.
+    output_name : str or None
+        The name of the graph output, `logits` or `probs` by default.
+    extra_metadata : Mapping[str, Any] or None
+        Entries written into the metadata on top of the ones of the export.
     """
 
     def __init__(
@@ -360,6 +375,9 @@ class ONNXExporter:
         config_yaml: str | Path | None = None,
         opset: int = _DEFAULT_OPSET,
         dummy_batch_size: int = 2,
+        wrapper: InferenceWrapper | None = None,
+        output_name: str | None = None,
+        extra_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         self.backbone = backbone
         self.inference_cfg = inference_cfg
@@ -377,7 +395,9 @@ class ONNXExporter:
         if inference_cfg.weight_task is not None and inference_cfg.num_classes is None:
             raise ValueError("A composed export needs `num_classes: <K>`.")
 
-        self.wrapper = InferenceWrapper(backbone=backbone, cfg=inference_cfg)
+        self.wrapper = wrapper if wrapper is not None else InferenceWrapper(backbone=backbone, cfg=inference_cfg)
+        self.output_name = output_name
+        self.extra_metadata = dict(extra_metadata or {})
 
         self._ml_mass_idx: int | None = None
         if inference_cfg.ml_mass is not None:
@@ -416,6 +436,9 @@ class ONNXExporter:
         return names
 
     def _output_name(self) -> str:
+        if self.output_name is not None:
+            return self.output_name
+
         return "logits" if self.inference_cfg.num_classes is None else "probs"
 
     def _dynamic_axes(self) -> dict[str, dict[int, str]]:
@@ -471,8 +494,12 @@ class ONNXExporter:
         logger.info(f"Wrote config: {dst}")
         return
 
-    def export(self, name: str) -> Path:
-        """Run torch.onnx.export and write the metadata + resolved config into a fresh dir."""
+    def export(self, name: str, timestamped: bool = True) -> Path:
+        """Run torch.onnx.export and write the metadata + resolved config into a fresh dir.
+
+        `timestamped=False` writes into `output_dir` itself, where the analysis reads the models. The files replace
+        those of an earlier export only once they pass the torch/onnxruntime check.
+        """
         bundle_dir = self._make_dir(name)
         onnx_path = bundle_dir / f"{name}.onnx"
         metadata_path = bundle_dir / f"{name}_metadata.json"
@@ -539,7 +566,7 @@ class ONNXExporter:
         )
 
         with metadata_path.open("w") as f:
-            json.dump(metadata.to_dict(), f, indent=2, sort_keys=True)
+            json.dump(metadata.to_dict() | self.extra_metadata, f, indent=2, sort_keys=True)
 
         logger.info(f"Wrote model: {onnx_path}")
         logger.info(f"Wrote metadata: {metadata_path}")
@@ -554,7 +581,16 @@ class ONNXExporter:
             output_name=output_name,
         )
 
-        return onnx_path
+        if timestamped:
+            return onnx_path
+
+        for path in sorted(bundle_dir.iterdir()):
+            path.replace(self.output_dir / path.name)
+
+        bundle_dir.rmdir()
+        logger.info(f"Moved the checked export into {self.output_dir}")
+
+        return self.output_dir / onnx_path.name
 
     @staticmethod
     def _verify_onnx_match(

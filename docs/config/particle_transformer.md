@@ -24,6 +24,7 @@ The block is optional. Omit `particle_attention`, or omit its `modalities` list,
 | `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities` and the optional `met` and `ftag` blocks. |
 | `met_injection` | `null` | MET token-injection path. See [MET injection](#met-injection). |
 | `log_kind` | `log1p` | Log of the kinematic pair channels, `log1p` or `log`. Values below `epsilon` clamp to `log(1e-6) = -13.8`. The signed Fox-Wolfram kernels always keep the signed `log1p`. |
+| `kinematics_dtype` | `float32` | Precision of the pair kinematics, `float32` or `float64`. Set `float64` for every new model. |
 
 Per-modality entry keys:
 

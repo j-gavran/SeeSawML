@@ -42,7 +42,9 @@ def _emb() -> ParticleEmbedder:
     return ParticleEmbedder(fields=fields, dim=DIM, modality_name="jets")
 
 
-def _build_pt(pooling_config: PoolingConfig, tasks: Task | list[Task]) -> ParticleTransformer:
+def _build_pt(
+    pooling_config: PoolingConfig, tasks: Task | list[Task], kinematics_dtype: str = "float32"
+) -> ParticleTransformer:
     composer = Composer(
         embedders={"jets": _emb()},
         dim=DIM,
@@ -59,7 +61,7 @@ def _build_pt(pooling_config: PoolingConfig, tasks: Task | list[Task]) -> Partic
             quantities=("delta_r", "kt", "z", "m2"),
         )
     ]
-    particle_attn = ParticleAttentionConfig(specs=specs)
+    particle_attn = ParticleAttentionConfig(specs=specs, kinematics_dtype=kinematics_dtype)
     model_config = ParticleTransformerConfig(particle_attention=particle_attn)
     block = AttentionBlockConfig(embedding_dim=DIM, heads=HEADS, dim_head=DIM_HEAD, attn_dropout=0.0, ff_dropout=0.0)
     attn_cfg = AttentionEncoderConfig(block=block, depth=DEPTH)
@@ -284,3 +286,13 @@ def test_a_missing_group_names_what_is_available() -> None:
     model = _build_global_token_pt(group="events")
     with pytest.raises(RuntimeError, match=r"pooling.group='events' is not a side-token group"):
         model(_make_batch(batch=2))
+
+
+@pytest.mark.parametrize("kinematics_dtype", ["float32", "float64"])
+def test_a_float32_model_warns_about_its_pair_masses(kinematics_dtype: str, caplog: pytest.LogCaptureFixture) -> None:
+    """In float32 the pair mass of a light particle with itself is rounding noise, see `kinematics_dtype`."""
+    _build_pt(
+        PoolingConfig(kind="cross", mode="shared"), ClassificationTask(n_classes=3, task_name="t"), kinematics_dtype
+    )
+
+    assert ("kinematics_dtype is set to float32" in caplog.text) == (kinematics_dtype == "float32")

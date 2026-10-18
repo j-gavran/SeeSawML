@@ -51,9 +51,9 @@ from seesawml.models.attention.rank3_attention.triplet_features import (
     TripletFeaturesCalculator,
     TripletFeaturesEmbedder,
 )
-from seesawml.registry import register_backbone
 from seesawml.models.components.moe import LearnedMoEFFNAdapter, ModalityMoEFFNAdapter
 from seesawml.models.embeddings.config import DenseTokenStream
+from seesawml.registry import register_backbone
 
 
 @register_backbone
@@ -286,7 +286,7 @@ class CANDY(ParticleTransformer):
         triplet_bias: torch.Tensor | None = None
         triplet_mask_sub: torch.Tensor | None = None
         if cfg.triplet_bias:
-            features, triplet_mask_sub = self.triplet_calculator(pt, eta, phi, energy, invalid)
+            features, triplet_mask_sub = self.triplet_calculator(pt, eta, phi, energy.float(), invalid)
             triplet_bias = self.triplet_embedder(features, triplet_mask_sub)
             if self._partial_participation or n_total != pt.shape[1]:
                 triplet_bias = self._scatter_triplet_bias(triplet_bias, n_total)  # type: ignore[arg-type]

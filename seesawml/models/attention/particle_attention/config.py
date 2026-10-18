@@ -294,8 +294,12 @@ class ParticleAttentionConfig:
     pairwise_embedder: PairwiseEmbedderConfig = field(default_factory=PairwiseEmbedderConfig)
     rank3_config: Rank3Config | None = None
     log_kind: str = "log1p"
+    kinematics_dtype: str = "float32"
 
     def __post_init__(self) -> None:
+        if self.kinematics_dtype not in ("float32", "float64"):
+            raise ValueError(f"kinematics_dtype must be 'float32' or 'float64', got {self.kinematics_dtype!r}.")
+
         met_blocks = [spec.met for spec in self.specs if spec.met is not None]
         for met_block in met_blocks[1:]:
             if met_block != met_blocks[0]:
@@ -684,6 +688,7 @@ def build_particle_attention(
         pairwise_embedder=pairwise_embedder,
         rank3_config=rank3_config,
         log_kind=str(pa_cfg.get("log_kind", "log1p")),
+        kinematics_dtype=str(pa_cfg.get("kinematics_dtype", "float32")),
     )
 
 

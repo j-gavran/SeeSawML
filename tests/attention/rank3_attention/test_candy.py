@@ -51,6 +51,7 @@ def _build_candy(
     layers: tuple[int, ...] = (2, 3),
     triplet_bias: bool = False,
     routing: RoutingConfig | None = None,
+    kinematics_dtype: str = "float32",
 ) -> CANDY:
     composer = Composer(
         embedders={"jets": _emb()},
@@ -78,7 +79,7 @@ def _build_candy(
         gate_init_bias=0.0,
         routing=routing,
     )
-    particle_attn = ParticleAttentionConfig(specs=specs, rank3_config=rank3_cfg)
+    particle_attn = ParticleAttentionConfig(specs=specs, rank3_config=rank3_cfg, kinematics_dtype=kinematics_dtype)
     model_config = ParticleTransformerConfig(particle_attention=particle_attn)
     block = AttentionBlockConfig(embedding_dim=DIM, heads=HEADS, dim_head=DIM_HEAD, attn_dropout=0.0, ff_dropout=0.0)
     attn_cfg = AttentionEncoderConfig(block=block, depth=DEPTH)
@@ -172,6 +173,17 @@ def test_candy_forward_finite() -> None:
     with torch.no_grad():
         out = model(batch)["cls"]
     assert out.shape == (3, 1)
+    assert torch.isfinite(out).all()
+
+
+def test_candy_triplet_bias_with_float64_kinematics() -> None:
+    """The triplet features take the float64 energies of `kinematics_dtype: float64` in float32."""
+    torch.manual_seed(0)
+    model = _build_candy(layers=(2, 3), triplet_bias=True, kinematics_dtype="float64").eval()
+    with torch.no_grad():
+        out = model(_make_batch(batch=3))["cls"]
+
+    assert out.dtype == torch.float32
     assert torch.isfinite(out).all()
 
 

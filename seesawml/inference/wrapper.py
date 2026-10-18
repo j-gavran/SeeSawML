@@ -444,8 +444,8 @@ class InferenceWrapper(nn.Module):
 
         return torch.sigmoid(logits).squeeze(-1)
 
-    def _run_backbone(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:
-        """Slice the ONNX inputs, pin the source, run the backbone, return the raw per-task dict."""
+    def make_batch(self, *tensors: torch.Tensor) -> tuple[dict[str, dict[str, torch.Tensor]], torch.Tensor]:
+        """Slice the ONNX inputs into the backbone's batch dict, and pin the source: `(batch, source_ids)`."""
         # signature is `forward(X, *Xs)` when flat modalities exist, else `forward(*Xs)`
         has_flat = self._flat_total_cols > 0
         if has_flat:
@@ -471,6 +471,11 @@ class InferenceWrapper(nn.Module):
 
         source_ids = self._source_id_buffer.to(device=ref.device).expand(ref.shape[:1])
 
+        return batch, source_ids
+
+    def _run_backbone(self, *tensors: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Slice the ONNX inputs, pin the source, run the backbone, return the raw per-task dict."""
+        batch, source_ids = self.make_batch(*tensors)
         per_task_logits = self.backbone(batch, source_ids=source_ids, source_name=self.cfg.source_name)
         if not isinstance(per_task_logits, dict):
             raise TypeError(

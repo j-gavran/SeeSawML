@@ -349,6 +349,78 @@ def test_m2_spacelike_and_log() -> None:
     assert m2_log > 0.0, "log1p of clamped positive m^2 should be > 0"
 
 
+@pytest.mark.parametrize("onnx_path", [False, True])
+def test_m2_of_a_light_particle_with_itself_in_float64(onnx_path: bool) -> None:
+    """An electron of tens of GeV in MeV: its pair with itself has m^2 = 4 m_e^2 ~ 1 MeV^2.
+
+    That is far below the float32 rounding of E^2 ~ 1e10 MeV^2, so in float32 the channel is rounding noise. In
+    float64, with the energy derived from the rest mass in float64, the pair path and the full matrix of the ONNX
+    export both give 4 m^2.
+    """
+    mass = 0.51099895
+    pt = torch.tensor([[50000.0, 80000.0]])  # float32, as a batch holds them
+    eta = torch.tensor([[1.3, -0.4]])
+    phi = torch.tensor([[0.2, 2.5]])
+    mask = torch.zeros(1, 2, dtype=torch.bool)
+    energy = derive_energy_from_mass(pt.double(), eta.double(), mass)
+
+    calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, kinematics_dtype=torch.float64)
+    calc._force_is_in_onnx_export = onnx_path
+    features, _ = calc(pt, eta, phi, energy, mask)
+
+    assert features.dtype == torch.float32
+    for index in range(2):
+        assert features[0, index, index, 0].item() == pytest.approx(4 * mass**2, rel=1e-4)
+
+    # a pair of two particles is the invariant mass of their sum, up to float32
+    e = energy[0]
+    px = pt[0].double() * torch.cos(phi[0].double())
+    py = pt[0].double() * torch.sin(phi[0].double())
+    pz = pt[0].double() * torch.sinh(eta[0].double())
+    expected = (e.sum() ** 2 - px.sum() ** 2 - py.sum() ** 2 - pz.sum() ** 2).item()
+    assert features[0, 0, 1, 0].item() == pytest.approx(expected, rel=1e-5)
+
+
+def test_m_t_of_a_pair_aligned_in_phi_in_float64() -> None:
+    """Two jets 0.001 apart in phi: 1 - cos(dphi) in float32 is a few roundings of cos near 1, 2 sin^2(dphi/2) is not."""
+    pt = torch.tensor([[70000.0, 24000.0]])
+    eta = torch.tensor([[-1.08, -1.70]])
+    phi = torch.tensor([[-1.297, -1.296]])
+    energy = pt * torch.cosh(eta) * 1.1
+    mask = torch.zeros(1, 2, dtype=torch.bool)
+
+    calc = PairwiseFeaturesCalculator(quantities=["m_t"], use_log=False, kinematics_dtype=torch.float64)
+    m_t_sq = calc(pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
+
+    # the phi of the batch is float32, so the exact value is of the float32 angles
+    dphi = phi[0, 0].item() - phi[0, 1].item()
+    exact = 2 * 70000.0 * 24000.0 * (1 - math.cos(dphi))
+    assert m_t_sq == pytest.approx(exact, rel=1e-4)
+
+
+@pytest.mark.parametrize("onnx_path", [False, True])
+def test_m2_of_a_light_pair_aligned_in_phi_in_float64(onnx_path: bool) -> None:
+    """Two electrons 0.001 apart in phi: a float32 cos(dphi) is a few roundings of cos near 1, 2 sin^2(dphi/2) is not."""
+    mass = 0.51099895
+    pt = torch.tensor([[50000.0, 40000.0]])
+    eta = torch.tensor([[0.7, 0.7]])
+    phi = torch.tensor([[1.0, 1.001]])
+    mask = torch.zeros(1, 2, dtype=torch.bool)
+    energy = derive_energy_from_mass(pt.double(), eta.double(), mass)
+
+    calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, kinematics_dtype=torch.float64)
+    calc._force_is_in_onnx_export = onnx_path
+    m2 = calc(pt, eta, phi, energy, mask)[0][0, 1, 0, 0].item()
+
+    # the invariant mass of the sum in float64, of the float32 angles of the batch
+    e = energy[0]
+    px = pt[0].double() * torch.cos(phi[0].double())
+    py = pt[0].double() * torch.sin(phi[0].double())
+    pz = pt[0].double() * torch.sinh(eta[0].double())
+    expected = (e.sum() ** 2 - px.sum() ** 2 - py.sum() ** 2 - pz.sum() ** 2).item()
+    assert m2 == pytest.approx(expected, rel=1e-5)
+
+
 # ===================================================================
 # m_t - transverse mass
 # ===================================================================
