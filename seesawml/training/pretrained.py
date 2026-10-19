@@ -394,6 +394,11 @@ class BlockTransfer:
                 "pair bias start fresh (`zero_init_head`)."
             )
 
+        # the unit describes the data, so it is checked, never taken from the checkpoint like `_PAIRWISE_KEYS`
+        unit = pretrained_attention.momentum_unit
+        if current_attention.momentum_unit != unit:
+            raise ValueError(f"backbone_config.pretrained: `pairwise_embedder` needs momentum_unit {unit!r}.")
+
         current_pairwise = self.checkpoint.pairwise_keys(target.model_conf["backbone"])
         pretrained_pairwise = self.checkpoint.pairwise_keys(pretrained_conf["backbone"])
         ConfigBlock(current_pairwise, _PAIRWISE_FREE_KEYS).require_same_as(

@@ -1176,6 +1176,14 @@ def build_unified_module(
                 global_classes = OmegaConf.to_container(global_classes, resolve=True)
             shared["classes"] = list(global_classes)
 
+    # the tasks read the same momentum fields as the particle attention
+    if "momentum_unit" not in shared:
+        backbone = model_conf.get("backbone", None) or {}
+        particle_attention = backbone.get("particle_attention", None) or {}
+        momentum_unit = particle_attention.get("momentum_unit", None)
+        if momentum_unit is not None:
+            shared["momentum_unit"] = str(momentum_unit)
+
     tasks = builder.build(**shared)
 
     trackers_cfg = model_conf.get("trackers", None)

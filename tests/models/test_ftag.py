@@ -332,6 +332,17 @@ def test_ftag_config_parsed() -> None:
     assert cfg.as_dict()["jet"].ftag is ft
 
 
+def test_ftag_mass_window_follows_the_momentum_unit() -> None:
+    """The window is given in GeV and compared with pair masses in the units of the fields."""
+    backbone = _ftag_backbone_cfg({"flavor": "jet_ftag_quantile", "ftag_mass_mu": 125.0, "ftag_mass_sigma": 15.0})
+    backbone["particle_attention"]["momentum_unit"] = "MeV"
+    cfg = build_particle_attention(backbone, {"jet": {}})
+    assert cfg is not None
+    ft = cfg.ftag_config
+    assert ft is not None
+    assert ft.ftag_mass_mu == pytest.approx(125.0e3) and ft.ftag_mass_sigma == pytest.approx(15.0e3)
+
+
 def test_ftag_config_defaults() -> None:
     cfg = build_particle_attention(_ftag_backbone_cfg({"flavor": "jet_ftag_quantile"}), {"jet": {}})
     assert cfg is not None

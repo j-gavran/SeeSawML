@@ -13,7 +13,8 @@ from seesawml.models.attention.particle_attention.met import (
 )
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config, _build_rank3_config
 from seesawml.models.model_config import ModelConfig
-from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, OBJECTS_SHORT_NAMES
+from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, MOMENTUM_UNITS, OBJECTS_SHORT_NAMES
+from seesawml.utils.logging import logger
 
 if TYPE_CHECKING:
     from seesawml.models.attention.config import AttentionEncoderConfig
@@ -140,7 +141,8 @@ class FTagConfig:
         Which per-pair flavor channels to include (subset of
         `{ftag_min, ftag_prod, ftag_mass_window}`).
     ftag_mass_mu, ftag_mass_sigma
-        Fixed center / width (GeV) of the Gaussian mass window.
+        Fixed center / width of the Gaussian mass window, in the units of the momentum fields: the YAML gives them
+        in GeV, which `particle_attention.momentum_unit` converts.
     ftag_num_bins
         Number of bins for the per-bin weight `w[bin]` (default 8).
     prior_weights
@@ -295,10 +297,14 @@ class ParticleAttentionConfig:
     rank3_config: Rank3Config | None = None
     log_kind: str = "log1p"
     kinematics_dtype: str = "float32"
+    momentum_unit: str = "gev"
 
     def __post_init__(self) -> None:
         if self.kinematics_dtype not in ("float32", "float64"):
             raise ValueError(f"kinematics_dtype must be 'float32' or 'float64', got {self.kinematics_dtype!r}.")
+
+        if self.momentum_unit not in MOMENTUM_UNITS:
+            raise ValueError(f"momentum_unit must be one of {list(MOMENTUM_UNITS)}, got {self.momentum_unit!r}.")
 
         met_blocks = [spec.met for spec in self.specs if spec.met is not None]
         for met_block in met_blocks[1:]:
@@ -424,8 +430,10 @@ def _parse_met_block(block: Mapping[str, Any], modality: str) -> METConfig:
     )
 
 
-def _parse_ftag_block(block: Mapping[str, Any], modality: str) -> FTagConfig:
+def _parse_ftag_block(block: Mapping[str, Any], modality: str, mass_scale: float = 1.0) -> FTagConfig:
     """Parse a `particle_attention.modalities[*].ftag` block.
+
+    The mass window is given in GeV and returned in the units of the momentum fields, times `mass_scale`.
 
     YAML format::
 
@@ -433,8 +441,8 @@ def _parse_ftag_block(block: Mapping[str, Any], modality: str) -> FTagConfig:
           ...
           ftag:
             flavor: jet_ftag_quantile    # per-jet PCFT quantile column (required)
-            ftag_mass_mu: 110.0          # fixed mass-window center (GeV)
-            ftag_mass_sigma: 25.0        # fixed mass-window width (GeV)
+            ftag_mass_mu: 110.0          # fixed mass-window center (GeV, see `momentum_unit`)
+            ftag_mass_sigma: 25.0        # fixed mass-window width (GeV, see `momentum_unit`)
             ftag_num_bins: 8
             quantities: [ftag_min, ftag_prod, ftag_mass_window]
             prior_weights: {3: 0.9, 6: 0.1}   # optional per-bin weights (default: all 0.5)
@@ -458,8 +466,8 @@ def _parse_ftag_block(block: Mapping[str, Any], modality: str) -> FTagConfig:
     return FTagConfig(
         flavor=str(flavor),
         quantities=quantities,
-        ftag_mass_mu=float(block.get("ftag_mass_mu", 110.0)),
-        ftag_mass_sigma=float(block.get("ftag_mass_sigma", 25.0)),
+        ftag_mass_mu=float(block.get("ftag_mass_mu", 110.0)) * mass_scale,
+        ftag_mass_sigma=float(block.get("ftag_mass_sigma", 25.0)) * mass_scale,
         ftag_num_bins=int(block.get("ftag_num_bins", 8)),
         prior_weights=prior_weights,
         zero_bins=zero_bins,
@@ -552,7 +560,7 @@ def _build_pairwise_embedder_config(particle_attention_cfg: Mapping[str, Any]) -
     )
 
 
-def _parse_rest_mass(value: Any, *, modality: str, short: str) -> float | None:
+def _parse_rest_mass(value: Any, *, modality: str, short: str, mass_scale: float = 1.0) -> float | None:
     """Parse a YAML `rest_mass:` entry into `float | None`."""
     if value is None:
         return None
@@ -571,17 +579,20 @@ def _parse_rest_mass(value: Any, *, modality: str, short: str) -> float | None:
                 f"DEFAULT_PARTICLE_MASSES has no value for short name {short!r} - "
                 "set rest_mass explicitly or add an `energy:` field."
             )
-        return float(looked_up)
+        return float(looked_up) * mass_scale
 
-    return float(value)
+    return float(value) * mass_scale
 
 
-def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, Any]) -> ParticleFeatureSpec:
+def _parse_modality_entry(
+    entry: Mapping[str, Any], embedders_cfg: Mapping[str, Any], mass_scale: float = 1.0
+) -> ParticleFeatureSpec:
     """Parse a single `particle_attention.modalities` entry.
 
     Required keys: `modality`, `pt`, `eta`, `phi`, `quantities`.
-    Optional keys: `energy`, `rest_mass` (number or `"default"`),
+    Optional keys: `energy`, `rest_mass` (number or `"default"`, in GeV),
     `met` (MET pairwise channels), `ftag` (flavor-tag pairwise channels).
+    `mass_scale` takes the masses from GeV to the units of the momentum fields.
     """
     required = ("modality", "pt", "eta", "phi", "quantities")
     missing = [k for k in required if k not in entry]
@@ -599,7 +610,7 @@ def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, 
     energy = entry.get("energy", None)
     energy_field = None if energy is None else str(energy)
 
-    rest_mass = _parse_rest_mass(entry.get("rest_mass", None), modality=modality, short=short)
+    rest_mass = _parse_rest_mass(entry.get("rest_mass", None), modality=modality, short=short, mass_scale=mass_scale)
 
     quantities_raw = entry["quantities"]
     if not quantities_raw:
@@ -610,7 +621,7 @@ def _parse_modality_entry(entry: Mapping[str, Any], embedders_cfg: Mapping[str, 
     met = _parse_met_block(met_block, modality) if met_block is not None else None
 
     ftag_block = entry.get("ftag", None)
-    ftag = _parse_ftag_block(ftag_block, modality) if ftag_block is not None else None
+    ftag = _parse_ftag_block(ftag_block, modality, mass_scale) if ftag_block is not None else None
 
     return ParticleFeatureSpec(
         object_name=modality,
@@ -633,6 +644,7 @@ def build_particle_attention(
 
     ```yaml
     particle_attention:
+        momentum_unit: MeV            # the unit of the pt and energy fields, GeV by default
         pairwise_embedder:
             ...                       # optional (see _build_pairwise_embedder_config)
         modalities:
@@ -650,7 +662,7 @@ def build_particle_attention(
           pt: el_pt
           eta: el_eta
           phi: el_phi
-          rest_mass: default          # or a float; or omit if `energy` is set
+          rest_mass: default          # or a float in GeV; or omit if `energy` is set
           quantities: [delta_r, kt, z, m2]
         met_injection:
             ...                       # optional (see _build_met_injection_config)
@@ -669,6 +681,13 @@ def build_particle_attention(
     if raw_modalities is None:
         return None
 
+    raw_unit = pa_cfg.get("momentum_unit", None)
+    momentum_unit = "gev" if raw_unit is None else str(raw_unit).lower()
+    if momentum_unit not in MOMENTUM_UNITS:
+        raise ValueError(f"momentum_unit must be one of {list(MOMENTUM_UNITS)}, got {raw_unit!r}.")
+
+    mass_scale = 1.0 / MOMENTUM_UNITS[momentum_unit]
+
     specs: list[ParticleFeatureSpec] = []
     for entry in raw_modalities:
         if not isinstance(entry, Mapping):
@@ -676,7 +695,10 @@ def build_particle_attention(
                 "particle_attention.modalities entries must be mappings with at least "
                 "`modality`, `pt`, `eta`, `phi`, `quantities` keys."
             )
-        specs.append(_parse_modality_entry(entry, embedders_cfg))
+        specs.append(_parse_modality_entry(entry, embedders_cfg, mass_scale))
+
+    if raw_unit is None and any(spec.rest_mass is not None or spec.ftag is not None for spec in specs):
+        logger.warning("particle_attention.momentum_unit is not set. Make sure your units are consistent!")
 
     met_injection = _build_met_injection_config(pa_cfg)
     pairwise_embedder = _build_pairwise_embedder_config(pa_cfg)
@@ -689,6 +711,7 @@ def build_particle_attention(
         rank3_config=rank3_config,
         log_kind=str(pa_cfg.get("log_kind", "log1p")),
         kinematics_dtype=str(pa_cfg.get("kinematics_dtype", "float32")),
+        momentum_unit=momentum_unit,
     )
 
 

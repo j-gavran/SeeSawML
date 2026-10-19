@@ -33,6 +33,7 @@ from seesawml.models.attention.particle_attention.particle_transformer import Pa
 from seesawml.models.dnn import DNN
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.embedders import TokenConditioning
+from seesawml.models.tasks.auxiliary import EnergyMomentumTask
 from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
@@ -1541,6 +1542,20 @@ def test_energy_momentum_task_runs_end_to_end(sources_cfg: dict) -> None:
     classifier.train()
     loss = classifier.training_step(payload, batch_idx=0)
     assert torch.isfinite(loss)
+
+
+def test_energy_momentum_task_takes_the_particle_attention_momentum_unit(sources_cfg: dict) -> None:
+    """The task reads the same fields as the backbone, so its GeV muon mass follows the backbone's MeV."""
+    muons = {"modality": "muons", "pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi", "rest_mass": "default"}
+    cfg = _multi_task_cfg([{"name": "energy_momentum", "head": _aux_task_head(), "modalities": [muons]}])
+    cfg["backbone"]["particle_attention"]["momentum_unit"] = "MeV"
+    classifier = build_unified_module(
+        OmegaConf.create(cfg), sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
+    )
+
+    task = classifier._tasks[1]
+    assert isinstance(task, EnergyMomentumTask)
+    assert task.modalities[0].rest_mass == pytest.approx(105.658)
 
 
 def test_resonance_regression_task_runs_end_to_end(sources_cfg: dict) -> None:

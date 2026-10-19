@@ -173,6 +173,7 @@ Predict the per-event sum of visible 4-momentum `(E, px, py, pz)` (or `(E, |pT|,
 | `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, and `phi`, plus the optional `energy`, `rest_mass`, and `valid`. `rest_mass` takes a number in GeV or the string `default`, which reads the PDG mass of the modality. The example below shows the shape. |
 | `phi_invariant` | `false` | Collapse `(px, py)` into $\lvert p_T \rvert$, giving a 3-component target invariant under a global $\phi$ rotation. |
 | `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)` so $\sigma$ stays strictly positive. |
+| `momentum_unit` | `particle_attention.momentum_unit`, else `GeV` | Unit of the momentum columns, `GeV` or `MeV` in any letter case. The rest masses are written in GeV and converted to it. With a particle transformer leave it out: the task takes the backbone's [`momentum_unit`](particle_transformer.md#backboneparticle_attention), because both read the same columns, and a different value stops the run. |
 
 The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-conditioned for both the strictly-positive $E$ and the signed momentum components.
 
@@ -181,7 +182,7 @@ The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-cond
 | `modality` | (required) | Modality name as it appears in `view.inputs`. |
 | `pt`, `eta`, `phi` | (required) | Branch names of the kinematic components inside that modality. |
 | `energy` | `null` | Branch name of the stored energy. When omitted, energy is derived from $(p_T, \eta)$ and `rest_mass`. |
-| `rest_mass` | `null` | Particle rest mass in GeV. Accepts a number or the string `default` (looked up in the [`DEFAULT_PARTICLE_MASSES` table](../api/utils/constants/#seesawml.utils.constants) via the short-name table). When `null` and `energy` is `null`, the massless approximation $E = p_T \cosh \eta$ is used. |
+| `rest_mass` | `null` | Particle rest mass in GeV, converted with `momentum_unit`. Accepts a number or the string `default` (looked up in the [`DEFAULT_PARTICLE_MASSES` table](../api/utils/constants/#seesawml.utils.constants) via the short-name table). When `null` and `energy` is `null`, the massless approximation $E = p_T \cosh \eta$ is used. |
 | `valid` | `valid` | Per-particle mask field. Set to `null` to treat every entry as valid. |
 
 !!! example "Default `energy_momentum` configuration"

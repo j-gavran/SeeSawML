@@ -220,6 +220,49 @@ def test_from_config_modalities_explicit_field_names() -> None:
     assert task.modalities[1].energy is None
 
 
+def test_momentum_unit_converts_the_rest_masses_of_the_task() -> None:
+    """The default and the configured lepton masses are in GeV, taken to the MeV of the fields with `momentum_unit`."""
+    assert EnergyMomentumTask().modalities[1].rest_mass == pytest.approx(0.000511)
+    assert EnergyMomentumTask(momentum_unit="MeV").modalities[2].rest_mass == pytest.approx(105.658)
+    assert EnergyMomentumTask(momentum_unit="mev").modalities[2].rest_mass == pytest.approx(105.658)
+
+    cfg = {
+        "kind": "energy_momentum",
+        "momentum_unit": "MeV",
+        "modalities": [{"modality": "el", "pt": "el_pt", "eta": "el_eta", "phi": "el_phi", "rest_mass": "default"}],
+    }
+    assert EnergyMomentumTask.from_config(cfg).modalities[0].rest_mass == pytest.approx(0.511)
+
+    with pytest.raises(ValueError, match="momentum_unit must be one of"):
+        EnergyMomentumTask(momentum_unit="keV")
+
+
+def test_momentum_unit_falls_back_to_the_particle_attention_unit(caplog: pytest.LogCaptureFixture) -> None:
+    """The backbone's unit arrives through `shared`, the task's own unit must agree with it."""
+    task = EnergyMomentumTask.from_config({"kind": "energy_momentum"}, momentum_unit="MeV")
+    assert task.modalities[2].rest_mass == pytest.approx(105.658)
+    assert "momentum_unit is not set" not in caplog.text
+
+    same = EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_unit": "mev"}, momentum_unit="MeV")
+    assert same.modalities[2].rest_mass == pytest.approx(105.658)
+
+    with pytest.raises(ValueError, match="differs from particle_attention.momentum_unit"):
+        EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_unit": "GeV"}, momentum_unit="MeV")
+
+
+def test_momentum_unit_set_nowhere_is_gev_and_warns(caplog: pytest.LogCaptureFixture) -> None:
+    """A null unit counts as not set, as it does in `particle_attention`."""
+    task = EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_unit": None})
+    assert task.modalities[2].rest_mass == pytest.approx(0.105658)
+    assert "momentum_unit is not set" in caplog.text
+
+
+def test_from_config_rejects_unknown_keys() -> None:
+    """A misspelled key, here `momentum_units`, must not be dropped silently."""
+    with pytest.raises(ValueError, match=r"unknown config keys \['momentum_units'\]"):
+        EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_units": "MeV"})
+
+
 def test_from_config_modalities_missing_required_key_raises() -> None:
     """Bad config (missing ``pt``) must fail loudly with an actionable message."""
     cfg = {

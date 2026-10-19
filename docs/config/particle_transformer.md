@@ -25,6 +25,7 @@ The block is optional. Omit `particle_attention`, or omit its `modalities` list,
 | `met_injection` | `null` | MET token-injection path. See [MET injection](#met-injection). |
 | `log_kind` | `log1p` | Log of the kinematic pair channels, `log1p` or `log`. Values below `epsilon` clamp to `log(1e-6) = -13.8`. The signed Fox-Wolfram kernels always keep the signed `log1p`. |
 | `kinematics_dtype` | `float32` | Precision of the pair kinematics, `float32` or `float64`. Set `float64` for every new model. |
+| `momentum_unit` | `GeV` | Unit of the `pt`, `energy` and MET columns after every processor, `GeV` or `MeV` in any case. Rest masses and the ftag mass window are written in GeV and converted to this unit. Keep `GeV` if a [`ScaleBranchProcessor`](dataset.md#scalebranchprocessor) already converts the columns from MeV. |
 
 Per-modality entry keys:
 
@@ -33,7 +34,7 @@ Per-modality entry keys:
 | `modality` | (required) | Modality name, must match an `embedders` block. |
 | `pt`, `eta`, `phi` | (required) | Kinematic column names. |
 | `energy` | `null` | Energy column. Wins over `rest_mass` when both are set. |
-| `rest_mass` | `null` | Particle rest mass used to derive energy. `default` looks up the PDG mass for the modality type. |
+| `rest_mass` | `null` | Particle rest mass in GeV used to derive energy, converted with `momentum_unit`. `default` looks up the PDG mass for the modality type. |
 | `quantities` | (required) | Kinematic pairwise observables for this modality. Available: `delta_r`, `kt`, `z`, `m2`, `m_t`, `fw_l1`, `fw_l2`, `fw_l3`, `fw_l4`. |
 | `met` | `null` | MET pairwise channels for this modality. See [MET pairwise channels](#met-pairwise-channels). |
 | `ftag` | `null` | Flavor-tag pairwise channels for this modality. See [flavor-tag channels](#flavor-tag-ftag-channels). |
@@ -77,8 +78,8 @@ Adding an `ftag` block to a modality entry contributes static per-pair flavor ch
 |-----|---------|-------------|
 | `ftag.flavor` | (required) | Per-jet quantile column feeding the channels, e.g. `jet_ftag_quantile`. |
 | `ftag.quantities` | all three | Per-pair channels to include: `ftag_min` is `min(w_i, w_j)`, `ftag_prod` is `w_i * w_j`, and `ftag_mass_window` is `w_i * w_j` times a Gaussian on the pair mass. |
-| `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, fixed. Used by `ftag_mass_window`. |
-| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, fixed. The value must be more than `0.0`. |
+| `ftag.ftag_mass_mu` | `110.0` | Gaussian mass-window center in GeV, fixed, converted with `momentum_unit`. Used by `ftag_mass_window`. |
+| `ftag.ftag_mass_sigma` | `25.0` | Gaussian mass-window width in GeV, fixed, converted with `momentum_unit`. The value must be more than `0.0`. |
 | `ftag.ftag_num_bins` | `8` | Number of quantile bins. The bin index is `quantile + 1`, so a `-1` "untagged" value maps to the first bin. A quantile must therefore be `-1` or more, and `ftag_num_bins - 2` or less. |
 | `ftag.prior_weights` | `null` | Optional `{quantile_bin: weight}` map setting individual bins, e.g. a charm prior. Bins left out use the neutral `0.5`. Each weight must be `0.0` or more, and `1.0` or less. A bin outside the quantile range stops the run with an error. |
 | `ftag.zero_bins` | `null` | Optional list of quantile bins forced to exactly `0`, excluding their jets from the channels (e.g. `[-1, 0]`). A bin outside the quantile range stops the run with an error. |

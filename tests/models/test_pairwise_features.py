@@ -1330,6 +1330,53 @@ def test_log_kind_parsed_from_yaml() -> None:
     assert parsed is not None and parsed.log_kind == "log1p"
 
 
+MASS_ENTRIES = [
+    {"modality": "el", "pt": "el_pt", "eta": "el_eta", "phi": "el_phi", "rest_mass": "default", "quantities": ["m2"]},
+    {"modality": "mu", "pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi", "rest_mass": 0.105658, "quantities": ["m2"]},
+]
+
+
+@pytest.mark.parametrize(("unit", "scale"), [("GeV", 1.0), ("gev", 1.0), ("MeV", 1.0e3), ("mev", 1.0e3)])
+def test_momentum_unit_converts_the_rest_masses_into_the_units_of_the_fields(unit: str, scale: float) -> None:
+    """The rest masses, `default` or a number, are in GeV and are computed with the momenta in `momentum_unit`."""
+    from seesawml.models.attention.particle_attention.config import build_particle_attention
+
+    parsed = build_particle_attention(
+        {"particle_attention": {"modalities": MASS_ENTRIES, "momentum_unit": unit}}, {"el": {}, "mu": {}}
+    )
+    assert parsed is not None and parsed.momentum_unit == unit.lower()
+    specs = parsed.as_dict()
+    assert specs["el"].rest_mass == pytest.approx(0.000511 * scale)
+    assert specs["mu"].rest_mass == pytest.approx(0.105658 * scale)
+
+
+def test_momentum_unit_is_gev_by_default_and_warns_where_masses_are_used(caplog: pytest.LogCaptureFixture) -> None:
+    """A config without `momentum_unit`, as every checkpoint before it, keeps its masses in GeV and is warned."""
+    from seesawml.models.attention.particle_attention.config import build_particle_attention
+
+    parsed = build_particle_attention({"particle_attention": {"modalities": MASS_ENTRIES}}, {"el": {}, "mu": {}})
+    assert parsed is not None and parsed.momentum_unit == "gev"
+    assert parsed.as_dict()["el"].rest_mass == pytest.approx(0.000511)
+    assert "momentum_unit is not set" in caplog.text
+
+    caplog.clear()
+    jets = {
+        "modality": "jet",
+        "pt": "jet_pt",
+        "eta": "jet_eta",
+        "phi": "jet_phi",
+        "energy": "jet_e",
+        "quantities": ["m2"],
+    }
+    build_particle_attention({"particle_attention": {"modalities": [jets]}}, {"jet": {}})
+    assert "momentum_unit" not in caplog.text  # no mass, nothing to warn about
+
+    with pytest.raises(ValueError, match="momentum_unit must be one of"):
+        build_particle_attention(
+            {"particle_attention": {"modalities": MASS_ENTRIES, "momentum_unit": "keV"}}, {"el": {}, "mu": {}}
+        )
+
+
 # ===================================================================
 # tril_pair_indices - closed form under torch.compile
 # ===================================================================

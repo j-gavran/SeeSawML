@@ -6,6 +6,11 @@ DEFAULT_PARTICLE_MASSES: dict[str, float | None] = {
     "met": None,
 }
 
+MOMENTUM_UNITS: dict[str, float] = {
+    "gev": 1.0,
+    "mev": 1.0e-3,
+}
+
 OBJECTS_SHORT_NAMES: dict[str, str] = {
     "electrons": "el",
     "el": "el",

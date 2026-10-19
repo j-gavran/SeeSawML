@@ -7,7 +7,8 @@ import torch.nn.functional as F
 
 from seesawml.models.tasks.base import HeadConfig, Task, build_head_config
 from seesawml.registry import register_task
-from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, OBJECTS_SHORT_NAMES
+from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, MOMENTUM_UNITS, OBJECTS_SHORT_NAMES
+from seesawml.utils.logging import logger
 
 
 def _signed_log1p(x: torch.Tensor) -> torch.Tensor:
@@ -31,7 +32,8 @@ class ModalityKinematicSpec:
     """Explicit per-modality kinematic field names. When `energy`
     is `None` and `rest_mass` is given, energy is derived via
     `E = sqrt((pT cosh eta)^2 + m^2)`. When both are absent the
-    massless approximation `E = pT cosh(eta)` is used.
+    massless approximation `E = pT cosh(eta)` is used. `rest_mass`
+    is in the units of the momentum fields, see `momentum_unit`.
     """
 
     modality: str
@@ -43,7 +45,7 @@ class ModalityKinematicSpec:
     valid: str | None = "valid"
 
 
-def _parse_rest_mass(value: Any, *, modality: str) -> float | None:
+def _parse_rest_mass(value: Any, *, modality: str, mass_scale: float = 1.0) -> float | None:
     """Parse a `rest_mass:` entry into `float | None`."""
     if value is None:
         return None
@@ -62,12 +64,13 @@ def _parse_rest_mass(value: Any, *, modality: str) -> float | None:
                 f"DEFAULT_PARTICLE_MASSES has no value for short name {short!r} - "
                 "set rest_mass explicitly or supply an `energy` field."
             )
-        return float(looked_up)
+        return float(looked_up) * mass_scale
 
-    return float(value)
+    return float(value) * mass_scale
 
 
-def _parse_modality_spec(entry: Any) -> ModalityKinematicSpec:
+def _parse_modality_spec(entry: Any, mass_scale: float = 1.0) -> ModalityKinematicSpec:
+    """A spec from its YAML entry, its rest mass from GeV into the units of the momentum fields by `mass_scale`."""
     if isinstance(entry, ModalityKinematicSpec):
         return entry
 
@@ -92,7 +95,7 @@ def _parse_modality_spec(entry: Any) -> ModalityKinematicSpec:
         eta=str(entry["eta"]),
         phi=str(entry["phi"]),
         energy=None if entry.get("energy", None) is None else str(entry["energy"]),
-        rest_mass=_parse_rest_mass(entry.get("rest_mass", None), modality=modality),
+        rest_mass=_parse_rest_mass(entry.get("rest_mass", None), modality=modality, mass_scale=mass_scale),
         valid=None if valid is None else str(valid),
     )
 
@@ -211,9 +214,16 @@ class EnergyMomentumTask(Task):
         phi_invariant: bool = False,
         learnable_weight: bool = False,
         task_name: str | None = None,
+        momentum_unit: str = "GeV",
     ) -> None:
         if learnable_weight:
             raise ValueError("EnergyMomentumTask: `learnable_weight=True` is not supported.")
+
+        unit = momentum_unit.lower()
+        if unit not in MOMENTUM_UNITS:
+            raise ValueError(f"momentum_unit must be one of {list(MOMENTUM_UNITS)}, got {momentum_unit!r}.")
+
+        mass_scale = 1.0 / MOMENTUM_UNITS[unit]
 
         super().__init__(
             loss_lambda=loss_lambda,
@@ -239,19 +249,19 @@ class EnergyMomentumTask(Task):
                     pt="el_pt",
                     eta="el_eta",
                     phi="el_phi",
-                    rest_mass=_parse_rest_mass("default", modality="el"),
+                    rest_mass=_parse_rest_mass("default", modality="el", mass_scale=mass_scale),
                 ),
                 ModalityKinematicSpec(
                     modality="mu",
                     pt="mu_pt",
                     eta="mu_eta",
                     phi="mu_phi",
-                    rest_mass=_parse_rest_mass("default", modality="mu"),
+                    rest_mass=_parse_rest_mass("default", modality="mu", mass_scale=mass_scale),
                 ),
             ]
             self.modalities: list[ModalityKinematicSpec] = default_specs
         else:
-            self.modalities = [_parse_modality_spec(m) for m in modalities]
+            self.modalities = [_parse_modality_spec(m, mass_scale) for m in modalities]
 
     @property
     def _n_components(self) -> int:
@@ -326,15 +336,20 @@ class EnergyMomentumTask(Task):
         phi_invariant = bool(cfg.pop("phi_invariant", False))
         sigma_min = float(cfg.pop("sigma_min", 1.0e-3))
 
-        raw_mods = cfg.pop("modalities", None)
+        # the task's own unit, else the one of `particle_attention`, both describe the same momentum fields
+        momentum_unit = cfg.pop("momentum_unit", None)
+        backbone_unit = shared.get("momentum_unit", None)
+        if momentum_unit is None:
+            momentum_unit = backbone_unit
+        elif backbone_unit is not None and str(momentum_unit).lower() != str(backbone_unit).lower():
+            raise ValueError("EnergyMomentumTask: momentum_unit differs from particle_attention.momentum_unit.")
 
-        modalities: list[ModalityKinematicSpec | Mapping[str, Any]] | None
-        if raw_mods is None:
-            modalities = None
-        else:
-            modalities = [_parse_modality_spec(entry) for entry in raw_mods]
+        modalities = cfg.pop("modalities", None)
 
-        return cls(
+        if cfg:
+            raise ValueError(f"EnergyMomentumTask: unknown config keys {sorted(cfg)}.")
+
+        task = cls(
             modalities=modalities,
             sigma_min=sigma_min,
             loss_lambda=loss_lambda,
@@ -342,7 +357,13 @@ class EnergyMomentumTask(Task):
             learnable_weight=learnable_weight,
             task_name=task_name,
             phi_invariant=phi_invariant,
+            momentum_unit="GeV" if momentum_unit is None else str(momentum_unit),
         )
+
+        if momentum_unit is None and any(spec.rest_mass is not None for spec in task.modalities):
+            logger.warning("energy_momentum: momentum_unit is not set, the rest masses are taken in GeV.")
+
+        return task
 
 
 @register_task

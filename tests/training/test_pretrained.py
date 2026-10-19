@@ -329,6 +329,20 @@ class TestBlockTransfer:
             pretrained.state_dict(), same.state_dict(), _keys_under(same.state_dict(), "pairwise_embedder")
         )
 
+    def test_pairwise_embedder_needs_the_same_momentum_unit(self, sources_cfg: dict, tmp_path: Path) -> None:
+        """A checkpoint without `momentum_unit` was trained in GeV, a MeV run would change its pair masses."""
+        pretrained = _build(sources_cfg, _config(), seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+
+        mev = _config()
+        mev["backbone"]["particle_attention"]["momentum_unit"] = "MeV"
+        with pytest.raises(ValueError, match="`pairwise_embedder` needs momentum_unit 'gev'"):
+            _load(_build(sources_cfg, mev, seed=1), _pretrained(path, ("pairwise_embedder",)))
+
+        gev = _config()
+        gev["backbone"]["particle_attention"]["momentum_unit"] = "GeV"
+        _load(_build(sources_cfg, gev, seed=2), _pretrained(path, ("pairwise_embedder",)))
+
 
 # ---------------------------------------------------------------------------
 # Embedder map
