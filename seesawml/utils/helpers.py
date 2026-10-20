@@ -29,6 +29,10 @@ if not OmegaConf.has_resolver("exclude"):
     # `${exclude:<list>,<drop>}` -> list without the dropped items (e.g. background = classes minus the signal)
     OmegaConf.register_resolver("exclude", lambda items, drop: [x for x in items if x not in drop])
 
+if not OmegaConf.has_resolver("floordiv"):
+    # `${floordiv:<a>,<b>}` -> a // b (e.g. half the backbone width for the pairwise embedder)
+    OmegaConf.register_resolver("floordiv", lambda a, b: int(a) // int(b))
+
 
 def _hashed_feature_scaling(feature_scaling: Any) -> Any:
     """`feature_scaling` without `save_path`."""

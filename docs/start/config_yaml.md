@@ -67,6 +67,23 @@ seesawml train model_config.training.max_epochs=100
 seesawml train +experiment_config.run_name=my_run
 ```
 
+## Resolvers
+
+A key can compute its value from other keys. SeeSawML registers these resolvers on top of the
+OmegaConf built-ins:
+
+| Resolver | Result |
+|---|---|
+| `${len:<list>}` | Length of the list. |
+| `${exclude:<list>,<drop>}` | The list without the items in `drop`. |
+| `${floordiv:<a>,<b>}` | Integer division `a // b`. |
+
+!!! example "Half the backbone width for the pairwise embedder"
+    ```yaml
+    pairwise_embedder:
+      embedding_dim: ${floordiv:${backbone_config.embedding_dim},2}
+    ```
+
 ## `experiment_config` Reference
 
 `experiment_config` is the only group defined in the entry-point. Key fields:
