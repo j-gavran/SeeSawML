@@ -10,7 +10,7 @@ from omegaconf import DictConfig
 
 from seesawml.commands import Command
 from seesawml.utils.logging import logger
-from seesawml.utils.setup.run_setup import forwarded_exports
+from seesawml.utils.setup.run_setup import forwarded_exports, plugin_dirs
 from seesawml.utils.submit.arc_handler import IMAGE_NAME, PREPARED_DIRS, PREPARED_NAME, ArcDriver, ArcHandler
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
@@ -351,9 +351,13 @@ def _quote_override(override: str) -> str:
     return override
 
 
-def _build_payload(subcommand: str, tag: str, wheel_name: str, runtime_overrides: list[str]) -> str:
-    """The commands that run inside the container."""
+def _build_payload(subcommand: str, tag: str, wheel_names: list[str], runtime_overrides: list[str]) -> str:
+    """The commands that run inside the container. `wheel_names` are SeeSawML and its plugins."""
     site_packages = "${TMPDIR}/site-packages"
+
+    wheels: list[str] = []
+    for wheel_name in wheel_names:
+        wheels.append(f'"${{WORK}}/{wheel_name}"')
 
     quoted: list[str] = []
     for override in runtime_overrides:
@@ -361,11 +365,10 @@ def _build_payload(subcommand: str, tag: str, wheel_name: str, runtime_overrides
 
     # `setup.sh` is not sourced on purpose: the image sets SEESAWML_DOCKER=1,
     # which sends it down an editable install into the read-only image
-    command = 'echo "Installing SeeSawML..."\n'
+    command = f'echo "Installing {" ".join(wheel_names)}..."\n'
     command += (
-        f"if ! uv pip install --system --no-deps --no-cache --target={site_packages} "
-        f'"${{WORK}}/{wheel_name}"; then\n'
-        f'    echo "FATAL: could not install SeeSawML into {site_packages}"\n'
+        f"if ! uv pip install --system --no-deps --no-cache --target={site_packages} {' '.join(wheels)}; then\n"
+        f'    echo "FATAL: could not install {" ".join(wheel_names)} into {site_packages}"\n'
         "    exit 1\n"
         "fi\n"
     )
@@ -561,8 +564,13 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler.add_input(frozen_path.name, str(frozen_path))
 
     seesawml_dir = str(Path(os.path.dirname(os.path.abspath(__file__))).parents[2])
-    wheel_path = handler.build_wheel(seesawml_dir)
-    handler.add_input(wheel_path.name, str(wheel_path))
+
+    # SeeSawML and the plugins, which register their backbones and commands through their entry points
+    wheel_names: list[str] = []
+    for source_dir in [seesawml_dir, *plugin_dirs()]:
+        wheel_path = handler.build_wheel(source_dir)
+        handler.add_input(wheel_path.name, str(wheel_path))
+        wheel_names.append(wheel_path.name)
 
     number_of_sources = len(cfg.dataset_config.sources) if "dataset_config" in cfg else 0
     glob = data_glob(staged_names, args.data_glob)
@@ -570,7 +578,7 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         check_data_glob(glob, staged_names, handler.staged_targets())
 
     overrides_on_worker = _runtime_overrides(args, number_of_sources, glob)
-    payload = _build_payload(args.subcommand, tag, wheel_path.name, overrides_on_worker)
+    payload = _build_payload(args.subcommand, tag, wheel_names, overrides_on_worker)
 
     logger.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
     xrsl_path = handler.send_job(payload, tag)

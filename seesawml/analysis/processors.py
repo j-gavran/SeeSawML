@@ -1,3 +1,4 @@
+import dataclasses
 import os
 from collections.abc import Callable
 from typing import Any, cast
@@ -6,11 +7,14 @@ import awkward as ak
 import numpy as np
 import torch
 import uproot
+from f9columnar.ml.collate import ModalitiesDict
 from f9columnar.ml.inference_server import InferenceServer
+from f9columnar.ml.sources import SourcesConfigBuilder
 from f9columnar.pipeline.processors import Processor
 from omegaconf import OmegaConf
 
 from seesawml.registry import register_processor
+from seesawml.training.unified import model_inputs
 from seesawml.utils.logging import logger
 
 
@@ -265,12 +269,16 @@ class AverageSameSignMassProcessor(Processor):
 
 
 class FakeFactorInput:
-    """One value of each loose object that a fake factor reads: the field, its units and its sign."""
+    """One value of each loose object that a fake factor reads: the field, its units and its sign.
 
-    def __init__(self, field: str, unit_factor: float = 1.0, absolute: bool = False) -> None:
+    `fill` replaces a value that is not finite, such as the leading-jet pT of an event without a jet.
+    """
+
+    def __init__(self, field: str, unit_factor: float = 1.0, absolute: bool = False, fill: float | None = None) -> None:
         self.field = str(field)
         self.unit_factor = float(unit_factor)
         self.absolute = bool(absolute)
+        self.fill = None if fill is None else float(fill)
 
     def values(self, arrays: ak.Array, loose: ak.Array) -> np.ndarray:
         """One value per loose object, in the order of the loose objects. An event field repeats for each of them."""
@@ -278,15 +286,19 @@ class FakeFactorInput:
         if values.ndim == 1:
             values = ak.broadcast_arrays(values, loose)[0]
 
-        column = ak.to_numpy(ak.flatten(values[loose]))
+        return self.transform(ak.to_numpy(ak.flatten(values[loose])))
 
-        # in float64, so that a value on a bin edge stays on it. An integer field, such as the number of tracks, keeps
-        # its type when nothing converts it
+    def transform(self, column: np.ndarray) -> np.ndarray:
+        """The units, the sign and the fill of the input applied to the values of a field."""
+        # in float64, so that a value on a bin edge stays on it
         if self.unit_factor != 1.0:
             column = column.astype(np.float64) * self.unit_factor
 
         if self.absolute:
             column = np.abs(column)
+
+        if self.fill is not None:
+            column = np.where(np.isfinite(column), column, self.fill)
 
         return column
 
@@ -361,87 +373,20 @@ class FakeFactorHistogram:
         return self.lookup(columns)
 
 
-class RunPeriodFakeFactors:
-    """The fake-factor histograms `<period>/<histogram>` of several run periods, as in the TNAnalysis files.
-
-    An object takes the fake factor of the run period of its event. That period is the last one whose first run is at
-    or below the run number of the event.
-    """
-
-    def __init__(
-        self, file: str, histogram: str, axes: list[dict[str, Any]], run_field: str, first_runs: dict[str, int]
-    ) -> None:
-        """Read the histogram of each run period from `file`.
-
-        Parameters
-        ----------
-        file : str
-            The ROOT file with one directory per run period.
-        histogram : str
-            The histogram path inside a period directory, for example `e/FF`.
-        axes : list[dict[str, Any]]
-            The axes of the histogram, as in `FakeFactorHistogram`. Every period uses the same axes.
-        run_field : str
-            The event field with the run number, for example `run`.
-        first_runs : dict[str, int]
-            The first run of each period, for example `{"Run2": 0, "Run3": 400000}`. The order does not matter.
-        """
-        self.run = FakeFactorInput(run_field)
-
-        # the periods in the order of their first runs
-        self.first_runs: list[int] = []
-        self.histograms: list[FakeFactorHistogram] = []
-        for period in sorted(first_runs, key=lambda period: first_runs[period]):
-            self.first_runs.append(int(first_runs[period]))
-            self.histograms.append(FakeFactorHistogram(file, f"{period}/{histogram}", axes))
-
-    @property
-    def fields(self) -> list[str]:
-        """The run field and the fields that the axes read."""
-        return [self.run.field, *self.histograms[0].fields]
-
-    def fake_factors(self, arrays: ak.Array, loose: ak.Array) -> np.ndarray:
-        """The fake factor of each loose object, from the histogram of the run period of its event."""
-        runs = self.run.values(arrays, loose)
-        periods = np.searchsorted(self.first_runs, runs, side="right") - 1
-
-        if np.any(periods < 0):
-            raise ValueError(
-                f"An event of run {runs[periods < 0][0]} is before the first run period, which starts at run "
-                f"{self.first_runs[0]}. Lower the first run of run_periods."
-            )
-
-        # every period has the same axes
-        columns = []
-        for axis in self.histograms[0].axes:
-            columns.append(axis.values(arrays, loose).astype(np.float64))
-
-        factors = np.zeros(len(runs))
-        for index, histogram in enumerate(self.histograms):
-            in_period = periods == index
-
-            period_columns = []
-            for column in columns:
-                period_columns.append(column[in_period])
-
-            factors[in_period] = histogram.lookup(period_columns)
-
-        return factors
-
-
 class ServedFakeFactor(torch.nn.Module):
-    """The model that the inference server runs for a fake factor: `fake_factor` of the backbone, in float32."""
+    """The model that the inference server runs for a fake factor: `fake_factor` of the backbone on a collated batch."""
 
     def __init__(self, backbone: torch.nn.Module) -> None:
         super().__init__()
         self.backbone = backbone
 
-    def forward(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str) -> torch.Tensor:
+    def forward(self, modalities: ModalitiesDict, source_name: str) -> torch.Tensor:
+        inputs, _ = model_inputs(modalities)
         fake_factor = cast(Callable[..., torch.Tensor], self.backbone.fake_factor)
 
         # the server autocasts to the precision of the classifier, nnsf trains the fake factors in float32
         with torch.autocast(device_type="cuda", enabled=False):
-            return fake_factor(batch, source_name=source_name)
+            return fake_factor(inputs, source_name=source_name)
 
 
 class NominalFakeFactorModel:
@@ -451,11 +396,19 @@ class NominalFakeFactorModel:
     each object, `[channels, objects]`, with the nominal fit in channel 0 and the bootstrap resamples in the other
     channels. This class gives channel 0.
 
-    See: https://gitlab.cern.ch/ijs-f9-ljubljana/nnsf
+    A model of objects reads the objects of an event as the arrays hold them. Select the objects before this processor
+    as the training did, for example with `RemoveInvalidParticlesProcessor`.
+
+    See: https://gitlab.cern.ch/ijs-f9-ljubljana/nnsf for more information.
     """
 
     def __init__(
-        self, model: str, model_key: str, inputs: dict[str, dict[str, Any]] | None = None, source: str | None = None
+        self,
+        model: str,
+        model_key: str,
+        inputs: dict[str, dict[str, Any]] | None = None,
+        source: str | None = None,
+        probe: str | None = None,
     ) -> None:
         """Read the input fields and the training source of the model from its checkpoint.
 
@@ -466,10 +419,13 @@ class NominalFakeFactorModel:
         model_key : str
             The key of the model on the inference server.
         inputs : dict[str, dict[str, Any]] | None, optional
-            How to read a model field from the arrays, `{model field: {field, unit_factor, absolute}}`. A model field
-            without an entry reads the field of the same name.
+            How to read a model field from the arrays, `{model field: {field, unit_factor, absolute, fill}}` as in
+            `FakeFactorInput`. A model field without an entry reads the field of the same name.
         source : str | None, optional
             The training source whose scalers the model uses. Required when the model trained on several sources.
+        probe : str | None, optional
+            The modality of objects that holds the loose object, for a model of objects. The processor sets it to the
+            flavour, such as `el`.
         """
         self.path = str(model)
         self.model_key = str(model_key)
@@ -511,9 +467,51 @@ class NominalFakeFactorModel:
                 self.inputs[str(modality)][str(field)] = FakeFactorInput(**config)
                 model_fields.append(str(field))
 
+        # the categorical inputs are integers that the embedding reads, every other input is a float
+        model_conf = lmodule.hparams.get("model_conf")
+        if OmegaConf.is_config(model_conf):
+            model_conf = OmegaConf.to_container(model_conf, resolve=True)
+
+        self.categorical: set[str] | None = None
+        if isinstance(model_conf, dict) and model_conf.get("embedders"):
+            self.categorical = set()
+            for embedder in model_conf["embedders"].values():
+                for spec in embedder.get("fields", []):
+                    if spec.get("kind") == "categorical":
+                        self.categorical.add(str(spec["name"]))
+
         unknown = sorted(set(inputs) - set(model_fields))
         if unknown:
             raise ValueError(f"{self.path}: `inputs` names {unknown}, but the model reads {model_fields}.")
+
+        # the modalities of objects and the number of objects of each that the model was trained on
+        self.objects: dict[str, int] = {}
+        if isinstance(model_conf, dict):
+            max_tokens = (model_conf.get("composer") or {}).get("expected_max_tokens") or {}
+            for modality, embedder in (model_conf.get("embedders") or {}).items():
+                if embedder.get("kind") == "particle" and modality in self.inputs:
+                    if modality not in max_tokens:
+                        raise ValueError(
+                            f"{self.path}: no `composer.expected_max_tokens` for the objects {modality!r}."
+                        )
+
+                    self.objects[str(modality)] = int(max_tokens[modality])
+
+        self.probe = None if probe is None else str(probe)
+        if self.objects and self.probe not in self.objects:
+            raise ValueError(
+                f"{self.path} reads the objects {sorted(self.objects)}, the loose object is in none of them: set `probe`, "
+                f"now {self.probe!r}."
+            )
+
+        # the batches of the training, without its augmentations and metadata: the model reads no `source_id`
+        collate_config = SourcesConfigBuilder.build_collate_config(training_sources[self.source]["collate"])
+        if collate_config is None:
+            raise ValueError(f"{self.path}: the source {self.source!r} has no collate.")
+
+        self.collate = dataclasses.replace(
+            collate_config, augmentations=None, modalities_metadata=None
+        ).resolved_collate_fn()
 
     @staticmethod
     def _load_checkpoint(path: str) -> Any:
@@ -527,6 +525,23 @@ class NominalFakeFactorModel:
             raise TypeError(f"{path}: {type(lmodule.model).__name__} has no `fake_factor` method, use an nnsf model.")
 
         return lmodule
+
+    def _typed(self, name: str, column: np.ndarray) -> np.ndarray:
+        """A category is an integer that the embedding reads, any other input a float like the model weights."""
+        if self.categorical is None:
+            categorical = not np.issubdtype(column.dtype, np.floating)
+        else:
+            categorical = name in self.categorical
+
+        if not categorical:
+            return column.astype(np.float32)
+
+        if not np.all(np.isfinite(column)):
+            raise ValueError(
+                f"{self.path}: the category {name!r} has values that are not finite. Give it a `fill` in `inputs`."
+            )
+
+        return np.rint(column).astype(np.int64)
 
     @property
     def fields(self) -> list[str]:
@@ -548,21 +563,28 @@ class NominalFakeFactorModel:
         if n_objects == 0:
             return np.zeros(0)
 
-        batch: dict[str, dict[str, torch.Tensor]] = {}
+        # the event of each loose object
+        counts = ak.to_numpy(ak.sum(loose, axis=1))
+        events = np.repeat(np.arange(len(counts)), counts)
+
+        # one entry per loose object, in the fields of the model
+        columns: dict[str, np.ndarray | ak.Array] = {}
         for modality, modality_inputs in self.inputs.items():
-            batch[modality] = {}
             for name, model_input in modality_inputs.items():
-                column = model_input.values(arrays, loose)
-
-                # the weights of the model are float32, and an integer field is a category that the embedding reads
-                if np.issubdtype(column.dtype, np.floating):
-                    column = column.astype(np.float32)
+                if modality in self.objects and modality != self.probe:
+                    # the objects of its event, the leading ones as the model was trained: the varlen collate keeps
+                    # every object it is given
+                    objects = arrays[model_input.field][events][:, : self.objects[modality]]
+                    values = model_input.transform(ak.to_numpy(ak.flatten(objects)))
+                    columns[name] = ak.unflatten(self._typed(name, values), ak.num(objects))
+                elif modality == self.probe:
+                    # the loose object is the one object of its modality
+                    columns[name] = ak.unflatten(self._typed(name, model_input.values(arrays, loose)), 1)
                 else:
-                    column = column.astype(np.int64)
+                    columns[name] = self._typed(name, model_input.values(arrays, loose))
 
-                batch[modality][name] = torch.as_tensor(column)
-
-        factors = np.asarray(server.infer(batch, model_key=self.model_key, source_name=self.source))
+        modalities, _ = self.collate((ak.zip(columns, depth_limit=1), {}))
+        factors = np.asarray(server.infer(modalities, model_key=self.model_key, source_name=self.source))
 
         if factors.ndim != 2 or factors.shape[1] != n_objects:
             raise RuntimeError(
@@ -572,6 +594,142 @@ class NominalFakeFactorModel:
 
         # channel 0 is the nominal fit, the other channels are the bootstrap resamples
         return factors[0].astype(np.float64)
+
+
+class RunPeriodFakeFactors:
+    """The fake-factor histograms `<period>/<histogram>` of several run periods, as in the TNAnalysis files.
+
+    An object takes the fake factor of the run period of its event. That period is the last one whose first run is at
+    or below the run number of the event.
+
+    A period in `models` takes its fake factors from a model of nnsf instead of its histogram, for example a neural
+    fake factor trained on Run 2 while Run 3 keeps the histogram.
+    """
+
+    def __init__(
+        self,
+        file: str,
+        histogram: str,
+        axes: list[dict[str, Any]],
+        run_field: str,
+        first_runs: dict[str, int],
+        models: dict[str, dict[str, Any]] | None = None,
+        model_key: str = "fakeFactorModel",
+        probe: str | None = None,
+    ) -> None:
+        """Read the histogram of each run period from `file`, or the model of the period.
+
+        Parameters
+        ----------
+        file : str
+            The ROOT file with one directory per run period.
+        histogram : str
+            The histogram path inside a period directory, for example `e/FF`.
+        axes : list[dict[str, Any]]
+            The axes of the histogram, as in `FakeFactorHistogram`. Every period uses the same axes.
+        run_field : str
+            The event field with the run number, for example `run`.
+        first_runs : dict[str, int]
+            The first run of each period, for example `{"Run2": 0, "Run3": 400000}`. The order does not matter.
+        models : dict[str, dict[str, Any]] | None, optional
+            The periods whose fake factors come from a model, `{period: {model, inputs, source}}` as in
+            `NominalFakeFactorModel`. Their histograms are not read.
+        model_key : str, optional
+            The server key of a model is `<model_key>_<period>`.
+        probe : str | None, optional
+            The modality of objects of a model that holds the loose object, see `NominalFakeFactorModel`.
+        """
+        self.run = FakeFactorInput(run_field)
+
+        models = dict(models or {})
+        unknown = sorted(set(models) - set(first_runs))
+        if unknown:
+            raise ValueError(f"`models` names the run periods {unknown}, the periods are {sorted(first_runs)}.")
+
+        # the periods in the order of their first runs, each with a histogram or a model
+        self.periods: list[str] = []
+        self.first_runs: list[int] = []
+        self.sources: list[FakeFactorHistogram | NominalFakeFactorModel] = []
+        for period in sorted(first_runs, key=lambda period: first_runs[period]):
+            self.periods.append(str(period))
+            self.first_runs.append(int(first_runs[period]))
+
+            if period in models:
+                self.sources.append(
+                    NominalFakeFactorModel(model_key=f"{model_key}_{period}", **{"probe": probe, **models[period]})
+                )
+            else:
+                self.sources.append(FakeFactorHistogram(file, f"{period}/{histogram}", axes))
+
+        # the axes are read for every period with a histogram, so they are read once
+        self.axes = [FakeFactorAxis(**axis) for axis in axes]
+
+    @property
+    def histograms(self) -> list[FakeFactorHistogram]:
+        """The histograms of the periods without a model."""
+        return [source for source in self.sources if isinstance(source, FakeFactorHistogram)]
+
+    @property
+    def models(self) -> list[NominalFakeFactorModel]:
+        """The models of the periods that have one."""
+        return [source for source in self.sources if isinstance(source, NominalFakeFactorModel)]
+
+    @property
+    def fields(self) -> list[str]:
+        """The run field, the fields that the axes read and the fields that the models read."""
+        fields = [self.run.field]
+        if self.histograms:
+            fields.extend(axis.field for axis in self.axes)
+
+        for model in self.models:
+            fields.extend(model.fields)
+
+        return list(dict.fromkeys(fields))
+
+    def served_models(self) -> dict[str, torch.nn.Module]:
+        """The models that the inference server must hold, by model key."""
+        return {model.model_key: model.served_model() for model in self.models}
+
+    def fake_factors(self, arrays: ak.Array, loose: ak.Array, server: InferenceServer | None = None) -> np.ndarray:
+        """The fake factor of each loose object, from the histogram or the model of its run period."""
+        runs = self.run.values(arrays, loose)
+        periods = np.searchsorted(self.first_runs, runs, side="right") - 1
+
+        if np.any(periods < 0):
+            raise ValueError(
+                f"An event of run {runs[periods < 0][0]} is before the first run period, which starts at run "
+                f"{self.first_runs[0]}. Lower the first run of run_periods."
+            )
+
+        columns = []
+        if self.histograms:
+            for axis in self.axes:
+                columns.append(axis.values(arrays, loose).astype(np.float64))
+
+        event_periods = None
+        factors = np.zeros(len(runs))
+        for index, source in enumerate(self.sources):
+            in_period = periods == index
+            if not np.any(in_period):
+                continue
+
+            if isinstance(source, FakeFactorHistogram):
+                factors[in_period] = source.lookup([column[in_period] for column in columns])
+                continue
+
+            if server is None:
+                raise RuntimeError(
+                    f"The fake factors of {self.periods[index]} run on the inference server, there is none."
+                )
+
+            # the model reads the loose objects of the events of this period, in the order of all the loose objects
+            if event_periods is None:
+                event_runs = ak.to_numpy(arrays[self.run.field])
+                event_periods = np.searchsorted(self.first_runs, event_runs, side="right") - 1
+
+            factors[in_period] = source.fake_factors(arrays, loose & (event_periods == index), server)
+
+        return factors
 
 
 @register_processor
@@ -589,7 +747,9 @@ class FakeFactorProcessor(Processor):
 
     `run_periods` gives the first run of each run period, for example `{Run2: 0, Run3: 400000}`. A flavour then reads
     the histogram `<period>/<histogram>` of each period, and an event takes the fake factors of the period of its
-    `run_field`. So one file holds the fake factors of Run 2 and Run 3, as in TNAnalysis.
+    `run_field`. So one file holds the fake factors of Run 2 and Run 3, as in TNAnalysis. With run periods, the
+    `models` of a flavour, `{period: {model, inputs}}`, give some periods the neural fake factors of nnsf instead of
+    their histograms, for example Run 2 from a model and Run 3 from the file.
     """
 
     def __init__(
@@ -617,11 +777,15 @@ class FakeFactorProcessor(Processor):
         if run_periods is not None and file is None:
             raise ValueError(
                 "FakeFactorProcessor: run_periods selects the histograms of `file`, the fake-factor models have no run "
-                "periods. Remove run_field and run_periods."
+                "periods. Remove run_field and run_periods, or give `file` and the models of some periods in `models`."
             )
 
         self.fake_factors: dict[str, FakeFactorHistogram | RunPeriodFakeFactors | NominalFakeFactorModel] = {}
         for flavour, config in fake_factors.items():
+            # an empty `models`, such as the default of an analysis config, replaces no histogram
+            config = dict(config)
+            period_models = config.pop("models", None)
+
             if file is not None and "model" in config:
                 raise ValueError(
                     f"FakeFactorProcessor: {flavour!r} has a model, but the processor reads the histograms of {file}. "
@@ -634,14 +798,27 @@ class FakeFactorProcessor(Processor):
                     "Give either `file` and a histogram per flavour, or a model per flavour and no `file`."
                 )
 
+            if period_models and run_periods is None:
+                raise ValueError(
+                    f"FakeFactorProcessor: {flavour!r} has `models`, which replace the histograms of some run periods. "
+                    "Give run_field and run_periods."
+                )
+
             if file is not None and run_periods is not None:
                 self.fake_factors[str(flavour)] = RunPeriodFakeFactors(
-                    str(file), run_field=str(run_field), first_runs=run_periods, **config
+                    str(file),
+                    run_field=str(run_field),
+                    first_runs=run_periods,
+                    models=period_models,
+                    model_key=f"{name}_{flavour}",
+                    **{"probe": str(flavour), **config},
                 )
             elif file is not None:
                 self.fake_factors[str(flavour)] = FakeFactorHistogram(str(file), **config)
             else:
-                self.fake_factors[str(flavour)] = NominalFakeFactorModel(model_key=f"{name}_{flavour}", **config)
+                self.fake_factors[str(flavour)] = NominalFakeFactorModel(
+                    model_key=f"{name}_{flavour}", **{"probe": str(flavour), **config}
+                )
 
         self.meta_samples: dict[str, list[str]] = {}
         covered: set[str] = set()
@@ -681,26 +858,38 @@ class FakeFactorProcessor(Processor):
         # the graph fills this from `global_attributes`, the attribute must exist
         self.inference_server: InferenceServer | None = None
 
+        models: dict[str, str] = {}
+        for flavour, fake_factor in self.fake_factors.items():
+            if isinstance(fake_factor, NominalFakeFactorModel):
+                models[flavour] = fake_factor.path
+            elif isinstance(fake_factor, RunPeriodFakeFactors):
+                for period, source in zip(fake_factor.periods, fake_factor.sources, strict=True):
+                    if isinstance(source, NominalFakeFactorModel):
+                        models[f"{flavour} {period}"] = source.path
+
         if file is not None:
             logger.info(
                 f"[FakeFactorProcessor] Fake factors of {list(self.fake_factors)} from the histograms of {file}."
             )
-        else:
-            models = {}
-            for flavour, fake_factor in self.fake_factors.items():
-                if isinstance(fake_factor, NominalFakeFactorModel):
-                    models[flavour] = fake_factor.path
 
+        if models:
             logger.info(f"[FakeFactorProcessor] Fake factors from the models {models}, run by the inference server.")
+
+    @property
+    def models(self) -> list[NominalFakeFactorModel]:
+        """The fake-factor models of all the flavours."""
+        models = []
+        for fake_factor in self.fake_factors.values():
+            if isinstance(fake_factor, NominalFakeFactorModel):
+                models.append(fake_factor)
+            elif isinstance(fake_factor, RunPeriodFakeFactors):
+                models.extend(fake_factor.models)
+
+        return models
 
     def served_models(self) -> dict[str, torch.nn.Module]:
         """The models that the inference server must hold for this processor, by model key. None with the ROOT file."""
-        models: dict[str, torch.nn.Module] = {}
-        for fake_factor in self.fake_factors.values():
-            if isinstance(fake_factor, NominalFakeFactorModel):
-                models[fake_factor.model_key] = fake_factor.served_model()
-
-        return models
+        return {model.model_key: model.served_model() for model in self.models}
 
     def _base_weight(self, arrays: ak.Array, is_data: bool) -> np.ndarray:
         if is_data:
@@ -743,6 +932,8 @@ class FakeFactorProcessor(Processor):
                         "The fake-factor models run on the inference server, but the graph has no server."
                     )
 
+                values = fake_factor.fake_factors(arrays, loose, self.inference_server)
+            elif isinstance(fake_factor, RunPeriodFakeFactors):
                 values = fake_factor.fake_factors(arrays, loose, self.inference_server)
             else:
                 values = fake_factor.fake_factors(arrays, loose)

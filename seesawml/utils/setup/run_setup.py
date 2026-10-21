@@ -22,6 +22,7 @@ EXPORTED = {
     "ANALYSIS_ML_PYTHON": "Python version",
     "ANALYSIS_ML_TORCH": "PyTorch installation",
     "ANALYSIS_COLUMNAR_DEV": "Columnar analysis utils",
+    "ANALYSIS_PLUGIN_DIRS": "Local plugins",
 }
 
 OPTIONAL = {
@@ -31,6 +32,7 @@ OPTIONAL = {
     "ANALYSIS_ML_PYTHON",
     "ANALYSIS_ML_TORCH",
     "ANALYSIS_COLUMNAR_DEV",
+    "ANALYSIS_PLUGIN_DIRS",
 }
 
 CREATED = {
@@ -54,6 +56,11 @@ def forwarded_exports() -> list[str]:
             lines.append(f"export {name}={shlex.quote(value)}")
 
     return lines
+
+
+def plugin_dirs() -> list[str]:
+    """The local plugin projects of `ANALYSIS_PLUGIN_DIRS`, which a batch job installs next to SeeSawML."""
+    return os.environ.get("ANALYSIS_PLUGIN_DIRS", "").split()
 
 
 def print_motd() -> None:

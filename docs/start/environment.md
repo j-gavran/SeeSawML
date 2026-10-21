@@ -31,6 +31,7 @@ These five variables must be set. The setup script does not stop when one of the
 | `ANALYSIS_ML_PYTHON` | `3.14` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
 | `ANALYSIS_ML_TORCH` | `cu130` | PyTorch variant, e.g. `cpu`, `cu126`, or `cu130`. |
 | `ANALYSIS_COLUMNAR_DEV` |  | Path to a local [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) clone. Only needed for developing the columnar library. If unset, the version pinned in `pyproject.toml` is used. |
+| `ANALYSIS_PLUGIN_DIRS` |  | Space-separated paths of local SeeSawML plugin projects installed in editable mode without their dependencies on every setup. The `arc`, `condor` and `slurm` jobs install them too, so a job can load a checkpoint of a plugin model. |
 | `UV_CACHE_DIR` | uv default (`~/.cache/uv`) | Override the uv package cache location. Useful on shared clusters where the home directory has a small quota. |
 
 !!! tip "File staging on EOS"

@@ -23,6 +23,19 @@ if [ "$SEESAWML_PROJECT_DIR" != "$SEESAWML_DIR" ]; then
     echo "uv project root: ${SEESAWML_PROJECT_DIR}"
 fi
 
+# ANALYSIS_PLUGIN_DIRS: space-separated paths of local SeeSawML plugin projects
+_install_plugins() {
+    local rest="${ANALYSIS_PLUGIN_DIRS:-}" dir
+    while [ -n "$rest" ]; do
+        dir="${rest%% *}"                                         # first path
+        case "$rest" in *' '*) rest="${rest#* }" ;; *) rest="" ;; esac
+        if [ -n "$dir" ]; then
+            echo "Installing the SeeSawML plugin in editable mode from ${dir}"
+            uv pip install "$@" --no-deps -e "$dir"
+        fi
+    done
+}
+
 # detect if running inside the SeeSawML container (system-wide packages, no venv needed)
 if [ -n "$SEESAWML_DOCKER" ]; then
     echo "Running inside SeeSawML container"
@@ -34,6 +47,8 @@ if [ -n "$SEESAWML_DOCKER" ]; then
         echo "Installing F9Columnar in editable mode from ${ANALYSIS_COLUMNAR_DEV}"
         uv pip install --system --break-system-packages --no-cache --link-mode=copy -e "$ANALYSIS_COLUMNAR_DEV"
     fi
+
+    _install_plugins --system --break-system-packages --no-cache --link-mode=copy
 else
     # use UV_PROJECT_ENVIRONMENT to set custom venv path, otherwise defaults to .venv in project dir
     if [ -n "$ANALYSIS_ML_VENV_PATH" ]; then
@@ -81,7 +96,11 @@ else
     fi
     unset _sync_groups _sync_extras _uv_sync_args
     unset -f _add_sync_flag
+
+    _install_plugins
 fi
+
+unset -f _install_plugins
 
 seesawml_setup
 

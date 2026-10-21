@@ -213,13 +213,15 @@ def test_keep_data_paths_leaves_the_config_alone():
 
 
 def test_payload_single_quotes_the_glob_override():
-    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", _runtime_overrides(_args(), 1, "p*.hdf5"))
+    payload = _build_payload(
+        "train", "job", ["seesawml-1.0-py3-none-any.whl"], _runtime_overrides(_args(), 1, "p*.hdf5")
+    )
 
     assert "'++dataset_config.sources.0.data.paths=[p*.hdf5]'" in payload
 
 
 def test_payload_installs_the_wheel_and_picks_a_launcher():
-    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], [])
 
     assert "seesawml-1.0-py3-none-any.whl" in payload
     assert "torchrun --standalone --nproc-per-node=${SEESAWML_NPROC}" in payload
@@ -228,8 +230,15 @@ def test_payload_installs_the_wheel_and_picks_a_launcher():
     assert "setup.sh" not in payload
 
 
+def test_payload_installs_the_plugin_wheels_with_seesawml():
+    payload = _build_payload("plot", "job", ["seesawml-1.0-py3-none-any.whl", "nnsf-0.1.0-py3-none-any.whl"], [])
+
+    # a checkpoint of a plugin model loads only when the plugin registered its backbone
+    assert '"${WORK}/seesawml-1.0-py3-none-any.whl" "${WORK}/nnsf-0.1.0-py3-none-any.whl"; then' in payload
+
+
 def test_payload_exits_with_the_training_status():
-    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], [])
     lines = payload.splitlines()
 
     # `echo` would otherwise mask a crash and ARC would call the job finished
@@ -262,7 +271,7 @@ def test_slot_defaults_follow_the_gpu_count():
 
 def test_payload_forwards_the_allocator_config_when_set(monkeypatch):
     monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], [])
     lines = payload.splitlines()
 
     export = "export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
@@ -273,6 +282,6 @@ def test_payload_forwards_the_allocator_config_when_set(monkeypatch):
 
 def test_payload_leaves_the_allocator_alone_when_unset(monkeypatch):
     monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
-    payload = _build_payload("train", "job", "seesawml-1.0-py3-none-any.whl", [])
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], [])
 
     assert "PYTORCH_CUDA_ALLOC_CONF" not in payload

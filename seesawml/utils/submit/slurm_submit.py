@@ -6,7 +6,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.utils.logging import logger
-from seesawml.utils.setup.run_setup import EXPORTED, FORWARDED, forwarded_exports
+from seesawml.utils.setup.run_setup import EXPORTED, FORWARDED, forwarded_exports, plugin_dirs
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
     cli_arguments,
@@ -136,6 +136,12 @@ def _collect_binds(extra: list[str] | None, seesawml_dir: str) -> list[tuple[str
         if value and value not in seen and Path(value).exists():
             seen.add(value)
             binds.append((value, value))
+
+    # setup.sh installs the plugins inside the container
+    for plugin_dir in plugin_dirs():
+        if plugin_dir not in seen and Path(plugin_dir).exists():
+            seen.add(plugin_dir)
+            binds.append((plugin_dir, plugin_dir))
 
     for bind in parse_bind_entries(extra):
         if bind not in binds:

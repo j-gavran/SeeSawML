@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 import uproot
+from f9columnar.ml.collate import ModalitiesDict
 from f9columnar.ml.inference_server import InferenceServer
 from hist import Hist
 
@@ -16,6 +17,7 @@ from seesawml.analysis.processors import (
     AverageSameSignMassProcessor,
     FakeFactorAxis,
     FakeFactorHistogram,
+    FakeFactorInput,
     FakeFactorProcessor,
     NominalFakeFactorModel,
     SameSignCutProcessor,
@@ -493,6 +495,13 @@ def test_a_fake_factor_axis_wants_two_clip_flags() -> None:
         FakeFactorAxis("el_pt", clip=[True])
 
 
+def test_a_fake_factor_input_fills_what_is_not_finite() -> None:
+    arrays = ak.Array({"ptj1": [50.0, -np.inf, 30.0]})
+    loose = ak.Array([[True], [True], [True]])
+
+    assert FakeFactorInput("ptj1", fill=0.0).values(arrays, loose).tolist() == [50.0, 0.0, 30.0]
+
+
 # the fields of an nnsf tau model: the probe tau, in GeV, and one event field
 TAU_MODEL_FIELDS = ["tau_pt", "tau_abs_eta", "tau_nTracks", "met"]
 
@@ -527,7 +536,15 @@ def _checkpoint(backbone: torch.nn.Module, sources: list[str] | None = None) -> 
     for name in sources or ["probe"]:
         training_sources.append({"name": name, "collate": {"modalities": {"events": TAU_MODEL_FIELDS}}})
 
-    return SimpleNamespace(model=backbone, hparams={"sources_conf": {"sources": training_sources}})
+    # the kinds of the fields, which decide the dtypes the processor hands the model
+    fields = [
+        {"name": field, "kind": "categorical" if field == "tau_nTracks" else "continuous"} for field in TAU_MODEL_FIELDS
+    ]
+    model_conf = {"embedders": {"events": {"fields": fields}}}
+
+    return SimpleNamespace(
+        model=backbone, hparams={"sources_conf": {"sources": training_sources}, "model_conf": model_conf}
+    )
 
 
 @pytest.fixture
@@ -600,6 +617,86 @@ def test_a_fake_factor_model_reads_one_value_per_loose_object(tau_backbone: Fake
     assert batch["events"]["tau_nTracks"].dtype == torch.int64
 
 
+class ObjectFakeFactorBackbone(torch.nn.Module):
+    """A model of objects: `F = el_pt / 1e4 + the summed pT of the jets / 1e5 + met / 1000`, one channel."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[dict[str, dict[str, torch.Tensor]]] = []
+
+    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
+        del source_name
+        self.calls.append(batch)
+
+        jets, el_pt = batch["jet"], batch["el"]["el_pt"]
+        if "cu_seqlens" in jets:
+            # varlen: the jets of the events one after the other
+            lengths = jets["cu_seqlens"].diff().long()
+            event = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+            jet_pt = torch.zeros(len(lengths)).index_add_(0, event, jets["jet_pt"])
+        else:
+            jet_pt = (jets["jet_pt"] * jets["valid"]).sum(dim=1)
+            el_pt = el_pt[:, 0]
+
+        nominal = el_pt / 1.0e4 + jet_pt / 1.0e5 + batch["events"]["met"] / 1000.0
+        return nominal.unsqueeze(0)
+
+
+@pytest.mark.parametrize("layout", ["padding", "varlen"])
+def test_a_model_of_objects_reads_the_loose_object_and_the_objects_of_its_event(
+    layout: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backbone = ObjectFakeFactorBackbone()
+    modalities = {"events": ["met"], "el": ["el_pt"], "jet": ["jet_pt"]}
+    model_conf = {
+        "embedders": {
+            "events": {"kind": "event", "fields": [{"name": "met", "kind": "continuous"}]},
+            "el": {"kind": "particle", "fields": [{"name": "el_pt", "kind": "continuous"}]},
+            "jet": {"kind": "particle", "fields": [{"name": "jet_pt", "kind": "continuous"}]},
+        },
+        "composer": {"expected_max_tokens": {"el": 1, "jet": 2}},
+    }
+
+    def load_checkpoint(path: str, disable_compile: bool, disable_trackers: bool) -> SimpleNamespace:
+        collate = {"modalities": modalities, "layout": layout, "max_lengths": {"el": 1, "jet": 2}}
+        sources = [{"name": "probe", "collate": collate}]
+        return SimpleNamespace(model=backbone, hparams={"sources_conf": {"sources": sources}, "model_conf": model_conf})
+
+    monkeypatch.setattr(train_module, "load_checkpoint", load_checkpoint)
+
+    with pytest.raises(ValueError, match="set `probe`"):
+        NominalFakeFactorModel("el.ckpt", model_key="ff_el")
+
+    model = NominalFakeFactorModel("el.ckpt", model_key="ff_el", probe="el")
+    server = ModelServer({"ff_el": model.served_model()})
+
+    # event 0: a loose electron, three jets; event 1: two loose electrons, one jet; event 2: a tight electron
+    arrays = ak.Array(
+        {
+            "el_pt": [[20.0e3], [30.0e3, 40.0e3], [50.0e3]],
+            "el_type": [[1], [1, 1], [2]],
+            "jet_pt": [[100.0e3, 50.0e3, 10.0e3], [70.0e3], []],
+            "met": np.array([100.0, 200.0, 300.0]),
+        }
+    )
+    factors = model.fake_factors(arrays, arrays["el_type"] == 1, server)  # type: ignore[arg-type]
+
+    # the two leading jets of event 0, as the model was trained on ten; both electrons of event 1 see its one jet
+    np.testing.assert_allclose(factors, [2.0 + 1.5 + 0.1, 3.0 + 0.7 + 0.2, 4.0 + 0.7 + 0.2], rtol=1e-6)
+
+    # the layout of the training
+    batch = backbone.calls[0]
+    if layout == "padding":
+        assert batch["el"]["el_pt"].shape == (3, 1)
+        assert batch["el"]["valid"].all()
+        assert batch["jet"]["valid"].tolist() == [[True, True], [True, False], [True, False]]
+    else:
+        assert batch["el"]["cu_seqlens"].tolist() == [0, 1, 2, 3]
+        assert batch["jet"]["cu_seqlens"].tolist() == [0, 2, 3, 4]
+        assert batch["jet"]["jet_pt"].tolist() == [100.0e3, 50.0e3, 70.0e3, 70.0e3]
+        assert batch["metadata"]["combined_cu_seqlens"].tolist() == [0, 3, 5, 7]
+
+
 def test_a_fake_factor_model_skips_a_chunk_with_no_loose_object(tau_backbone: FakeFactorBackbone) -> None:
     model, server = _tau_model()
     arrays = _tau_events()
@@ -660,6 +757,9 @@ def test_a_served_fake_factor_runs_in_float32_under_the_autocast_of_the_server()
     with torch.inference_mode():
         expected = backbone.fake_factor(batch).numpy()
 
+    # the collated batch: the columns, the layout and the metadata of each modality
+    modalities: ModalitiesDict = {"events": (batch["events"], {}, {})}
+
     # the server autocasts the requests to the bf16 of the classifier, CUDA starts in the server process only
     server = InferenceServer(
         models={"ff_el": ServedFakeFactor(backbone)},
@@ -671,7 +771,7 @@ def test_a_served_fake_factor_runs_in_float32_under_the_autocast_of_the_server()
     )
     server.start()
     try:
-        served = server.infer(batch, model_key="ff_el", source_name="probe")
+        served = server.infer(modalities, model_key="ff_el", source_name="probe")
     finally:
         server.shutdown()
 
@@ -750,6 +850,22 @@ def test_a_fake_factor_model_must_give_one_value_per_object(tau_backbone: FakeFa
         model.fake_factors(arrays, arrays["tau_type"] == 1, server)  # type: ignore[arg-type]
 
 
+def test_a_category_of_a_fake_factor_model_must_be_finite(tau_backbone: FakeFactorBackbone) -> None:
+    """A category that is not finite has no integer for the embedding, its `fill` gives it one."""
+    arrays = ak.with_field(_tau_events(), ak.Array([[1.0], [3.0, np.nan], []]), "tau_nTracks")
+    loose = arrays["tau_type"] == 1
+
+    model, server = _tau_model()
+    with pytest.raises(ValueError, match="the category 'tau_nTracks' has values that are not finite"):
+        model.fake_factors(arrays, loose, server)  # type: ignore[arg-type]
+
+    inputs = {**TAU_INPUTS, "tau_nTracks": {"field": "tau_nTracks", "fill": 1.0}}
+    filled = NominalFakeFactorModel("tau.ckpt", model_key="ff_tau", inputs=inputs)
+    factors = filled.fake_factors(arrays, loose, server)  # type: ignore[arg-type]
+
+    np.testing.assert_allclose(factors, [0.3 + 1.0 + 0.1 + 0.1, 0.5 + 2.0 + 0.1 + 0.2], rtol=1e-6)
+
+
 def test_every_processor_logs_what_it_does_on_startup(
     caplog: pytest.LogCaptureFixture, fake_factor_file: str, tau_backbone: FakeFactorBackbone
 ) -> None:
@@ -769,3 +885,147 @@ def test_every_processor_logs_what_it_does_on_startup(
     ]
     for line in expected:
         assert line in caplog.text
+
+
+def _mixed_processor(file: str) -> FakeFactorProcessor:
+    """Run 2 taus from the model, Run 3 taus from the histogram `Run3/t/FF` of the file."""
+    return FakeFactorProcessor(
+        file=file,
+        fake_factors={
+            "tau": {
+                "histogram": "t/FF",
+                "axes": [{"field": "tau_pt", "unit_factor": 1.0e-3}, {"field": "met"}],
+                "models": {"Run2": {"model": "tau.ckpt", "inputs": TAU_INPUTS}},
+            }
+        },
+        meta_samples={"tau_fakes": ["tau"]},
+        subtracted_samples=[],
+        weight_field="w",
+        run_field="run",
+        run_periods={"Run2": 0, "Run3": 400000},
+    )
+
+
+@pytest.fixture
+def run3_tau_file(tmp_path: Path) -> str:
+    """Run 3 tau fake factors in (pT, MET), `i + j / 10` in bin (i, j), and no Run 2 histogram for the model period."""
+    taus = Hist.new.Var([20.0, 40.0, 1000.0], name="pt").Var([0.0, 150.0, 1000.0], name="met").Double()
+    for i in range(4):
+        for j in range(4):
+            taus.view(flow=True)[i, j] = i + j / 10.0
+
+    path = tmp_path / "ff_run3.root"
+    with uproot.recreate(path) as root_file:
+        root_file["Run3/t/FF"] = taus
+
+    return str(path)
+
+
+def test_a_run_period_can_take_its_fake_factors_from_a_model(
+    tau_backbone: FakeFactorBackbone, run3_tau_file: str
+) -> None:
+    processor = _mixed_processor(run3_tau_file)
+
+    # the model of the Run 2 period is served under `<processor name>_<flavour>_<period>`
+    models = processor.served_models()
+    assert list(models) == ["fakeFactorProcessor_tau_Run2"]
+
+    worker_copy = pickle.loads(pickle.dumps(processor))
+    worker_copy.inference_server = ModelServer(models)
+    worker_copy.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    events = ak.Array(
+        {
+            "tau_pt": [[30.0e3], [80.0e3, 50.0e3], [], [30.0e3]],
+            "tau_eta": [[-1.0], [0.5, 2.0], [], [-1.0]],
+            "tau_nTracks": [[1], [3, 3], [], [1]],
+            "tau_type": [[1], [2, 1], [], [1]],
+            "met": np.array([100.0, 200.0, 300.0, 100.0]),
+            "run": np.array([410000, 300000, 300000, 300000], dtype=np.uint32),
+            "w": np.array([1.0, 1.0, 1.0, 1.0]),
+        }
+    )
+    out = worker_copy.run(events)["arrays"]
+
+    # Run 3: the bin (1, 1) of the histogram, 1.1. Run 2: the model, 0.01 pt + |eta| + n_tracks / 10 + met / 1000
+    np.testing.assert_allclose(out["w"].to_numpy(), [1.1, 0.5 + 2.0 + 0.3 + 0.2, 1.0, 0.3 + 1.0 + 0.1 + 0.1], rtol=1e-6)
+
+    # the model reads only the loose taus of its period
+    batch, _ = tau_backbone.calls[-1]
+    np.testing.assert_allclose(batch["events"]["tau_pt"].numpy(), [50.0, 30.0])
+
+
+def test_a_run_period_model_needs_the_server(tau_backbone: FakeFactorBackbone, run3_tau_file: str) -> None:
+    processor = _mixed_processor(run3_tau_file)
+    processor.reports = {"file": "/ntuples/data.Nominal.root"}
+
+    events = ak.Array(
+        {
+            "tau_pt": [[30.0e3]],
+            "tau_eta": [[-1.0]],
+            "tau_nTracks": [[1]],
+            "tau_type": [[1]],
+            "met": np.array([100.0]),
+            "run": np.array([300000]),
+            "w": np.array([1.0]),
+        }
+    )
+    with pytest.raises(RuntimeError, match="Run2 run on the inference server"):
+        processor.run(events)
+
+
+def test_run_period_models_need_run_periods_that_exist(tau_backbone: FakeFactorBackbone, run3_tau_file: str) -> None:
+    tau = {"histogram": "t/FF", "axes": [{"field": "tau_pt"}, {"field": "met"}]}
+
+    with pytest.raises(ValueError, match="Give run_field and run_periods"):
+        FakeFactorProcessor(
+            file=run3_tau_file,
+            fake_factors={"tau": {**tau, "models": {"Run2": {"model": "tau.ckpt"}}}},
+            meta_samples={"tau_fakes": ["tau"]},
+            subtracted_samples=[],
+            weight_field="w",
+        )
+
+    with pytest.raises(ValueError, match=r"names the run periods \['Run4'\]"):
+        FakeFactorProcessor(
+            file=run3_tau_file,
+            fake_factors={"tau": {**tau, "models": {"Run4": {"model": "tau.ckpt"}}}},
+            meta_samples={"tau_fakes": ["tau"]},
+            subtracted_samples=[],
+            weight_field="w",
+            run_field="run",
+            run_periods={"Run2": 0, "Run3": 400000},
+        )
+
+
+def test_empty_models_replace_no_histogram(fake_factor_file: str) -> None:
+    """The analysis configs give `models: {}` to a flavour without neural fake factors, also without run periods."""
+    el = {"histogram": "Run2/e/FF", "axes": [{"field": "el_pt"}, {"field": "el_eta"}], "models": {}}
+    processor = _fake_factor_processor(fake_factor_file, fake_factors={"el": el}, meta_samples={"fakes": ["el"]})
+
+    assert isinstance(processor.fake_factors["el"], FakeFactorHistogram)
+
+
+def test_a_run_period_model_takes_the_probe_of_its_flavour(
+    tau_backbone: FakeFactorBackbone, run3_tau_file: str
+) -> None:
+    """A flavour reads its loose object from the modality of its name, or from the modality that `probe` names."""
+    assert _mixed_processor(run3_tau_file).models[0].probe == "tau"
+
+    processor = FakeFactorProcessor(
+        file=run3_tau_file,
+        fake_factors={
+            "tau": {
+                "histogram": "t/FF",
+                "axes": [{"field": "tau_pt"}, {"field": "met"}],
+                "models": {"Run2": {"model": "tau.ckpt"}},
+                "probe": "taus",
+            }
+        },
+        meta_samples={"tau_fakes": ["tau"]},
+        subtracted_samples=[],
+        weight_field="w",
+        run_field="run",
+        run_periods={"Run2": 0, "Run3": 400000},
+    )
+    assert processor.models[0].probe == "taus"

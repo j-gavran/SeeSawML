@@ -1,12 +1,13 @@
 import argparse
 import os
+import shlex
 from pathlib import Path
 
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
 from seesawml.utils.logging import logger
-from seesawml.utils.setup.run_setup import EXPORTED, forwarded_exports
+from seesawml.utils.setup.run_setup import EXPORTED, forwarded_exports, plugin_dirs
 from seesawml.utils.submit.condor_handler import CondorHandler
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
@@ -120,7 +121,7 @@ def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: 
     for export_name in EXPORTED.keys():
         value = os.environ.get(export_name)
         if value is not None:
-            command += f"\nexport {export_name}={value}"
+            command += f"\nexport {export_name}={shlex.quote(value)}"
 
     for line in forwarded_exports():
         command += f"\n{line}"
@@ -130,6 +131,12 @@ def _build_remote_command(subcommand: str, tag: str, frozen_dir: Path, use_gpu: 
 
     command += '\necho "Installing SeeSawML..."\n'
     command += f"uv pip install --system {seesawml_dir} --no-deps --no-cache --target={site_packages}\n"
+
+    # the plugins register their backbones and commands through their entry points
+    for plugin_dir in plugin_dirs():
+        command += f'echo "Installing the SeeSawML plugin from {plugin_dir}..."\n'
+        command += f"uv pip install --system {plugin_dir} --no-deps --no-cache --target={site_packages}\n"
+
     command += f"export PYTHONPATH={site_packages}:$PYTHONPATH\n"
     command += "python -m seesawml.utils.setup.run_setup\n"
 
