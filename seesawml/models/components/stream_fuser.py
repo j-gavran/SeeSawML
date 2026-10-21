@@ -30,6 +30,7 @@ class ClassAttentionConfig:
     drop_path_rate: float = 0.0
     layer_scale_init: float | None = None
     sdp_backend: dict[str, bool] | None = None
+    varlen_backend: str = "triton"
 
 
 @dataclass
@@ -296,6 +297,7 @@ class StreamFuser(nn.Module):
                 drop_path_rate=ca.drop_path_rate,
                 layer_scale_init=ca.layer_scale_init,
                 sdp_backend=ca.sdp_backend,
+                varlen_backend=ca.varlen_backend,
             )
             self.class_attn_blocks[name] = nn.ModuleList([AttentionBlock(**common) for _ in range(depths[name])])
 
@@ -407,9 +409,6 @@ class StreamFuser(nn.Module):
         if stream.side is None or self.class_attn_blocks is None:
             return stream
 
-        if isinstance(stream, VarlenTokenStream):
-            raise NotImplementedError("Class attention is not supported on the varlen path!")
-
         for name in self.class_attn_groups:
             if name not in stream.side.slices:  # type: ignore[union-attr]
                 continue
@@ -465,6 +464,7 @@ def _build_class_attention_config(cfg: DictConfig | None) -> ClassAttentionConfi
         drop_path_rate=cfg.get("drop_path_rate", 0.0),
         layer_scale_init=cfg.get("layer_scale_init", None),
         sdp_backend=sdp_backend,
+        varlen_backend=str(cfg.get("varlen_backend", "triton")),
     )
 
 

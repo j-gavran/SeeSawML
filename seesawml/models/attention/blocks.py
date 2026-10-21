@@ -1,4 +1,4 @@
-from typing import Sequence
+from typing import Sequence, cast
 
 import torch
 from torch import nn
@@ -104,6 +104,10 @@ class AttentionBlock(_AttentionBlockBase):
     For self-attention: uses `stream.valid` for both query and key masks.
     For class-attention: CLS queries are always valid. Keys span
     `[cls | main]` with validity `[ones, stream.valid]`.
+
+    Class attention also runs on a packed `VarlenTokenStream`, through the
+    varlen kernel with the same weights, since the CLS tokens are dense in
+    both layouts.
     """
 
     _attention_cls: type[_AttentionBase] = Attention
@@ -111,15 +115,33 @@ class AttentionBlock(_AttentionBlockBase):
 
     def forward(
         self,
-        stream: DenseTokenStream,
+        stream: DenseTokenStream | VarlenTokenStream,
         mask: torch.Tensor | None = None,
         bias: torch.Tensor | None = None,
-    ) -> DenseTokenStream:
+    ) -> DenseTokenStream | VarlenTokenStream:
+        if isinstance(stream, VarlenTokenStream):
+            if not self.is_class_attention:
+                raise TypeError("Use VarlenAttentionBlock for a packed stream.")
+
+            return VarlenTokenStream(
+                tokens=stream.tokens,
+                cu_seqlens=stream.cu_seqlens,
+                max_seqlen=stream.max_seqlen,
+                modality_ids=stream.modality_ids,
+                kinematics=stream.kinematics,
+                has_kin=stream.has_kin,
+                side=self._forward_class_attention(stream, bias),
+                source_ids=stream.source_ids,
+                source_name_indices=stream.source_name_indices,
+            )
+
+        # class attention updates only the side tokens, self-attention only the main tokens
+        new_tokens = stream.tokens
+        new_side = stream.side
         if self.is_class_attention:
-            new_tokens, new_side = self._forward_class_attention(stream, bias)
+            new_side = self._forward_class_attention(stream, bias)
         else:
             new_tokens = self._forward_self_attention(stream, mask, bias)
-            new_side = stream.side
 
         return DenseTokenStream(
             tokens=new_tokens,
@@ -129,6 +151,8 @@ class AttentionBlock(_AttentionBlockBase):
             has_kin=stream.has_kin,
             side=new_side,
             known_max_seqlen=stream.known_max_seqlen,
+            source_ids=stream.source_ids,
+            source_name_indices=stream.source_name_indices,
         )
 
     def _forward_self_attention(
@@ -153,7 +177,10 @@ class AttentionBlock(_AttentionBlockBase):
 
         return x
 
-    def _forward_class_attention(self, stream: DenseTokenStream, bias: torch.Tensor | None):
+    def _forward_class_attention(
+        self, stream: DenseTokenStream | VarlenTokenStream, bias: torch.Tensor | None
+    ) -> SideTokens:
+        """Let the CLS group attend to `[cls | main]` and return the updated side tokens. Main is unchanged."""
         group = self.side_group_name
 
         if stream.side is None or group not in stream.side.slices:
@@ -161,20 +188,29 @@ class AttentionBlock(_AttentionBlockBase):
 
         start, stop = stream.side.slices[group]
         cls_tokens = stream.side.tokens[:, start:stop]  # (B, n_cls, D)
-        context_tokens = stream.tokens  # (B, N, D)
 
-        B, n_cls, _ = cls_tokens.shape
-        device = cls_tokens.device
-        cls_valid = torch.ones(B, n_cls, dtype=torch.bool, device=device)
-        full_valid_k = torch.cat([cls_valid, stream.valid], dim=1)
-        mask = build_adjacency_mask(cls_valid, full_valid_k, n_cls)
+        if isinstance(stream, VarlenTokenStream):
+            class_attn = cast(ClassAttention, self.attn)
+            attn_out = class_attn.forward_varlen(
+                cls_tokens,
+                stream.tokens,
+                stream.cu_seqlens,
+                stream.max_seqlen,
+                bias=bias,
+            )
+        else:
+            B, n_cls, _ = cls_tokens.shape
+            device = cls_tokens.device
+            cls_valid = torch.ones(B, n_cls, dtype=torch.bool, device=device)
+            full_valid_k = torch.cat([cls_valid, stream.valid], dim=1)
+            mask = build_adjacency_mask(cls_valid, full_valid_k, n_cls)
 
-        attn_out = self.attn(
-            cls_tokens,
-            context=context_tokens,
-            mask=mask,
-            bias=bias,
-        )
+            attn_out = self.attn(
+                cls_tokens,
+                context=stream.tokens,
+                mask=mask,
+                bias=bias,
+            )
 
         if self.residual:
             cls_out = cls_tokens + self._apply_residual_mods(attn_out, self.layer_scale_attn, self.drop_path_attn)
@@ -186,26 +222,21 @@ class AttentionBlock(_AttentionBlockBase):
         # write updated CLS back into a fresh SideTokens - main unchanged
         new_side_tokens = stream.side.tokens.clone()
         new_side_tokens[:, start:stop] = cls_out
-        new_side = SideTokens(
+        return SideTokens(
             tokens=new_side_tokens,
             modality_ids=stream.side.modality_ids,
             slices=stream.side.slices,
         )
-        return stream.tokens, new_side
 
 
 class VarlenAttentionBlock(_AttentionBlockBase):
-    """Varlen self-attention block operating on `VarlenTokenStream`.
-
-    Class-attention has no varlen path — the StreamFuser tail runs dense,
-    so this block only handles self-attention.
-    """
+    """Varlen self-attention block operating on `VarlenTokenStream`."""
 
     _attention_cls: type[_AttentionBase] = VarlenAttention
 
     def __init__(self, *args, **kwargs) -> None:
         if kwargs.get("class_attention", False):
-            raise ValueError("VarlenAttentionBlock does not support class_attention; run the CaiT tail on dense.")
+            raise ValueError("VarlenAttentionBlock does not support class_attention. Use AttentionBlock.")
 
         super().__init__(*args, **kwargs)
 
@@ -349,7 +380,7 @@ class AttentionEncoder(nn.Module):
 
 
 class VarlenAttentionEncoder(AttentionEncoder):
-    """Self-attention-only varlen encoder. CaiT-style CLS tails run dense via StreamFuser."""
+    """Self-attention-only varlen encoder. CaiT-style CLS tails run in the StreamFuser on either layout."""
 
     _block_cls: type[nn.Module] = VarlenAttentionBlock
 

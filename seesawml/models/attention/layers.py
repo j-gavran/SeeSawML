@@ -4,6 +4,7 @@ from torch import nn
 
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.models.components.norms import select_norm
+from seesawml.utils.varlen_ops import prepend_values_per_sample
 
 
 class _AttentionBase(nn.Module):
@@ -154,9 +155,13 @@ class ClassAttention(_AttentionBase):
     transformer convention.
 
     `mask` is the precomputed `(B, 1, n_cls, n_cls + N)` adjacency mask.
+
+    `forward_varlen` runs the same weights on a packed main stream, so a
+    model trained on packed inputs exports to the dense path unchanged.
     """
 
     _attend_cls: type[nn.Module] = Attend
+    attend: Attend
 
     def forward(
         self,
@@ -179,6 +184,49 @@ class ClassAttention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, mask=mask, bias=bias)
 
         out = rearrange(attn, "b h n d -> b n (h d)")
+        return self.to_out(self._gate(out, x))
+
+    def forward_varlen(
+        self,
+        x: torch.Tensor,
+        context: torch.Tensor,
+        cu_seqlens: torch.Tensor,
+        max_seqlen: int,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Run class attention over the packed main stream `context` `(T, D)`, returns `(B, n_cls, D)`.
+
+        `bias` is an optional additive `(B, H, n_cls, L_k)` attention-logit bias in per-sample local
+        coordinates, with the keys of each sample ordered `[cls | main]`.
+        """
+        B, n_cls, _ = x.shape
+
+        # the norm acts on each token alone, so norming the two parts equals norming their concat
+        if self.pre_norm:
+            x = self.norm(x)
+            context = self.norm(context)
+
+        # every sample attends to its own `[cls | main]` tokens, the packed form of the dense concat
+        cat_context, cu_seqlens_k = prepend_values_per_sample(context, cu_seqlens, x)
+        cu_seqlens_q = torch.arange(B + 1, device=x.device, dtype=torch.int32) * n_cls
+
+        q = rearrange(self.to_q(x), "b n (h d) -> (b n) h d", h=self.heads)
+        k, v = self.to_kv(cat_context).chunk(2, dim=-1)
+        k, v = (rearrange(t, "n (h d) -> n h d", h=self.heads) for t in (k, v))
+
+        attn = self.attend.forward_varlen(
+            q,
+            k,
+            v,
+            self.scale,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            n_cls,
+            max_seqlen + n_cls,
+            bias=bias,
+        )
+
+        out = rearrange(attn, "(b n) h d -> b n (h d)", b=B)
         return self.to_out(self._gate(out, x))
 
 

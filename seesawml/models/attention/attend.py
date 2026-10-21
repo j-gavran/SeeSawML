@@ -146,6 +146,54 @@ def bias_free_varlen_attention(
     )
 
 
+def varlen_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+    backend: str,
+    bias: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Packed attention through the `backend` kernel, returns `(T_q, H, D)`.
+
+    Only the `triton` kernel takes the additive `(B, H, L_q, L_k)` attention-logit `bias`.
+    """
+    if backend != "triton":
+        if bias is not None:
+            raise RuntimeError(f"varlen_backend={backend!r} has no attention-bias support!")
+
+        return bias_free_varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            softmax_scale,
+            backend,
+        )
+
+    # imported here, a CPU-only torch install has no triton
+    from seesawml.models.attention.flash_bias_triton import flash_bias_varlen_attention
+
+    return flash_bias_varlen_attention(
+        q,
+        k,
+        v,
+        cu_seqlens_q,
+        cu_seqlens_k,
+        max_seqlen_q,
+        max_seqlen_k,
+        bias=bias,
+        softmax_scale=softmax_scale,
+    )
+
+
 def build_adjacency_mask(
     valid_q: torch.Tensor | None,
     valid_k: torch.Tensor | None,
@@ -231,10 +279,13 @@ class Attend(nn.Module):
         varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
-        del varlen_backend  # dense path - accepted for constructor symmetry with VarlenAttend
         if talking_heads and sdp_backend is not None:
             raise ValueError("talking_heads requires the manual attention path but sdp_backend was specified!")
 
+        if varlen_backend not in VARLEN_BACKENDS:
+            raise ValueError(f"varlen_backend must be one of {VARLEN_BACKENDS}, got {varlen_backend!r}.")
+
+        self.varlen_backend = varlen_backend  # the kernel of `forward_varlen`
         self.heads = heads
         self.dim_head = dim_head
         self.dropout_p = dropout_p
@@ -303,6 +354,48 @@ class Attend(nn.Module):
             return self._sdp_attention(q, k, v, scale, mask, bias)
 
         return self._manual_attention(q, k, v, scale, mask, bias)
+
+    def forward_varlen(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        scale: float,
+        cu_seqlens_q: torch.Tensor,
+        cu_seqlens_k: torch.Tensor,
+        max_seqlen_q: int,
+        max_seqlen_k: int,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Packed attention with the qk-norm weights of `forward`, so one module serves both layouts.
+
+        `q`: `(T_q, H, D_head)`, `k`/`v`: `(T_k, H, D_head)`. `bias` is an optional additive
+        `(B, H, L_q, L_k)` attention-logit bias in per-sample local coordinates.
+        """
+        if self.talking_heads:
+            raise RuntimeError("talking_heads has no varlen kernel. Set talking_heads to false for a packed stream.")
+
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
+
+        out = varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            scale,
+            self.varlen_backend,
+            bias=bias,
+        )
+
+        # no varlen kernel has attention-matrix dropout, so drop the output like `VarlenAttend`
+        if self.dropout_p > 0.0:
+            out = F.dropout(out, p=self.dropout_p, training=self.training)
+
+        return out
 
     def _manual_attention(
         self,
@@ -431,33 +524,18 @@ class VarlenAttend(nn.Module):
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
 
-        if self.varlen_backend != "triton":
-            if bias is not None:
-                raise RuntimeError(f"varlen_backend={self.varlen_backend!r} has no attention-bias support!")
-
-            out = bias_free_varlen_attention(
-                q,
-                k,
-                v,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                scale,
-                self.varlen_backend,
-            )
-        else:
-            from seesawml.models.attention.flash_bias_triton import flash_bias_varlen_self_attention
-
-            out = flash_bias_varlen_self_attention(
-                q,
-                k,
-                v,
-                cu_seqlens,
-                max_seqlen,
-                bias=bias,
-                softmax_scale=scale,
-            )
+        out = varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens,
+            cu_seqlens,
+            max_seqlen,
+            max_seqlen,
+            scale,
+            self.varlen_backend,
+            bias=bias,
+        )
 
         if self.dropout_p > 0.0:
             out = self.dropout(out)
@@ -479,31 +557,17 @@ class VarlenAttend(nn.Module):
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
 
-        if self.varlen_backend != "triton":
-            out = bias_free_varlen_attention(
-                q,
-                k,
-                v,
-                cu_seqlens_q,
-                cu_seqlens_k,
-                max_seqlen_q,
-                max_seqlen_k,
-                scale,
-                self.varlen_backend,
-            )
-        else:
-            from seesawml.models.attention.flash_bias_triton import flash_bias_varlen_attention
-
-            out = flash_bias_varlen_attention(
-                q,
-                k,
-                v,
-                cu_seqlens_q,
-                cu_seqlens_k,
-                max_seqlen_q,
-                max_seqlen_k,
-                softmax_scale=scale,
-            )
+        out = varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            scale,
+            self.varlen_backend,
+        )
 
         if self.dropout_p > 0.0:
             out = self.dropout(out)

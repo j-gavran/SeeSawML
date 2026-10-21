@@ -75,6 +75,18 @@ class TestAttentionBlockSelf:
         assert out.tokens.shape == stream.tokens.shape
         assert torch.equal(out.valid, stream.valid)
 
+    def test_packed_stream_is_rejected(self) -> None:
+        """Only class attention runs on a packed stream, self-attention belongs to `VarlenAttentionBlock`."""
+        block = AttentionBlock(embedding_dim=16, heads=2, dim_head=8, mlp_dim=32)
+        stream = VarlenTokenStream(
+            tokens=torch.randn(5, 16),
+            cu_seqlens=torch.tensor([0, 2, 5], dtype=torch.int32),
+            max_seqlen=3,
+            modality_ids=torch.zeros(5, dtype=torch.long),
+        )
+        with pytest.raises(TypeError, match="VarlenAttentionBlock"):
+            block(stream)
+
     def test_residual_false_replaces_rather_than_adds(self) -> None:
         torch.manual_seed(0)
         stream = _make_dense(1, 4, 16, [4])
@@ -192,6 +204,36 @@ class TestAttentionBlockClassAttention:
         stream = _make_dense(1, 4, 16, [4], with_cls=True)  # only 'cls', not 'missing'
         with pytest.raises(RuntimeError, match="'missing'"):
             block(stream)
+
+    @pytest.mark.parametrize("packed", [False, True], ids=["dense", "varlen"])
+    def test_class_attention_keeps_the_source_ids(self, packed: bool) -> None:
+        """The per-event source ids pass through the block on both layouts, the packed one on the CPU `math` kernel."""
+        block = AttentionBlock(
+            embedding_dim=16,
+            heads=2,
+            dim_head=8,
+            mlp_dim=32,
+            attn_dropout=0.0,
+            ff_dropout=0.0,
+            class_attention=True,
+            varlen_backend="math",
+        ).eval()
+        dense = _make_dense(2, 4, 16, [4, 1], with_cls=True)
+        stream: DenseTokenStream | VarlenTokenStream = dense
+        if packed:
+            stream = VarlenTokenStream(
+                tokens=dense.tokens[dense.valid],
+                cu_seqlens=torch.tensor([0, 4, 5], dtype=torch.int32),
+                max_seqlen=4,
+                modality_ids=dense.modality_ids[dense.valid],
+                side=dense.side,
+            )
+        stream.source_ids = torch.tensor([0, 1])
+        stream.source_name_indices = torch.tensor([1, 0])
+
+        out = block(stream)
+        assert out.source_ids is stream.source_ids
+        assert out.source_name_indices is stream.source_name_indices
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")

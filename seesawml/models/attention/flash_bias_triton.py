@@ -758,26 +758,3 @@ def flash_bias_varlen_attention(
         q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
     )
     return out
-
-
-def flash_bias_varlen_self_attention(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    cu_seqlens: torch.Tensor,
-    max_seqlen: int,
-    bias: torch.Tensor | None = None,
-    softmax_scale: float | None = None,
-) -> torch.Tensor:
-    """Self-attention convenience wrapper: one pack serves as q, k and v."""
-    return flash_bias_varlen_attention(
-        q,
-        k,
-        v,
-        cu_seqlens,
-        cu_seqlens,
-        max_seqlen,
-        max_seqlen,
-        bias=bias,
-        softmax_scale=softmax_scale,
-    )

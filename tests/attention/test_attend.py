@@ -190,6 +190,34 @@ class TestAttend:
         with pytest.raises(ValueError, match="invalid key"):
             Attend(heads=2, dim_head=8, sdp_backend={"not_a_real_backend": True})
 
+    def test_invalid_varlen_backend_raises(self) -> None:
+        with pytest.raises(ValueError, match="varlen_backend"):
+            Attend(heads=2, dim_head=8, varlen_backend="sdpa")
+
+    def test_forward_varlen_matches_forward(self) -> None:
+        """The packed path uses the qk-norm weights of the dense path, here through the CPU `math` kernel."""
+        torch.manual_seed(0)
+        H, Nq, Nk, Dh = 2, 3, 5, 8
+        att = Attend(heads=H, dim_head=Dh, dropout_p=0.0, qk_norm_type="RMSNorm", varlen_backend="math").eval()
+        q, k, v = _make_qkv(1, H, Nq, Nk, Dh)
+
+        dense_out = att(q, k, v, scale=Dh**-0.5)
+
+        # one sample, `(1, H, N, Dh)` -> packed `(N, H, Dh)`
+        q_packed, k_packed, v_packed = q[0].transpose(0, 1), k[0].transpose(0, 1), v[0].transpose(0, 1)
+        cu_q = torch.tensor([0, Nq], dtype=torch.int32)
+        cu_k = torch.tensor([0, Nk], dtype=torch.int32)
+        packed_out = att.forward_varlen(q_packed, k_packed, v_packed, Dh**-0.5, cu_q, cu_k, Nq, Nk)
+
+        torch.testing.assert_close(packed_out, dense_out[0].transpose(0, 1), atol=1e-5, rtol=1e-5)
+
+    def test_forward_varlen_rejects_talking_heads(self) -> None:
+        att = Attend(heads=2, dim_head=8, talking_heads=True)
+        x = torch.randn(3, 2, 8)
+        cu = torch.tensor([0, 3], dtype=torch.int32)
+        with pytest.raises(RuntimeError, match="talking_heads"):
+            att.forward_varlen(x, x, x, 8**-0.5, cu, cu, 3, 3)
+
     @pytest.mark.parametrize("sdp_backend", [None, {"enable_math": True}], ids=["manual", "sdp-math"])
     def test_all_masked_row_bias_grad_is_finite(self, sdp_backend: dict[str, bool] | None) -> None:
         """Padded (all-masked) query rows softmax to NaN internally. The

@@ -28,7 +28,7 @@ from seesawml.models.attention.particle_attention.config import (
 )
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
-from seesawml.models.components.stream_fuser import StreamFuser
+from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
 from seesawml.models.dnn import DNN, DNNConfig
 from seesawml.models.embeddings.composer import Composer, ComposerAux
 from seesawml.models.embeddings.config import FieldSpec
@@ -1356,8 +1356,11 @@ class TestForceMathSDP:
 # ---------------------------------------------------------------------------
 
 
-def _make_varlen_particle_transformer() -> ParticleTransformer:
-    """Real ParticleTransformer with `use_varlen=True` so the rebuild kicks in."""
+def _make_varlen_particle_transformer(class_attention: bool = False) -> ParticleTransformer:
+    """Real ParticleTransformer with `use_varlen=True` so the rebuild kicks in.
+
+    With `class_attention` a class-attention tail reads the encoder output into the CLS token.
+    """
     composer = _make_jagged_only_composer(_DIM, add_cls=True)
     block = AttentionBlockConfig(
         embedding_dim=_DIM,
@@ -1385,12 +1388,21 @@ def _make_varlen_particle_transformer() -> ParticleTransformer:
             ),
         ],
     )
+    stream_fuser: StreamFuser | None = None
+    if class_attention:
+        stream_fuser = StreamFuser(
+            dim=_DIM,
+            pre_backbone_groups=(),
+            class_attn_groups=["cls"],
+            class_attention=ClassAttentionConfig(heads=2, dim_head=8, attn_dropout=0.0, ff_dropout=0.0),
+        )
+
     model = ParticleTransformer(
         attn_config=attn,
         tasks=_classification_task(),
         model_config=ParticleTransformerConfig(particle_attention=particle_attention),
         composer=composer,
-        stream_fuser=None,
+        stream_fuser=stream_fuser,
         use_varlen=True,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
@@ -1410,8 +1422,9 @@ class TestVarlenToDenseRebuild:
         assert _is_varlen_backbone(dense_bb) is False
         assert not any(isinstance(m, VarlenAttend) for m in dense_bb.modules())
 
-    def test_export_auto_swaps_varlen_to_dense(self, tmp_path: Path) -> None:
-        backbone = _make_varlen_particle_transformer()
+    @pytest.mark.parametrize("class_attention", [False, True], ids=["cls-token", "class-attention-tail"])
+    def test_export_auto_swaps_varlen_to_dense(self, tmp_path: Path, class_attention: bool) -> None:
+        backbone = _make_varlen_particle_transformer(class_attention)
         cfg = _real_jagged_only_cfg()
 
         exporter = ONNXExporter(

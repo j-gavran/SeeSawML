@@ -1,12 +1,13 @@
 """Tests for the packed-stream helpers in `seesawml.utils.varlen_ops`
 and the varlen StreamFuser path built on them. Everything here is layout
-bookkeeping - no attention kernel - so the tests run on CPU.
+bookkeeping, and the one attention test uses the `math` kernel, so the
+tests run on CPU.
 """
 
 from __future__ import annotations
 
 import torch
-from seesawml.models.components.stream_fuser import StreamFuser
+from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
 from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream
 from seesawml.utils.varlen_ops import (
     pad_stream_to_dense,
@@ -164,3 +165,40 @@ class TestStreamFuserVarlen:
         # event tokens returned to their original side slot
         start, stop = restored.side.slices["event"]
         torch.testing.assert_close(restored.side.tokens[:, start:stop], stream.side.tokens[:, 0:1])
+
+    def test_class_attention_tail_matches_the_dense_tail(self) -> None:
+        """The CLS tail reads the packed stream with the weights of the dense tail, through the CPU `math` kernel."""
+        torch.manual_seed(0)
+        stream = _make_stream([3, 1, 0, 4], with_side=True)  # the third event has no particles
+        class_attention = ClassAttentionConfig(
+            heads=2,
+            dim_head=4,
+            attn_dropout=0.0,
+            ff_dropout=0.0,
+            qk_norm_type="RMSNorm",
+            varlen_backend="math",
+        )
+        fuser = StreamFuser(
+            dim=8,
+            pre_backbone_groups=("event",),
+            class_attn_groups=("cls",),
+            class_attn_depths=2,
+            class_attention=class_attention,
+        ).eval()
+
+        outputs = []
+        for layout in (stream, pad_stream_to_dense(stream)):
+            fused, ctx = fuser.pre_backbone(layout)
+            outputs.append(fuser.post_backbone(fused, ctx))
+        varlen_out, dense_out = outputs
+
+        assert isinstance(varlen_out, VarlenTokenStream)
+        assert varlen_out.side is not None and dense_out.side is not None and stream.side is not None
+        torch.testing.assert_close(varlen_out.side.tokens, dense_out.side.tokens, atol=1e-5, rtol=1e-5)
+
+        # only the CLS token moved: the main tokens and the event token come back as they went in
+        torch.testing.assert_close(varlen_out.tokens, stream.tokens)
+        start, stop = varlen_out.side.slices["cls"]
+        assert not torch.allclose(varlen_out.side.tokens[:, start:stop], stream.side.tokens[:, start:stop])
+        start, stop = varlen_out.side.slices["event"]
+        torch.testing.assert_close(varlen_out.side.tokens[:, start:stop], stream.side.tokens[:, start:stop])

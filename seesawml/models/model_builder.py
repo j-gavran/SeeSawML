@@ -179,13 +179,22 @@ def compile_backbone(backbone: nn.Module, compile_kwargs: dict[str, Any], recomp
         _inductor_cfg.triton.coalesce_tiling_analysis = False
 
         attn_config = getattr(backbone, "attn_config", None)
-        varlen_backend = attn_config.block.varlen_backend if attn_config is not None else None
-        if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
-            logger.warning(
-                f"compile_kwargs.fullgraph=true is incompatible with varlen_backend={varlen_backend!r} "
-                "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
-            )
-            compile_kwargs["fullgraph"] = False
+        varlen_backends = {
+            "backbone.attention.varlen_backend": attn_config.block.varlen_backend if attn_config is not None else None
+        }
+
+        # the class-attention tail runs its own kernel on the pack
+        stream_fuser = getattr(backbone, "stream_fuser", None)
+        if stream_fuser is not None and stream_fuser.class_attention is not None:
+            varlen_backends["stream_fuser.class_attention.varlen_backend"] = stream_fuser.class_attention.varlen_backend
+
+        for key, varlen_backend in varlen_backends.items():
+            if compile_kwargs.get("fullgraph", False) and varlen_backend != "triton":
+                logger.warning(
+                    f"compile_kwargs.fullgraph=true is incompatible with {key}={varlen_backend!r} "
+                    "(only the triton kernel runs inside the compiled graph). Forcing fullgraph=false."
+                )
+                compile_kwargs["fullgraph"] = False
 
         if compile_kwargs.get("dynamic") is False:
             logger.warning(

@@ -17,7 +17,6 @@ if HAS_CUDA:
     from seesawml.models.attention.flash_bias_triton import (
         _flash_bias_varlen_fwd,
         flash_bias_varlen_attention,
-        flash_bias_varlen_self_attention,
     )
 
 DEV = "cuda"
@@ -185,7 +184,7 @@ def test_repeated_runs_are_bit_identical() -> None:
     for _ in range(5):
         for t in (q, k, v, bias):
             t.grad = None
-        out = flash_bias_varlen_self_attention(q, k, v, cu, L, bias=bias)
+        out = flash_bias_varlen_attention(q, k, v, cu, cu, L, L, bias=bias)
         out.backward(do)
         cur = (out.detach().clone(), q.grad.clone(), k.grad.clone(), v.grad.clone(), bias.grad.clone())
         if ref is None:
@@ -203,11 +202,11 @@ def test_no_cross_sample_leakage() -> None:
     k, _ = _make_pack(lens, 4, 16, torch.float32, seed=1)
     v, _ = _make_pack(lens, 4, 16, torch.float32, seed=2)
 
-    out = flash_bias_varlen_self_attention(q, k, v, cu, max(lens))
+    out = flash_bias_varlen_attention(q, k, v, cu, cu, max(lens), max(lens))
 
     k2 = k.clone()
     k2[int(cu[1]) : int(cu[2])] += 100.0  # blow up sample 1's keys
-    out2 = flash_bias_varlen_self_attention(q, k2, v, cu, max(lens))
+    out2 = flash_bias_varlen_attention(q, k2, v, cu, cu, max(lens), max(lens))
 
     torch.testing.assert_close(out[: int(cu[1])], out2[: int(cu[1])])
     torch.testing.assert_close(out[int(cu[2]) :], out2[int(cu[2]) :])
@@ -223,8 +222,8 @@ def test_max_seqlen_overestimate_is_valid() -> None:
     v, _ = _make_pack(lens, 4, 16, torch.float32, seed=2)
     bias = torch.randn(3, 4, 32, 32, device=DEV)
 
-    tight = flash_bias_varlen_self_attention(q, k, v, cu, max(lens), bias=bias)
-    loose = flash_bias_varlen_self_attention(q, k, v, cu, 32, bias=bias)
+    tight = flash_bias_varlen_attention(q, k, v, cu, cu, max(lens), max(lens), bias=bias)
+    loose = flash_bias_varlen_attention(q, k, v, cu, cu, 32, 32, bias=bias)
     torch.testing.assert_close(tight, loose)
 
 
@@ -238,18 +237,18 @@ class TestValidation:
         q, k, v, cu = self._qkv()
         bad = torch.randn(2, 3, 4, 4, device=DEV)  # H mismatch
         with pytest.raises(ValueError, match="bias must be"):
-            flash_bias_varlen_self_attention(q, k, v, cu, 4, bias=bad)
+            flash_bias_varlen_attention(q, k, v, cu, cu, 4, 4, bias=bad)
 
     def test_rejects_too_small_bias(self) -> None:
         q, k, v, cu = self._qkv()
         bad = torch.randn(2, 2, 3, 3, device=DEV)  # smaller than max_seqlen
         with pytest.raises(ValueError, match="smaller than"):
-            flash_bias_varlen_self_attention(q, k, v, cu, 4, bias=bad)
+            flash_bias_varlen_attention(q, k, v, cu, cu, 4, 4, bias=bad)
 
     def test_rejects_non_int32_cu_seqlens(self) -> None:
         q, k, v, cu = self._qkv()
         with pytest.raises(ValueError, match="int32"):
-            flash_bias_varlen_self_attention(q, k, v, cu.long(), 4)
+            flash_bias_varlen_attention(q, k, v, cu.long(), cu.long(), 4, 4)
 
     def test_rejects_mismatched_sample_counts(self) -> None:
         q, k, v, cu = self._qkv()
@@ -261,7 +260,7 @@ class TestValidation:
         q = torch.randn(4, 2, 160, device=DEV)
         cu = torch.tensor([0, 4], dtype=torch.int32, device=DEV)
         with pytest.raises(ValueError, match="head dim"):
-            flash_bias_varlen_self_attention(q, q, q, cu, 4)
+            flash_bias_varlen_attention(q, q, q, cu, cu, 4, 4)
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +304,7 @@ def test_compiled_fullgraph_matches_eager() -> None:
     """`fullgraph=True` holds the kernel in one graph, reuses it across lengths, and matches eager forward and backward."""
 
     def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu: torch.Tensor, max_len: int, bias: torch.Tensor):
-        return flash_bias_varlen_self_attention(q * 1.5, k, v, cu, max_len, bias=bias)
+        return flash_bias_varlen_attention(q * 1.5, k, v, cu, cu, max_len, max_len, bias=bias)
 
     torch._dynamo.reset()
     compiled = torch.compile(attend, fullgraph=True, dynamic=True)

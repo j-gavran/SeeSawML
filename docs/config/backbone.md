@@ -72,9 +72,6 @@ Start a new run with the weights of another run's checkpoint. The model is built
 !!! warning "Cross pooling replaces the CLS token"
     `kind: cross` and a CLS token are not compatible. Set `add_cls: false` in the [composer](features.md#composer) when you use `kind: cross`. If the composer makes a CLS token, the run stops with an error.
 
-!!! warning "The class-attention tail is dense-only"
-    The class-attention tail is not supported on the varlen layout - a varlen source with `kind: class` and configured class-attention groups raises at the first forward. The global-token readout below has no tail, so it runs on both layouts.
-
 !!! note "The global-token readout"
     Give the [stream fuser](features.md#stream_fuser) a `pre_backbone_groups` entry and point `group` at it. That token is placed at the front of the main stream, so it attends with every particle in every encoder layer, and `kind: class` then reads it straight out with no pooling module and no class-attention tail. The global token gathers the event during the backbone rather than in one pooling step afterwards, so it costs no extra parameters.
 

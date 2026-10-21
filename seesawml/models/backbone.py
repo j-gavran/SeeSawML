@@ -150,6 +150,11 @@ class Backbone(ABC, nn.Module):
 
         self._validate_flat_only(composer, stream_fuser)
 
+        # the class-attention tail runs on the layout of the backbone
+        if use_varlen and stream_fuser is not None and stream_fuser.class_attention is not None:
+            if stream_fuser.class_attention.talking_heads:
+                raise ValueError("stream_fuser.class_attention.talking_heads has no varlen kernel. Set it to false.")
+
         self._setup_composer_projection(composer, embedding_dim)
 
         self.token_conditioning = TokenConditioning(

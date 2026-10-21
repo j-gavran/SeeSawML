@@ -165,7 +165,6 @@ Attention on the packed layout runs through the kernel named by [`backbone.atten
 
     | Limit | What to do |
     |-------|------------|
-    | The class-attention tail does not run on the pack. | Set [`pooling.kind: cross`](../config/backbone.md#backbonepooling), or use the [global-token readout](../config/backbone.md#backbonepooling), which has no tail and runs on both layouts. |
     | `talking_heads` does not run on the pack. | Keep the key `false`. |
     | `torch.compile` cannot hold the `kernels` and SDPA varlen backends in the graph. | Use the `triton` backend (a custom op, `fullgraph=true` works), or set `fullgraph=false`. Always set `dynamic=true`. |
 

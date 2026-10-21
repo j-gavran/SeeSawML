@@ -237,7 +237,7 @@ The last five keys work as the keys of the same name in [`backbone.attention`](b
 Routes side-token groups around the backbone encoder. Each named group (event-level tokens, CLS, registers, additional event embeddings) can take one of three paths:
 
 - Prepend: Concatenated onto the front of the main token stream before the backbone runs and split back into `side` afterwards. Use for groups that should see and be seen by every object token at every self-attention layer (typical for event-level features).
-- Class-attention tail: Kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier.
+- Class-attention tail: Kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier. The tail runs on the padded and the varlen layout with the same weights.
 - Pass-through: Stays in `side`, untouched. Use for register tokens.
 
 | Key | Default | Description |
@@ -272,6 +272,9 @@ Every key works as the key of the same name in [`backbone.attention`](backbone.m
 | `drop_path_rate` | `0.0` |
 | `layer_scale_init` | `null` |
 | `sdp_backend` | `null` |
+| `varlen_backend` | `triton` |
+
+The tail picks its attention kernel by layout: `sdp_backend` on the padded layout, `varlen_backend` on the varlen layout. Set `varlen_backend` to the value of `backbone.attention.varlen_backend` so the tail and the encoder use the same kernel.
 
 ## Putting It Together
 

@@ -23,6 +23,7 @@ the varlen Triton kernel; CPU runs only the data-plane methods.
 from __future__ import annotations
 
 import math
+from typing import Any, Callable
 
 import pytest
 import torch
@@ -35,10 +36,14 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleTransformerConfig,
 )
 from seesawml.models.attention.particle_attention.pairwise_features import enumerate_valid_pairs
+from seesawml.inference.onnx_export import dense_backbone
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.attention.pooling import PoolingConfig
+from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import ParticleEmbedder
+from seesawml.models.model_builder import compile_backbone
 from seesawml.models.tasks.classification import ClassificationTask
 
 CAPS = {"jets": 5, "electrons": 2, "muons": 2}
@@ -602,12 +607,141 @@ def _make_cross_pool_model(
     )
 
 
+def _make_class_attention_model(
+    dim: int = 32,
+    heads: int = 2,
+    dim_head: int = 16,
+    class_attention: ClassAttentionConfig | None = None,
+) -> ParticleTransformer:
+    """CLS-token variant: a class-attention tail reads the encoder output into the CLS token.
+
+    `class_attention` replaces the default tail settings.
+    """
+    embedders: dict[str, torch.nn.Module] = {
+        name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()
+    }
+    composer = Composer(
+        embedders=embedders,
+        dim=dim,
+        expected_max_tokens=dict(CAPS),
+        add_cls=True,
+        n_registers=0,
+        needs_kinematics=False,
+    )
+    attn_block = AttentionBlockConfig(
+        embedding_dim=dim,
+        heads=heads,
+        dim_head=dim_head,
+        attn_dropout=0.0,
+        ff_hidden_mult=2,
+        ff_dropout=0.0,
+        ff_block_variant="SwiGLU",
+        norm_type="RMSNorm",
+        qk_norm_type="RMSNorm",
+        talking_heads=False,
+        sdp_backend={"enable_math": True},
+    )
+    if class_attention is None:
+        class_attention = ClassAttentionConfig(
+            heads=heads,
+            dim_head=dim_head,
+            attn_dropout=0.0,
+            ff_dropout=0.0,
+            qk_norm_type="RMSNorm",
+            sdp_backend={"enable_math": True},
+        )
+    stream_fuser = StreamFuser(
+        dim=dim,
+        pre_backbone_groups=(),
+        class_attn_groups=["cls"],
+        class_attn_depths=2,
+        class_attention=class_attention,
+    )
+    return ParticleTransformer(
+        attn_config=AttentionEncoderConfig(block=attn_block, depth=2),
+        tasks=ClassificationTask(n_classes=3),
+        model_config=ParticleTransformerConfig(particle_attention=_make_specs()),
+        composer=composer,
+        stream_fuser=stream_fuser,
+        use_varlen=True,
+        pooling_config=PoolingConfig(kind="class"),
+    )
+
+
+def _pad_varlen_batch(batch: dict[str, dict[str, torch.Tensor]]) -> dict[str, dict[str, torch.Tensor]]:
+    """The same events in the padded layout: every modality `(B, cap)` with a `valid` mask."""
+    dense: dict[str, dict[str, torch.Tensor]] = {}
+    for name, short in FIELDS_PER_OBJ.items():
+        cu = batch[name]["cu_seqlens"]
+        B = cu.shape[0] - 1
+
+        columns: dict[str, torch.Tensor] = {}
+        for column in (f"{short}_pt", f"{short}_eta", f"{short}_phi", f"{short}_e"):
+            columns[column] = torch.zeros(B, CAPS[name])
+
+        valid = torch.zeros(B, CAPS[name], dtype=torch.bool)
+        for b in range(B):
+            start, stop = int(cu[b]), int(cu[b + 1])
+            valid[b, : stop - start] = True
+            for column, values in columns.items():
+                values[b, : stop - start] = batch[name][column][start:stop]
+
+        dense[name] = {**columns, "valid": valid}
+    return dense
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
-def test_varlen_model_compiles_fullgraph() -> None:
+def test_varlen_class_attention_tail_matches_the_dense_rebuild() -> None:
+    """The varlen model and its dense rebuild for ONNX export give the same logits on the same events."""
+    device = torch.device("cuda")
+    model = _make_class_attention_model().to(device).eval()
+    dense_model = dense_backbone(model)
+
+    batch = _make_varlen_batch([3, 1, 4, 0], [1, 2, 0, 1], [0, 1, 2, 2], seed=5)
+    with torch.no_grad():
+        varlen_logits = model(_batch_to_device(batch, device))
+        dense_logits = dense_model(_batch_to_device(_pad_varlen_batch(batch), device))
+
+    torch.testing.assert_close(varlen_logits, dense_logits, atol=1e-4, rtol=1e-4)
+
+
+def test_varlen_class_attention_tail_rejects_talking_heads() -> None:
+    """The pack has no talking-heads kernel, so the model fails when it is built, not at its first forward."""
+    class_attention = ClassAttentionConfig(heads=2, dim_head=16, talking_heads=True)
+    with pytest.raises(ValueError, match="no varlen kernel"):
+        _make_class_attention_model(class_attention=class_attention)
+
+
+@pytest.mark.parametrize("tail_backend, fullgraph", [("triton", True), ("math", False)])
+def test_compile_checks_the_kernel_of_the_class_attention_tail(
+    monkeypatch: pytest.MonkeyPatch, tail_backend: str, fullgraph: bool
+) -> None:
+    """Only the triton kernel holds in one graph, so a tail on another kernel turns `fullgraph` off."""
+    class_attention = ClassAttentionConfig(heads=2, dim_head=16, varlen_backend=tail_backend)
+    model = _make_class_attention_model(class_attention=class_attention)
+
+    # record the kwargs instead of compiling, and restore the global compiler settings afterwards
+    compile_kwargs: dict[str, Any] = {}
+    monkeypatch.setattr(model, "compile", lambda **kwargs: compile_kwargs.update(kwargs))
+    monkeypatch.setattr(torch._inductor.config.triton, "coalesce_tiling_analysis", True)
+    monkeypatch.setattr(torch._dynamo.config, "capture_scalar_outputs", False)
+    monkeypatch.setattr(torch._dynamo.config, "recompile_limit", 8)
+
+    compile_backbone(model, {"fullgraph": True, "dynamic": True}, recompile_limit=8)
+    assert compile_kwargs["fullgraph"] is fullgraph
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the varlen Triton kernel requires CUDA")
+@pytest.mark.parametrize(
+    "make_model",
+    [_make_cross_pool_model, _make_class_attention_model],
+    ids=["cross-pool", "class-attention"],
+)
+def test_varlen_model_compiles_fullgraph(make_model: Callable[[], ParticleTransformer]) -> None:
     """The whole varlen forward compiles as one graph (kernel custom op, static pair enumeration)
     and matches eager on two batches of different lengths."""
     device = torch.device("cuda")
-    model = _make_cross_pool_model().to(device).train()
+    model = make_model().to(device).train()
 
     torch._dynamo.reset()
     compiled = torch.compile(model, fullgraph=True, dynamic=True)
