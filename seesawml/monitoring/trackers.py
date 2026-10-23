@@ -46,10 +46,28 @@ class TrackerTask(Metric):
     full_state_update: bool = False
 
     def __init__(self, name: str, plot: bool = False) -> None:
-        super().__init__()
+        # the list states hold every batch of the epoch, on the GPU a large validation set fills it
+        super().__init__(compute_on_cpu=True)
         self.task_name = name
         self.plot_enabled = bool(plot)
         self._source_id_to_name: dict[int, str] | None = None
+
+    def _move_list_states_to_cpu(self) -> None:
+        """Move the chunks that the last `update` appended to the CPU.
+
+        Replaces the torchmetrics version, which visits every chunk after every update and so grows with
+        the square of the number of batches.
+        """
+        for key in self._defaults:
+            chunks = getattr(self, key)
+            if not isinstance(chunks, list):
+                continue
+
+            # the older chunks moved after their own update
+            index = len(chunks) - 1
+            while index >= 0 and chunks[index].device.type != "cpu":
+                chunks[index] = chunks[index].cpu()
+                index -= 1
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(name={self.task_name!r})"

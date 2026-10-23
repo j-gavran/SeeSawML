@@ -391,6 +391,32 @@ def test_multiclass_auroc_ovo_matches_sklearn() -> None:
         MulticlassAUROCTrackerTask(n_classes=k, multi_class="macro")
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU for the chunks to leave")
+def test_list_states_keep_their_chunks_on_the_cpu() -> None:
+    """A validation epoch must not fill the GPU: every appended chunk moves to the CPU, the result is unchanged."""
+    torch.manual_seed(0)
+    n, k = 500, 3
+    y = torch.randint(0, k, (n,), dtype=torch.long)
+    logits = torch.randn(n, k)
+    logits[torch.arange(n), y] += 1.0
+
+    reference = MulticlassAUROCTrackerTask(n_classes=k)
+    reference.update(logits, _View(y=y))
+
+    tracker = MulticlassAUROCTrackerTask(n_classes=k).cuda()
+    for start in range(0, n, 100):
+        rows = slice(start, start + 100)
+        tracker.update(logits[rows].cuda(), _View(y=y[rows].cuda()))
+
+    for state in ("_probs_chunks", "_target_chunks", "_weight_chunks"):
+        chunks = getattr(tracker, state)
+        assert len(chunks) == 5
+        for chunk in chunks:
+            assert chunk.device.type == "cpu"
+
+    assert tracker.compute()["auroc"].item() == pytest.approx(reference.compute()["auroc"].item())
+
+
 def test_multiclass_auroc_ovo_skips_when_classes_missing() -> None:
     """A short eval that misses a class skips the OvO AUC instead of stopping the run."""
     torch.manual_seed(0)

@@ -611,6 +611,8 @@ Each layer accepts the same three values with the same meaning. They can be set 
 !!! warning "Validation and test stages override these settings"
     During `validate` and `test`, both `partition_mode` and `combined_mode` are forced to `max_size` regardless of what the config says. This guarantees every event is evaluated exactly once with no cycling.
 
+    With several GPUs (DDP) the ranks can hold different numbers of batches. Training stops every rank when the shortest one runs out, because each training step syncs the gradients of all ranks. Validation and test have no such step, so every rank reads all of its events and none are dropped from the metrics.
+
 !!! tip "Recommended training defaults"
     For training on class-imbalanced data, use `partition_mode: max_size_cycle` so minority classes are repeated within each epoch. For source-imbalanced datasets, either use `combined_mode: max_size_cycle` to repeat smaller sources, or use `weight_strategy: proportional_to_size` with `combined_mode: max_size` so larger sources get larger batches and all sources finish together.
 

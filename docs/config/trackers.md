@@ -9,6 +9,9 @@ Each tracker's lifecycle every epoch:
 3. `compute()` once at the end to emit scalars,
 4. `plot(save_dir, postfix)` if `plot: true`.
 
+Trackers that need every event at `compute()`, such as the ROC, AUROC and significance trackers, keep the scores of the
+whole stage. `update` copies each batch to the CPU, so a large validation set uses RAM instead of filling the GPU.
+
 ## Top-Level
 
 !!! example "Tracking classification"

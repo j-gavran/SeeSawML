@@ -90,6 +90,7 @@ A strong check lets you work alone. "Make it work" needs constant clarification.
   only when the signature is not enough. No semicolons or em dashes.
 - Comments are short and say why. Tensor shapes go inline:
   `f = one_hot.mean(dim=0)  # (n_experts,)`.
+- Python files are plain ASCII: write `sigma` or `->`, not Greek letters or arrows.
 - One module, one job.
 
 ## Before saying done

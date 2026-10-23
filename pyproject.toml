@@ -88,15 +88,15 @@ jupyter = [
 
 [dependency-groups]
 dev = [
-    "mypy>=1.13.0,<2",
-    "pre-commit>=4.0.1,<5",
-    "pytest>=8.3.3,<9",
-    "pytest-cov>=6.0.0,<7",
-    "ruff>=0.8.0,<1",
+    "mypy==1.20.2",
+    "pre-commit==4.6.2",
+    "pytest==8.4.2",
+    "pytest-cov==6.3.0",
+    "ruff==0.17.2",
 ]
 docs = [
-    "mkdocs-glightbox>=0.5.2,<1",
-    "mkdocstrings[python]>=1.0.7,<2",
+    "mkdocs-glightbox==0.5.2",
+    "mkdocstrings[python]==1.0.7",
     "zensical==0.0.29",
 ]
 
@@ -118,7 +118,7 @@ torch = [
     { index = "torch-rocm72", extra = "torch-rocm72" },
 ]
 triton-rocm = [{ index = "torch-rocm72", extra = "torch-rocm72" }]
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "2878d214a4c3e1af92664ea472fe72f58d25d9dd" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "d5fbd1b417d47fa7dedca4857817c550ce7eed59" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
