@@ -3,14 +3,13 @@ import shutil
 import subprocess
 
 import pytest
-
 from seesawml.utils.submit import arc_submit
 from seesawml.utils.submit.arc_submit import (
     _build_payload,
-    check_data_glob,
     _quote_override,
     _runtime_overrides,
     _validate,
+    check_data_glob,
     data_glob,
     read_file_list,
     rucio_file_names,
@@ -158,7 +157,7 @@ def test_data_glob_may_not_catch_a_staged_checkpoint():
     # --checkpoint pretrained.ckpt sits next to the piles, and `p*` finds it
     staged = ["p0.hdf5", "pretrained.ckpt", "arc_payload_job.sh"]
 
-    with pytest.raises(ValueError, match="pretrained.ckpt"):
+    with pytest.raises(ValueError, match=r"pretrained.ckpt"):
         check_data_glob("p*", ["p0.hdf5"], staged)
 
 

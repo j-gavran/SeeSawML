@@ -92,6 +92,7 @@ def test_composed_softmax_equals_manual_composition() -> None:
 
         per_task = backbone({"evt": {"a": X[:, 0]}})
         weight_task = backbone.tasks[1]
+        assert isinstance(weight_task, MDNWeightRegressionTask)
         q = torch.softmax(per_task["classification"] - torch.log(torch.tensor(_PSCW[0])), dim=-1)
         w_bar = weight_task.predicted_weight_all(per_task["weight_reg"], 0)
         w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_LAMBDA[0]))
@@ -141,6 +142,7 @@ def test_floor_engages_on_negative_means() -> None:
     with torch.no_grad():
         out = wrapper(X)
         per_task = backbone({"evt": {"a": X[:, 0]}})
+        assert isinstance(backbone.tasks[1], MDNWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
     assert w_bar[0, 0] < 0  # genuinely negative mean
     assert torch.isfinite(out).all()  # the floor kept the log defined
@@ -173,10 +175,12 @@ def test_classifier_without_auto_weights_composes_without_log_c() -> None:
 
         per_task = backbone({"evt": {"a": X[:, 0]}})
         q = torch.softmax(per_task["classification"], dim=-1)
+        assert isinstance(backbone.tasks[1], MDNWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
         w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_LAMBDA[0]))
         expected = (w_bar * q) / (w_bar * q).sum(dim=-1, keepdim=True)
 
+    assert wrapper.wbar_manager is not None
     assert torch.equal(wrapper.wbar_manager.log_class_weight, torch.zeros(1, _K))
     assert torch.allclose(out, expected, atol=1e-6)
 

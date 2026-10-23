@@ -1,3 +1,5 @@
+from typing import Any
+
 import torch
 import torch.nn.functional as F
 from pytorch_optimizer import get_supported_loss_functions
@@ -323,7 +325,7 @@ class FactorizedCrossEntropy(nn.Module):
         return loss
 
 
-def select_nn_loss(loss_name: str, reduction="none", **kwargs) -> nn.Module:
+def select_nn_loss(loss_name: str, reduction: str = "none", **kwargs: Any) -> nn.Module:
     if loss_name == "bce" or loss_name == "BCEWithLogitsLoss":
         return torch.nn.BCEWithLogitsLoss(reduction=reduction, **kwargs)
     if loss_name == "mse" or loss_name == "MSELoss":

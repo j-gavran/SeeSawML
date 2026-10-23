@@ -1,9 +1,7 @@
 import awkward as ak
 import numpy as np
 import pytest
-
 from f9columnar.ml.stage_split import StageSplitProcessor
-
 from seesawml.preprocessing.source_processors import EventIndexProcessor
 
 

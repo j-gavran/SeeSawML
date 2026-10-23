@@ -35,6 +35,8 @@ https://github.com/Dao-AILab/flash-attention/blob/main/flash_attn/flash_attn_tri
 """
 
 import math
+from collections.abc import Callable
+from typing import Any
 
 import torch
 import triton
@@ -49,19 +51,19 @@ _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 _BLOCK_WARPS = [(16, 1), (16, 2), (32, 2), (32, 4), (64, 4), (64, 8)]
 
 
-def _fwd_configs():
+def _fwd_configs() -> list[triton.Config]:
     return [triton.Config({"BLOCK_M": bm, "BLOCK_N": bm}, num_stages=1, num_warps=w) for bm, w in _BLOCK_WARPS]
 
 
-def _bwd_configs():
+def _bwd_configs() -> list[triton.Config]:
     return [
         triton.Config({"BLOCK_M": bm, "BLOCK_N": bm}, num_stages=1, num_warps=w, pre_hook=_init_to_zero("DQ"))
         for bm, w in _BLOCK_WARPS
     ]
 
 
-def _init_to_zero(*names):
-    def hook(nargs):
+def _init_to_zero(*names: str) -> Callable[[dict[str, Any]], None]:
+    def hook(nargs: dict[str, Any]) -> None:
         for name in names:
             buf = nargs.get(name)
             if buf is not None:
@@ -449,7 +451,7 @@ def _flash_attn_varlen_forward(
     )
 
     block_headdim = max(triton.next_power_of_2(headdim), 16)
-    grid = lambda META: (batch * nheads, triton.cdiv(max_seqlen_q, META["BLOCK_M"]))  # noqa: E731
+    grid = lambda META: (batch * nheads, triton.cdiv(max_seqlen_q, META["BLOCK_M"]))
     _fwd_kernel[grid](
         q,
         k,
@@ -513,7 +515,7 @@ def _flash_attn_varlen_backward(
     delta = torch.empty_like(lse)
     block_headdim = max(triton.next_power_of_2(headdim), 16)
 
-    pre_grid = lambda META: (batch * nheads, triton.cdiv(max_seqlen_q, META["BLOCK_M"]))  # noqa: E731
+    pre_grid = lambda META: (batch * nheads, triton.cdiv(max_seqlen_q, META["BLOCK_M"]))
     _bwd_preprocess[pre_grid](
         out,
         do,
@@ -537,7 +539,7 @@ def _flash_attn_varlen_backward(
         (dbias.stride(0), dbias.stride(1), dbias.stride(2), dbias.stride(3)) if dbias is not None else (0, 0, 0, 0)
     )
 
-    grid = lambda META: (batch * nheads,)  # noqa: E731
+    grid = lambda META: (batch * nheads,)
     _bwd_kernel[grid](
         q,
         k,
@@ -688,7 +690,9 @@ def _flash_bias_varlen_bwd_fake(
     return q.new_empty(q.shape), k.new_empty(k.shape), v.new_empty(v.shape), dbias
 
 
-def _flash_bias_varlen_setup_context(ctx, inputs, output) -> None:
+def _flash_bias_varlen_setup_context(
+    ctx: Any, inputs: tuple[Any, ...], output: tuple[torch.Tensor, torch.Tensor]
+) -> None:
     q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale = inputs
     out, lse = output
     ctx.save_for_backward(q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k)
@@ -697,7 +701,7 @@ def _flash_bias_varlen_setup_context(ctx, inputs, output) -> None:
     ctx.softmax_scale = softmax_scale
 
 
-def _flash_bias_varlen_backward(ctx, dout: torch.Tensor, dlse: torch.Tensor) -> tuple:
+def _flash_bias_varlen_backward(ctx: Any, dout: torch.Tensor, dlse: torch.Tensor) -> tuple:
     q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
     dq, dk, dv, dbias = _flash_bias_varlen_bwd(
         dout, q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k, ctx.max_seqlen_q, ctx.max_seqlen_k, ctx.softmax_scale

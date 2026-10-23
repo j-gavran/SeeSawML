@@ -3,7 +3,7 @@
 Stubs out ``f9columnar.ml.sources`` so the package's transitive imports
 resolve in test environments where that submodule is missing from the
 installed wheel. Real test runs that exercise the full data pipeline
-should use a venv with a complete ``f9columnar`` install — this stub
+should use a venv with a complete ``f9columnar`` install - this stub
 only kicks in when the module would otherwise be missing.
 """
 

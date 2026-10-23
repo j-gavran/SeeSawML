@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from dataclasses import fields as dc_fields
 from typing import Any, Literal, cast, get_args
@@ -50,10 +50,10 @@ class FieldSpec:
       of object (a jet is pT + eta + phi + energy + b-tag).
     - A token is one instance of a modality (a specific jet in a specific event, or the event's MET bundle).
 
-    - Each modality has its own FieldSpec list — the fields that describe one object of that kind.
-    - Each modality has its own embedder (ParticleEmbedder, EventEmbedder, etc.) — which knows how to
+    - Each modality has its own FieldSpec list - the fields that describe one object of that kind.
+    - Each modality has its own embedder (ParticleEmbedder, EventEmbedder, etc.) - which knows how to
       turn those fields into tokens.
-    - Each modality gets a unique integer ID stamped onto every token it produces — so the backbone knows
+    - Each modality gets a unique integer ID stamped onto every token it produces - so the backbone knows
       which tokens came from where.
     - Modalities are concatenated into a single sequence by the composer, then the backbone attends across
       all of them jointly.
@@ -124,7 +124,7 @@ class VarlenTokenStream:
         return self.cu_seqlens.shape[0] - 1
 
 
-def register_dataclass_pytree(cls) -> None:
+def register_dataclass_pytree(cls: type) -> None:
     """Registers dataclasses as pytrees. This lets torch.compile, torch.func,
     and vmap treat them as structured torch.tensor containers rather than
     Python objects. Without this, Dynamo conservatively graph-breaks on
@@ -133,10 +133,10 @@ def register_dataclass_pytree(cls) -> None:
 
     names = [f.name for f in dc_fields(cls)]
 
-    def _flatten(obj):
+    def _flatten(obj: Any) -> tuple[list[Any], list[str]]:
         return [getattr(obj, n) for n in names], names
 
-    def _unflatten(values, context):
+    def _unflatten(values: Iterable[Any], context: list[str]) -> Any:
         return cls(**dict(zip(context, values)))
 
     pytree.register_pytree_node(cls, _flatten, _unflatten)

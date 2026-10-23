@@ -2,7 +2,6 @@ import math
 
 import pytest
 import torch
-
 from seesawml.training.lr_schedulers import (
     CosineSWALRScheduler,
     WSDScheduler,
@@ -24,7 +23,7 @@ def _scheduler(**kwargs: object) -> WSDScheduler:
         "final_lr": 1e-5,
     }
     params.update(kwargs)
-    return WSDScheduler(optimizer, **params)  # type: ignore[arg-type]
+    return WSDScheduler(optimizer, **params)
 
 
 def _lr(scheduler: LRScheduler) -> float:
@@ -314,7 +313,7 @@ def _cosine_swalr(**kwargs: object) -> CosineSWALRScheduler:
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     params: dict = {"T_max": 300, "swa_start": 160, "swa_lr": 5e-4, "anneal_steps": 10, "anneal_strategy": "linear"}
     params.update(kwargs)
-    return CosineSWALRScheduler(optimizer, **params)  # type: ignore[arg-type]
+    return CosineSWALRScheduler(optimizer, **params)
 
 
 def _cosine(base_lr: float, step: int, t_max: int, min_lr: float = 0.0) -> float:

@@ -34,7 +34,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_yaml = OmegaConf.to_container(dataset_config, resolve=True)
     extra_hash = get_hash_key(dataset_config)
 
-    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     # fit only the fields the embedders read

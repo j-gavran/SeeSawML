@@ -6,13 +6,12 @@ from typing import Any
 import awkward as ak
 import numpy as np
 import pytest
+import seesawml.training.train as train_module
 import torch
 import uproot
 from f9columnar.ml.collate import ModalitiesDict
 from f9columnar.ml.inference_server import InferenceServer
 from hist import Hist
-
-import seesawml.training.train as train_module
 from seesawml.analysis.processors import (
     AverageSameSignMassProcessor,
     FakeFactorAxis,

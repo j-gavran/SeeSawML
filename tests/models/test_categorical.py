@@ -1,14 +1,14 @@
 """Tests for :class:`seesawml.models.embeddings.categorical.PerSourceCategoricalEmbedding`.
 
 The layer keeps a single ``nn.Embedding(max(card) + 1, dim)`` shared across all
-sources for one field. The trailing ``+1`` row is the "invalid" slot — integers
+sources for one field. The trailing ``+1`` row is the "invalid" slot - integers
 ``< 0`` or ``>= card_source`` (where `card_source` is the source's own observed
 cardinality) are routed there. Sources with smaller cardinality simply never
 read or write gradients into the higher rows; sources with larger cardinality
 do, and the lower rows are shared (same physical category, same vector).
 
 These tests pin down:
-  * basic shape — single shared table sized by ``max(card) + 1``
+  * basic shape - single shared table sized by ``max(card) + 1``
   * out-of-range routing (-1, >= per-source card, beyond)
   * sentinel routing (``INVALID_CATEG_TOKEN`` = -1 from the scaler upstream)
   * shared-table semantics: sources with the same value index hit the same row
@@ -25,9 +25,9 @@ import torch
 import torch.nn as nn
 from seesawml.models.embeddings.categorical import PerSourceCategoricalEmbedding
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # constructor validation
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_requires_non_empty_cardinalities() -> None:
@@ -56,7 +56,7 @@ def test_single_shared_table_object() -> None:
         cardinalities_per_source={"A": 3, "B": 5, "C": 7},
     )
     assert isinstance(layer.table, nn.Embedding)
-    # no per-source ModuleDict — the table is shared
+    # no per-source ModuleDict - the table is shared
     assert not hasattr(layer, "tables")
 
 
@@ -70,9 +70,9 @@ def test_source_keys_attribute_is_sorted_raw_names() -> None:
     assert layer._source_keys == sorted(["ttbar", "ttH", "Zjets"])
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# forward — error paths
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# forward - error paths
+# -----------------------------------------------------------------------------
 
 
 def test_forward_requires_source_name() -> None:
@@ -97,9 +97,9 @@ def test_forward_unknown_source_raises_with_known_list() -> None:
     assert "ttH" in str(exc_info.value)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# OOR routing — central correctness check
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# OOR routing - central correctness check
+# -----------------------------------------------------------------------------
 
 
 def test_negative_indices_route_to_invalid_slot() -> None:
@@ -156,9 +156,9 @@ def test_input_tensor_is_not_mutated() -> None:
     torch.testing.assert_close(x, x_before)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # shared-table semantics
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_same_index_from_different_sources_returns_same_vector() -> None:
@@ -230,9 +230,9 @@ def test_grad_flows_to_oor_row_for_invalid_inputs() -> None:
         assert grad[i].abs().sum() == 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # shape-agnostic forward
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("shape", [(5,), (2, 3), (2, 3, 4)])
@@ -242,7 +242,7 @@ def test_shape_agnostic_forward(shape: tuple[int, ...]) -> None:
     layer = PerSourceCategoricalEmbedding(field_name="f", embedding_dim=8, cardinalities_per_source={"A": 5})
     x = torch.randint(0, 5, shape, dtype=torch.long)
     out = layer(x, source_name="A")
-    assert out.shape == shape + (8,)
+    assert out.shape == (*shape, 8)
 
 
 def test_mixed_valid_and_invalid_in_single_batch() -> None:
@@ -262,9 +262,9 @@ def test_mixed_valid_and_invalid_in_single_batch() -> None:
     torch.testing.assert_close(out, expected)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # state-dict round-trip
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_state_dict_round_trip_preserves_table() -> None:
@@ -297,9 +297,9 @@ def test_per_source_card_attribute_excludes_plus_one() -> None:
     assert layer.table.num_embeddings == 8
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: empty input, card=1, dtype handling
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_empty_input_returns_empty_output() -> None:

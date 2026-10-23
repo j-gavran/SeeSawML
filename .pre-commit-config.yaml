@@ -19,12 +19,29 @@ repos:
       - id: trailing-whitespace
         args:
           - --markdown-linebreak-ext=md
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.5
+  # ruff and mypy run from the project environment, so they use the versions in uv.lock and mypy
+  # sees the real types of torch, Lightning and F9Columnar instead of `Any`
+  - repo: local
     hooks:
       - id: ruff-check
+        name: ruff check
+        entry: ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
       - id: ruff-format
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.19.1
-    hooks:
+        name: ruff format
+        entry: ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+      # plain ASCII only, `\N{...}` escapes for the characters a string must print
+      - id: no-non-ascii
+        name: no non-ASCII characters in Python files
+        entry: '[^\x00-\x7F]'
+        language: pygrep
+        types: [python]
       - id: mypy
+        name: mypy
+        entry: mypy seesawml tests
+        language: system
+        types: [python]
+        pass_filenames: false

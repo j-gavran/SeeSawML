@@ -1,5 +1,5 @@
 import math
-from typing import Any, Type
+from typing import Any
 
 import torch
 from pytorch_optimizer import get_supported_lr_schedulers, load_lr_scheduler
@@ -315,11 +315,11 @@ class FlatDecayScheduler(LRScheduler):
 
 
 class WarmupFlatLinearDecayScheduler(LRScheduler):
-    """Three-phase LR: linear warmup → flat → linear decay.
+    """Three-phase LR: linear warmup -> flat -> linear decay.
 
-    Phase 1 (warmup):  0 → base_lr over ``warmup_epochs`` epochs.
-    Phase 2 (flat):    base_lr until ``(1 - decay_fraction) * num_epochs``.
-    Phase 3 (decay):   base_lr → ``total_decay * base_lr`` linearly.
+    Phase 1 (warmup):  0 -> base_lr over `warmup_epochs` epochs.
+    Phase 2 (flat):    base_lr until `(1 - decay_fraction) * num_epochs`.
+    Phase 3 (decay):   base_lr -> `total_decay * base_lr` linearly.
 
     Parameters
     ----------
@@ -356,13 +356,13 @@ class WarmupFlatLinearDecayScheduler(LRScheduler):
     def get_lr(self) -> list[float]:  # type: ignore[override]
         epoch = self.last_epoch
         if epoch < self.warmup_epochs:
-            # Linear warmup: base_lr/W at epoch 0 → base_lr at epoch W-1
+            # Linear warmup: base_lr/W at epoch 0 -> base_lr at epoch W-1
             factor = (epoch + 1) / self.warmup_epochs
         elif epoch < self.decay_start:
             # Flat
             factor = 1.0
         else:
-            # Linear decay: base_lr → total_decay * base_lr
+            # Linear decay: base_lr -> total_decay * base_lr
             # Use (num_decay_epochs - 1) so the last *training* epoch
             # (last_epoch = num_epochs - 1) reaches exactly total_decay.
             progress = (epoch - self.decay_start) / max(1, self.num_decay_epochs - 1)
@@ -371,11 +371,11 @@ class WarmupFlatLinearDecayScheduler(LRScheduler):
 
 
 class WarmupFlatCosineDecayScheduler(LRScheduler):
-    """Three-phase LR: linear warmup → flat → cosine decay.
+    """Three-phase LR: linear warmup -> flat -> cosine decay.
 
-    Phase 1 (warmup):  0 → base_lr over ``warmup_epochs`` epochs.
-    Phase 2 (flat):    base_lr for ``flat_epochs`` epochs.
-    Phase 3 (cosine):  base_lr → ``min_lr`` via half-cosine over remaining epochs.
+    Phase 1 (warmup):  0 -> base_lr over `warmup_epochs` epochs.
+    Phase 2 (flat):    base_lr for `flat_epochs` epochs.
+    Phase 3 (cosine):  base_lr -> `min_lr` via half-cosine over remaining epochs.
 
     Parameters
     ----------
@@ -684,7 +684,7 @@ class OneCycleLRWithTail(torch.optim.lr_scheduler.OneCycleLR):
         return super().get_lr()  # type: ignore[return-value]
 
 
-def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> Type[LRScheduler]:
+def get_lr_scheduler(scheduler_name: str, prefer_torch: bool = True) -> type[LRScheduler]:
     """Resolve a scheduler name to a scheduler class."""
     if scheduler_name == "AttentionWarmup":
         return AttentionWarmupScheduler

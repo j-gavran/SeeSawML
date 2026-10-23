@@ -1,7 +1,7 @@
 """Integration matrix for rank-3 block configurations.
 
-Cartesian product over the four configurable rank-3 axes — scoring,
-mixing, value_mode, triplet_bias — built end-to-end on a small
+Cartesian product over the four configurable rank-3 axes - scoring,
+mixing, value_mode, triplet_bias - built end-to-end on a small
 ``ParticleTransformer``. Each combination must:
 
 - build without raising,
@@ -11,7 +11,7 @@ mixing, value_mode, triplet_bias — built end-to-end on a small
 This is the integration counterpart to the bare-attention tests in
 ``test_rank3_attention.py`` (which exercise ``Rank3Attend`` /
 ``HigherOrderAttention`` directly without a transformer around them).
-Catches gaps where a scoring × mixing combo works at the unit level but
+Catches gaps where a scoring x mixing combo works at the unit level but
 breaks when wired through the block install / triplet payload path.
 
 Out of scope: ``onnx_safe`` (covered separately), the partial-
@@ -24,16 +24,15 @@ import itertools
 
 import pytest
 import torch
-
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     ParticleAttentionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
-from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBlock
+from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
@@ -42,7 +41,7 @@ from seesawml.models.tasks.classification import ClassificationTask
 
 DIM = 32
 HEADS = 2
-DIM_HEAD = 16  # even — required by `sum_of_dets`
+DIM_HEAD = 16  # even - required by `sum_of_dets`
 DEPTH = 2
 N_JETS = 4
 
@@ -131,7 +130,7 @@ def test_rank3_matrix_forward_backward(
     value_mode: str,
     triplet_bias: bool,
 ) -> None:
-    """Build, forward, backward — every (scoring, mixing, value_mode, triplet_bias) combo."""
+    """Build, forward, backward - every (scoring, mixing, value_mode, triplet_bias) combo."""
     torch.manual_seed(0)
     model = _build_model(
         scoring=scoring,
@@ -150,6 +149,7 @@ def test_rank3_matrix_forward_backward(
 
     # Every rank-3-specific parameter must receive gradient. Identify them by the
     # block they belong to (the Rank3AttentionBlock at layer 1).
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     blk = model.main_encoder.layers[1]
     assert isinstance(blk, Rank3AttentionBlock)
     rank3_params = list(blk.parameters())

@@ -1,6 +1,7 @@
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -162,7 +163,7 @@ def _sum_visible_4momentum(
             if cu_seqlens is None:
                 raise RuntimeError(
                     f"EnergyMomentumTask: modality {spec.modality!r} is 1-D (varlen) "
-                    "but `cu_seqlens` is missing — cannot reduce per event."
+                    "but `cu_seqlens` is missing - cannot reduce per event."
                 )
             comp = torch.stack(
                 [

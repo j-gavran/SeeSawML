@@ -352,7 +352,9 @@ class Composer(nn.Module):
             known_max_seqlen=tokens.shape[1],
         )
 
-    def _forward_main_varlen(self, batch, source_name: str | None = None) -> VarlenTokenStream:
+    def _forward_main_varlen(
+        self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None
+    ) -> VarlenTokenStream:
         concat_names = [
             name
             for name in batch.keys()
@@ -382,7 +384,7 @@ class Composer(nn.Module):
     def _concat_varlen(
         self,
         streams: list[VarlenTokenStream],
-        batch,
+        batch: dict[str, dict[str, torch.Tensor]],
         concat_names: list[str],
     ) -> VarlenTokenStream:
         # modality-major concat in the dataloader's (perm-building) order
@@ -421,7 +423,7 @@ class Composer(nn.Module):
         return VarlenTokenStream(
             tokens=tokens_out,
             cu_seqlens=cu_seqlens,
-            max_seqlen=meta["combined_max_seqlen"],
+            max_seqlen=int(meta["combined_max_seqlen"]),
             modality_ids=mids_out,
             kinematics=kin_out,
             has_kin=hk_out,
@@ -518,7 +520,7 @@ def _build_composer(
 
     `cfg` holds composer-level options (shared token dim, CLS/registers,
     caps, ...). `embedders_cfg` is a separate mapping that declares one
-    entry per embedder — keeping them out of `cfg` means YAML authors
+    entry per embedder - keeping them out of `cfg` means YAML authors
     can colocate the embedders block with the dataset-feature list rather
     than nesting it inside the composer knobs.
 

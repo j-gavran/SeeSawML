@@ -13,7 +13,6 @@ The composed-export `num_classes: null` rejection is exporter-side and pinned in
 """
 
 import pytest
-
 from seesawml.inference.onnx_export import ONNXMetadata, _build_metadata
 from seesawml.inference.wrapper import InferenceConfig, InferenceFlatModality
 

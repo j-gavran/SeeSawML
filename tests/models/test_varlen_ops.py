@@ -85,7 +85,7 @@ class TestPrependSplitValues:
         cu = torch.tensor([0, 2, 5], dtype=torch.int32)
         vals = torch.arange(5)
         pre = torch.tensor([[10], [20]])
-        packed, new_cu = prepend_values_per_sample(vals, cu, pre)
+        packed, _new_cu = prepend_values_per_sample(vals, cu, pre)
         assert packed.tolist() == [10, 0, 1, 20, 2, 3, 4]
 
 
@@ -99,7 +99,7 @@ class TestPrependSplitStream:
         assert fused.max_seqlen == stream.max_seqlen + 2
         assert fused.tokens.shape[0] == stream.tokens.shape[0] + 6
         # prepended slots have no kinematics
-        seq_id, local_pos = varlen_seq_index(fused.cu_seqlens, fused.tokens.shape[0])
+        _seq_id, local_pos = varlen_seq_index(fused.cu_seqlens, fused.tokens.shape[0])
         pre_slots = local_pos < 2
         assert fused.has_kin is not None and fused.kinematics is not None
         assert not fused.has_kin[pre_slots].any()

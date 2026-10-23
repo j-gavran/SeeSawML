@@ -25,8 +25,8 @@ def open_url(
     if headers is not None:
         request_headers.update(headers)
 
-    request = urllib.request.Request(url, headers=request_headers, method=method)
-    return urllib.request.urlopen(request, timeout=timeout)
+    request = urllib.request.Request(url, headers=request_headers, method=method)  # noqa: S310
+    return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310
 
 
 def fetch_json(url: str) -> Any:

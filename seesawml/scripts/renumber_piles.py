@@ -93,7 +93,7 @@ def apply_renumbering(renames: list[tuple[Path, Path]]) -> None:
                     f"{temporary} is left over from an interrupted run. Remove it, or rename it back, before retrying."
                 )
 
-    for source, destination in renames:
+    for source, _ in renames:
         os.rename(source, source.with_name(source.name + _TEMPORARY_SUFFIX))
 
     for source, destination in renames:

@@ -6,8 +6,8 @@ Coverage:
   per-expert Python-loop reference (the easy place to subtly get
   vectorized MoE wrong).
 * Capacity-overflow handling: tokens beyond capacity drop to zero.
-* Aux loss responds to routing concentration (uniform → balanced floor;
-  concentrated → larger).
+* Aux loss responds to routing concentration (uniform -> balanced floor;
+  concentrated -> larger).
 * Both layouts (``DenseTokenStream`` and ``VarlenTokenStream``).
 * Both routing modes (``TOKEN_CHOICE``, ``EXPERT_CHOICE``).
 * Training stability over a short loop.
@@ -130,12 +130,12 @@ def test_capacity_overflow_drops_tokens() -> None:
         # bias would be nicer but the linear has no bias; use weight to bias
         # the result. Logit_e = x @ W_e ; setting W[0] to a constant of
         # large magnitude routes by sign of x.sum(); add a constant via the
-        # mean trick is ugly — instead just force expert 0 by using x with
+        # mean trick is ugly - instead just force expert 0 by using x with
         # all-ones and W[0] positive, W[1] negative.
         moe.router.weight[0] = 1.0
         moe.router.weight[1] = -1.0
 
-    x = torch.ones(16, 8)  # all-ones ⇒ logits[0] huge, logits[1] negative
+    x = torch.ones(16, 8)  # all-ones => logits[0] huge, logits[1] negative
     out, _ = moe._route_token_choice(x)
 
     capacity = max(1, int((16 * 1 * 1.0) / 2 + 0.5))  # 8
@@ -162,9 +162,9 @@ def test_aux_loss_lower_when_balanced() -> None:
     loss_conc = load_balancing_loss(router_probs_conc, indices_conc, n_experts)
 
     assert loss_conc > loss_uniform, f"concentrated={loss_conc:.4f} should exceed uniform={loss_uniform:.4f}"
-    # Switch's normalized formula: balanced n_experts × (1/n)² × n = 1.0
+    # Switch's normalized formula: balanced n_experts x (1/n)^2 x n = 1.0
     assert torch.allclose(loss_uniform, torch.tensor(1.0), atol=1e-6)
-    # Concentrated: n_experts × 1 × 1 = n_experts
+    # Concentrated: n_experts x 1 x 1 = n_experts
     assert torch.allclose(loss_conc, torch.tensor(float(n_experts)), atol=1e-6)
 
 
@@ -241,7 +241,7 @@ def test_modality_moe_routes_each_token_to_its_modality_expert() -> None:
             final = expert[-1]  # type: ignore[index]
             assert isinstance(final, torch.nn.Linear)
             final.weight.zero_()
-            final.bias.fill_(float(mid + 1))  # expert 0 → 1.0, expert 1 → 2.0
+            final.bias.fill_(float(mid + 1))  # expert 0 -> 1.0, expert 1 -> 2.0
 
     B, N = 2, 3
     x = torch.randn(B, N, 4)
@@ -249,7 +249,7 @@ def test_modality_moe_routes_each_token_to_its_modality_expert() -> None:
 
     out = moe(x, modality_ids)
     assert out.shape == x.shape
-    # Tokens routed to expert 0 → all 1.0; expert 1 → 2.0; unlisted (99) → 0.
+    # Tokens routed to expert 0 -> all 1.0; expert 1 -> 2.0; unlisted (99) -> 0.
     assert torch.allclose(out[0, 0], torch.full((4,), 1.0))
     assert torch.allclose(out[0, 1], torch.full((4,), 2.0))
     assert torch.allclose(out[0, 2], torch.full((4,), 1.0))
@@ -266,13 +266,13 @@ def test_modality_moe_requires_at_least_one_modality() -> None:
 def test_invalid_construction_args() -> None:
     import pytest
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="n_experts must be >= 2"):
         MoEFFN(dim=8, n_experts=1, top_k=1)  # n_experts must be >= 2
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="top_k must be in"):
         MoEFFN(dim=8, n_experts=4, top_k=5)  # top_k > n_experts
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="capacity_factor must be >= 1"):
         MoEFFN(dim=8, n_experts=4, top_k=1, capacity_factor=0.5)  # capacity < 1
 
 
@@ -301,13 +301,13 @@ def test_moeffn_dropout_stochastic_in_train_deterministic_in_eval() -> None:
     s2 = _make_dense_stream(B=4, N=6, D=8)
     o1 = moe(s1).output.tokens
     o2 = moe(s2).output.tokens
-    # same input, train mode: dropout masks differ → outputs differ
+    # same input, train mode: dropout masks differ -> outputs differ
     assert not torch.allclose(o1, o2)
 
     moe.eval()
     e1 = moe(s1).output.tokens
     e2 = moe(s2).output.tokens
-    # eval mode: dropout is a no-op → deterministic
+    # eval mode: dropout is a no-op -> deterministic
     torch.testing.assert_close(e1, e2)
     del out_a, stream
 

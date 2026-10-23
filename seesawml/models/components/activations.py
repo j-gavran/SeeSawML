@@ -1,27 +1,29 @@
+from typing import Any
+
 import torch
 import torch.nn as nn
 
 
 class GeGLU(nn.Module):
-    def __init__(self):
+    def __init__(self) -> None:
         """Gated Linear Unit with GELU activation. Shazeer, "GLU Variants Improve Transformer" (arXiv:2002.05202)."""
 
         super().__init__()
         self.gelu = nn.GELU()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x, gates = x.chunk(2, dim=-1)
         return x * self.gelu(gates)
 
 
 class SwiGLU(nn.Module):
-    def __init__(self):
+    def __init__(self) -> None:
         """Gated Linear Unit with SiLU activation."""
 
         super().__init__()
         self.silu = nn.SiLU()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x, gates = x.chunk(2, dim=-1)
         return x * self.silu(gates)
 
@@ -29,35 +31,35 @@ class SwiGLU(nn.Module):
 class ELUPlus(nn.Module):
     """ELU shifted up by 1 so the output is strictly positive: `ELU(x) + 1`."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.elu = nn.ELU()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.elu(x) + 1.0
 
 
 class Abs(nn.Module):
     """Element-wise absolute value: `|x|`."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return torch.abs(x)
 
 
 class MinusAbs(nn.Module):
     """Negated absolute value: `-|x|`. Always non-positive."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return -torch.abs(x)
 
 
-def softabs(x):
+def softabs(x: torch.Tensor) -> torch.Tensor:
     """Smooth approximation of `|x|` that is differentiable at zero.
 
     $$
@@ -72,22 +74,22 @@ def softabs(x):
 
 
 class Softabs(nn.Module):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return softabs(x)
 
 
 class MinusSoftabs(nn.Module):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         return -softabs(x)
 
 
-def get_activation(activation: str | None, **kwargs) -> nn.Module:
+def get_activation(activation: str | None, **kwargs: Any) -> nn.Module:
     """Helper function to get activation functions."""
     if activation is None or activation.lower() == "none":
         return nn.Identity()

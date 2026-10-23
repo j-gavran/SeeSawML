@@ -21,7 +21,7 @@ from loguru import logger
 
 
 class MessageHighlighter(ReprHighlighter):
-    highlights = [rule for rule in ReprHighlighter.highlights if "tag_start" not in rule]
+    highlights = [rule for rule in ReprHighlighter.highlights if "tag_start" not in rule]  # noqa: RUF012 - rich declares it as a plain list
 
 
 class InterceptHandler(logging.Handler):
@@ -54,13 +54,13 @@ class LoggerSettings:
     time_width: int = 8
     level_width: int = 7
     origin_width: int = 44
-    separator: str = " │ "
+    separator: str = " \N{BOX DRAWINGS LIGHT VERTICAL} "
 
     # a file has no terminal width, so the origin is pushed to this column instead
     file_width: int = 140
 
     quiet_libraries: tuple[str, ...] = ("matplotlib",)
-    noise: tuple[str, ...] = ("💡 Tip",)
+    noise: tuple[str, ...] = ("\N{ELECTRIC LIGHT BULB} Tip",)
 
     level_styles: dict[str, str] = field(
         default_factory=lambda: {
@@ -79,7 +79,7 @@ class LoggerSettings:
     def continuation(self) -> str:
         """The indent of the lines of a block, which keeps the separator and starts under the message."""
         indent = self.time_width + len(self.separator) + self.level_width
-        return " " * (indent + 1) + "│ "
+        return " " * (indent + 1) + "\N{BOX DRAWINGS LIGHT VERTICAL} "
 
 
 class LoggerBuilder:
@@ -96,7 +96,7 @@ class LoggerBuilder:
     """
 
     # a class variable, set once when the class is defined
-    RUN_STARTED = datetime.now()
+    RUN_STARTED = datetime.now().astimezone()
 
     _logged: str | None = None
 

@@ -16,11 +16,11 @@ from seesawml.models.tasks.base import (
     build_task,
     build_tasks,
 )
-from seesawml.registry import TASK_REGISTRY, register_task
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.registry import TASK_REGISTRY, register_task
 
 
-# Lightweight stand-in for ``SourceBatchView`` — the task only reads ``y``,
+# Lightweight stand-in for ``SourceBatchView`` - the task only reads ``y``,
 # ``w``, ``source_ids`` so a bare object will do.
 class _View:
     def __init__(self, y: torch.Tensor, w: torch.Tensor, source_ids: torch.Tensor):
@@ -182,7 +182,7 @@ def test_register_custom_task() -> None:
 
 
 def test_classification_task_build_head_returns_classifier_head_sized_for_output_dim() -> None:
-    """The task — not the backbone — owns the head and sizes it to ``output_dim``."""
+    """The task - not the backbone - owns the head and sizes it to ``output_dim``."""
     task = ClassificationTask(n_classes=4)
     head = task.build_head(embedding_dim=8)
     assert isinstance(head, Head)

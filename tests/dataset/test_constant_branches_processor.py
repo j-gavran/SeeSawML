@@ -1,7 +1,6 @@
 import awkward as ak
 import numpy as np
 import pytest
-
 from seesawml.preprocessing.source_processors import ConstantBranchesProcessor
 
 

@@ -4,6 +4,7 @@ from typing import Any
 
 import lightning as L
 from lightning.pytorch.callbacks import WeightAveraging
+from torch import nn
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
 from seesawml.utils.logging import logger
@@ -136,7 +137,7 @@ class EMACallback(WeightAveraging):
         # `setup` runs before the model moves to the accelerator, so the copy starts on the CPU
         self._averaged.to(pl_module.device)
 
-    def _swap_models(self, pl_module: L.LightningModule) -> None:
+    def _swap_models(self, pl_module: nn.Module) -> None:
         """Swap the parameters only, the buffers stay with the live model."""
         if not self._started():
             return None

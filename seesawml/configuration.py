@@ -19,15 +19,15 @@ class Configuration:
     A `Configuration` instance groups every Hydra group composed at the entry
     point into one typed object:
 
-        config.yaml  ─┬─ experiment_config:            # top-level
-                      ├─ hdf5_config: <region>         # optional, used by `convert`
-                      ├─ dataset_config: <recipe>      # sources + data + features
-                      ├─ features_config: <recipe>     # embedders + composer + stream_fuser
-                      ├─ backbone_config: <model>      # backbone: + checkpoint:
-                      ├─ tasks_config: <recipe>        # tasks + classes
-                      ├─ training_config: <schedule>   # optimizer, scheduler, EMA, ...
-                      ├─ trackers_config: <recipe>     # tracker tasks
-                      └─ analysis_config: <recipe>     # optional, block `plot` for `plot`, other blocks for analysis scripts
+        config.yaml  -+- experiment_config:            # top-level
+                      +- hdf5_config: <region>         # optional, used by `convert`
+                      +- dataset_config: <recipe>      # sources + data + features
+                      +- features_config: <recipe>     # embedders + composer + stream_fuser
+                      +- backbone_config: <model>      # backbone: + checkpoint:
+                      +- tasks_config: <recipe>        # tasks + classes
+                      +- training_config: <schedule>   # optimizer, scheduler, EMA, ...
+                      +- trackers_config: <recipe>     # tracker tasks
+                      +- analysis_config: <recipe>     # optional, block `plot` for `plot`, other blocks for analysis scripts
     """
 
     experiment_config: DictConfig

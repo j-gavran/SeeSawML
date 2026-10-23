@@ -314,7 +314,7 @@ def build_per_source_cardinalities(
                 logger.warning(f"Source {source.name}: cardinalities unavailable for modality {mod_name}: {exc}")
                 continue
             uniq = scaler.get_unique_categories()
-            per_modality[mod_name] = {col: int(len(uniq[i])) for i, col in enumerate(cols) if i in uniq}
+            per_modality[mod_name] = {col: len(uniq[i]) for i, col in enumerate(cols) if i in uniq}
 
         if per_modality:
             out[source.name] = per_modality
@@ -333,7 +333,7 @@ def build_per_source_cardinalities(
 
 def get_quantile_bins_path(save_path: str, source_name: str, extra_hash: str, quantile_bins: int) -> str:
     """Per-source pickle path for the PLE quantile fitter."""
-    file_hash = hashlib.md5((extra_hash + str(quantile_bins)).encode()).hexdigest()
+    file_hash = hashlib.md5((extra_hash + str(quantile_bins)).encode(), usedforsecurity=False).hexdigest()
     return os.path.join(save_path, f"quantile_bins_{file_hash}_{source_name}.p")
 
 
@@ -358,7 +358,7 @@ def build_per_source_quantile_bins(
 
     Each source's bins live in its own pickle under
     `feature_scaling.save_path`. Sources missing the pickle (e.g. when
-    `seesawml quantiles` hasn't been run) are skipped — the composer
+    `seesawml quantiles` hasn't been run) are skipped - the composer
     raises later when it can't build a PLE encoder for a quantile field.
     """
     extra_hash = get_hash_key(dataset_conf)

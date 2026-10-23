@@ -3,14 +3,13 @@
 The legacy post-encoder rank-3 stack and CLS-readout hook are gone; the
 rank-3 install path is fully unified under
 ``ParticleTransformer._install_rank3_blocks_into_encoder``. The tests
-in this file verify the alias contract only — substantive rank-3 install
+in this file verify the alias contract only - substantive rank-3 install
 coverage lives in ``test_rank3_block_install.py``.
 """
 
 from __future__ import annotations
 
 import torch
-
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     ParticleAttentionConfig,
@@ -23,11 +22,11 @@ from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBl
 from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
 from seesawml.models.attention.rank3_attention.routing import RoutedRank3AttentionBlock, RoutingConfig
-from seesawml.registry import BACKBONE_REGISTRY
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import ParticleEmbedder
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.registry import BACKBONE_REGISTRY
 
 DIM = 32
 HEADS = 2
@@ -116,7 +115,7 @@ def test_candy_is_registered() -> None:
 def test_candy_subclasses_particle_transformer() -> None:
     """CANDY adds rank-3 install on top of ParticleTransformer without polluting the parent."""
     assert issubclass(CANDY, ParticleTransformer)
-    # ParticleTransformer must have NO rank-3 / triplet attributes — that's
+    # ParticleTransformer must have NO rank-3 / triplet attributes - that's
     # the whole point of moving rank-3 into the subclass.
     for forbidden in (
         "_setup_rank3",
@@ -144,6 +143,7 @@ def test_candy_subclasses_particle_transformer() -> None:
 def test_candy_installs_rank3_layers() -> None:
     """``rank3.layers=(2, 3)`` replaces those two encoder slots with Rank3AttentionBlock."""
     model = _build_candy(layers=(2, 3))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["AttentionBlock", "AttentionBlock", "Rank3AttentionBlock", "Rank3AttentionBlock"]
     for idx in (2, 3):
@@ -155,6 +155,7 @@ def test_candy_routing_wraps_rank3_blocks() -> None:
     """``rank3.routing`` wraps every installed Rank3AttentionBlock in RoutedRank3AttentionBlock."""
     routing = RoutingConfig(rank3_k=3)
     model = _build_candy(layers=(2, 3), routing=routing)
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["AttentionBlock", "AttentionBlock", "RoutedRank3AttentionBlock", "RoutedRank3AttentionBlock"]
     for idx in (2, 3):
@@ -209,6 +210,7 @@ def test_candy_grads_flow_to_rank3_blocks() -> None:
     batch = _make_batch(batch=2)
     out = model(batch)["cls"]
     out.pow(2).mean().backward()
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     for idx in (2, 3):
         blk = model.main_encoder.layers[idx]
         params = list(blk.parameters())
@@ -230,6 +232,7 @@ def test_candy_routing_grads_flow() -> None:
     out = model(batch)["cls"]
     out.pow(2).mean().backward()
 
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     wrapper = model.main_encoder.layers[2]
     assert isinstance(wrapper, RoutedRank3AttentionBlock)
     inner_params = list(wrapper.inner.parameters())

@@ -4,20 +4,20 @@ Covers the ``onnx_safe`` toggle that bypasses size-keyed buffer caching
 in ``Rank3Attend`` and is otherwise dead code: this test is the only
 caller that flips it on. The deleted legacy ``test_onnx.py`` (364
 lines, all four scoring modes against the CANDY backbone) had no
-replacement — this file is the minimal regression dam.
+replacement - this file is the minimal regression dam.
 
 Scope:
 - ``HigherOrderAttention`` standalone (rank-2 + rank-3 mixer), wrapped
   in a tiny module to give ``torch.onnx.export`` a clean fixed-shape
   signature.
-- All four scoring modes — they exercise different einsum patterns and
+- All four scoring modes - they exercise different einsum patterns and
   fail in different ways under tracing.
-- ``mixing="gated_residual"`` only — ``product_of_experts`` is covered
+- ``mixing="gated_residual"`` only - ``product_of_experts`` is covered
   in the matrix test but its 5D bias lift is known-fragile under ONNX
   and not on the production inference path (which uses gated_residual).
 
 Out of scope:
-- Full ``ParticleTransformer`` ONNX export — that goes through the
+- Full ``ParticleTransformer`` ONNX export - that goes through the
   ``InferenceWrapper`` pipeline in ``seesawml/inference/onnx_export.py``
   and the right place to test it is ``tests/inference/`` once that
   pipeline has been audited for rank-3 awareness. This test stays
@@ -35,11 +35,11 @@ from torch import nn
 
 onnxruntime = pytest.importorskip("onnxruntime")
 
-from seesawml.models.attention.rank3_attention.attention import (  # noqa: E402
+from seesawml.models.attention.rank3_attention.attention import (
     HigherOrderAttention,
     Rank3Attend,
 )
-from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config  # noqa: E402
+from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
 
 B, H, N, D_H = 2, 2, 5, 16
 DIM = H * D_H
@@ -88,7 +88,7 @@ class _RankThreeWrapper(nn.Module):
 
 @pytest.mark.parametrize("scoring", ["hadamard", "esp", "strassen", "sum_of_dets"])
 def test_rank3_onnx_round_trip(scoring: str, tmp_path) -> None:
-    """Export → run via onnxruntime → compare against PyTorch reference."""
+    """Export -> run via onnxruntime -> compare against PyTorch reference."""
     torch.manual_seed(0)
     model = _RankThreeWrapper(scoring=scoring).eval()
     _set_onnx_safe(model, True)
@@ -106,7 +106,7 @@ def test_rank3_onnx_round_trip(scoring: str, tmp_path) -> None:
     torch.onnx.export(
         model,
         (x,),
-        buf,
+        buf,  # type: ignore[arg-type]
         input_names=["x"],
         output_names=["y"],
         dynamic_axes={"x": {0: "batch"}, "y": {0: "batch"}},

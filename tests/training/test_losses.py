@@ -61,7 +61,7 @@ def test_factorized_ce_is_smallest_at_the_true_class_probabilities(weight: float
         value.backward()
         return value
 
-    optimizer.step(expected_loss)  # type: ignore[arg-type]
+    optimizer.step(expected_loss)
 
     assert torch.allclose(torch.softmax(logits.detach(), dim=-1), truth, atol=1e-4)
 
@@ -147,5 +147,5 @@ def test_manual_class_weights_refuse_the_factorized_ce() -> None:
     }
     model_conf = OmegaConf.create({"tasks": [task]})
 
-    with pytest.raises(ValueError, match="takes no manual|has no manual"):
+    with pytest.raises(ValueError, match=r"takes no manual|has no manual"):
         add_class_weights(model_conf, OmegaConf.create({}))

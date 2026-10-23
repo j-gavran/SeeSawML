@@ -74,6 +74,9 @@ class StackedLayerNorm(nn.Module):
         Learn a per-channel gain and bias on the normalized output, by default True.
     """
 
+    weight: nn.Parameter | None
+    bias: nn.Parameter | None
+
     def __init__(self, normalized_shape: int, channels: int, eps: float = 1e-5, affine: bool = True) -> None:
         super().__init__()
         self.normalized_shape = normalized_shape
@@ -103,7 +106,7 @@ class StackedLayerNorm(nn.Module):
         var = x.var(dim=-1, keepdim=True, unbiased=False)
         x = (x - mean) / torch.sqrt(var + self.eps)
 
-        if self.weight is None:
+        if self.weight is None or self.bias is None:
             return x
 
         return x * self.weight + self.bias

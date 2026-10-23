@@ -214,7 +214,7 @@ def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Call
 
     pretrained: PretrainedCheckpoint | None = None
     if pretrained_cfg is not None:
-        pretrained_config = PretrainedConfig.from_yaml(OmegaConf.to_container(pretrained_cfg, resolve=True))
+        pretrained_config = PretrainedConfig.from_yaml(OmegaConf.to_container(pretrained_cfg, resolve=True))  # type: ignore[arg-type]
         pretrained = PretrainedCheckpoint.load(pretrained_config)
         pretrained.apply_architecture(config)
 

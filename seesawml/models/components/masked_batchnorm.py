@@ -5,7 +5,7 @@ from torch.nn.modules.batchnorm import _BatchNorm
 
 
 def masked_batch_norm(
-    input: torch.Tensor,
+    x: torch.Tensor,
     mask: torch.Tensor,
     weight: torch.Tensor | None,
     bias: torch.Tensor | None,
@@ -23,22 +23,22 @@ def masked_batch_norm(
     if not training and (running_mean is None or running_var is None):
         raise ValueError("Expected running_mean and running_var to be not None when training=False")
 
-    num_dims = len(input.shape[2:])
-    _dims = (0,) + tuple(range(-num_dims, 0))
+    num_dims = len(x.shape[2:])
+    _dims = (0, *range(-num_dims, 0))
     _slice = (None, ...) + (None,) * num_dims
 
     # Replace masked (padded) positions with zeros so they don't contribute to
     # statistics or produce extreme values during normalization
     mask_bool = mask > 0.5
-    input = torch.where(mask_bool, input, torch.zeros_like(input))
+    x = torch.where(mask_bool, x, torch.zeros_like(x))
 
     if training:
         num_elements = mask.sum(_dims)
         # A channel without an entry in this batch has no statistics, its running statistics stay.
         has_elements = num_elements > 0
         num_elements = num_elements.clamp(min=1)
-        mean = input.sum(_dims) / num_elements  # (C,)
-        centered = torch.where(mask_bool, input - mean[_slice], torch.zeros_like(input))
+        mean = x.sum(_dims) / num_elements  # (C,)
+        centered = torch.where(mask_bool, x - mean[_slice], torch.zeros_like(x))
         var = centered.pow(2).sum(_dims) / num_elements  # (C,)
 
         if running_mean is not None:
@@ -53,7 +53,7 @@ def masked_batch_norm(
             raise RuntimeError("Expected running_mean and running_var to be not None when training=False")
 
         mean, var = running_mean, running_var
-        centered = torch.where(mask_bool, input - mean[_slice], torch.zeros_like(input))
+        centered = torch.where(mask_bool, x - mean[_slice], torch.zeros_like(x))
 
     # Normalize only valid (unmasked) positions. torch.where avoids large
     # intermediate values on masked positions that cause NaN gradients
@@ -77,11 +77,11 @@ class _MaskedBatchNorm(_BatchNorm):
         track_running_stats: bool = True,
         train_with_running_stats: bool = False,
     ) -> None:
-        super(_MaskedBatchNorm, self).__init__(num_features, eps, momentum, affine, track_running_stats)
+        super().__init__(num_features, eps, momentum, affine, track_running_stats)
         self.train_with_running_stats = bool(train_with_running_stats)
 
-    def forward(self, input: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        self._check_input_dim(input)
+    def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+        self._check_input_dim(x)
         if mask is not None:
             self._check_input_dim(mask)
 
@@ -92,12 +92,12 @@ class _MaskedBatchNorm(_BatchNorm):
             exponential_average_factor = self.momentum
 
         if self.training and self.track_running_stats:
-            if self.num_batches_tracked is not None:  # type: ignore
+            if self.num_batches_tracked is not None:
                 # In place, like `nn.BatchNorm`: DDP broadcasts the buffer tensors it cached at
                 # construction, a rebound attribute would leave that copy behind
-                self.num_batches_tracked.add_(1)  # type: ignore
+                self.num_batches_tracked.add_(1)
                 if self.momentum is None:  # use cumulative moving average, a tensor so that it does not sync the GPU
-                    exponential_average_factor = 1.0 / self.num_batches_tracked  # type: ignore
+                    exponential_average_factor = 1.0 / self.num_batches_tracked
                 else:  # use exponential moving average
                     exponential_average_factor = self.momentum
 
@@ -112,10 +112,10 @@ class _MaskedBatchNorm(_BatchNorm):
         # evaluation apply the same transform whatever the batch holds. Without a mask every entry counts: one
         # update path keeps one variance convention (biased) and the momentum on the device.
         if self.training and self.track_running_stats and self.train_with_running_stats:
-            update_mask = mask if mask is not None else torch.ones_like(input[:, :1])
+            update_mask = mask if mask is not None else torch.ones_like(x[:, :1])
             with torch.no_grad():
                 masked_batch_norm(
-                    input,
+                    x,
                     update_mask,
                     None,
                     None,
@@ -135,7 +135,7 @@ class _MaskedBatchNorm(_BatchNorm):
             # The momentum moves the buffers only with the batch statistics, `float` of a tensor would sync the GPU.
             momentum = float(exponential_average_factor) if bn_training else 0.0
             return F.batch_norm(
-                input,
+                x,
                 # If buffers are not to be tracked, ensure that they won't be updated
                 self.running_mean if not self.training or self.track_running_stats else None,
                 self.running_var if not self.training or self.track_running_stats else None,
@@ -147,7 +147,7 @@ class _MaskedBatchNorm(_BatchNorm):
             )
         else:
             return masked_batch_norm(
-                input,
+                x,
                 mask,
                 self.weight,
                 self.bias,
@@ -182,7 +182,7 @@ class MaskedBatchNorm1d(nn.BatchNorm1d, _MaskedBatchNorm):
         track_running_stats: bool = True,
         train_with_running_stats: bool = False,
     ) -> None:
-        super(MaskedBatchNorm1d, self).__init__(
+        super().__init__(
             num_features,
             eps,
             momentum,
@@ -210,7 +210,7 @@ class MaskedBatchNorm2d(nn.BatchNorm2d, _MaskedBatchNorm):
         affine: bool = True,
         track_running_stats: bool = True,
     ) -> None:
-        super(MaskedBatchNorm2d, self).__init__(num_features, eps, momentum, affine, track_running_stats)
+        super().__init__(num_features, eps, momentum, affine, track_running_stats)
 
 
 class MaskedBatchNorm3d(nn.BatchNorm3d, _MaskedBatchNorm):
@@ -231,4 +231,4 @@ class MaskedBatchNorm3d(nn.BatchNorm3d, _MaskedBatchNorm):
         affine: bool = True,
         track_running_stats: bool = True,
     ) -> None:
-        super(MaskedBatchNorm3d, self).__init__(num_features, eps, momentum, affine, track_running_stats)
+        super().__init__(num_features, eps, momentum, affine, track_running_stats)

@@ -554,7 +554,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
         hidden_dim : int
             Shared linear width (the dim of the feed-forward stack).
         num_heads : int
-            Output width — must match the encoder's number of attention heads
+            Output width - must match the encoder's number of attention heads
             so the result is consumable as a per-head additive bias.
         num_layers : int, optional
             Number of biases returned (one per encoder layer when `> 1`). Each

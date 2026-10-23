@@ -13,14 +13,13 @@ from __future__ import annotations
 
 import pytest
 import torch
-from torch import Tensor
-
 from seesawml.models.attention.rank3_attention.attention import (
     HigherOrderAttention,
     Rank3ClassAttend,
     Rank3ClassAttentionBlock,
 )
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
+from torch import Tensor
 
 # ---- default dimensions ----
 B, N, D, H, d_h = 2, 5, 16, 2, 8
@@ -152,7 +151,7 @@ class TestPairMask:
 
 
 # =========================================================================
-# Rank3ClassAttend.forward — shape and no NaN
+# Rank3ClassAttend.forward - shape and no NaN
 # =========================================================================
 
 
@@ -410,7 +409,7 @@ class TestRank3ClassAttendBias:
 
 
 # =========================================================================
-# Rank3ClassAttentionBlock.forward — shape
+# Rank3ClassAttentionBlock.forward - shape
 # =========================================================================
 
 
@@ -791,7 +790,7 @@ class TestProductOfExpertsValidity:
 
 
 # =========================================================================
-# _dispatch_rank2 — rank-2 only path
+# _dispatch_rank2 - rank-2 only path
 # =========================================================================
 
 

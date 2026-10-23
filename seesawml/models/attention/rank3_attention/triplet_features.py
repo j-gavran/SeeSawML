@@ -2,12 +2,12 @@
 
 Provides:
 - ``TripletFeaturesCalculator``: rank-3 physics features for particle triplets.
-- ``TripletFeaturesEmbedder``: MLP embedding → per-head rank-3 bias (Conv1d).
+- ``TripletFeaturesEmbedder``: MLP embedding -> per-head rank-3 bias (Conv1d).
 - ``LinearTripletFeaturesEmbedder``: Fast Linear-based alternative.
 
 Performance notes (vs. original implementation):
-- m²_ijk computed from pairwise decomposition — avoids (B, N, N, N, 4) tensor
-- Dalitz uses ``torch.minimum``/``torch.maximum`` — avoids ``torch.sort``
+- m^2_ijk computed from pairwise decomposition - avoids (B, N, N, N, 4) tensor
+- Dalitz uses ``torch.minimum``/``torch.maximum`` - avoids ``torch.sort``
 - ``LinearTripletFeaturesEmbedder`` uses ``nn.Linear`` (cuBLAS) instead of
   ``nn.Conv1d`` (cuDNN), ~5x faster for pointwise (kernel_size=1) operations
 """
@@ -31,11 +31,11 @@ class TripletFeaturesCalculator(nn.Module):
 
     Available quantities:
 
-    - ``ln_m_ijk``: log triplet invariant mass ``0.5 * ln(1 + max(m²_ijk, ε))``
-    - ``dalitz_1``, ``dalitz_2``: sorted Dalitz variables ``m²_ij / m²_ijk``
-    - ``stp``: scalar triple product ``ε_{μνρσ} p^μ_i p^nu_j p^rho_k n^sigma``
-      (parity-odd, beam axis n = ẑ)
-    - ``helicity_angle``: ``cos θ_h`` of particle *j* in the (j,k) rest frame
+    - ``ln_m_ijk``: log triplet invariant mass ``0.5 * ln(1 + max(m^2_ijk, eps))``
+    - ``dalitz_1``, ``dalitz_2``: sorted Dalitz variables ``m^2_ij / m^2_ijk``
+    - ``stp``: scalar triple product ``eps_{mu nu rho sigma} p^mu_i p^nu_j p^rho_k n^sigma``
+      (parity-odd, beam axis n = z_hat)
+    - ``helicity_angle``: ``cos theta_h`` of particle *j* in the (j,k) rest frame
       relative to the P_ijk direction
 
     Input: ``pt, eta, phi, energy`` each ``(B, N)``; ``mask (B, N)`` True=padded.
@@ -94,25 +94,25 @@ class TripletFeaturesCalculator(nn.Module):
             Shape ``(B, N, N, N)`` bool, ``True`` = any index padded.
 
         """
-        B, N = pt.shape
+        _B, N = pt.shape
         eps = self.epsilon
 
         # --- Pairwise quantities ---
         p4 = compute_4momenta(pt, eta, phi, energy)  # (B, N, 4)
         m2_ij = compute_pairwise_invariant_mass_sq(p4)  # (B, N, N)
-        # Individual particle mass²: m²_i = E² - |p|²
+        # Individual particle mass^2: m^2_i = E^2 - |p|^2
         m2_i = p4[..., 0].square() - p4[..., 1].square() - p4[..., 2].square() - p4[..., 3].square()  # (B, N)
-        # Triplet mass² from pairwise decomposition:
-        #   m²_ijk = m²_ij + m²_ik + m²_jk - m²_i - m²_j - m²_k
-        # All O(N²) or O(N) terms broadcast to (B, N, N, N).
+        # Triplet mass^2 from pairwise decomposition:
+        #   m^2_ijk = m^2_ij + m^2_ik + m^2_jk - m^2_i - m^2_j - m^2_k
+        # All O(N^2) or O(N) terms broadcast to (B, N, N, N).
         # NO (B, N, N, N, 4) intermediate!
         m2_ijk = (
-            m2_ij[:, :, :, None]  # m²(i,j) broadcast over k
-            + m2_ij[:, :, None, :]  # m²(i,k) broadcast over j
-            + m2_ij[:, None, :, :]  # m²(j,k) broadcast over i
-            - m2_i[:, :, None, None]  # m²_i
-            - m2_i[:, None, :, None]  # m²_j
-            - m2_i[:, None, None, :]  # m²_k
+            m2_ij[:, :, :, None]  # m^2(i,j) broadcast over k
+            + m2_ij[:, :, None, :]  # m^2(i,k) broadcast over j
+            + m2_ij[:, None, :, :]  # m^2(j,k) broadcast over i
+            - m2_i[:, :, None, None]  # m^2_i
+            - m2_i[:, None, :, None]  # m^2_j
+            - m2_i[:, None, None, :]  # m^2_k
         )  # (B, N, N, N)
 
         # --- Triplet mask ---
@@ -160,12 +160,12 @@ class TripletFeaturesCalculator(nn.Module):
     def _compute_dalitz(m2_ij: Tensor, m2_ijk: Tensor) -> tuple[Tensor, Tensor]:
         """Sorted Dalitz variables via min/max (no ``torch.sort``, no ``torch.stack``).
 
-        For 3 values, sorting via elementwise min/max/sum is ~3× faster
+        For 3 values, sorting via elementwise min/max/sum is ~3x faster
         than ``torch.sort`` which invokes a full radix sort kernel.
         """
-        m2_safe = m2_ijk.clamp(min=1.0)  # at least 1 GeV²
+        m2_safe = m2_ijk.clamp(min=1.0)  # at least 1 GeV^2
 
-        # Three ratios via broadcast — no .expand_as(), no torch.stack
+        # Three ratios via broadcast - no .expand_as(), no torch.stack
         r_ij = (m2_ij[:, :, :, None] / m2_safe).clamp(0.0, 1.0)
         r_ik = (m2_ij[:, :, None, :] / m2_safe).clamp(0.0, 1.0)
         r_jk = (m2_ij[:, None, :, :] / m2_safe).clamp(0.0, 1.0)
@@ -189,8 +189,8 @@ class TripletFeaturesCalculator(nn.Module):
         E_j & px_j & py_j \\\\ E_k & px_k & py_k \\end{pmatrix}
         $$
 
-        Antisymmetric under j ↔ k (parity-odd).  Transformed via
-        ``signed_log1p`` to compress GeV³ dynamic range.
+        Antisymmetric under j <-> k (parity-odd).  Transformed via
+        ``signed_log1p`` to compress GeV^3 dynamic range.
         """
         E = p4[..., 0]  # (B, N)
         px = p4[..., 1]
@@ -212,16 +212,16 @@ class TripletFeaturesCalculator(nn.Module):
         For triplet (i, j, k):
 
         1. Compute P_jk = p_j + p_k
-        2. Boost p_j into the P_jk rest frame → p'_j
-        3. Boost p_i into the P_jk rest frame → p'_i
-        4. cos θ_h = angle between p'_j and p'_i
+        2. Boost p_j into the P_jk rest frame -> p'_j
+        3. Boost p_i into the P_jk rest frame -> p'_i
+        4. cos theta_h = angle between p'_j and p'_i
 
         In the P_jk rest frame, p'_j + p'_k = 0, so the spatial part of
         P_ijk = p_i + p_j + p_k equals p'_i. Using p'_i as the reference
         direction (instead of lab-frame P_ijk) makes the result Lorentz-
         invariant.
 
-        This encodes spin correlations of the (j,k) pair — the pair that
+        This encodes spin correlations of the (j,k) pair - the pair that
         rank-3 attention weights over.
         """
         E = p4[..., 0]  # (B, N)
@@ -235,18 +235,18 @@ class TripletFeaturesCalculator(nn.Module):
         py_jk = py[:, :, None] + py[:, None, :]
         pz_jk = pz[:, :, None] + pz[:, None, :]
 
-        # Boost velocity β = p⃗_jk / E_jk  (boost INTO P_jk rest frame)
+        # Boost velocity beta = p_jk / E_jk  (boost INTO P_jk rest frame)
         E_jk_safe = E_jk.clamp(min=eps)
         beta_x = px_jk / E_jk_safe
         beta_y = py_jk / E_jk_safe
         beta_z = pz_jk / E_jk_safe
         beta_sq = (beta_x.square() + beta_y.square() + beta_z.square()).clamp(min=eps * eps)
 
-        # γ = 1 / √(1 - β²)
+        # gamma = 1 / sqrt(1 - beta^2)
         gamma = (1.0 - beta_sq).clamp(min=eps * eps).rsqrt()
 
-        # --- Boost p_j into (j,k) rest frame → p'_j ---
-        # p_j: (B, N_j) → (B, N_j, 1) for broadcasting with k-dim
+        # --- Boost p_j into (j,k) rest frame -> p'_j ---
+        # p_j: (B, N_j) -> (B, N_j, 1) for broadcasting with k-dim
         pj_x = px[:, :, None]
         pj_y = py[:, :, None]
         pj_z = pz[:, :, None]
@@ -262,20 +262,20 @@ class TripletFeaturesCalculator(nn.Module):
         # |p'_j| in rest frame
         p_boosted_mag = (pj_bx.square() + pj_by.square() + pj_bz.square()).clamp(min=eps * eps).sqrt()
 
-        # --- cos θ_h via scalar-product decomposition ---
-        # We need p'_j · p'_i and |p'_i|, where p'_i is p_i boosted into
+        # --- cos theta_h via scalar-product decomposition ---
+        # We need p'_j * p'_i and |p'_i|, where p'_i is p_i boosted into
         # the P_jk rest frame.  Instead of materialising the full (B,N,N,N,3)
         # boosted vectors, we decompose the dot products:
         #
-        #   p'_a = p_a + β·[(γ-1)/β²·(p_a·β) - γ·E_a]
+        #   p'_a = p_a + beta*[(gamma-1)/beta^2*(p_a*beta) - gamma*E_a]
         #
-        #   p'_j · p'_i = (p_j + β·c_j) · (p_i + β·c_i)
-        #               = p_j·p_i + c_j·(β·p_i) + c_i·(β·p_j) + c_j·c_i·β²
+        #   p'_j * p'_i = (p_j + beta*c_j) * (p_i + beta*c_i)
+        #               = p_j*p_i + c_j*(beta*p_i) + c_i*(beta*p_j) + c_j*c_i*beta^2
         #
-        # where c_a = (γ-1)/β²·(p_a·β) - γ·E_a is a scalar per (a, j, k).
+        # where c_a = (gamma-1)/beta^2*(p_a*beta) - gamma*E_a is a scalar per (a, j, k).
 
-        # Boost coefficient for particle i: c_i = (γ-1)/β²·(p_i·β) - γ·E_i
-        # Output shape: (B, Ni, Nj, Nk) — β is (B, Nj, Nk) from the (j,k) pair.
+        # Boost coefficient for particle i: c_i = (gamma-1)/beta^2*(p_i*beta) - gamma*E_i
+        # Output shape: (B, Ni, Nj, Nk) - beta is (B, Nj, Nk) from the (j,k) pair.
         pi_dot_beta = (
             px[:, :, None, None] * beta_x[:, None, :, :]
             + py[:, :, None, None] * beta_y[:, None, :, :]
@@ -284,26 +284,26 @@ class TripletFeaturesCalculator(nn.Module):
         gm1_over_b2 = (gamma[:, None, :, :] - 1.0) / beta_sq[:, None, :, :]
         coeff_i = gm1_over_b2 * pi_dot_beta - gamma[:, None, :, :] * E[:, :, None, None]
 
-        # Broadcast boost coefficient for particle j: (B, Nj, Nk) → (B, 1, Nj, Nk)
+        # Broadcast boost coefficient for particle j: (B, Nj, Nk) -> (B, 1, Nj, Nk)
         cj = coeff_j[:, None, :, :]
         ci = coeff_i
 
-        # p'_j · p'_i via expansion of the boost formula:
-        #   p'_a = p_a + β·c_a, so p'_j·p'_i = p_j·p_i + c_j(β·p_i) + c_i(β·p_j) + c_j·c_i·β²
+        # p'_j * p'_i via expansion of the boost formula:
+        #   p'_a = p_a + beta*c_a, so p'_j*p'_i = p_j*p_i + c_j(beta*p_i) + c_i(beta*p_j) + c_j*c_i*beta^2
         #
-        # Lab-frame p_j · p_i:  j-index → dim 2, i-index → dim 1
+        # Lab-frame p_j * p_i:  j-index -> dim 2, i-index -> dim 1
         lab_dot_ji = (
             px[:, None, :, None] * px[:, :, None, None]
             + py[:, None, :, None] * py[:, :, None, None]
             + pz[:, None, :, None] * pz[:, :, None, None]
         )  # (B, Ni, Nj, Nk)
 
-        # β · p_j = pj_dot_beta: (B, Nj, Nk) → (B, 1, Nj, Nk)
+        # beta * p_j = pj_dot_beta: (B, Nj, Nk) -> (B, 1, Nj, Nk)
         pj_dot_beta_broad = pj_dot_beta[:, None, :, :]
 
         dot = lab_dot_ji + cj * pi_dot_beta + ci * pj_dot_beta_broad + cj * ci * beta_sq[:, None, :, :]
 
-        # |p'_i|² = |p_i|² + 2·c_i·(β·p_i) + c_i²·β²
+        # |p'_i|^2 = |p_i|^2 + 2*c_i*(beta*p_i) + c_i^2*beta^2
         pi_sq = (px.square() + py.square() + pz.square())[:, :, None, None]
         pi_boosted_mag = (
             (pi_sq + 2.0 * ci * pi_dot_beta + ci.square() * beta_sq[:, None, :, :]).clamp(min=eps * eps).sqrt()
@@ -316,12 +316,12 @@ class TripletFeaturesCalculator(nn.Module):
 class TripletFeaturesEmbedder(nn.Module):
     """Embed triplet features into per-head rank-3 attention biases.
 
-    Flattens ``(B, N, N, N, C)`` → ``(B, C, N³)`` for Conv1d processing,
+    Flattens ``(B, N, N, N, C)`` -> ``(B, C, N^3)`` for Conv1d processing,
     then reshapes back to ``(B, H, N, N, N)``.
 
     .. note::
 
-        Prefer [`LinearTripletFeaturesEmbedder`][] for new models — it
+        Prefer [`LinearTripletFeaturesEmbedder`][] for new models - it
         uses ``nn.Linear`` (cuBLAS) instead of ``nn.Conv1d`` (cuDNN) and is
         ~20% faster for the same architecture.
     """
@@ -341,7 +341,7 @@ class TripletFeaturesEmbedder(nn.Module):
         triplet_mask : Tensor
             Shape ``(B, N, N, N)`` bool, ``True`` = padded.
         chunk_size : int
-            Max batch size per chunk to avoid OOM on the ``(B, N³, hidden)``
+            Max batch size per chunk to avoid OOM on the ``(B, N^3, hidden)``
             intermediates. Set to 0 to disable chunking.
 
         Returns
@@ -353,11 +353,11 @@ class TripletFeaturesEmbedder(nn.Module):
         B, N = features.shape[0], features.shape[1]
         C = features.shape[-1]
 
-        # (B, N, N, N, C) -> (B, N³, C)
+        # (B, N, N, N, C) -> (B, N^3, C)
         x = features.reshape(B, N * N * N, C)
 
         if chunk_size <= 0 or chunk_size >= B:
-            x = self.embed(x)  # (B, N³, H)
+            x = self.embed(x)  # (B, N^3, H)
         else:
             chunks = []
             for start in range(0, B, chunk_size):
@@ -365,7 +365,7 @@ class TripletFeaturesEmbedder(nn.Module):
                 chunks.append(self.embed(x[start:end]))
             x = torch.cat(chunks, dim=0)
 
-        # (B, N³, H) -> (B, H, N, N, N)
+        # (B, N^3, H) -> (B, H, N, N, N)
         bias = x.reshape(B, N, N, N, self.output_dim).permute(0, 4, 1, 2, 3)
         bias = bias.masked_fill(triplet_mask.unsqueeze(1), 0.0)
 
@@ -382,7 +382,7 @@ class LinearTripletFeaturesEmbedder(nn.Module):
 
     Uses ``nn.Linear`` (cuBLAS, ~20% faster than Conv1d for pointwise ops)
     with ``nn.BatchNorm1d`` for input normalisation.  Operates in
-    channels-last ``(B*N³, C)`` format throughout, avoiding the permute
+    channels-last ``(B*N^3, C)`` format throughout, avoiding the permute
     needed by the Conv1d path.
 
     Parameters
@@ -390,7 +390,7 @@ class LinearTripletFeaturesEmbedder(nn.Module):
     input_dim : int
         Number of input feature channels.
     hidden_dim : int
-        Hidden layer width.  For 6 input features → 4 heads, ``16``-``32``
+        Hidden layer width.  For 6 input features -> 4 heads, ``16``-``32``
         is sufficient (original used 64 which is overkill).
     num_heads : int
         Output dimension = number of attention heads.
@@ -448,11 +448,11 @@ class LinearTripletFeaturesEmbedder(nn.Module):
         B, N = features.shape[0], features.shape[1]
         H = self.output_dim
 
-        # Flatten: (B, N, N, N, C) → (B*N³, C)
+        # Flatten: (B, N, N, N, C) -> (B*N^3, C)
         x = features.reshape(B * N * N * N, features.shape[-1])
         flat_mask = triplet_mask.reshape(B * N * N * N)
 
-        # Validity mask for MaskedBatchNorm1d: (B*N³, 1), 1.0 = valid, 0.0 = padded
+        # Validity mask for MaskedBatchNorm1d: (B*N^3, 1), 1.0 = valid, 0.0 = padded
         valid_mask = (~flat_mask).unsqueeze(-1).float()
 
         if chunk_size <= 0 or chunk_size >= B:
@@ -467,7 +467,7 @@ class LinearTripletFeaturesEmbedder(nn.Module):
                 chunks.append(self._apply_net(x[sl], valid_mask[sl]))
             x = torch.cat(chunks, dim=0)
 
-        # Reshape: (B*N³, H) → (B, H, N, N, N)
+        # Reshape: (B*N^3, H) -> (B, H, N, N, N)
         bias = x.reshape(B, N, N, N, H).permute(0, 4, 1, 2, 3)
         bias = bias.masked_fill(triplet_mask.unsqueeze(1), 0.0)
 

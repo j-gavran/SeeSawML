@@ -4,6 +4,7 @@ import argparse
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -108,7 +109,7 @@ class CheckpointEnsemble(nn.Module):
         super().train(False)
         return self
 
-    def __getattr__(self, name: str):
+    def __getattr__(self, name: str) -> Any:
         """Delegate unknown attributes to the first member.
 
         The inference stack reads backbone attributes (`composer`,

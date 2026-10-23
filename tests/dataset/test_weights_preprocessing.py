@@ -9,7 +9,6 @@ import pytest
 import torch
 from omegaconf import OmegaConf
 from pytdigest import TDigest
-
 from seesawml.preprocessing import weights as weights_module
 from seesawml.utils.constants import METADATA_MODALITY
 
@@ -36,7 +35,7 @@ class _Builder:
         return self.batches[source.name]
 
 
-def _source(name: str, source_id: int = 0) -> SimpleNamespace:
+def _source(name: str, source_id: int = 0) -> Any:
     return SimpleNamespace(name=name, source_id=source_id)
 
 
@@ -99,7 +98,7 @@ def _run_weights(
 def test_singleton_median_is_absolute_weight(monkeypatch: pytest.MonkeyPatch) -> None:
     _disable_progress(monkeypatch)
     source = _source("singleton")
-    builder = _Builder({"singleton": [_batch([1], [-7.5])]})
+    builder: Any = _Builder({"singleton": [_batch([1], [-7.5])]})
 
     *_, digests = weights_module._accumulate_per_source(source, builder)
 
@@ -110,7 +109,7 @@ def test_digest_combines_batches_and_sources(monkeypatch: pytest.MonkeyPatch) ->
     _disable_progress(monkeypatch)
     first = _source("first")
     second = _source("second")
-    builder = _Builder(
+    builder: Any = _Builder(
         {
             "first": [
                 _batch([0, 0], [1.0, -5.0]),

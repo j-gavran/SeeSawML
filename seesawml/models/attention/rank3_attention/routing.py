@@ -1,7 +1,7 @@
 """pT-hard token routing for CANDY rank-3 attention.
 
 Selects the top-k particles by pT so that rank-3 (triplet) attention
-blocks operate on O(k³) instead of O(N³).
+blocks operate on O(k^3) instead of O(N^3).
 
 Provides
 --------
@@ -21,6 +21,8 @@ from torch import Tensor, nn
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
+    from seesawml.models.embeddings.config import DenseTokenStream
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -36,7 +38,7 @@ class RoutingConfig:
     rank3_k : int
         Number of particles selected for rank-3 blocks.
     gate_init_bias : float
-        Initial bias for scatter-back gate sigmoid.  ``-3.0`` → sigma ~ 0.05.
+        Initial bias for scatter-back gate sigmoid.  ``-3.0`` -> sigma ~ 0.05.
 
     """
 
@@ -98,9 +100,8 @@ def gather_by_index(embeddings: Tensor, indices: Tensor) -> Tensor:
         ``(B, k, D)``
 
     """
-    assert embeddings.ndim == 3 and indices.ndim == 2, (
-        f"Expected embeddings (B,N,D) and indices (B,k), got {embeddings.shape} and {indices.shape}"
-    )
+    if embeddings.ndim != 3 or indices.ndim != 2:
+        raise ValueError(f"Expected embeddings (B,N,D) and indices (B,k), got {embeddings.shape} and {indices.shape}.")
     return embeddings.gather(
         1,
         indices.unsqueeze(-1).expand(-1, -1, embeddings.size(-1)),
@@ -108,10 +109,10 @@ def gather_by_index(embeddings: Tensor, indices: Tensor) -> Tensor:
 
 
 def gather_pairwise_by_index(pairwise: Tensor, indices: Tensor) -> Tensor:
-    """Gather a k×k spatial submatrix from a 4-D tensor.
+    """Gather a kxk spatial submatrix from a 4-D tensor.
 
     This codebase stores pairwise bias as ``(B, H, N, N)`` and adjacency
-    masks as ``(B, 1, N, N)`` — the channel/head dimension is axis 1 and
+    masks as ``(B, 1, N, N)`` - the channel/head dimension is axis 1 and
     the spatial dimensions to subset are axes 2 and 3.
 
     Parameters
@@ -129,10 +130,10 @@ def gather_pairwise_by_index(pairwise: Tensor, indices: Tensor) -> Tensor:
     """
     B, C, N, _ = pairwise.shape
     k = indices.size(1)
-    # Gather rows (dim 2): (B, C, N, N) → (B, C, k, N)
+    # Gather rows (dim 2): (B, C, N, N) -> (B, C, k, N)
     idx_row = indices[:, None, :, None].expand(B, C, k, N)
     gathered_rows = pairwise.gather(2, idx_row)
-    # Gather cols (dim 3): (B, C, k, N) → (B, C, k, k)
+    # Gather cols (dim 3): (B, C, k, N) -> (B, C, k, k)
     idx_col = indices[:, None, None, :].expand(B, C, k, k)
     return gathered_rows.gather(3, idx_col)
 
@@ -151,29 +152,32 @@ def scatter_back(
 
     **Important:** ``rank3_delta`` is the *residual update* produced by the
     rank-3 block (i.e. ``rank3_block_out - gathered_input``), not the full
-    block output. Passing the full output would scatter ``(1+gate)·input +
-    gate·Δ`` instead of the intended ``input + gate·Δ``.
+    block output. Passing the full output would scatter ``(1+gate)*input +
+    gate*Delta`` instead of the intended ``input + gate*Delta``.
 
     Parameters
     ----------
     particle_seq : Tensor
-        ``(B, N, D)`` — full particle sequence.
+        ``(B, N, D)`` - full particle sequence.
     rank3_delta : Tensor
-        ``(B, k, D)`` — residual update from the rank-3 block for selected
-        particles (``= block_out − gathered_input``).
+        ``(B, k, D)`` - residual update from the rank-3 block for selected
+        particles (``= block_out - gathered_input``).
     indices : Tensor
-        ``(B, k)`` — positions of selected particles in the full sequence.
+        ``(B, k)`` - positions of selected particles in the full sequence.
     gate_values : Tensor
-        ``(B, k, D)`` — per-particle, per-dimension gate from
+        ``(B, k, D)`` - per-particle, per-dimension gate from
         ``GatedScatterCombination``.
 
     Returns
     -------
     Tensor
-        ``(B, N, D)`` — enriched particle sequence.
+        ``(B, N, D)`` - enriched particle sequence.
 
     """
-    assert indices.size(1) <= particle_seq.size(1), f"k={indices.size(1)} > N={particle_seq.size(1)}"
+    if indices.size(1) > particle_seq.size(1):
+        raise ValueError(
+            f"Routing picked k={indices.size(1)} particles, more than the N={particle_seq.size(1)} in the sequence."
+        )
     gated = gate_values * rank3_delta  # (B, k, D)
     result = particle_seq.clone()
     idx = indices.unsqueeze(-1).expand_as(gated)  # (B, k, D)
@@ -197,14 +201,14 @@ class GatedScatterCombination(nn.Module):
     embed_dim : int
         Particle embedding dimension.
     gate_init_bias : float
-        Initial bias for the gate linear layer.  ``-3.0`` → σ ≈ 0.05.
+        Initial bias for the gate linear layer.  ``-3.0`` -> sigma ~ 0.05.
 
     """
 
     def __init__(self, embed_dim: int, gate_init_bias: float = -3.0) -> None:
         super().__init__()
         self.gate = nn.Linear(embed_dim, embed_dim)
-        # Small weight init so bias dominates at start (sigmoid(bias) ≈ 0.05)
+        # Small weight init so bias dominates at start (sigmoid(bias) ~ 0.05)
         nn.init.normal_(self.gate.weight, std=0.01)
         nn.init.constant_(self.gate.bias, gate_init_bias)
 
@@ -214,12 +218,12 @@ class GatedScatterCombination(nn.Module):
         Parameters
         ----------
         rank3_out : Tensor
-            ``(B, k, D)`` — output of rank-3 blocks for selected particles.
+            ``(B, k, D)`` - output of rank-3 blocks for selected particles.
 
         Returns
         -------
         Tensor
-            ``(B, k, D)`` — gate values in [0, 1].
+            ``(B, k, D)`` - gate values in [0, 1].
 
         """
         return torch.sigmoid(self.gate(rank3_out))
@@ -252,7 +256,7 @@ def _gather_3d_spatial(t: Tensor, idx: Tensor) -> Tensor:
 
 
 # ---------------------------------------------------------------------------
-# Block-as-layer adapter — pT-hard routing for Rank3AttentionBlock
+# Block-as-layer adapter - pT-hard routing for Rank3AttentionBlock
 # ---------------------------------------------------------------------------
 
 
@@ -277,7 +281,7 @@ class RoutedRank3AttentionBlock(nn.Module):
 
     When the backbone has no current kinematics (e.g. shape-only tests
     that don't go through ``ParticleTransformer.forward``) the wrapper
-    falls through to the inner block on the full stream — install
+    falls through to the inner block on the full stream - install
     behaviour stays identical to non-routed CANDY.
     """
 
@@ -304,7 +308,7 @@ class RoutedRank3AttentionBlock(nn.Module):
         # class-attention flag so the encoder's class-attn path is skipped.
         self.is_class_attention = False
 
-    def __deepcopy__(self, memo: dict) -> "RoutedRank3AttentionBlock":
+    def __deepcopy__(self, memo: dict) -> RoutedRank3AttentionBlock:
         import copy as _copy
 
         cls = self.__class__
@@ -318,7 +322,9 @@ class RoutedRank3AttentionBlock(nn.Module):
         return new
 
     @no_type_check
-    def forward(self, stream, mask=None, bias=None):
+    def forward(
+        self, stream: DenseTokenStream, mask: Tensor | None = None, bias: Tensor | None = None
+    ) -> DenseTokenStream:
         """Run the inner rank-3 block on the top-k particles by pT and scatter back."""
         from seesawml.models.embeddings.config import DenseTokenStream
 
@@ -337,7 +343,7 @@ class RoutedRank3AttentionBlock(nn.Module):
         k = int(min(self.routing_k, n_main))
         topk_main = torch.topk(masked_pt, k=k, dim=1).indices  # (B, k), main-slice indices
 
-        # main-slice indices → full-stream indices via the backbone's scatter_index
+        # main-slice indices -> full-stream indices via the backbone's scatter_index
         scatter_b = scatter_index.unsqueeze(0).expand(B, -1).to(topk_main.device)  # (B, N_main)
         full_idx = torch.gather(scatter_b, 1, topk_main)  # (B, k)
 
@@ -381,7 +387,7 @@ class RoutedRank3AttentionBlock(nn.Module):
         )
 
         bias_for_inner: Tensor | None = (
-            gathered_bias[0] if isinstance(gathered_bias, list) and len(gathered_bias) > 0 else gathered_bias  # type: ignore[assignment]
+            gathered_bias[0] if isinstance(gathered_bias, list) and len(gathered_bias) > 0 else gathered_bias
         )
 
         out_stream = self.inner(
@@ -392,9 +398,9 @@ class RoutedRank3AttentionBlock(nn.Module):
             triplet_mask_override=triplet_mask_g,
         )
 
-        # The inner block returns `gathered + Δ` (input + residual update).
-        # Gating must apply to the residual Δ alone, otherwise we scatter
-        # (1 + gate)·input + gate·Δ instead of the intended input + gate·Δ.
+        # The inner block returns `gathered + Delta` (input + residual update).
+        # Gating must apply to the residual Delta alone, otherwise we scatter
+        # (1 + gate)*input + gate*Delta instead of the intended input + gate*Delta.
         delta_pure = out_stream.tokens - gathered_tokens  # (B, k, D)
         gate = self.scatter_combiner(delta_pure)  # (B, k, D)
         new_tokens = scatter_back(stream.tokens, delta_pure, full_idx, gate)

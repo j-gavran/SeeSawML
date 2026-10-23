@@ -74,6 +74,7 @@ def test_build_head_applies_detach_features() -> None:
     x = torch.randn(4, 8, requires_grad=True)
     head(x).sum().backward()
     assert x.grad is None
+    assert isinstance(head.fc_out, torch.nn.Linear)
     assert head.fc_out.weight.grad is not None
 
 

@@ -1,5 +1,4 @@
 import pytest
-
 from seesawml.scripts.renumber_piles import apply_renumbering, pile_files, plan_renumbering
 
 
@@ -93,7 +92,7 @@ def test_a_directory_without_piles_raises(tmp_path):
     empty = tmp_path / "val"
     empty.mkdir()
 
-    with pytest.raises(RuntimeError, match="no p<index>.hdf5"):
+    with pytest.raises(RuntimeError, match=r"no p<index>.hdf5"):
         plan_renumbering([train, empty], start=0)
 
 

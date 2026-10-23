@@ -1,4 +1,4 @@
-"""Smoke tests for ``routing.py`` — pT-hard token-routing helpers.
+"""Smoke tests for ``routing.py`` - pT-hard token-routing helpers.
 
 The file is restored as a back-compat utility: ``RoutingConfig``,
 ``GatedScatterCombination``, and the ``gather_by_index`` /
@@ -17,7 +17,6 @@ from __future__ import annotations
 import pytest
 import torch
 from omegaconf import OmegaConf
-
 from seesawml.models.attention.rank3_attention.routing import (
     GatedScatterCombination,
     RoutingConfig,
@@ -116,10 +115,10 @@ def test_scatter_back_adds_gated_delta() -> None:
 
 def test_gated_scatter_combination_init_bias_drives_sigmoid_near_zero() -> None:
     gsc = GatedScatterCombination(embed_dim=D, gate_init_bias=-3.0)
-    x = torch.zeros(B, K, D)  # zero input → output = σ(bias) ≈ σ(-3) ≈ 0.047
+    x = torch.zeros(B, K, D)  # zero input -> output = sigma(bias) ~ sigma(-3) ~ 0.047
     gate = gsc(x)
     assert gate.shape == (B, K, D)
-    assert (gate < 0.1).all(), f"σ(-3) ≈ 0.047 but max gate value is {gate.max().item():.3f}"
+    assert (gate < 0.1).all(), f"sigma(-3) ~ 0.047 but max gate value is {gate.max().item():.3f}"
 
 
 def test_gated_scatter_combination_gradient_flows() -> None:

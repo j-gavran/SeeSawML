@@ -1,4 +1,5 @@
-from typing import Sequence, cast
+from collections.abc import Sequence
+from typing import Any, cast
 
 import torch
 from torch import nn
@@ -234,7 +235,7 @@ class VarlenAttentionBlock(_AttentionBlockBase):
 
     _attention_cls: type[_AttentionBase] = VarlenAttention
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         if kwargs.get("class_attention", False):
             raise ValueError("VarlenAttentionBlock does not support class_attention. Use AttentionBlock.")
 
@@ -384,7 +385,7 @@ class VarlenAttentionEncoder(AttentionEncoder):
 
     _block_cls: type[nn.Module] = VarlenAttentionBlock
 
-    def __init__(self, *args, class_attention: bool = False, **kwargs) -> None:
+    def __init__(self, *args: Any, class_attention: bool = False, **kwargs: Any) -> None:
         if class_attention:
             raise ValueError("VarlenAttentionEncoder does not support class_attention!")
 

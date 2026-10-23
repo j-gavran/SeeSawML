@@ -64,7 +64,7 @@ def _make_specs(
     """Build a ParticleAttentionConfig.
 
     ``only_modalities``: when set, only those modality names get a
-    spec — the others become non-participating. Used to exercise
+    spec - the others become non-participating. Used to exercise
     partial-participation tests.
     """
     if only_modalities is None:
@@ -359,8 +359,8 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
         seed=99,
     )
 
-    pt, eta, phi, energy, invalid, modality_ids, _flavor = model._extract_kinematics_varlen(batch)
-    B, N = pt.shape
+    pt, _eta, _phi, _energy, invalid, modality_ids, _flavor = model._extract_kinematics_varlen(batch)
+    B, _N = pt.shape
     assert B == 4
 
     # Participating modality (jets) has index 0 in `_modality_index`;
@@ -368,7 +368,7 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
     # because `invalid=True` zeros their downstream effect.
     jet_idx = model._modality_index["jets"]
 
-    # Every non-invalid position must correspond to a jet — partial
+    # Every non-invalid position must correspond to a jet - partial
     # participation should only have jet kinematics show up.
     valid_mask = ~invalid
     valid_modalities = modality_ids[valid_mask]

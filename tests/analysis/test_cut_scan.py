@@ -9,7 +9,6 @@ import pytest
 from f9columnar.utils.helpers import dump_pickle
 from hist import Hist
 from omegaconf import OmegaConf
-
 from seesawml.analysis.cut_scan import (
     CutScanSettings,
     render_json,
@@ -161,7 +160,7 @@ def test_settings_check_the_plot() -> None:
     with pytest.raises(ValueError, match="'SR', which has 2 blocks"):
         settings(regions={"all": "SR"}).check_plot(plot)
 
-    with pytest.raises(ValueError, match="inputs.Run2 names 'combined', which is not an input of the plot"):
+    with pytest.raises(ValueError, match=r"inputs.Run2 names 'combined', which is not an input of the plot"):
         settings(inputs={"Run2": ["SLT", "combined"]}).check_plot(plot)
 
     with pytest.raises(ValueError, match="give the entry of each mass with"):
@@ -170,7 +169,7 @@ def test_settings_check_the_plot() -> None:
     with pytest.raises(ValueError, match="inputs is empty"):
         settings(inputs={})
 
-    with pytest.raises(ValueError, match="inputs.Run2 is empty"):
+    with pytest.raises(ValueError, match=r"inputs.Run2 is empty"):
         settings(inputs={"Run2": []})
 
     for fraction in (0.0, 1.5):

@@ -1,1 +1,1 @@
-from seesawml import registry  # noqa: F401  - expose `seesawml.registry`
+from seesawml import registry  # expose `seesawml.registry`

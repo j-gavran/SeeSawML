@@ -205,7 +205,7 @@ def _flash_attn2_or_skip():
 
     try:
         return _flash_attn_kernel()
-    except Exception as err:  # hub unreachable / no matching build
+    except Exception as err:  # noqa: BLE001 - hub unreachable or no matching build
         pytest.skip(f"kernels-community/flash-attn2 unavailable: {err}")
 
 

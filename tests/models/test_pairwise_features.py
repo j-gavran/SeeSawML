@@ -1443,7 +1443,9 @@ def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
         expected = (rows[keep[:, c], c] - rows[keep[:, c], c].mean()) / rows[keep[:, c], c].std(unbiased=False)
         torch.testing.assert_close(live, expected, atol=1e-3, rtol=1e-3)
     assert torch.equal(out[~keep], torch.zeros(int((~keep).sum())))
-    assert int(embedder.input_norm.num_batches_tracked) == 1
+    norm = embedder.input_norm
+    assert norm is not None and norm.num_batches_tracked is not None
+    assert int(norm.num_batches_tracked) == 1
 
     # the bias at init is O(1) instead of O(3) with the raw MeV logs
     plain = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=False).eval()
@@ -1467,6 +1469,7 @@ def test_input_norm_trains_with_the_running_statistics() -> None:
     trained = embedder._normalise(second, keep)
 
     norm = embedder.input_norm
+    assert norm is not None and norm.num_batches_tracked is not None
     assert int(norm.num_batches_tracked) == 2
     torch.testing.assert_close(norm.running_mean, (first.mean(0) + second.mean(0)) / 2, atol=1e-4, rtol=1e-4)
     expected_var = (first.var(0, unbiased=False) + second.var(0, unbiased=False)) / 2
@@ -1508,6 +1511,7 @@ def test_masked_batch_norm_keeps_the_statistics_of_a_channel_without_entries(tra
     batch = torch.randn(1, 2, 200) * 3.0 + 5.0
     norm = MaskedBatchNorm1d(2, momentum=None, train_with_running_stats=train_with_running_stats).train()
     norm(batch, torch.ones(1, 2, 200))
+    assert norm.running_mean is not None and norm.running_var is not None
     running_mean, running_var = norm.running_mean.clone(), norm.running_var.clone()
 
     # channel 1 has no entry in the second batch
@@ -1560,6 +1564,7 @@ def test_input_norm_eval_paths_agree_with_running_statistics() -> None:
         pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
         embedder.pair_forward(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
     norm = embedder.input_norm
+    assert norm is not None and norm.num_batches_tracked is not None and norm.running_mean is not None
     assert int(norm.num_batches_tracked) == 20
     assert norm.running_mean.abs().max() > 0.5  # the statistics moved off their init
 
@@ -1584,9 +1589,8 @@ def test_input_norm_survives_the_ema_callback() -> None:
     """The running statistics are buffers: `AveragedModel(use_buffers=False)` copies them from
     the live model at every update, so the checkpointed average carries the current ones, and
     the callback's parameter-only validation swap leaves the live model's statistics in place."""
-    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
-
     from seesawml.training.ema import EMACallback
+    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
     torch.manual_seed(3)
     pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
@@ -1595,7 +1599,9 @@ def test_input_norm_survives_the_ema_callback() -> None:
     callback = EMACallback(window_steps=10)
     callback._average_model = AveragedModel(embedder, use_buffers=False, multi_avg_fn=get_ema_multi_avg_fn(0.9))
     norm = embedder.input_norm
+    assert norm is not None
     head = embedder.head_projs[0].weight
+    assert isinstance(head, torch.Tensor)
 
     for _ in range(3):
         _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
@@ -1604,10 +1610,13 @@ def test_input_norm_survives_the_ema_callback() -> None:
         callback._average_model.update_parameters(embedder)
 
     averaged_norm = callback._average_model.module.input_norm
+    assert isinstance(averaged_norm, MaskedBatchNorm1d)
     torch.testing.assert_close(averaged_norm.running_mean, norm.running_mean)
     torch.testing.assert_close(averaged_norm.running_var, norm.running_var)
+    assert averaged_norm.num_batches_tracked is not None and norm.num_batches_tracked is not None
     assert int(averaged_norm.num_batches_tracked) == int(norm.num_batches_tracked) == 3
 
+    assert norm.running_mean is not None and norm.running_var is not None
     live_mean, live_var, live_head = norm.running_mean.clone(), norm.running_var.clone(), head.clone()
     callback._swap_models(embedder)  # validation with the averaged parameters
     assert not torch.equal(head, live_head)

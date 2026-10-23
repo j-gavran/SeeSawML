@@ -163,7 +163,8 @@ def _inject_resubmit_overrides(
     if subcommand != "train" or n_resubmit < 2:
         return overrides
 
-    return list(overrides) + [
+    return [
+        *list(overrides),
         "++backbone_config.checkpoint.load=last.ckpt",
         "++backbone_config.checkpoint.continue_training=true",
         "++backbone_config.checkpoint.resume_if_exists=true",
@@ -224,7 +225,8 @@ def _build_job_body(
     use_gpu: bool,
     in_memory: bool,
 ) -> str:
-    tmpdir = "/dev/shm/seesawml-${USER:-job}-${SLURM_JOB_ID}" if in_memory else f"{base_dir}/tmp"
+    # the job's own staging directory on the node
+    tmpdir = "/dev/shm/seesawml-${USER:-job}-${SLURM_JOB_ID}" if in_memory else f"{base_dir}/tmp"  # noqa: S108
 
     body = "export OMP_NUM_THREADS=1\nexport COLUMNS=200\nexport PYTHONFAULTHANDLER=1\n"
     if use_gpu:

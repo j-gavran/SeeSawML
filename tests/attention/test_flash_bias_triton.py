@@ -107,7 +107,8 @@ def _run_case(
 
     torch.testing.assert_close(out.float(), ref, atol=atol, rtol=rtol)
     for name, got, want in zip(["dq", "dk", "dv", "dbias"], grads, ref_grads):
-        torch.testing.assert_close(got.float(), want, atol=atol * 4, rtol=rtol, msg=lambda m: f"{name}: {m}")
+        assert got is not None
+        torch.testing.assert_close(got.float(), want, atol=atol * 4, rtol=rtol, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
 
 TINY = [3, 12, 1, 7, 9]  # physics-like ragged event sizes
@@ -186,6 +187,7 @@ def test_repeated_runs_are_bit_identical() -> None:
             t.grad = None
         out = flash_bias_varlen_attention(q, k, v, cu, cu, L, L, bias=bias)
         out.backward(do)
+        assert q.grad is not None and k.grad is not None and v.grad is not None and bias.grad is not None
         cur = (out.detach().clone(), q.grad.clone(), k.grad.clone(), v.grad.clone(), bias.grad.clone())
         if ref is None:
             ref = cur

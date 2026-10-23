@@ -48,24 +48,24 @@ def compute_pairwise_invariant_mass_sq(p4: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Shape ``(B, N, N)`` — raw ``m²_ij`` (not log-transformed).
+        Shape ``(B, N, N)`` - raw ``m^2_ij`` (not log-transformed).
 
     """
-    # (B, N, 1, 4) + (B, 1, N, 4) → (B, N, N, 4)
+    # (B, N, 1, 4) + (B, 1, N, 4) -> (B, N, N, 4)
     p_sum = p4.unsqueeze(1) + p4.unsqueeze(2)
     # Minkowski metric (+, -, -, -)
     return p_sum[..., 0] ** 2 - p_sum[..., 1] ** 2 - p_sum[..., 2] ** 2 - p_sum[..., 3] ** 2
 
 
 def log1p_clamp(x: Tensor, eps: float = 1e-6) -> Tensor:
-    """Numerically stable ``ln(1 + max(x, ε))``."""
+    """Numerically stable ``ln(1 + max(x, eps))``."""
     return torch.log1p(torch.clamp(x, min=eps))
 
 
 def signed_log1p(x: Tensor) -> Tensor:
     """Signed log transform: ``sign(x) * ln(1 + |x|)``.
 
-    Compresses dynamic range while preserving sign — suitable for
+    Compresses dynamic range while preserving sign - suitable for
     parity-odd or otherwise signed quantities (e.g. scalar triple product,
     energy-weighted Legendre kernels).
     """

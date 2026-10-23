@@ -2,7 +2,6 @@ import argparse
 
 import pytest
 from omegaconf import OmegaConf
-
 from seesawml.utils.k_folding import KFolding, KFoldingManager, parse_folds, per_fold
 
 
@@ -176,7 +175,7 @@ def test_folds_path_and_paths_together_raise():
     cfg = _pile_config(current_fold=0, n_folds=3)
     cfg.sources[0].data.paths = ["p0.hdf5"]
 
-    with pytest.raises(ValueError, match="replaces data.paths"):
+    with pytest.raises(ValueError, match=r"replaces data.paths"):
         KFoldingManager.from_config(cfg).apply(cfg, _experiment_config())
 
 
@@ -195,7 +194,7 @@ def test_a_source_that_splits_nothing_raises():
     cfg = _dataset_config(current_fold=0, n_folds=3)
     del cfg.sources[0].processors
 
-    with pytest.raises(ValueError, match="StageSplitProcessor or data.folds_path"):
+    with pytest.raises(ValueError, match=r"StageSplitProcessor or data.folds_path"):
         KFoldingManager.from_config(cfg).apply(cfg, _experiment_config())
 
 

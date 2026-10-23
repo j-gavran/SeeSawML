@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
-
 from seesawml.preprocessing import weights_2d as w2d
 from seesawml.preprocessing.source_processors import Weights2DProcessor
 from seesawml.preprocessing.weights_2d import WeightMap2D, Weights2DConfig, fit_weight_map
@@ -379,7 +378,6 @@ def test_fit_on_parquet_and_apply_in_convert(tmp_path: Path) -> None:
     import h5py
     from f9columnar.ml.sources import SourcesConfigBuilder, StaticCombinedSourcesBuilder
     from f9columnar.utils.helpers import dump_pickle
-
     from seesawml.preprocessing.hdf5_converter import convert_to_hdf5
     from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 

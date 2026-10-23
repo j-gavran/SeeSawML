@@ -1,5 +1,5 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Sequence
 
 from omegaconf import DictConfig
 
@@ -23,7 +23,7 @@ class AttentionBlockConfig:
     sdp_backend: dict[str, bool] | None = None
     varlen_backend: str = "triton"
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.varlen_backend not in VARLEN_BACKENDS:
             raise ValueError(f"varlen_backend must be one of {VARLEN_BACKENDS}, got {self.varlen_backend!r}.")
 
@@ -37,13 +37,13 @@ class AttentionBlockConfig:
         elif inner_dim > self.embedding_dim:
             logger.info(
                 f"Attention inner dim > embedding dim: {inner_dim} ({self.heads} heads x "
-                f"{self.dim_head} dim_head) > {self.embedding_dim} embedding_dim — "
+                f"{self.dim_head} dim_head) > {self.embedding_dim} embedding_dim - "
                 "wider attention bottleneck, more parameters per layer."
             )
         else:
             logger.info(
                 f"Attention inner dim < embedding dim: {inner_dim} ({self.heads} heads x "
-                f"{self.dim_head} dim_head) < {self.embedding_dim} embedding_dim — "
+                f"{self.dim_head} dim_head) < {self.embedding_dim} embedding_dim - "
                 "narrower attention bottleneck, acts as regularization."
             )
 
@@ -68,7 +68,7 @@ class AttentionEncoderConfig:
     # activation checkpointing on the encoder block stack
     gradient_checkpointing: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.drop_path_rates is None:
             self.drop_path_rates = [0.0] * self.depth
         else:

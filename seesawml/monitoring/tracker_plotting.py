@@ -1,8 +1,8 @@
 from typing import Any
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 import mplhep as hep
@@ -1014,6 +1014,28 @@ def plot_significance_summary(
             plt.close(fig)
 
 
+def _moe_expert_panel(
+    pdf: PdfPages, values: np.ndarray, expected: float, color: str, panel_title: str, suptitle: str
+) -> None:
+    """Draw the token fraction of each expert as one bar chart on a new page of `pdf`."""
+    expert_idx = np.arange(len(values))
+
+    fig, ax = plt.subplots(1, 1, figsize=(5.5, 4.5))
+    ax.bar(expert_idx, values, color=color, edgecolor="black")
+    ax.axhline(expected, color="red", ls="--", lw=1.5, label=f"uniform={expected:.3f}")
+    ax.set_title(panel_title, fontsize=15, loc="left")
+    ax.set_ylabel("Token fraction", fontsize=14)
+    ax.set_xlabel("# Expert", fontsize=14)
+    ax.set_xticks(expert_idx)
+    ax.set_xlim(-0.5, len(values) - 0.5)
+    ax.tick_params(axis="both", which="major", labelsize=12)
+    ax.legend(loc="upper right", fontsize=11)
+    fig.suptitle(suptitle, fontsize=15)
+    fig.tight_layout()
+    pdf.savefig(fig, bbox_inches="tight")
+    plt.close(fig)
+
+
 @handle_plot_exception
 def plot_moe_expert_token_fraction_histogram(
     layers: list[dict[str, Any]],
@@ -1049,30 +1071,15 @@ def plot_moe_expert_token_fraction_histogram(
             modality_keys: list[str] | None = layer.get("modality_keys")
 
             n_experts = util_global.shape[0]
-            expert_idx = np.arange(n_experts)
 
             n_sources, n_modalities, _ = util_per_sm.shape
 
-            def _panel(values: np.ndarray, color: str, panel_title: str, suptitle: str) -> None:
-                fig, ax = plt.subplots(1, 1, figsize=(5.5, 4.5))
-                ax.bar(expert_idx, values, color=color, edgecolor="black")
-                ax.axhline(expected, color="red", ls="--", lw=1.5, label=f"uniform={expected:.3f}")
-                ax.set_title(panel_title, fontsize=15, loc="left")
-                ax.set_ylabel("Token fraction", fontsize=14)
-                ax.set_xlabel("# Expert", fontsize=14)
-                ax.set_xticks(expert_idx)
-                ax.set_xlim(-0.5, n_experts - 0.5)
-                ax.tick_params(axis="both", which="major", labelsize=12)
-                ax.legend(loc="upper right", fontsize=11)
-                fig.suptitle(suptitle, fontsize=15)
-                fig.tight_layout()
-                pdf.savefig(fig, bbox_inches="tight")
-                plt.close(fig)
-
-            # global panel: per-expert utilization across all sources × modalities
+            # global panel: per-expert utilization across all sources x modalities
             # (and CLS / register tokens), straight from `_expert_util_buffer`.
-            _panel(
+            _moe_expert_panel(
+                pdf,
                 util_global,
+                expected,
                 color="C0",
                 panel_title="Global (all sources, all modalities)",
                 suptitle=f"MoE layer {layer_index} - global",
@@ -1091,8 +1098,10 @@ def plot_moe_expert_token_fraction_histogram(
                 else:
                     modality_global = np.zeros(n_experts, dtype=util_per_sm.dtype)
 
-                _panel(
+                _moe_expert_panel(
+                    pdf,
                     modality_global,
+                    expected,
                     color="C0",
                     panel_title=f"Modality {modality_label} (all sources)",
                     suptitle=f"MoE layer {layer_index} - modality {modality_label}",
@@ -1102,8 +1111,10 @@ def plot_moe_expert_token_fraction_histogram(
                 source_indices = [s for s in range(n_sources) if weights[s] > 0.0]
                 for panel_i, s in enumerate(source_indices):
                     src_label = source_keys[s] if (source_keys is not None and s < len(source_keys)) else f"source_{s}"
-                    _panel(
+                    _moe_expert_panel(
+                        pdf,
                         util_per_sm[s, m],
+                        expected,
                         color=f"C{(panel_i + 1) % 10}",
                         panel_title=rf"Source {src_label} $\times$ modality {modality_label}",
                         suptitle=f"MoE layer {layer_index} - modality {modality_label} - source {src_label}",

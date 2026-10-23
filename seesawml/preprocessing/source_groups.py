@@ -18,7 +18,7 @@ def group_sources_by_id(sources: list["SourceConfig"], merge: bool) -> list[list
     if not merge:
         return [[s] for s in sources]
 
-    groups: dict[int, list["SourceConfig"]] = {}
+    groups: dict[int, list[SourceConfig]] = {}
     for s in sources:
         groups.setdefault(int(s.source_id), []).append(s)
 

@@ -143,7 +143,7 @@ class ProgressPanel:
             if index and index % per_row == 0:
                 line.append("\n")
             elif index:
-                line.append(" │ ", style=self.BORDER_STYLE)
+                line.append(" \N{BOX DRAWINGS LIGHT VERTICAL} ", style=self.BORDER_STYLE)
 
             line.append(f"{label} ", style=self.LABEL_STYLE)
             line.append_text(value)

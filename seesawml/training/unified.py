@@ -1,7 +1,8 @@
 import os
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping, cast
+from typing import Any, cast
 
 import lightning as L
 import torch
@@ -41,7 +42,7 @@ class SourceBatchView:
     - `source_name` (str): per-name composer dispatch (scalers, per-source PLE
       bins, per-source categorical embeddings) and name-keyed logging.
     - `source_name_indices` ([B] tensor): per-NAME index into the
-      `[n_source_names, ...]` axis of name-keyed buffers — class_weights
+      `[n_source_names, ...]` axis of name-keyed buffers - class_weights
       (each name gets its own inverse-frequency vector) and MoE diagnostics.
     """
 
@@ -184,7 +185,7 @@ class UnifiedLightningModule(L.LightningModule):
         if not isinstance(sources_conf, SourcesConfig):
             if isinstance(sources_conf, DictConfig):
                 sources_conf = OmegaConf.to_container(sources_conf, resolve=True)  # type: ignore[assignment]
-            sources_conf = SourcesConfigBuilder.from_config(sources_conf).build()  # type: ignore[arg-type]
+            sources_conf = SourcesConfigBuilder.from_config(sources_conf).build()
 
         self.sources_conf: SourcesConfig = sources_conf
 
@@ -241,7 +242,8 @@ class UnifiedLightningModule(L.LightningModule):
             if task.embedding_residual and not task.detach_embedding_residual:
                 logger.warning(f"Task {task.name!r} sets `detach_features` with `detach_embedding_residual: false`.")
 
-        self.trackers: nn.ModuleList = nn.ModuleList(list(trackers or []))
+        # an `nn.ModuleList` iterates as plain `nn.Module`s, these are `TrackerTask`s
+        self.trackers = cast(list[TrackerTask], nn.ModuleList(list(trackers or [])))
         self.plot_dir = plot_dir
 
         # the validation trackers run and plot every N epochs, `None` never
@@ -309,12 +311,9 @@ class UnifiedLightningModule(L.LightningModule):
 
         # trackers that need a backbone handle and/or source/modality-name maps
         for tracker in self.trackers:
-            if hasattr(tracker, "bind_model"):
-                tracker.bind_model(self.model)
-            if hasattr(tracker, "bind_source_names"):
-                tracker.bind_source_names(source_index_to_name)
-            if hasattr(tracker, "bind_modality_names"):
-                tracker.bind_modality_names(modality_id_to_name)
+            tracker.bind_model(self.model)
+            tracker.bind_source_names(source_index_to_name)
+            tracker.bind_modality_names(modality_id_to_name)
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         # persist disk-loaded composer aux so any user can rebuild it
@@ -748,16 +747,16 @@ class UnifiedLightningModule(L.LightningModule):
                         experiment.log_image(path, name=self._comet_artifact_name(d, path))
                         continue
 
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - a failed plot upload must not stop the training
                     logger.warning(f"Tracker {tracker.task_name!r}: failed to upload {path} ({exc})")
 
-    def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:  # type: ignore[override]
+    def training_step(self, batch: Any, batch_idx: int) -> torch.Tensor:
         return self._step(batch, "train")
 
-    def validation_step(self, batch: Any, batch_idx: int) -> None:  # type: ignore[override]
+    def validation_step(self, batch: Any, batch_idx: int) -> None:
         self._step(batch, "val")
 
-    def test_step(self, batch: Any, batch_idx: int) -> None:  # type: ignore[override]
+    def test_step(self, batch: Any, batch_idx: int) -> None:
         self._step(batch, "test")
 
     def on_train_epoch_start(self) -> None:
@@ -794,7 +793,7 @@ class UnifiedLightningModule(L.LightningModule):
             parts = name.split(".")
             if "layers" in parts:
                 pos = parts.index("layers") + 1
-                idx_str = parts[pos] if pos < len(parts) and parts[pos].isdigit() else parts[pos]
+                idx_str = parts[pos]
             else:
                 idx_str = name.replace(".", "_")
 
@@ -1037,6 +1036,7 @@ class UnifiedLightningModule(L.LightningModule):
 
         is_muon = str(opt_cfg.optimizer_name).lower() == "muon"
 
+        params_or_groups: Iterator[nn.Parameter] | list[dict[str, Any]]
         if no_decay_1d or is_muon or self._finetune_schedule is not None:
             wd = float(optimizer_params.get("weight_decay", 0.0)) if optimizer_params else 0.0
             prefix_of = self._finetune_prefix_of if self._finetune_schedule is not None else None

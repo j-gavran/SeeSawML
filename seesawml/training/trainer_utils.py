@@ -200,7 +200,7 @@ def _load_logger_state(path: Path | None) -> dict[str, str]:
         return {}
 
 
-def _save_logger_state(path: Path | None, updates: dict[str, str]) -> None:
+def _save_logger_state(path: Path | None, updates: dict[str, str | None]) -> None:
     """Merge `updates` into the persisted logger-id file so later runs can resume the it."""
     if path is None:
         return None

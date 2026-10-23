@@ -26,6 +26,8 @@ These tests pin down those contracts and catch regressions in:
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import numpy as np
 import pytest
 import torch
@@ -40,9 +42,9 @@ from seesawml.models.embeddings.piecewise import (
     build_piecewise_encoder,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # helper functions
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_compute_bin_fractions_at_boundaries() -> None:
@@ -155,9 +157,9 @@ def test_append_garbage_slot_higher_rank() -> None:
     torch.testing.assert_close(masked, expected)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # QuantilePiecewiseEncodingLayer
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_quantile_layer_requires_bins() -> None:
@@ -241,7 +243,7 @@ def test_quantile_layer_shape_agnostic_forward() -> None:
     for shape in [(5,), (3, 5), (2, 3, 5)]:
         x = torch.rand(*shape) * 3.0
         out = layer(x)
-        assert out.shape == shape + (4,)
+        assert out.shape == (*shape, 4)
 
 
 def test_quantile_layer_projection_and_activation() -> None:
@@ -294,9 +296,9 @@ def test_quantile_layer_garbage_input_does_not_explode_with_projection() -> None
     assert torch.isfinite(out).all()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # PerSourceQuantilePiecewiseEncodingLayer
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_per_source_requires_bins() -> None:
@@ -397,9 +399,9 @@ def test_per_source_invalid_mask_propagated() -> None:
     assert out[1, -1] == 0.0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # LearnablePiecewiseEncodingLayer
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_learnable_layer_requires_positive_n_bins() -> None:
@@ -540,7 +542,7 @@ def test_learnable_layer_shape_agnostic_forward() -> None:
     for shape in [(5,), (2, 4), (2, 3, 4)]:
         x = torch.rand(*shape)
         out = layer(x)
-        assert out.shape == shape + (4,)
+        assert out.shape == (*shape, 4)
 
 
 def test_learnable_layer_out_of_range_clamps() -> None:
@@ -555,9 +557,9 @@ def test_learnable_layer_out_of_range_clamps() -> None:
     torch.testing.assert_close(out_above, torch.tensor([[1.0, 1.0, 0.0]]))
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # PiecewiseSpec
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_piecewise_spec_defaults() -> None:
@@ -570,13 +572,13 @@ def test_piecewise_spec_defaults() -> None:
 
 def test_piecewise_spec_is_frozen() -> None:
     spec = PiecewiseSpec(n_bins=8)
-    with pytest.raises(Exception):  # dataclasses.FrozenInstanceError
+    with pytest.raises(FrozenInstanceError):
         spec.n_bins = 16  # type: ignore[misc]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # build_piecewise_encoder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_build_quantile_piecewise() -> None:
@@ -645,9 +647,9 @@ def test_build_unknown_transform_raises() -> None:
         build_piecewise_encoder(transform="bogus", ple_spec=PiecewiseSpec(), dim=8, field_name="x")
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # end-to-end forward equivalence: per-source layer matches a single-source one
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_per_source_matches_single_source_layer() -> None:
@@ -672,7 +674,7 @@ def test_quantile_layer_idempotent_on_evaluation() -> None:
     torch.testing.assert_close(a, b)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Round-trip with realistic on-disk quantile bins
 #
 # `seesawml quantiles` saves a pickle of
@@ -681,7 +683,7 @@ def test_quantile_layer_idempotent_on_evaluation() -> None:
 # ``{source: bins}`` per field and hands it to ``PerSourceQuantilePiecewiseEncodingLayer``.
 # These tests verify the layer survives that real pickled-bins path: float32,
 # possibly-duplicate sorted values, and the actual pickle round-trip.
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _tdigest_style_bins(samples: np.ndarray, n_bins: int) -> np.ndarray:
@@ -821,7 +823,7 @@ def test_per_source_state_dict_round_trip() -> None:
     src = PerSourceQuantilePiecewiseEncodingLayer(
         field_name="x",
         bins_per_source=bins_per_source,  # type: ignore[arg-type]
-        embedding_dim=4,  # type: ignore[arg-type]
+        embedding_dim=4,
     )
 
     # destination has different bins; load_state_dict should overwrite them
@@ -832,7 +834,7 @@ def test_per_source_state_dict_round_trip() -> None:
     dst = PerSourceQuantilePiecewiseEncodingLayer(
         field_name="x",
         bins_per_source=other,  # type: ignore[arg-type]
-        embedding_dim=4,  # type: ignore[arg-type]
+        embedding_dim=4,
     )
     dst.load_state_dict(src.state_dict())
 
@@ -858,9 +860,9 @@ def test_quantile_layer_double_input_works_with_float32_bins() -> None:
     # Output dtype follows the broadcast / promotion rules - just assert it's finite.
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: minimums, empty input, state_dict for the LEARNABLE variant
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_compute_bin_fractions_empty_input() -> None:
@@ -879,7 +881,7 @@ def test_quantile_layer_empty_input() -> None:
 
 
 def test_quantile_layer_minimum_two_bin_boundaries() -> None:
-    """With exactly 2 boundaries we get n_ramps=1 — the simplest non-degenerate
+    """With exactly 2 boundaries we get n_ramps=1 - the simplest non-degenerate
     case. Thermometer encoding still applies.
     """
     layer = QuantilePiecewiseEncodingLayer(field_name="x", quantile_bins=[0.0, 1.0])

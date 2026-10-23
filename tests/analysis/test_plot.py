@@ -10,6 +10,8 @@ import awkward as ak
 import h5py
 import numpy as np
 import pytest
+import seesawml.analysis.plot as plot_module
+import seesawml.training.train as train_module
 import torch
 import uproot
 from f9columnar.analysis.dataset_builder import ReaderPhysicsDataset
@@ -24,9 +26,6 @@ from f9columnar.pipeline.readers import get_chunk_reader
 from f9columnar.utils.helpers import load_pickle
 from hist import Hist
 from omegaconf import DictConfig, OmegaConf
-
-import seesawml.analysis.plot as plot_module
-import seesawml.training.train as train_module
 from seesawml.analysis.plot import (
     BatchModel,
     Checkpoint,
@@ -372,7 +371,7 @@ def test_draw_pdf_returns_each_warning_of_the_drawing_once(
 
     def plot(self: Any, **kwargs: Any) -> tuple[Any, None, None, str]:
         # for example an empty panel on a log scale, on every page
-        warnings.warn("Data has no positive values", UserWarning)
+        warnings.warn("Data has no positive values", UserWarning, stacklevel=2)
         return plot_module.plt.figure(), None, None, ""
 
     monkeypatch.setattr(plot_module.MergedHistsPlotter, "plot", plot)
@@ -1078,7 +1077,7 @@ def test_the_task_is_the_only_classification_task() -> None:
     )
     assert model._classification_task("b") == "b"
 
-    with pytest.raises(ValueError, match="set analysis_config.plot.task"):
+    with pytest.raises(ValueError, match=r"set analysis_config.plot.task"):
         model._classification_task(None)
 
     with pytest.raises(ValueError, match="classification tasks of the model"):
@@ -1144,7 +1143,7 @@ class ServedCheckpoint(FoldCheckpoint):
     def __init__(self, path: str, settings: PlotSettings) -> None:
         super().__init__(path, settings)
         self.backbone = torch.nn.Identity()
-        self.backbone.source_names = ["toy"]
+        self.backbone.source_names = ["toy"]  # type: ignore[assignment]
         self.labels = {"signal": 0, "background": 1}
         self.task = "classification"
         self.composition = None
@@ -1168,7 +1167,7 @@ def test_each_fold_brings_its_recompile_limit(
 def test_a_missing_checkpoint_is_named() -> None:
     settings = PlotSettings(histograms=HISTOGRAMS, inputs={"toy": None}, checkpoints=["missing.ckpt"])
 
-    with pytest.raises(FileNotFoundError, match="missing.ckpt, which does not exist"):
+    with pytest.raises(FileNotFoundError, match=r"missing.ckpt, which does not exist"):
         Checkpoint("missing.ckpt", settings)
 
 
@@ -1561,5 +1560,5 @@ def test_expand_refuses_a_copy_with_the_name_of_an_entry() -> None:
 
 
 def test_expand_refuses_empty_values() -> None:
-    with pytest.raises(ValueError, match="expand.mass is empty"):
+    with pytest.raises(ValueError, match=r"expand.mass is empty"):
         plot_settings(_expand_config(expand={"mass": []}))

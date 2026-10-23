@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 import torch
 from lightning.pytorch.callbacks import RichProgressBar
+from rich.progress import TaskID
 from seesawml.utils.logging.columns import (
     BatchesProcessedColumn,
     RemainingEpochColumn,
@@ -183,7 +184,7 @@ def test_tokens_are_read_once_every_sample_interval_and_none_are_lost(monkeypatc
     lengths = [10, 20]
     batch = _batch({"part": _varlen_modality(lengths)})
     for index in range(9):
-        bar.on_train_batch_end(None, None, None, batch, index)
+        bar.on_train_batch_end(None, None, None, batch, index)  # type: ignore[arg-type]
 
     # nine batches is two full intervals, with one batch still waiting to be read
     assert pushed == [4 * sum(lengths), 4 * sum(lengths)]
@@ -199,7 +200,7 @@ def test_every_batch_is_read_when_the_interval_is_one(monkeypatch) -> None:
 
     batch = _batch({"part": _varlen_modality([7])})
     for index in range(3):
-        bar.on_train_batch_end(None, None, None, batch, index)
+        bar.on_train_batch_end(None, None, None, batch, index)  # type: ignore[arg-type]
 
     assert pushed == [7, 7, 7]
     assert not bar._pending_tokens
@@ -267,7 +268,7 @@ def test_both_rates_are_pushed_together(monkeypatch) -> None:
     lengths = [10, 20, 30]
     batch = _batch({"part": _varlen_modality(lengths)})
     for index in range(2):
-        bar.on_train_batch_end(None, None, None, batch, index)
+        bar.on_train_batch_end(None, None, None, batch, index)  # type: ignore[arg-type]
 
     assert tokens == [2 * sum(lengths)]
     assert objects == [2 * len(lengths)]
@@ -393,8 +394,9 @@ def test_an_unbuilt_loader_leaves_the_epoch_length_unknown() -> None:
     def raising(stage: str):
         raise RuntimeError("CombinedSourcesBuilder.build() must be called first")
 
-    bar = _bar_with(_trainer_with(_fake_builder({"a": 10})))
-    bar._trainer.datamodule.builder = raising
+    trainer = _trainer_with(_fake_builder({"a": 10}))
+    trainer.datamodule.builder = raising
+    bar = _bar_with(trainer)
 
     assert bar._epoch_batches("train") is None
 
@@ -474,9 +476,9 @@ def test_the_stage_eta_needs_a_total_to_subtract_from() -> None:
     """Without a loop length there is nothing to count down to, and it says so."""
     column = RemainingEpochColumn(style="white")
 
-    assert column.render(SimpleNamespace(finished=False, time_remaining=None)).plain == "?"
-    assert column.render(SimpleNamespace(finished=True, time_remaining=0.0)).plain == "Done"
-    assert column.render(SimpleNamespace(finished=False, time_remaining=754.0)).plain == "0:12:34"
+    assert column.render(SimpleNamespace(finished=False, time_remaining=None)).plain == "?"  # type: ignore[arg-type]
+    assert column.render(SimpleNamespace(finished=True, time_remaining=0.0)).plain == "Done"  # type: ignore[arg-type]
+    assert column.render(SimpleNamespace(finished=False, time_remaining=754.0)).plain == "0:12:34"  # type: ignore[arg-type]
 
 
 def test_the_run_countdown_ignores_the_task_it_is_rendered_next_to() -> None:
@@ -522,7 +524,7 @@ def test_validation_batches_feed_the_same_two_rates(monkeypatch) -> None:
     lengths = [10, 20, 30]
     batch = _batch({"part": _varlen_modality(lengths)})
     for index in range(2):
-        bar.on_validation_batch_end(None, None, None, batch, index)
+        bar.on_validation_batch_end(None, None, None, batch, index)  # type: ignore[arg-type]
 
     assert tokens == [2 * sum(lengths)]
     assert objects == [2 * len(lengths)]
@@ -536,10 +538,10 @@ def test_a_stage_boundary_drops_the_windows(monkeypatch) -> None:
 
     batch = _batch({"part": _varlen_modality([10, 20])})
     for index in range(2):
-        bar.on_train_batch_end(None, None, None, batch, index)
+        bar.on_train_batch_end(None, None, None, batch, index)  # type: ignore[arg-type]
     assert "-" not in bar.tokens_column.render(None).plain
 
-    bar.on_validation_start(None, None)
+    bar.on_validation_start(None, None)  # type: ignore[arg-type]
     assert "-" in bar.tokens_column.render(None).plain
     assert "-" in bar.objects_column.render(None).plain
 
@@ -550,10 +552,10 @@ def test_a_partial_interval_does_not_cross_a_stage_boundary(monkeypatch) -> None
     monkeypatch.setattr(RichProgressBar, "on_validation_start", lambda *args, **kwargs: None)
     bar = CustomRichProgressBar(tokens_sample_every=8)
 
-    bar.on_train_batch_end(None, None, None, _batch({"part": _varlen_modality([10])}), 0)
+    bar.on_train_batch_end(None, None, None, _batch({"part": _varlen_modality([10])}), 0)  # type: ignore[arg-type]
     assert len(bar._pending_tokens) == 1
 
-    bar.on_validation_start(None, None)
+    bar.on_validation_start(None, None)  # type: ignore[arg-type]
     assert not bar._pending_tokens
     assert bar._pending_objects == 0
 
@@ -585,7 +587,7 @@ def test_only_the_loops_that_are_running_get_a_row(monkeypatch: pytest.MonkeyPat
     """Lightning leaves every finished validation task in place, hidden rather than removed."""
     bar = CustomRichProgressBar(epoch_progress_bar=True)
     shown = SimpleNamespace(visible=True)
-    bar.progress = SimpleNamespace(tasks=[shown, SimpleNamespace(visible=False)])
+    bar.progress = SimpleNamespace(tasks=[shown, SimpleNamespace(visible=False)])  # type: ignore[assignment]
     bar._trainer = _fake_trainer(8)
 
     rendered: dict[str, Any] = {}
@@ -600,16 +602,18 @@ def test_only_the_loops_that_are_running_get_a_row(monkeypatch: pytest.MonkeyPat
 
 def test_the_panel_is_titled_for_the_experiment() -> None:
     bar = CustomRichProgressBar()
-    bar._trainer = _fake_trainer(8)
-    bar._trainer.datamodule = SimpleNamespace(dl_name="jetclass")
+    trainer = _fake_trainer(8)
+    trainer.datamodule = SimpleNamespace(dl_name="jetclass")
+    bar._trainer = trainer
 
     assert bar.panel_title == "SeeSawML - jetclass"
 
 
 def test_the_metrics_reach_the_panel_and_the_countdown_is_set_once_an_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
     bar = CustomRichProgressBar()
-    bar._trainer = _fake_trainer(8)
-    bar._trainer.current_epoch = 2
+    trainer = _fake_trainer(8)
+    trainer.current_epoch = 2
+    bar._trainer = trainer
     bar.max_epochs = 8
     bar.epoch_durations.append(60.0)
 
@@ -670,14 +674,14 @@ def test_the_batch_that_finishes_a_loop_is_always_drawn(monkeypatch) -> None:
     bar = CustomRichProgressBar(refresh_rate=10)
     bar._enabled = True
     task = SimpleNamespace(total=1224.0)
-    bar.progress = SimpleNamespace(tasks=[task], update=lambda *args, **kwargs: None)
+    bar.progress = SimpleNamespace(tasks=[task], update=lambda *args, **kwargs: None)  # type: ignore[assignment]
 
     # a first redraw to start the clock, so the two that follow are inside one window
     bar.refresh()
     drawn.clear()
 
-    bar._update(0, 1223)
-    bar._update(0, 1224)
+    bar._update(TaskID(0), 1223)
+    bar._update(TaskID(0), 1224)
 
     # the batch before last is paced away, the one that reaches the total is not
     assert drawn == [True]
@@ -691,8 +695,8 @@ def test_an_open_ended_loop_has_no_batch_to_force_a_redraw_on(monkeypatch) -> No
 
     bar = CustomRichProgressBar(refresh_rate=10)
     bar._enabled = True
-    bar.progress = SimpleNamespace(tasks=[SimpleNamespace(total=float("inf"))], update=lambda *args, **kwargs: None)
+    bar.progress = SimpleNamespace(tasks=[SimpleNamespace(total=float("inf"))], update=lambda *args, **kwargs: None)  # type: ignore[assignment]
 
-    bar._update(0, 5000)
+    bar._update(TaskID(0), 5000)
 
     assert drawn == [False]

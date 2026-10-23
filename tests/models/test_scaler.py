@@ -35,9 +35,9 @@ from seesawml.models.embeddings.scaler import (
     transpose_per_source_to_per_field,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # trivial helpers
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_numer_key_format() -> None:
@@ -57,7 +57,7 @@ def test_get_quantile_bins_path_format() -> None:
     """Path is `save_path/quantile_bins_{md5}_{source}.p` where the hash is
     md5(extra_hash + str(quantile_bins))."""
     path = get_quantile_bins_path("/tmp/scalers", "ttH", "abc123", 32)
-    expected_hash = hashlib.md5(("abc123" + "32").encode()).hexdigest()
+    expected_hash = hashlib.md5(("abc123" + "32").encode(), usedforsecurity=False).hexdigest()
     assert path == f"/tmp/scalers/quantile_bins_{expected_hash}_ttH.p"
 
 
@@ -75,9 +75,9 @@ def test_get_quantile_bins_path_changes_with_extra_hash() -> None:
     assert a != b
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # collect_* helpers
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _embedders_cfg_simple() -> dict:
@@ -210,9 +210,9 @@ def test_collect_helpers_handle_empty_cfg() -> None:
     assert collect_quantile_columns({}) == {}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # transpose_per_source_to_per_field
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_transpose_per_source_to_per_field_basic() -> None:
@@ -244,9 +244,9 @@ def test_transpose_empty_input() -> None:
     assert transpose_per_source_to_per_field({}) == {}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # PerFieldFeatureScaler
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 class _FakeNumerScaler(nn.Module):
@@ -475,9 +475,9 @@ def test_per_field_scaler_per_modality_isolation() -> None:
     torch.testing.assert_close(out["electrons"]["pt"], torch.tensor([201.0]))
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: empty batch, missing modality, malformed cfg, ordering
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_per_field_scaler_empty_batch() -> None:

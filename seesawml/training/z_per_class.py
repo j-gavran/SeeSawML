@@ -4,6 +4,7 @@ from typing import Any, NoReturn
 
 from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig, OmegaConf, open_dict
+from omegaconf.errors import OmegaConfBaseException
 
 from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.logging import logger
@@ -18,6 +19,7 @@ def _unique_source_names(dataset_conf: DictConfig | dict[str, Any], *, owner: st
         name = src.get("name") if hasattr(src, "get") else src["name"]
         if name is None or sid is None:
             continue
+
         int(sid)  # a non-integer source id is a config error, fail here
         if str(name) not in seen:
             seen.add(str(name))
@@ -206,8 +208,9 @@ def _is_concrete_z_list(value: Any) -> bool:
             return False
         try:
             container = OmegaConf.to_container(value, resolve=True)
-        except Exception:
+        except OmegaConfBaseException:
             return False
+
         value = container
 
     if not isinstance(value, (list, tuple)):
@@ -216,7 +219,7 @@ def _is_concrete_z_list(value: Any) -> bool:
     try:
         for v in value:
             float(v)
-    except Exception:
+    except (TypeError, ValueError):
         return False
 
     return len(value) > 0
@@ -231,10 +234,12 @@ def _is_concrete_z_matrix(value: Any) -> bool:
             return False
         try:
             value = OmegaConf.to_container(value, resolve=True)
-        except Exception:
+        except OmegaConfBaseException:
             return False
+
     if not isinstance(value, (list, tuple)) or not value:
         return False
+
     width: int | None = None
     for row in value:
         if not isinstance(row, (list, tuple)) or not row:
@@ -243,11 +248,13 @@ def _is_concrete_z_matrix(value: Any) -> bool:
             width = len(row)
         elif len(row) != width:
             return False
+
         try:
             for cell in row:
                 float(cell)
         except (TypeError, ValueError):
             return False
+
     return True
 
 
@@ -395,12 +402,14 @@ def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None
         spec = task_cfg.get("lambda_from_weights", None)
         if spec is None:
             continue
+
         if spec == "resolved":
             if not _is_concrete_z_matrix(task_cfg.get("lambda_per_source_class", None)):
                 raise ValueError(
                     "MDN task has `lambda_from_weights: resolved` but no concrete `lambda_per_source_class` table."
                 )
             continue
+
         if spec is not True:
             raise ValueError(f"lambda_from_weights must be true, 'resolved', or absent, got {spec!r}.")
 

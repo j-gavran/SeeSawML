@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 import torch
 from torchmetrics import Metric
@@ -68,6 +69,14 @@ class TrackerTask(Metric):
             sid: "_plus_".join(names) if isinstance(names, (list, tuple)) else names for sid, names in mapping.items()
         }
 
+    def bind_model(self, model: Any) -> None:
+        """Trainer hook: a handle to the backbone, for the trackers that read it."""
+        return None
+
+    def bind_modality_names(self, modality_id_to_name: dict[int, str]) -> None:
+        """Trainer hook: the modality id -> name map, for the trackers that label by modality."""
+        return None
+
     def _key_for(self, source_id: int) -> str:
         if self._source_id_to_name and source_id in self._source_id_to_name:
             return self._source_id_to_name[source_id]
@@ -80,7 +89,6 @@ class TrackerTask(Metric):
     @abstractmethod
     def compute(self) -> dict[str, torch.Tensor]:
         """Return scalar metrics keyed by short name (e.g. `{"auroc": tensor}`)."""
-        pass
 
     def plot(self, save_dir: str, postfix: str = "") -> None:
         """Render any plots associated with this tracker.

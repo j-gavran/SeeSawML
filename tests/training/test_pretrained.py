@@ -10,7 +10,9 @@ import torch
 from conftest import ttHcc2L
 from omegaconf import OmegaConf
 from seesawml.configuration import Configuration
-from seesawml.training.pretrained import PretrainedCheckpoint, EmbedderMap, PretrainedConfig
+from seesawml.models.attention.particle_attention.pairwise_features import PairwiseFeaturesEmbedder
+from seesawml.models.embeddings.composer import Composer
+from seesawml.training.pretrained import EmbedderMap, PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 
 from tests.training.test_tthcc_signal_training import _CLASSES, _model_config, _sources_config
@@ -240,7 +242,7 @@ class TestBlockTransfer:
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         target = _build(sources_cfg, _config(), seed=1)
 
-        with pytest.raises(ValueError, match="not a block of the model.*main_encoder"):
+        with pytest.raises(ValueError, match=r"not a block of the model.*main_encoder"):
             _load(target, _pretrained(path, ("encoder",)))
 
     def test_ensemble_checkpoint_raises(self, sources_cfg: dict, tmp_path: Path) -> None:
@@ -270,7 +272,7 @@ class TestBlockTransfer:
         regularised["backbone"]["attention"]["ff_dropout"] = 0.1
         target = _build(sources_cfg, regularised, seed=1)
 
-        with pytest.raises(ValueError, match="ff_dropout: pretrained=0.0, current=0.1"):
+        with pytest.raises(ValueError, match=r"ff_dropout: pretrained=0.0, current=0.1"):
             _load(target, _pretrained(path, ("main_encoder",)))
 
     def test_dropout_may_differ(self, sources_cfg: dict, tmp_path: Path) -> None:
@@ -294,7 +296,7 @@ class TestBlockTransfer:
 
         _load(target, _pretrained(path, ("main_encoder", "pool", "query_combiner")))
 
-        with pytest.raises(ValueError, match="fc_out.weight.*has shape"):
+        with pytest.raises(ValueError, match=r"fc_out.weight.*has shape"):
             _load(target, _pretrained(path, ("heads",)))
 
     def test_token_conditioning_needs_identical_modalities(self, sources_cfg: dict, tmp_path: Path) -> None:
@@ -302,7 +304,7 @@ class TestBlockTransfer:
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         target = _build(sources_cfg, _config(), seed=1)
 
-        with pytest.raises(ValueError, match="declaration order.*embedder_map"):
+        with pytest.raises(ValueError, match=r"declaration order.*embedder_map"):
             _load(target, _pretrained(path, ("token_conditioning",)))
 
         same = _build(sources_cfg, _config(), seed=2)
@@ -386,8 +388,12 @@ class TestEmbedderMap:
 
         # the modality row follows the name: `jets` is row 1 here, `objects` was row 0 in the pretrained
         table = "model.token_conditioning.modality_table.weight"
-        assert target.model.composer.modality_registry["jets"] == 1
-        assert pretrained.model.composer.modality_registry["objects"] == 0
+        target_composer = target.model.composer
+        pretrained_composer = pretrained.model.composer
+        assert isinstance(target_composer, Composer)
+        assert isinstance(pretrained_composer, Composer)
+        assert target_composer.modality_registry["jets"] == 1
+        assert pretrained_composer.modality_registry["objects"] == 0
         assert torch.equal(target_state[table][1], pretrained_state[table][0])
         assert torch.equal(target_state[table][0], before[table][0])
         assert not torch.equal(target_state[table][1], before[table][1])
@@ -404,7 +410,7 @@ class TestEmbedderMap:
         periodic = _with_jets_like_objects(_config())
         periodic["embedders"]["jets"]["fields"][1]["transform"] = "periodic"
         wrong_shape = _build(sources_cfg, periodic, seed=1)
-        with pytest.raises(ValueError, match="jet_pt.weight.*has shape"):
+        with pytest.raises(ValueError, match=r"jet_pt.weight.*has shape"):
             _load(wrong_shape, _pretrained(path, (), (emap,)))
 
     def test_unknown_modalities_raise(self, sources_cfg: dict, tmp_path: Path) -> None:
@@ -488,7 +494,7 @@ class TestApplyArchitecture:
         cfg = _config()
         cfg["backbone"]["model"] = "DeepSets"
 
-        with pytest.raises(ValueError, match="Set `backbone.model`"):
+        with pytest.raises(ValueError, match=r"Set `backbone.model`"):
             PretrainedCheckpoint.load(_pretrained(path, ("main_encoder",))).apply_architecture(_configuration(cfg))
 
     def test_top_level_embedding_dim_follows_the_checkpoint(self, sources_cfg: dict, tmp_path: Path) -> None:
@@ -551,6 +557,7 @@ class TestApplyArchitecture:
         PretrainedCheckpoint.load(_pretrained(path, ("main_encoder",), (emap,))).apply_architecture(config)
 
         jets = OmegaConf.to_container(config.features_config.embedders.jets, resolve=True)
+        assert isinstance(jets, dict)
         assert jets["per_field_norm"] is True
         assert jets["field_fuser"] == _FIELD_FUSER
         assert "fuse_norm_type" not in jets
@@ -583,11 +590,18 @@ def test_zero_init_head_makes_the_pair_bias_silent(sources_cfg: dict) -> None:
     cfg["backbone"]["particle_attention"]["pairwise_embedder"] = {"zero_init_head": True}
     module = _build(sources_cfg, cfg, seed=0)
 
-    heads = module.model.pairwise_embedder.head_projs
+    pairwise_embedder = module.model.pairwise_embedder
+    assert isinstance(pairwise_embedder, PairwiseFeaturesEmbedder)
+    heads = pairwise_embedder.head_projs
     assert len(heads) == 1
     for head in heads:
+        assert isinstance(head, torch.nn.Linear)
         assert torch.all(head.weight == 0.0)
         assert torch.all(head.bias == 0.0)
 
     default = _build(sources_cfg, _config(), seed=0)
-    assert not torch.all(default.model.pairwise_embedder.head_projs[0].weight == 0.0)
+    default_embedder = default.model.pairwise_embedder
+    assert isinstance(default_embedder, PairwiseFeaturesEmbedder)
+    default_head = default_embedder.head_projs[0]
+    assert isinstance(default_head, torch.nn.Linear)
+    assert not torch.all(default_head.weight == 0.0)

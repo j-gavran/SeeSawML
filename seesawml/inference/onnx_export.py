@@ -702,7 +702,7 @@ def resolve_training_yields(backbone: nn.Module, task_name: str) -> dict[str, di
         if OmegaConf.is_config(yields):
             yields = OmegaConf.to_container(yields, resolve=True)
 
-        return yields
+        return yields  # type: ignore[return-value]
 
     return None
 

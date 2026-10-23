@@ -1,5 +1,4 @@
 import pytest
-
 from seesawml.preprocessing.source_processors import LabelProcessor
 
 

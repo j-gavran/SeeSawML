@@ -1,7 +1,6 @@
+import argparse
 from pathlib import Path
 from typing import Any
-
-import argparse
 
 import hist
 import numpy as np
@@ -10,7 +9,6 @@ import uproot
 from f9columnar.utils.helpers import dump_pickle
 from hist import Hist
 from omegaconf import OmegaConf
-
 from seesawml.analysis.pickle_hists import run_plot_unpickle, unpickle_entries, write_root_files
 
 REGIONS = ["SR", "VR"]

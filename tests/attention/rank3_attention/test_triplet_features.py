@@ -12,8 +12,6 @@ import math
 
 import pytest
 import torch
-from torch import nn
-
 from seesawml.models.attention.rank3_attention.kinematic_utils import (
     compute_4momenta,
     compute_pairwise_invariant_mass_sq,
@@ -29,6 +27,7 @@ from seesawml.models.attention.rank3_attention.triplet_features import (
     TripletFeaturesEmbedder,
     _get_activation,
 )
+from torch import nn
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -68,7 +67,7 @@ def _random_kinematics(
 
 
 # ===================================================================
-# Test 29: TripletFeaturesCalculator.__init__ — feature_dim
+# Test 29: TripletFeaturesCalculator.__init__ - feature_dim
 # ===================================================================
 
 
@@ -101,7 +100,7 @@ class Test29FeatureDim:
 
 
 # ===================================================================
-# Test 30: forward — output shapes
+# Test 30: forward - output shapes
 # ===================================================================
 
 
@@ -130,7 +129,7 @@ class Test30ForwardShapes:
 
 
 # ===================================================================
-# Test 31: _compute_dalitz — known physics values
+# Test 31: _compute_dalitz - known physics values
 # ===================================================================
 
 
@@ -204,7 +203,7 @@ class Test31DalitzPhysics:
 
 
 # ===================================================================
-# Test 32: _compute_stp — antisymmetry under j <-> k swap
+# Test 32: _compute_stp - antisymmetry under j <-> k swap
 # ===================================================================
 
 
@@ -228,7 +227,6 @@ class Test32STPAntisymmetry:
         # For triplet (i=0, j=2, k=1): STP[0,0,2,1]
         # These should have opposite sign (after signed_log1p, sign is preserved)
         val_jk = stp[0, 0, 1, 2].item()
-        val_kj = stp[0, 0, 2, 1].item()
 
         assert val_jk != 0.0, "STP should be non-zero for non-degenerate momenta"
         # signed_log1p preserves sign, so the values should be negatives of each other
@@ -262,7 +260,7 @@ class Test32STPAntisymmetry:
 
 
 # ===================================================================
-# Test 33: _compute_stp — linearly dependent (E, px, py) gives STP=0
+# Test 33: _compute_stp - linearly dependent (E, px, py) gives STP=0
 # ===================================================================
 
 
@@ -291,7 +289,7 @@ class Test33STPLinearlyDependent:
 
 
 # ===================================================================
-# Test 34: _compute_helicity_angle — back-to-back in rest frame
+# Test 34: _compute_helicity_angle - back-to-back in rest frame
 # ===================================================================
 
 
@@ -455,7 +453,7 @@ class Test37IndividualQuantities:
         torch.manual_seed(42)
         calc = TripletFeaturesCalculator(quantities=(quantity,))
         pt, eta, phi, energy, mask = _random_kinematics()
-        features, triplet_mask = calc(pt, eta, phi, energy, mask)
+        features, _triplet_mask = calc(pt, eta, phi, energy, mask)
 
         assert features.shape == (B, N, N, N, 1)
         assert torch.isfinite(features).all(), f"Non-finite in quantity '{quantity}'"
@@ -487,13 +485,13 @@ class Test38NegativeMassSquared:
         mask = torch.zeros(1, 5, dtype=torch.bool)
 
         calc = TripletFeaturesCalculator()
-        features, triplet_mask = calc(pt, eta, phi, energy, mask)
+        features, _triplet_mask = calc(pt, eta, phi, energy, mask)
 
         assert torch.isfinite(features).all(), "NaN or Inf in features with spacelike pairs"
 
 
 # ===================================================================
-# Test 39: TripletFeaturesEmbedder.forward — output shape
+# Test 39: TripletFeaturesEmbedder.forward - output shape
 # ===================================================================
 
 
@@ -561,7 +559,7 @@ class Test40EmbedderChunking:
 
 
 # ===================================================================
-# Test 41: LinearTripletFeaturesEmbedder.forward — output shape
+# Test 41: LinearTripletFeaturesEmbedder.forward - output shape
 # ===================================================================
 
 
@@ -619,7 +617,7 @@ class Test42LinearEmbedderChunking:
 
 
 # ===================================================================
-# Test 43: LinearTripletFeaturesEmbedder._apply_net — masked zeroing
+# Test 43: LinearTripletFeaturesEmbedder._apply_net - masked zeroing
 # ===================================================================
 
 
@@ -712,7 +710,7 @@ class Test44LinearEmbedderInputBN:
 
 
 # ===================================================================
-# Test 45: _get_activation — valid and invalid names
+# Test 45: _get_activation - valid and invalid names
 # ===================================================================
 
 
@@ -740,7 +738,7 @@ class Test45GetActivation:
 
 
 # ===================================================================
-# Test 46: Rank3Config — default field values
+# Test 46: Rank3Config - default field values
 # ===================================================================
 
 
@@ -768,7 +766,7 @@ class Test46Rank3ConfigDefaults:
 
 
 # ===================================================================
-# Test 47: Rank3Config — frozen dataclass
+# Test 47: Rank3Config - frozen dataclass
 # ===================================================================
 
 
@@ -790,7 +788,7 @@ class Test47Rank3ConfigFrozen:
 
 
 # ===================================================================
-# Test 48: validate_rank3_config — valid config passes
+# Test 48: validate_rank3_config - valid config passes
 # ===================================================================
 
 
@@ -822,7 +820,7 @@ class Test48ValidateConfigValid:
 
 
 # ===================================================================
-# Test 49: validate_rank3_config — invalid values raise ValueError
+# Test 49: validate_rank3_config - invalid values raise ValueError
 # ===================================================================
 
 
@@ -885,7 +883,7 @@ class Test49ValidateConfigInvalid:
 
 
 # ===================================================================
-# Test 50: _build_rank3_config — disabled vs valid
+# Test 50: _build_rank3_config - disabled vs valid
 # ===================================================================
 
 

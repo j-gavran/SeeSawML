@@ -1,5 +1,6 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence, overload
+from typing import Any, overload
 
 import torch
 from omegaconf import DictConfig
@@ -410,7 +411,7 @@ class StreamFuser(nn.Module):
             return stream
 
         for name in self.class_attn_groups:
-            if name not in stream.side.slices:  # type: ignore[union-attr]
+            if name not in stream.side.slices:
                 continue
 
             for block in self.class_attn_blocks[name]:  # type: ignore[attr-defined]

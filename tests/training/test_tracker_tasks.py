@@ -127,8 +127,8 @@ def test_binary_confusion_matrix_accuracy() -> None:
     tracker = BinaryConfusionMatrixTrackerTask(name="t", plot=False)
     tracker.reset()
 
-    # Always predict positive ⇒ accuracy = pos_rate
-    logits = torch.full((10, 1), 5.0)  # sigmoid → ~1
+    # Always predict positive => accuracy = pos_rate
+    logits = torch.full((10, 1), 5.0)  # sigmoid -> ~1
     view = _View(y=torch.tensor([1] * 7 + [0] * 3))
     tracker.update(logits, view)
 
@@ -185,7 +185,7 @@ def test_register_tracker_rejects_duplicate() -> None:
     with pytest.raises(ValueError, match="already registered"):
 
         @register_tracker
-        class _Dup(BinaryROCTrackerTask):  # type: ignore[misc]
+        class _Dup(BinaryROCTrackerTask):
             kind = "BinaryROC"
 
 
@@ -387,7 +387,7 @@ def test_multiclass_auroc_ovo_matches_sklearn() -> None:
     expected = roc_auc_score(y.numpy(), probs, average="macro", multi_class="ovo")
     assert value.item() == pytest.approx(expected)
 
-    with pytest.raises(ValueError, match="ovr.*ovo|ovo.*ovr"):
+    with pytest.raises(ValueError, match=r"ovr.*ovo|ovo.*ovr"):
         MulticlassAUROCTrackerTask(n_classes=k, multi_class="macro")
 
 
@@ -418,7 +418,7 @@ def test_multiclass_accuracy_micro_is_plain_top1() -> None:
     assert micro.compute()["accuracy"].item() == pytest.approx(top1)
     assert macro.compute()["accuracy"].item() != pytest.approx(top1)
 
-    with pytest.raises(ValueError, match="micro.*macro|macro.*micro"):
+    with pytest.raises(ValueError, match=r"micro.*macro|macro.*micro"):
         MulticlassAccuracyTrackerTask(n_classes=3, average="weighted")
 
 

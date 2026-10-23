@@ -52,8 +52,7 @@ def _train_kfold_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         try:
             _train_run(_fold_config(cfg, base_run_name, fold), args)
             trained.append(fold)
-        except Exception as e:
-            # one fold failing must not cost the folds that come after it
+        except Exception as e:  # noqa: BLE001 - one fold failing must not cost the folds after it
             logger.exception(f"Fold {fold} failed: {e}")
             failed[fold] = str(e)
 

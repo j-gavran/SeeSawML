@@ -1,3 +1,5 @@
+from typing import cast
+
 import torch
 from torch import nn
 
@@ -254,7 +256,7 @@ class DeepFFBlock(FFBlock):
 
     def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
         for block, residual in zip(self.blocks, self.residual_flags):
-            out = block.varlen_forward(x, culens)
+            out = cast(FFBlock, block).varlen_forward(x, culens)
             x = x + out if residual else out
         return x
 

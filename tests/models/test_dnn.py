@@ -154,7 +154,7 @@ def test_the_scaler_of_the_source_is_applied() -> None:
     run3 = model(batch, source_name="run3")["classification"]
     torch.testing.assert_close(run3, model(shifted, source_name="run2")["classification"])
 
-    with pytest.raises(RuntimeError, match="pass `source_name=...`"):
+    with pytest.raises(RuntimeError, match=r"pass `source_name=...`"):
         model(batch)
 
     with pytest.raises(RuntimeError, match="No nn_scaler for source_name='run4'"):

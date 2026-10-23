@@ -5,7 +5,6 @@ import h5py
 import numpy as np
 import pytest
 from f9columnar.pipeline.pile_writer import PileWriterProcessor
-
 from seesawml.preprocessing.jet_features import JetFeaturesLayout, JetFeaturesProcessor
 
 # two jets with three and two constituents, pions and a photon, a proton and an electron

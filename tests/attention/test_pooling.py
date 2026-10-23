@@ -175,12 +175,12 @@ class TestMultiQueryCombiner:
             combiner(torch.randn(3, 16))
 
     def test_rejects_bad_combine(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="combine must be 'concat' or 'mean'"):
             MultiQueryCombiner(dim=16, n_queries=4, combine="bogus")
 
     @pytest.mark.parametrize("bad", [1.0, 1.5, -0.1])
     def test_rejects_bad_query_dropout(self, bad: float) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="query_dropout must be in"):
             MultiQueryCombiner(dim=16, n_queries=4, query_dropout=bad)
 
     def test_query_dropout_stochastic_in_train(self) -> None:
@@ -242,19 +242,19 @@ class TestPoolingConfigMultiQuery:
         assert cfg.combine == "mean"
 
     def test_multi_query_requires_cross(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires kind='cross'"):
             PoolingConfig(kind="class", mode="multi_query")
 
     def test_multi_query_rejects_zero_queries(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="n_queries must be >= 1"):
             PoolingConfig(kind="cross", mode="multi_query", n_queries=0)
 
     def test_multi_query_rejects_bad_combine(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="combine must be 'concat' or 'mean'"):
             PoolingConfig(kind="cross", mode="multi_query", combine="bogus")
 
     def test_unknown_mode_rejected(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="mode must be 'shared', 'per_task' or 'multi_query'"):
             PoolingConfig(kind="cross", mode="bogus")
 
     def test_from_yaml_multi_query(self) -> None:
@@ -269,7 +269,7 @@ class TestPoolingConfigMultiQuery:
         assert cfg.combine == "concat"
 
     def test_from_yaml_rejects_stray_keys(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="only valid with mode='multi_query'"):
             PoolingConfig.from_yaml({"kind": "cross", "mode": "shared", "n_queries": 8})
 
     def test_from_yaml_back_compat(self) -> None:
@@ -283,7 +283,7 @@ class TestPoolingConfigMultiQuery:
 
     @pytest.mark.parametrize("bad", [1.0, -0.1])
     def test_query_dropout_out_of_range_rejected(self, bad: float) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="query_dropout must be in"):
             PoolingConfig(kind="cross", mode="multi_query", query_dropout=bad)
 
     def test_from_yaml_query_dropout(self) -> None:
@@ -291,7 +291,7 @@ class TestPoolingConfigMultiQuery:
         assert cfg.query_dropout == 0.2
 
     def test_from_yaml_rejects_stray_query_dropout(self) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="only valid with mode='multi_query'"):
             PoolingConfig.from_yaml({"kind": "cross", "mode": "shared", "query_dropout": 0.2})
 
 

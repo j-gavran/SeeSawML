@@ -12,8 +12,8 @@ from matplotlib.backends.backend_pdf import PdfPages
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
-from seesawml.utils.logging.columns import get_batch_progress
 from seesawml.utils.logging import logger
+from seesawml.utils.logging.columns import get_batch_progress
 
 hep.style.use(hep.style.ATLAS)
 

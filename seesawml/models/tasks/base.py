@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping, cast
+from typing import Any, cast
 
 import torch
 from omegaconf import DictConfig
@@ -239,7 +240,7 @@ class Task(ABC, nn.Module):
 
     * its **output_dim** - how many logits the head emits;
     * its **head** - [`build_head`][] has a concrete default (a plain
-      `make_head` projection `(B, embedding_dim) → (B, output_dim)` wrapped
+      `make_head` projection `(B, embedding_dim) -> (B, output_dim)` wrapped
       with the `HeadConfig` input options); override it only for extra
       validation or initialization. The backbone calls it once at
       construction time and hosts the returned module under
@@ -331,7 +332,7 @@ class Task(ABC, nn.Module):
         return {}
 
     @classmethod
-    def from_config(cls, cfg: Mapping[str, Any], **shared: Any) -> "Task":
+    def from_config(cls, cfg: Mapping[str, Any], **shared: Any) -> Task:
         """Build an instance of this Task from a YAML-style config block.
 
         The default implementation merges `shared` (builder-level

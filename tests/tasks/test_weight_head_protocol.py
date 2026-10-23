@@ -19,7 +19,6 @@ import math
 
 import pytest
 import torch
-
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask

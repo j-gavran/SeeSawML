@@ -49,7 +49,7 @@ def _patch_inductor_divisibility() -> None:
         if isinstance(denominator, (int, sympy.Integer)):
             return False
 
-        quotient = sympy.cancel(sympy.sympify(numerator) / sympy.sympify(denominator))  # type: ignore[unreachable]
+        quotient = sympy.cancel(sympy.sympify(numerator) / sympy.sympify(denominator))
         return quotient.is_integer is True
 
     statically_known_multiple_of._seesawml_cancel = True  # type: ignore[attr-defined]

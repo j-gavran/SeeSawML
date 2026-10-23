@@ -23,11 +23,13 @@ the varlen Triton kernel; CPU runs only the data-plane methods.
 from __future__ import annotations
 
 import math
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 import torch
 from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
+from seesawml.inference.onnx_export import dense_backbone
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     PairwiseEmbedderConfig,
@@ -36,7 +38,6 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleTransformerConfig,
 )
 from seesawml.models.attention.particle_attention.pairwise_features import enumerate_valid_pairs
-from seesawml.inference.onnx_export import dense_backbone
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
@@ -274,7 +275,7 @@ def _expected_compact_kin(
 
 def test_varlen_extract_kinematics_matches_compact_layout() -> None:
     """Varlen kinematics densify into the `(B, max_combined)` per-event-compact
-    layout that the dataloader perm produces — modality-major within event.
+    layout that the dataloader perm produces - modality-major within event.
     """
     jet_lens = [3, 1, 4, 2]
     el_lens = [1, 2, 0, 1]
@@ -325,10 +326,10 @@ def test_varlen_extract_kinematics_keeps_float64_energy(only_modalities: list[st
 def test_varlen_scatter_index_is_contiguous_arange_from_n_pre() -> None:
     """`_varlen_scatter_index` returns `[n_pre, n_pre + max_combined)` so the
     pairwise bias scatters into the same positions the LayoutConverter places
-    compact particle tokens at after varlen→dense conversion.
+    compact particle tokens at after varlen->dense conversion.
     """
     model = _make_model(use_varlen=True)
-    # No stream_fuser → n_pre == 0
+    # No stream_fuser -> n_pre == 0
     assert model._n_pre == 0
 
     jet_lens = [2, 3]
@@ -364,7 +365,7 @@ def test_dense_extract_kinematics_dispatches_on_cu_seqlens() -> None:
 
     kin = model._extract_kinematics(batch)
     sum_caps = sum(caps.values())
-    pt, eta, phi, energy, invalid, modality_ids, _flavor = kin
+    pt, _eta, _phi, _energy, invalid, modality_ids, _flavor = kin
     assert pt.shape == (B, sum_caps)
     assert invalid.dtype == torch.bool
     assert modality_ids.shape == (B, sum_caps)
@@ -379,7 +380,7 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
     """End-to-end exercise of the varlen pairwise-bias data flow without
     running the varlen encoder: extract varlen kinematics, build the
     pairwise bias, and verify it scatters onto the main-stream positions
-    (`n_pre..n_pre + max_combined`) with zeros outside — matching the
+    (`n_pre..n_pre + max_combined`) with zeros outside - matching the
     per-sample local coordinates of the packed stream.
     """
     jet_lens = [3, 1, 4, 2]
@@ -403,7 +404,7 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
     assert isinstance(bias, torch.Tensor)
     assert bias.shape == (B, H, N, N)
 
-    # `n_pre` columns / rows at the front are prepended-token slots —
+    # `n_pre` columns / rows at the front are prepended-token slots -
     # nothing should be scattered into them. Here `n_pre == 0` so this
     # is vacuous but kept for documentation.
     if n_pre > 0:
@@ -432,7 +433,7 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape() -> None:
 
 def test_varlen_extract_kinematics_rejects_missing_metadata() -> None:
     """Without `batch['metadata']`, the varlen path raises before the encoder
-    runs — so the diagnostic is on CPU and doesn't need the GPU kernel.
+    runs - so the diagnostic is on CPU and doesn't need the GPU kernel.
     """
     model = _make_model(use_varlen=True)
     batch = _make_varlen_batch([2, 1], [1, 0], [0, 1])
@@ -456,7 +457,7 @@ def test_varlen_extract_kinematics_rejects_missing_combined_perm() -> None:
 
 # ---------------------------------------------------------------------------
 # Partial participation now supported on varlen (was previously rejected
-# at __init__ — this test enshrines the new behavior).
+# at __init__ - this test enshrines the new behavior).
 # ---------------------------------------------------------------------------
 
 
@@ -464,7 +465,7 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
     """`use_varlen=True` + partial participation no longer raises.
 
     Supported via the dataloader's `combined_modality_ids` /
-    `combined_modality_names` metadata — the kinematics extractor
+    `combined_modality_names` metadata - the kinematics extractor
     iterates *all* combined modalities, zero-fills non-participating
     positions, and marks them invalid so they contribute zero to the
     pairwise bias.
@@ -474,7 +475,7 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
     assert [s.object_name for s in model._particle_attention_specs] == ["jets"]
 
     batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=99)
-    pt, eta, phi, energy, invalid, modality_ids, _flavor = model._extract_kinematics(batch)
+    _pt, _eta, _phi, _energy, invalid, modality_ids, _flavor = model._extract_kinematics(batch)
 
     # Every non-invalid position must be a jet (modality_index["jets"] == 0).
     jet_idx = model._modality_index["jets"]
@@ -573,7 +574,9 @@ def _make_cross_pool_model(
     no class-attention tail and its readout never touches main tokens)."""
     from seesawml.models.attention.pooling import PoolingConfig
 
-    embedders = {name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()}
+    embedders: dict[str, torch.nn.Module] = {
+        name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()
+    }
     composer = Composer(
         embedders=embedders,
         dim=dim,
@@ -769,7 +772,7 @@ def test_varlen_model_compiles_fullgraph(make_model: Callable[[], ParticleTransf
         for name, want in grads.items():
             got = dict(model.named_parameters())[name].grad
             assert got is not None, f"no grad for {name} under torch.compile"
-            torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")
+            torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
     torch._dynamo.reset()
 
@@ -855,7 +858,7 @@ def test_varlen_per_layer_affine_compiles_and_trains_every_scalar() -> None:
     for name, want in grads.items():
         got = dict(model.named_parameters())[name].grad
         assert got is not None, f"no grad for {name} under torch.compile"
-        torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")
+        torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
     for parameter in [*embedder.layer_scales, *embedder.layer_shifts]:
         assert parameter.grad is not None and torch.isfinite(parameter.grad).all()

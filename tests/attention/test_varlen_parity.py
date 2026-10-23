@@ -31,7 +31,7 @@ requires_cuda = pytest.mark.skipif(not HAS_CUDA, reason="the varlen Triton kerne
 
 def _pack_dense_into_varlen(tokens: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, int]:
     """Pack `(B, N, D)` dense + `(B, N)` valid into packed varlen tensors."""
-    B, N, D = tokens.shape
+    B, _N, _D = tokens.shape
     lens = valid.sum(dim=1).to(torch.int32)
     cu_seqlens = torch.zeros(B + 1, dtype=torch.int32, device=tokens.device)
     cu_seqlens[1:] = lens.cumsum(0)
@@ -71,12 +71,12 @@ def _dense_to_varlen(dense: DenseTokenStream) -> VarlenTokenStream:
 
 
 def _dense_bias_to_varlen_local(
-    bias: torch.Tensor,  # (B, H, N, N) — dense, aligned with the dense stream
+    bias: torch.Tensor,  # (B, H, N, N) - dense, aligned with the dense stream
     dense: DenseTokenStream,
 ) -> torch.Tensor:
     """Convert a dense `(B, H, N, N)` bias into the `(B, H, L_max, L_max)`
     per-sample local-position layout consumed by the varlen kernel."""
-    B, H, N, _ = bias.shape
+    B, H, _N, _ = bias.shape
     lens = dense.valid.sum(dim=1)
     l_max = int(lens.max().item())
 
@@ -210,6 +210,7 @@ def test_self_attention_gradient_parity() -> None:
     dense_loss = dense_out.tokens[dense.valid].square().sum()
     dense_loss.backward()
     dense_grads = {n: p.grad.clone() for n, p in dense_block.named_parameters() if p.grad is not None}
+    assert dense_bias.grad is not None
     dense_bias_grad = dense_bias.grad.clone()
 
     varlen = _dense_to_varlen(dense)
@@ -433,7 +434,7 @@ def test_class_attention_gradient_parity() -> None:
 
     dense_grads, varlen_grads = grads
     for name, grad in varlen_grads.items():
-        torch.testing.assert_close(grad, dense_grads[name], atol=2e-4, rtol=2e-4, msg=lambda m: f"{name}: {m}")
+        torch.testing.assert_close(grad, dense_grads[name], atol=2e-4, rtol=2e-4, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
 
 @requires_cuda

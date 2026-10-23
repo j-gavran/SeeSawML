@@ -53,7 +53,7 @@ def get_hash_key(
     if isinstance(dataset_conf, DictConfig):
         container = OmegaConf.to_container(dataset_conf, resolve=True)
     else:
-        container = OmegaConf.to_container(OmegaConf.create(dataset_conf), resolve=True)
+        container = OmegaConf.to_container(OmegaConf.create(dict(dataset_conf)), resolve=True)
 
     if not isinstance(container, dict):
         raise TypeError(f"dataset_conf must resolve to a mapping, got {type(container).__name__}.")
@@ -97,7 +97,7 @@ def get_hash_key(
     hash_key = json.dumps(hash_dct, sort_keys=True, default=str)
 
     if to_hash:
-        return hashlib.md5(hash_key.encode()).hexdigest()
+        return hashlib.md5(hash_key.encode(), usedforsecurity=False).hexdigest()
 
     return hash_key
 
@@ -112,7 +112,7 @@ def get_commit_hash() -> str | None:
             text=True,
             check=True,
         )
-    except Exception as e:
+    except (OSError, subprocess.CalledProcessError) as e:
         logger.warning(f"Could not resolve SeeSawML git commit hash ({e}).")
         return None
 
@@ -453,5 +453,5 @@ def log_device_info() -> None:
         versions = f"\nPyTorch: {torch.__version__} | CUDA: {torch.version.cuda} | cuDNN: {cudnn} | bf16: {bf16}"
 
         logger.info(f"{buffer.getvalue().strip()}\n{versions}")
-    except Exception as e:
+    except RuntimeError as e:
         logger.warning(f"Could not query GPU/device info: {e}")

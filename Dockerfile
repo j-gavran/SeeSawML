@@ -36,8 +36,10 @@ ENV PATH="/opt/python/bin:$PATH"
 COPY pyproject.toml .
 COPY uv.lock .
 
-# Install dependencies system-wide with CUDA 13.0 PyTorch
-RUN uv pip install --system --break-system-packages --no-cache-dir -r pyproject.toml --extra torch-cu130 --extra f9columnar --extra jupyter --group dev --group docs
+# Install the exact versions of uv.lock into the system Python instead of a venv
+RUN UV_PROJECT_ENVIRONMENT=$(python -c "import sys; print(sys.prefix)") \
+    uv sync --frozen --no-install-project --no-cache \
+    --extra torch-cu130 --extra f9columnar --extra jupyter --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

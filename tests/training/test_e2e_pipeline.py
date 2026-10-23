@@ -39,7 +39,7 @@ from omegaconf import DictConfig, OmegaConf
 # Import the existing in-memory fixtures verbatim - they're the canonical
 # minimal-but-realistic model + sources spec used by every training test.
 from tests.models.test_categorical import PerSourceCategoricalEmbedding  # noqa: F401 (force seesawml import)
-from tests.training.test_tthcc_signal_training import (  # noqa: E402
+from tests.training.test_tthcc_signal_training import (
     _CLASSES,
     _model_config,
     _sources_config,
@@ -186,7 +186,7 @@ def test_full_cli_pipeline_e2e(
 ) -> None:
     """Drives every `seesawml` CLI runner in production order, no DDP.
 
-    The `convert` stage (ROOT -> HDF5) is intentionally excluded — it's
+    The `convert` stage (ROOT -> HDF5) is intentionally excluded - it's
     already covered by `tests/dataset/test_tthcc_signal_converter.py`.
     This test focuses on the training-side pipeline: quantiles, scale,
     weights, train, validate, test, onnx-export.
@@ -206,7 +206,7 @@ def test_full_cli_pipeline_e2e(
     monkeypatch.setenv("ANALYSIS_ML_MODELS_DIR", str(models_dir))
     monkeypatch.setenv("ANALYSIS_ML_LOGS_DIR", str(logs_dir))
     monkeypatch.setenv("ANALYSIS_ML_DATA_DIR", str(data_dir))
-    # Disable the /tmp staging copy — we want paths to resolve verbatim.
+    # Disable the /tmp staging copy - we want paths to resolve verbatim.
     monkeypatch.setenv("ANALYSIS_ML_USE_TMP", "0")
 
     root_data_dir = tthcc_2l.root_data_dir

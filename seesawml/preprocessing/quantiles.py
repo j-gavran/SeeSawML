@@ -52,7 +52,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         raise RuntimeError("quantiles expects a multi-source `dataset_config`!")
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
-    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
@@ -68,7 +68,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     targets = _quantile_fields_per_modality(embedders_cfg)  # type: ignore[arg-type]
     if not targets:
-        logger.info("No `quantile_piecewise` fields configured — nothing to fit.")
+        logger.info("No `quantile_piecewise` fields configured - nothing to fit.")
         return None
 
     # group sources for the optional `--merge-source-ids` pooling - without the flag,
@@ -97,7 +97,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
 
         if primary.collate_config is None:
-            raise ValueError(f"Source {primary.name!r}: missing `collate` block — cannot fit quantiles.")
+            raise ValueError(f"Source {primary.name!r}: missing `collate` block - cannot fit quantiles.")
 
         member_names = [s.name for s in group]
         logger.info(

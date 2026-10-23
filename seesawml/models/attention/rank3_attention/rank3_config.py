@@ -40,7 +40,7 @@ class Rank3Config:
     mixing : str
         Rank-2/3 mixing: ``"gated_residual"`` | ``"product_of_experts"``.
     gate_init_bias : float
-        Initial bias for gating sigmoid. ``-1.5`` → gamma ~ 0.18.
+        Initial bias for gating sigmoid. ``-1.5`` -> gamma ~ 0.18.
     learnable_temperature : bool
         Per-head learnable temperature scaling.
     triplet_bias : bool
@@ -58,7 +58,7 @@ class Rank3Config:
         dampen rank-3 output at the start of training.
     score_clamp : float
         Clamp score magnitudes before softmax for numerical stability.
-        Set ≤ 0 to disable.
+        Set <= 0 to disable.
     separate_rank3_keys : bool
         Use a separate key projection for rank-3 attention instead of
         sharing keys with rank-2.  Allows rank-3 to learn key
@@ -146,7 +146,7 @@ _KNOWN_RANK3_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _validate_rank3_yaml_keys(rank3_block: "DictConfig") -> None:
+def _validate_rank3_yaml_keys(rank3_block: DictConfig) -> None:
     """Raise ``ValueError`` on removed or unknown keys in the YAML rank3 block."""
     for key in rank3_block.keys():
         key_str = str(key)

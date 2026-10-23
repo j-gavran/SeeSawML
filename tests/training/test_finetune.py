@@ -2,11 +2,13 @@
 
 import copy
 from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 import torch
 from conftest import ttHcc2L
+from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from omegaconf import OmegaConf
 from seesawml.training.finetune import FinetuneSchedule
 from seesawml.training.optimizers import split_no_decay_param_groups
@@ -38,7 +40,7 @@ class TestFinetuneSchedule:
             FinetuneSchedule.from_yaml({"freeze": ["pool"], "unfreeze": 3}, _Backbone())
 
     def test_prefix_without_parameters_raises_listing_the_blocks(self) -> None:
-        with pytest.raises(ValueError, match="matches no parameter.*main_encoder"):
+        with pytest.raises(ValueError, match=r"matches no parameter.*main_encoder"):
             FinetuneSchedule.from_yaml({"freeze": ["encoder"]}, _Backbone())
 
     def test_unfreeze_without_freeze_raises(self) -> None:
@@ -190,9 +192,12 @@ class TestLearningRates:
                 },
             },
         )
-        out = module.configure_optimizers()
+        # `configure_optimizers` returns Lightning's wide union, a TypedDict cannot be narrowed at runtime
+        out = cast(OptimizerLRSchedulerConfig, module.configure_optimizers())
         optimizer = out["optimizer"]
-        scheduler = out["lr_scheduler"]["scheduler"]
+        lr_scheduler = out["lr_scheduler"]
+        assert isinstance(lr_scheduler, dict)
+        scheduler = lr_scheduler["scheduler"]
 
         # right after construction: step 0, the encoder is frozen and the pool is scaled
         base = dict(zip([g["name"] for g in optimizer.param_groups], scheduler.get_last_lr(), strict=True))
@@ -224,9 +229,11 @@ class TestLearningRates:
                 },
             },
         )
-        out = module.configure_optimizers()
+        out = cast(OptimizerLRSchedulerConfig, module.configure_optimizers())
         optimizer = out["optimizer"]
-        scheduler = out["lr_scheduler"]["scheduler"]
+        lr_scheduler = out["lr_scheduler"]
+        assert isinstance(lr_scheduler, dict)
+        scheduler = lr_scheduler["scheduler"]
 
         for k in range(1, 4):
             _step(module, scheduler, global_step=k)
@@ -259,4 +266,5 @@ class TestLearningRates:
             {"optimizer": {"optimizer_name": "AdamW", "optimizer_params": {"lr": 1.0e-3, "no_decay_1d": True}}},
         )
         out = module.configure_optimizers()
+        assert isinstance(out, dict)
         assert all("name" not in group for group in out["optimizer"].param_groups)

@@ -247,7 +247,6 @@ class Backbone(ABC, nn.Module):
         source_name: str | None = None,
     ) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
-        pass
 
     @staticmethod
     def _pool_embedding_stream(stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:

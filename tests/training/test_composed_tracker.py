@@ -5,7 +5,7 @@ r"""The classifier corrected by the weight head.
 """
 
 import math
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import pytest
@@ -161,12 +161,12 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
             seen[self.name] = logits
 
     class _Shim:
-        trackers = [
+        trackers: ClassVar[list[Any]] = [
             _Recorder("MulticlassConfusionMatrix", "plain", False),
             _Recorder("MulticlassConfusionMatrix", "corrected", True),
             _Recorder("BinaryROC", "binary", True),
         ]
-        _tracker_composition = {"classification": manager}
+        _tracker_composition: ClassVar[dict[str, Any]] = {"classification": manager}
         _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
 
         def _resolve_tracker_task_name(self, tracker: Any) -> str:
@@ -194,7 +194,7 @@ def test_flush_gives_corrected_metrics_their_own_keys() -> None:
     logged: dict[str, object] = {}
 
     class _Shim:
-        trackers = [plain, corrected]
+        trackers: ClassVar[list[Any]] = [plain, corrected]
         plot_dir = None
         current_epoch = 0
         global_step = 0
@@ -486,7 +486,7 @@ def _count_shim(trackers: list[Any], classifier: ClassificationTask) -> Any:
     """The trainer parts that hand the logits to the trackers."""
 
     class _Shim:
-        _tasks = [classifier]
+        _tasks: ClassVar[list[Any]] = [classifier]
         _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
         _remove_class_weights = UnifiedLightningModule._remove_class_weights
 
@@ -673,7 +673,7 @@ def test_reweighting_missing_field_lists_the_fields() -> None:
     tracker = _reweighting()
     view = _View(y=torch.zeros(2), w=torch.ones(2), metadata={"mll": torch.ones(2)})
 
-    with pytest.raises(KeyError, match="'x' is not in the batch.*mll"):
+    with pytest.raises(KeyError, match=r"'x' is not in the batch.*mll"):
         tracker.update(torch.zeros(2, 2), view)
 
 

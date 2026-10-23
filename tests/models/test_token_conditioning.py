@@ -49,7 +49,7 @@ def test_invalid_mode_raises() -> None:
 
 
 def test_no_source_means_modality_only() -> None:
-    """``n_sources=0`` ⇒ only modality is added; source_table not built."""
+    """``n_sources=0`` => only modality is added; source_table not built."""
     cond = TokenConditioning(dim=8, n_modalities=4, n_sources=0)
     assert cond.source_table is None
 

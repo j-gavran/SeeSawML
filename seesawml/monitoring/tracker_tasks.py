@@ -1,5 +1,6 @@
 import os
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -198,6 +199,10 @@ class BinaryROCTrackerTask(TrackerTask):
     # the class yields only shift the one logit, so the corrected scores need nothing more here
     supports_remove_priors = True
 
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+
     def __init__(self, name: str = "binary_roc", plot: bool = False, weighted: bool = False) -> None:
         super().__init__(name=name, plot=plot)
         self.weighted = bool(weighted)
@@ -233,7 +238,7 @@ class BinaryROCTrackerTask(TrackerTask):
 
         # background rejection 1/eps_bkg at fixed signal efficiency working points
         for eff, value in rej.items():
-            out[f"bkg_rej_eff{int(round(eff * 100))}"] = torch.tensor(value)
+            out[f"bkg_rej_eff{round(eff * 100)}"] = torch.tensor(value)
 
         if self.plot_enabled:
             self._plot_cache = (fpr, tpr, auroc)
@@ -404,6 +409,10 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
 
     kind = "PerSourceMulticlassF1Score"
 
+    _logits_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _source_ids: list[torch.Tensor]
+
     def __init__(
         self,
         n_classes: int,
@@ -446,9 +455,9 @@ class PerSourceMulticlassF1ScoreTrackerTask(TrackerTask):
             mask = sids_all == sid
             key = self._key_for(int(sid))
 
-            f1 = MulticlassF1Score(num_classes=self.n_classes, average=self.average, sync_on_compute=False).to(
+            f1 = MulticlassF1Score(num_classes=self.n_classes, average=self.average, sync_on_compute=False).to(  # type: ignore[arg-type]
                 logits_all.device
-            )  # type: ignore[arg-type]
+            )
             f1.update(logits_all[mask], target_all[mask])
             out[key] = f1.compute()
 
@@ -482,6 +491,10 @@ class MulticlassAUROCTrackerTask(TrackerTask):
 
     kind = "MulticlassAUROC"
     supports_remove_priors = True
+
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
 
     def __init__(
         self,
@@ -598,6 +611,12 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
 
     kind = "MulticlassConfusionMatrix"
     supports_remove_priors = True
+
+    _logits_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+    _weighted_cm: torch.Tensor
+    _weighted_seen: torch.Tensor
 
     def __init__(
         self,
@@ -746,6 +765,11 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
     kind = "PerSourceMulticlassAUROC"
     supports_remove_priors = True
 
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+    _source_ids: list[torch.Tensor]
+
     def __init__(
         self,
         n_classes: int,
@@ -881,6 +905,12 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
 
     kind = "PerSourceMulticlassConfusionMatrix"
     supports_remove_priors = True
+
+    _logits_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+    _has_weight_chunks: list[torch.Tensor]
+    _source_ids: list[torch.Tensor]
 
     def __init__(
         self,
@@ -1087,6 +1117,10 @@ class SignificanceTrackerTask(TrackerTask):
     kind = "Significance"
     supports_remove_priors = True
 
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+
     def __init__(
         self,
         signal_groups: Mapping[str, Mapping[str, list[str]]],
@@ -1192,6 +1226,11 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
     kind = "PerSourceSignificance"
     supports_remove_priors = True
+
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+    _source_ids: list[torch.Tensor]
 
     def __init__(
         self,
@@ -1327,6 +1366,10 @@ class BackgroundRejectionTrackerTask(TrackerTask):
     kind = "BackgroundRejection"
     supports_remove_priors = True
 
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+
     def __init__(
         self,
         signal_groups: Mapping[str, Mapping[str, list[str]]],
@@ -1424,6 +1467,11 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
     kind = "PerSourceBackgroundRejection"
     supports_remove_priors = True
+
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
+    _weight_chunks: list[torch.Tensor]
+    _source_ids: list[torch.Tensor]
 
     def __init__(
         self,
@@ -1567,6 +1615,9 @@ class GroupedMulticlassScoresTrackerTask(TrackerTask):
     """
 
     kind = "GroupedMulticlassScores"
+
+    _probs_chunks: list[torch.Tensor]
+    _target_chunks: list[torch.Tensor]
 
     def __init__(
         self,

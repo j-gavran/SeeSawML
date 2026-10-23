@@ -3,12 +3,12 @@
 Covers everything *except* `TokenConditioning` (already covered by
 `test_token_conditioning.py`):
 
-  * inline linear field encoder — single `nn.Linear` for continuous-fallback / periodic transforms
-  * `FieldEmbedder` — per-transform routing, fusion options
+  * inline linear field encoder - single `nn.Linear` for continuous-fallback / periodic transforms
+  * `FieldEmbedder` - per-transform routing, fusion options
       (per_field_norm, per_field_weight, fuse_norm_type), invalid handling,
       sum semantics
-  * `EventEmbedder` — single-token and multi-token modes, side-stream contract
-  * `ParticleEmbedder` — dense vs. varlen dispatch, zero-pad gate,
+  * `EventEmbedder` - single-token and multi-token modes, side-stream contract
+  * `ParticleEmbedder` - dense vs. varlen dispatch, zero-pad gate,
       kinematics emission, p4 closed-form check
   * `build_embedder` dispatcher
 """
@@ -36,9 +36,9 @@ from seesawml.models.embeddings.embedders import (
     build_field_fuser_config,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Inline linear field encoder (continuous-fallback / legacy periodic path)
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_linear_field_encoder_is_single_linear() -> None:
@@ -60,13 +60,14 @@ def test_linear_field_encoder_grad_flow() -> None:
     fe = FieldEmbedder(fields=[_continuous_field("x")], dim=4, fuse_norm_type=None)
     fe.encode({"x": torch.randn(3)}).sum().backward()
     enc = fe.encoders["x"]
+    assert isinstance(enc, nn.Linear)
     assert enc.weight.grad is not None
     assert enc.weight.grad.abs().sum() > 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FieldEmbedder — construction / validation
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# FieldEmbedder - construction / validation
+# -----------------------------------------------------------------------------
 
 
 def test_field_embedder_requires_fields() -> None:
@@ -102,9 +103,9 @@ def test_field_embedder_fuse_norm_none_keeps_raw_sum() -> None:
     assert fe.fuse_norm is None
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FieldEmbedder — encode dispatch and shape
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# FieldEmbedder - encode dispatch and shape
+# -----------------------------------------------------------------------------
 
 
 def _continuous_field(name: str, transform: str = "none") -> FieldSpec:
@@ -126,7 +127,7 @@ def test_encode_dense_2d_shape() -> None:
 
 
 def test_encode_varlen_1d_shape() -> None:
-    """Inputs shaped `[T]` (varlen) — output should be `[T, D]`."""
+    """Inputs shaped `[T]` (varlen) - output should be `[T, D]`."""
     fields = [_continuous_field("pt"), _continuous_field("eta")]
     fe = FieldEmbedder(fields=fields, dim=8, fuse_norm_type=None)
 
@@ -137,7 +138,7 @@ def test_encode_varlen_1d_shape() -> None:
 
 
 def test_encode_event_scalar_1d_shape() -> None:
-    """Event scalars are `[B]` — output should be `[B, D]`."""
+    """Event scalars are `[B]` - output should be `[B, D]`."""
     fields = [_continuous_field("njets")]
     fe = FieldEmbedder(fields=fields, dim=8, fuse_norm_type=None)
     B = 4
@@ -169,9 +170,9 @@ def test_encode_promotes_int_continuous_to_float() -> None:
     assert out.shape == (3, 4)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FieldEmbedder — transform paths in _apply_transform
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# FieldEmbedder - transform paths in _apply_transform
+# -----------------------------------------------------------------------------
 
 
 def test_apply_transform_none() -> None:
@@ -257,9 +258,9 @@ def test_apply_transform_unknown_raises() -> None:
         fe._apply_transform(torch.tensor([1.0]), f)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FieldEmbedder — fusion options
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# FieldEmbedder - fusion options
+# -----------------------------------------------------------------------------
 
 
 def test_per_field_norm_off_by_default() -> None:
@@ -310,9 +311,9 @@ def test_per_field_norm_normalises_each_contribution() -> None:
     assert set(fe.per_field_norm.keys()) == {"pt", "eta"}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # EventEmbedder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_event_embedder_requires_positive_n_tokens() -> None:
@@ -352,9 +353,9 @@ def test_event_embedder_emit_kinematics_is_always_false() -> None:
     assert emb.emit_kinematics is False
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # ParticleEmbedder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _particle_fields() -> list[FieldSpec]:
@@ -565,9 +566,9 @@ def test_particle_embedder_provides_kinematics_flag() -> None:
     assert ParticleEmbedder.is_side_tokens is False
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # build_embedder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_build_embedder_event() -> None:
@@ -598,9 +599,9 @@ def test_embedder_kinds_registry() -> None:
     assert EMBEDDER_KINDS["particle"] is ParticleEmbedder
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # End-to-end grad flow through ParticleEmbedder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_particle_embedder_grad_flows_only_to_valid_positions() -> None:
@@ -633,9 +634,9 @@ def test_particle_embedder_grad_flows_only_to_valid_positions() -> None:
     assert any_grad
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: empty inputs, varlen empty events, fusion combos, NN_SCALER path
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_embedder_periodic_path_uses_in_dim_two() -> None:
@@ -862,9 +863,9 @@ def test_field_embedder_high_rank_input_consistent_per_field() -> None:
     torch.testing.assert_close(out_dense.reshape(-1, 4), out_varlen, atol=1e-6, rtol=0.0)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# FieldEmbedder.encode_stacked — shape contract per layout
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# FieldEmbedder.encode_stacked - shape contract per layout
+# -----------------------------------------------------------------------------
 
 
 def test_encode_stacked_dense_shape() -> None:
@@ -914,7 +915,7 @@ def test_encode_stacked_raises_on_missing_field() -> None:
 
 def test_encode_stacked_stack_order_matches_fields() -> None:
     """F slot `i` is field `self.fields[i]`. Verify via the alpha trick: zero
-    out the weight of the second field — its slice must be all-zero in the
+    out the weight of the second field - its slice must be all-zero in the
     stacked output."""
     fields = [_continuous_field("pt"), _continuous_field("eta")]
     fe = FieldEmbedder(fields=fields, dim=4, per_field_weight=True, fuse_norm_type=None)
@@ -999,9 +1000,9 @@ def test_encode_stacked_per_field_norm_applies_pre_stack() -> None:
     assert not torch.allclose(out_norm, out_plain)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # ParticleEmbedder / EventEmbedder routing through a FieldAttentionPool
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _make_field_pool(dim: int, modality_names: list[str]):
@@ -1097,7 +1098,7 @@ def test_particle_embedder_without_field_pool_uses_sum_path() -> None:
 
 def test_particle_embedder_pool_emits_different_output_than_sum() -> None:
     """A non-trivial pool should produce a different result than the sum path
-    given the same batch — confirms the pool is actually doing something."""
+    given the same batch - confirms the pool is actually doing something."""
     torch.manual_seed(0)
     emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
     pool = _make_field_pool(dim=8, modality_names=["jets"])
@@ -1190,12 +1191,12 @@ def test_particle_embedder_pool_auto_row_mask_passed_through() -> None:
     captured: dict[str, torch.Tensor] = {}
     real_forward = pool.forward
 
-    def spy(stacked, modality_name, field_mask=None):  # type: ignore[no-untyped-def]
+    def spy(stacked, modality_name, field_mask=None):
         if field_mask is not None:
             captured["field_mask"] = field_mask
         return real_forward(stacked, modality_name, field_mask=field_mask)
 
-    pool.forward = spy  # type: ignore[method-assign]
+    pool.forward = spy
 
     B, N = 2, 3
     valid = torch.tensor([[True, True, False], [True, False, False]])
@@ -1241,9 +1242,9 @@ def test_particle_embedder_pool_grad_flows_into_pool_query() -> None:
     assert pool.row_query["jets"].grad.abs().sum() > 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # FieldFuserConfig parser + per-modality field_fuser net
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_build_field_fuser_config_none_disables() -> None:
@@ -1359,4 +1360,5 @@ def test_fuser_grad_flows_into_net_and_cat_proj() -> None:
 def test_embedder_forwards_fuser_kwarg(kind: str, fields: object) -> None:
     flds = [_continuous_field("pt"), _continuous_field("eta")]
     emb = build_embedder(kind, fields=flds, dim=8, field_fuser={"fuse": "sum"})
+    assert isinstance(emb.field_embed, FieldEmbedder)
     assert emb.field_embed.field_fuser_net is not None

@@ -16,11 +16,11 @@ so the focus here is on Composer-specific behavior:
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 import torch
 import torch.nn as nn
-from typing import cast
-
 from seesawml.models.attention.layers import CrossAttention
 from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.embeddings.composer import Composer, ComposerAux, _build_composer
@@ -31,9 +31,9 @@ from seesawml.models.embeddings.config import (
 )
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # helpers
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _particle_fields(short: str) -> list[FieldSpec]:
@@ -97,9 +97,9 @@ def _varlen_modality(lens: list[int], short: str) -> dict[str, torch.Tensor]:
     }
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # construction
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_composer_requires_embedders() -> None:
@@ -154,9 +154,9 @@ def test_composer_too_many_modalities_raises() -> None:
         Composer(embedders=embedders, dim=4)  # type: ignore[arg-type]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # layout detection
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_detect_layout_dense() -> None:
@@ -189,9 +189,9 @@ def test_detect_layout_no_main_modality_in_batch_raises() -> None:
         c._detect_layout({"unknown": {"x": torch.rand(2, 3)}})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# forward — dense main stream
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# forward - dense main stream
+# -----------------------------------------------------------------------------
 
 
 def test_dense_main_concat_order_matches_main_names() -> None:
@@ -259,7 +259,7 @@ def test_dense_main_kinematics_enabled() -> None:
         embedders=embedders,  # type: ignore[arg-type]
         dim=8,
         add_cls=False,
-        needs_kinematics=True,  # type: ignore[arg-type]
+        needs_kinematics=True,
     )
     c.eval()
     batch = {"jets": _bare_dense_modality(2, 3), "electrons": _bare_dense_modality(2, 2)}
@@ -295,9 +295,9 @@ def test_dense_main_expected_max_tokens_within_budget_works() -> None:
     assert out.tokens.shape == (1, 4, 8)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# forward — side tokens (cls, registers, event)
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# forward - side tokens (cls, registers, event)
+# -----------------------------------------------------------------------------
 
 
 def test_side_cls_present_when_add_cls() -> None:
@@ -319,7 +319,7 @@ def test_side_registers_and_cls_order() -> None:
     out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")})
     assert out.side is not None
     reg_s, reg_e = out.side.slices["registers"]
-    cls_s, cls_e = out.side.slices["cls"]
+    cls_s, _cls_e = out.side.slices["cls"]
     assert reg_e <= cls_s  # registers end before cls starts
     assert reg_e - reg_s == 2
     assert (out.side.modality_ids[:, reg_s:reg_e] == Composer.REG_ID).all()
@@ -352,9 +352,9 @@ def test_side_is_none_when_no_side_anything() -> None:
     assert out.side is None
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# forward — varlen
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
+# forward - varlen
+# -----------------------------------------------------------------------------
 
 
 def test_varlen_main_requires_metadata() -> None:
@@ -402,9 +402,9 @@ def test_varlen_no_main_modalities_raises() -> None:
         c._forward_main_varlen({"unknown": _varlen_modality([1, 1], "x")})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # nn_scalers dispatch
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 class _IdentityScaler(nn.Module):
@@ -455,9 +455,9 @@ def test_no_nn_scalers_means_source_name_optional() -> None:
     _ = c({"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 1, "el")})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # flat-only path
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_flat_only_path_empty_main_stream() -> None:
@@ -488,9 +488,9 @@ def test_flat_only_empty_batch_raises() -> None:
         side_only({})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # projection logic
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_projection_identity_when_dims_match() -> None:
@@ -522,9 +522,9 @@ def test_projection_linear_when_dims_mismatch() -> None:
     assert c.projections["weird"].out_features == 8
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # ComposerAux dataclass
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_composer_aux_defaults() -> None:
@@ -543,9 +543,9 @@ def test_composer_aux_round_trip_carries_state() -> None:
     assert aux.per_source_cards["ttH"]["jets"]["flavor"] == 5
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # end-to-end dense forward shape + cls broadcast
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_e2e_dense_cls_broadcasts_to_batch() -> None:
@@ -585,9 +585,9 @@ def test_dense_kinematics_zero_filled_for_non_kinematic_embedder() -> None:
     assert out.has_kin.all()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: single embedder, layout type preservation, source_name passthrough
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_composer_single_main_embedder_no_concat_path() -> None:
@@ -658,7 +658,7 @@ def test_composer_no_nn_scalers_source_name_argument_is_inert() -> None:
 
 
 def test_composer_empty_batch_dense() -> None:
-    """B=0 batch produces (0, ΣN, D) main stream."""
+    """B=0 batch produces (0, sum_N, D) main stream."""
     c = _make_composer(add_cls=False)
     c.eval()
     batch = {
@@ -684,7 +684,7 @@ def test_composer_empty_batch_dense() -> None:
 
 def test_composer_dense_kinematics_concat_aligns_with_tokens() -> None:
     """When `needs_kinematics=True` the kinematics tensor and tokens tensor
-    must have the same `(B, ΣN)` shape after concat across all modalities.
+    must have the same `(B, sum_N)` shape after concat across all modalities.
     """
     embedders = {
         "jets": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
@@ -795,9 +795,9 @@ def test_composer_concat_dense_propagates_modality_ids_across_concat() -> None:
     torch.testing.assert_close(out.modality_ids, expected_mids)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Field attention pool: routing, opt-in, end-to-end shapes
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _make_pool(dim: int, modality_names: list[str], ff_block: str | None = None) -> FieldAttentionPool:
@@ -823,7 +823,7 @@ def test_composer_field_attention_pool_routes_all_multi_field_modalities() -> No
 
 
 def test_composer_field_attention_pool_singleton_modality_auto_skipped() -> None:
-    """A modality with len(fields) < 2 must auto-bypass the pool — pool on F=1
+    """A modality with len(fields) < 2 must auto-bypass the pool - pool on F=1
     is just an MLP and not the intent."""
     pool = _make_pool(dim=8, modality_names=["jets", "events"])
     embedders: dict[str, nn.Module] = {
@@ -898,7 +898,7 @@ def test_composer_with_field_attention_pool_varlen_forward_shape() -> None:
 
 
 def test_composer_with_field_attention_pool_event_side_routes() -> None:
-    """A multi-field side embedder (events) gets pooled too — verify its
+    """A multi-field side embedder (events) gets pooled too - verify its
     side-stream tokens still come out the right shape."""
     pool = _make_pool(dim=8, modality_names=["jets", "events"])
     embedders: dict[str, nn.Module] = {
@@ -955,7 +955,7 @@ def test_composer_field_attention_pool_changes_main_token_values() -> None:
 
 
 def test_composer_with_field_attention_pool_gradient_flow() -> None:
-    """Backward through the composer with pool — grad must land in the pool's
+    """Backward through the composer with pool - grad must land in the pool's
     per-modality query AND in the shared attention weights."""
     pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
     embedders: dict[str, nn.Module] = {
@@ -1002,9 +1002,9 @@ def test_composer_field_attention_pool_null_matches_legacy_path() -> None:
     assert c_explicit_none._pool_routed == set()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # _build_composer: YAML parsing for the field_attention_pool block
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _yaml_embedders_cfg(short: str = "jet") -> dict:

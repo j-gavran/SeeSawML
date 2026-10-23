@@ -37,7 +37,7 @@ def _per_source_total_count(source_name: str, hash_key: str) -> int | None:
 
     try:
         return int(sum(int(v) for v in counts.values()))
-    except Exception as e:
+    except (TypeError, ValueError) as e:
         logger.warning(f"Error occurred while calculating total count for source {source_name}: {e}")
         return None
 

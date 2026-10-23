@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     ParticleAttentionConfig,

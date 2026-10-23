@@ -13,10 +13,10 @@ pointwise, but their aggregate bias gradient is variance-weighted.
 """
 
 import math
+from typing import Any
 
 import pytest
 import torch
-
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 
 
@@ -47,7 +47,7 @@ def test_from_config_nll_selectors_build_a_2k_head(selector: dict[str, object]) 
 
 
 def test_plain_default_stays_k_wide_and_unrelated_loss_raises() -> None:
-    base = {"classes": ["a", "b", "c"], "z_per_class": [0.1, 0.2, 0.3]}
+    base: dict[str, Any] = {"classes": ["a", "b", "c"], "z_per_class": [0.1, 0.2, 0.3]}
 
     default = MeanWeightRegressionTask.from_config(base)
     assert not default.nll and default.beta == 0.5 and default.output_dim == 3

@@ -5,7 +5,6 @@ from typing import Any
 import optuna
 import pytest
 from omegaconf import DictConfig, OmegaConf
-
 from seesawml.training.tuning import (
     get_optuna_suggest,
     suggest_to_config,

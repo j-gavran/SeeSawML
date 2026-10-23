@@ -22,16 +22,15 @@ import copy
 import pytest
 import torch
 from omegaconf import OmegaConf
-
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     ParticleAttentionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
-from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBlock
+from seesawml.models.attention.rank3_attention.candy import CANDY
 from seesawml.models.attention.rank3_attention.rank3_config import (
     Rank3Config,
     _build_rank3_config,
@@ -66,7 +65,7 @@ def _build_model(
     triplet_bias: bool = True,
     pooling_kind: str = "cross",
 ) -> CANDY:
-    embedders: dict[str, ParticleEmbedder] = {"jets": _emb("jet")}
+    embedders: dict[str, torch.nn.Module] = {"jets": _emb("jet")}
     caps: dict[str, int] = {"jets": N_JETS}
     specs = [
         ParticleFeatureSpec(
@@ -134,6 +133,7 @@ def _make_batch(*, batch: int = 2, with_electrons: bool = False) -> dict[str, di
 
 def test_rank3_block_replaces_listed_layers() -> None:
     model = _build_model(rank3_layers=(1,))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["AttentionBlock", "Rank3AttentionBlock", "AttentionBlock"]
     assert model._rank3_layers == [1]
@@ -141,6 +141,7 @@ def test_rank3_block_replaces_listed_layers() -> None:
 
 def test_rank3_multiple_layer_indices() -> None:
     model = _build_model(rank3_layers=(0, 2))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["Rank3AttentionBlock", "AttentionBlock", "Rank3AttentionBlock"]
     assert model._rank3_layers == [0, 2]
@@ -148,6 +149,7 @@ def test_rank3_multiple_layer_indices() -> None:
 
 def test_rank3_no_config_leaves_encoder_unchanged() -> None:
     model = _build_model(rank3_layers=None)
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["AttentionBlock"] * DEPTH
     assert model._rank3_config is None
@@ -216,6 +218,7 @@ def test_rank3_payload_shapes_match_full_stream() -> None:
     payload = model._current_triplet_payload
     assert payload is not None
     bias, mask = payload
+    assert bias is not None and mask is not None
     n_total = N_JETS  # add_cls=False, single modality, no prepended tokens
     assert bias.shape == (3, HEADS, n_total, n_total, n_total)
     assert mask.shape == (3, 1, n_total, n_total, n_total)
@@ -232,6 +235,7 @@ def test_rank3_partial_participation_scatters_payload() -> None:
     logits = model(batch)
     assert torch.isfinite(logits["cls"]).all()
     bias, mask = model._current_triplet_payload  # type: ignore[misc]
+    assert bias is not None and mask is not None
     n_total = N_JETS + N_ELEC
     assert bias.shape == (2, HEADS, n_total, n_total, n_total)
     assert mask.shape == (2, 1, n_total, n_total, n_total)
@@ -249,7 +253,7 @@ def test_rank3_payload_resets_between_forwards() -> None:
     _ = model(batch)
     assert model._current_triplet_payload is not None
 
-    # Build a fresh model with no rank-3, run a forward — payload should stay None
+    # Build a fresh model with no rank-3, run a forward - payload should stay None
     model2 = _build_model(rank3_layers=None).eval()
     _ = model2(batch)
     assert model2._current_triplet_payload is None
@@ -257,15 +261,16 @@ def test_rank3_payload_resets_between_forwards() -> None:
 
 def test_rank3_block_isinstance() -> None:
     model = _build_model(rank3_layers=(1,))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     assert isinstance(model.main_encoder.layers[1], Rank3AttentionBlock)
     # backbone backref must point at the model and NOT register as a submodule
     blk = model.main_encoder.layers[1]
-    assert blk._backbone is model  # type: ignore[attr-defined]
+    assert blk._backbone is model
     assert "_backbone" not in dict(blk.named_modules())  # backref hidden from module walk
 
 
 # ---------------------------------------------------------------------------
-# B4 — rank-3 must actually alter the model output, not silently no-op.
+# B4 - rank-3 must actually alter the model output, not silently no-op.
 # ---------------------------------------------------------------------------
 
 
@@ -281,7 +286,7 @@ def test_rank3_changes_output_vs_baseline() -> None:
     returns ``(None, None)`` or the gate/lambda parameters are zeroed and the
     structural install tests still pass.
     """
-    # Open the gate so rank-3 contributes meaningfully (default σ(-1.5)≈0.18 is too quiet).
+    # Open the gate so rank-3 contributes meaningfully (default sigma(-1.5)~0.18 is too quiet).
     composer = Composer(
         embedders={"jets": _emb("jet")},
         dim=DIM,
@@ -307,7 +312,7 @@ def test_rank3_changes_output_vs_baseline() -> None:
         enabled=True,
         layers=(1,),
         scoring="esp",
-        gate_init_bias=0.0,  # σ(0) = 0.5 — rank-3 contributes half
+        gate_init_bias=0.0,  # sigma(0) = 0.5 - rank-3 contributes half
         triplet_bias=False,  # isolate rank-3 attention from the triplet-feature path
     )
     particle_attn_on = ParticleAttentionConfig(specs=specs, rank3_config=rank3_cfg)
@@ -341,15 +346,16 @@ def test_rank3_changes_output_vs_baseline() -> None:
 
     # Use only model_on; mute the rank-3 path by driving the gate to ~0.
     # In HigherOrderAttention.forward the rank-3 residual is `out_r2 + gamma * out_r3`
-    # where gamma = σ(gate_w(x)). Setting gate_w.bias to a large negative value drives
-    # gamma → 0 and the rank-3 contribution drops out completely. This isolates the
+    # where gamma = sigma(gate_w(x)). Setting gate_w.bias to a large negative value drives
+    # gamma -> 0 and the rank-3 contribution drops out completely. This isolates the
     # rank-3 path without rebuilding the model.
     del model_off, composer_off  # not used in the in-place comparison
 
+    assert isinstance(model_on.main_encoder.layers, torch.nn.ModuleList)
     blk = model_on.main_encoder.layers[1]
     assert isinstance(blk, Rank3AttentionBlock)
     attn_mod = blk.attn
-    assert hasattr(attn_mod, "gate_w"), "HigherOrderAttention.gate_w missing — adapt the test."
+    assert hasattr(attn_mod, "gate_w"), "HigherOrderAttention.gate_w missing - adapt the test."
 
     torch.manual_seed(7)
     batch = _make_batch(batch=4)
@@ -357,11 +363,11 @@ def test_rank3_changes_output_vs_baseline() -> None:
     with torch.no_grad():
         out_gate_open = model_on(batch)["cls"].clone()
 
-        # Mute rank-3: drive γ = σ(W·x + b) → 0 by zeroing W and setting b very negative.
+        # Mute rank-3: drive gamma = sigma(W*x + b) -> 0 by zeroing W and setting b very negative.
         saved_w = attn_mod.gate_w.weight.data.clone()
         saved_b = attn_mod.gate_w.bias.data.clone()
         attn_mod.gate_w.weight.data.zero_()
-        attn_mod.gate_w.bias.data.fill_(-30.0)  # σ(-30) ≈ 1e-13
+        attn_mod.gate_w.bias.data.fill_(-30.0)  # sigma(-30) ~ 1e-13
         try:
             out_gate_muted = model_on(batch)["cls"].clone()
         finally:
@@ -370,12 +376,12 @@ def test_rank3_changes_output_vs_baseline() -> None:
 
     diff = (out_gate_open - out_gate_muted).abs().max().item()
     assert diff > 1e-5, (
-        f"Rank-3 block is a silent no-op: muting the gate produced |Δlogits| = {diff:.3e} (expected > 1e-5)."
+        f"Rank-3 block is a silent no-op: muting the gate produced |Delta_logits| = {diff:.3e} (expected > 1e-5)."
     )
 
 
 # ---------------------------------------------------------------------------
-# B2 — YAML validation: removed and unknown keys must raise loudly.
+# B2 - YAML validation: removed and unknown keys must raise loudly.
 # ---------------------------------------------------------------------------
 
 
@@ -410,7 +416,7 @@ def test_rank3_yaml_rejects_removed_class_attention() -> None:
 
 
 def test_rank3_yaml_requires_layers_when_enabled() -> None:
-    # `enabled: true` without `layers` is meaningless — refuse.
+    # `enabled: true` without `layers` is meaningless - refuse.
     cfg = OmegaConf.create(
         {
             "rank3": {
@@ -454,7 +460,7 @@ def test_rank3_yaml_rejects_unknown_key() -> None:
 
 
 def test_rank3_yaml_disabled_skips_validation() -> None:
-    # `enabled: false` is the "rank-3 turned off" path — keys here should NOT
+    # `enabled: false` is the "rank-3 turned off" path - keys here should NOT
     # raise; they're simply ignored along with the whole block.
     cfg = OmegaConf.create(
         {
@@ -507,7 +513,7 @@ def test_rank3_yaml_routing_disabled_returns_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# B5 — MoE × Rank-3 layer overlap must be refused at install time.
+# B5 - MoE x Rank-3 layer overlap must be refused at install time.
 # ---------------------------------------------------------------------------
 
 
@@ -522,7 +528,7 @@ def _build_model_with_moe(
     """
     from seesawml.models.components.moe import MoEBlockConfig, MoEConfig
 
-    embedders = {"jets": _emb("jet")}
+    embedders: dict[str, torch.nn.Module] = {"jets": _emb("jet")}
     caps = {"jets": N_JETS}
     specs = [
         ParticleFeatureSpec(
@@ -566,24 +572,25 @@ def _build_model_with_moe(
 
 
 def test_rank3_overlap_with_moe_raises() -> None:
-    # Both target layer 1 — installation order is MoE then rank-3, so without the
+    # Both target layer 1 - installation order is MoE then rank-3, so without the
     # guard rank-3 would silently overwrite the MoE adapter.
     with pytest.raises(ValueError, match=r"already replaced by .*MoE"):
         _build_model_with_moe(moe_layers=(1,), rank3_layers=(1,))
 
 
 def test_rank3_disjoint_from_moe_works() -> None:
-    # MoE on layer 0, rank-3 on layer 2 → no collision, both install successfully.
+    # MoE on layer 0, rank-3 on layer 2 -> no collision, both install successfully.
     model = _build_model_with_moe(moe_layers=(0,), rank3_layers=(2,))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     types_ = [type(layer).__name__ for layer in model.main_encoder.layers]
     assert types_ == ["AttentionBlock", "AttentionBlock", "Rank3AttentionBlock"]
-    # MoE adapter survived on layer 0 → its .ff is the adapter, not the plain FF.
+    # MoE adapter survived on layer 0 -> its .ff is the adapter, not the plain FF.
     layer0_ff = type(model.main_encoder.layers[0].ff).__name__
     assert "MoE" in layer0_ff or "Adapter" in layer0_ff, f"MoE adapter not installed: {layer0_ff}"
 
 
 # ---------------------------------------------------------------------------
-# B6 — `copy.deepcopy` must alias the parent backbone, not recurse through it.
+# B6 - `copy.deepcopy` must alias the parent backbone, not recurse through it.
 # ---------------------------------------------------------------------------
 
 
@@ -595,6 +602,8 @@ def test_rank3_deepcopy_backbone_alias_full_model() -> None:
     # The copies must be independent objects but the same shape.
     assert model_copy is not model
 
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
+    assert isinstance(model_copy.main_encoder.layers, torch.nn.ModuleList)
     orig_blk = model.main_encoder.layers[1]
     copy_blk = model_copy.main_encoder.layers[1]
     assert isinstance(copy_blk, Rank3AttentionBlock)
@@ -611,6 +620,7 @@ def test_rank3_deepcopy_backbone_alias_full_model() -> None:
 def test_rank3_deepcopy_backbone_alias_standalone_block() -> None:
     """deepcopy of a single Rank3AttentionBlock aliases (does not deep-copy) the parent."""
     model = _build_model(rank3_layers=(1,))
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
     orig_blk = model.main_encoder.layers[1]
     assert isinstance(orig_blk, Rank3AttentionBlock)
 
@@ -625,16 +635,20 @@ def test_rank3_deepcopy_backbone_alias_standalone_block() -> None:
 
 
 def test_rank3_deepcopy_independent_weights() -> None:
-    """Deep-copied block's weights must be independent — mutating one must not touch the other."""
+    """Deep-copied block's weights must be independent - mutating one must not touch the other."""
     model = _build_model(rank3_layers=(1,))
     model_copy = copy.deepcopy(model)
 
+    assert isinstance(model.main_encoder.layers, torch.nn.ModuleList)
+    assert isinstance(model_copy.main_encoder.layers, torch.nn.ModuleList)
     orig_blk = model.main_encoder.layers[1]
     copy_blk = model_copy.main_encoder.layers[1]
+    assert isinstance(orig_blk, Rank3AttentionBlock)
+    assert isinstance(copy_blk, Rank3AttentionBlock)
 
-    # Pick a parameter shared by both — the combined output projection.
-    orig_w = orig_blk.attn.to_out.weight  # type: ignore[union-attr]
-    copy_w = copy_blk.attn.to_out.weight  # type: ignore[union-attr]
+    # Pick a parameter shared by both - the combined output projection.
+    orig_w = orig_blk.attn.to_out.weight
+    copy_w = copy_blk.attn.to_out.weight
     assert orig_w.data_ptr() != copy_w.data_ptr(), "deepcopy did not allocate fresh storage"
 
     with torch.no_grad():

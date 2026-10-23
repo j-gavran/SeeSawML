@@ -1,8 +1,8 @@
 pre-commit:
   stage: pre-commit
   needs: []
-  image: registry.cern.ch/docker.io/python:3.14
+  # the project image, the ruff and mypy hooks need the project environment
+  image: $SEESAWML_IMAGE
   script:
-    - pip install pre-commit
     - pre-commit install
     - pre-commit run --all-files -v

@@ -158,7 +158,7 @@ class Rank3Attend(nn.Module):
         if scoring == "sum_of_dets" and dim_head % 2 != 0:
             raise ValueError(f"sum_of_dets scoring requires even dim_head, got {dim_head}")
 
-        # Value MLP for "rich" mode (shared across heads — per-head would
+        # Value MLP for "rich" mode (shared across heads - per-head would
         # require grouped linear layers and the additional expressivity is
         # marginal for the parameter cost)
         if value_mode == "rich":
@@ -226,7 +226,7 @@ class Rank3Attend(nn.Module):
         backward pass.
         """
         d = self.dim_head
-        # --- Sum part: factored into 4D ops, O(N²) ---
+        # --- Sum part: factored into 4D ops, O(N^2) ---
         q_esp = torch.einsum("bhid,hde->bhie", q, self.W_esp)  # (B,H,N,d)
         A = torch.einsum("bhid,bhjd->bhij", q_esp, k_bar)  # (B,H,N,N)
         sum_score = A.unsqueeze(-1) + A.unsqueeze(-2)  # (B,H,N,N,N)
@@ -254,16 +254,16 @@ class Rank3Attend(nn.Module):
         """Sum-of-determinants: rotation-invariant scoring via 2D wedge products.
 
         Splits ``d_h`` into ``P = d_h / 2`` coordinate planes.  In each plane,
-        the wedge product ``w_p(a, b) = a[2p]·b[2p+1] - a[2p+1]·b[2p]`` is an
+        the wedge product ``w_p(a, b) = a[2p]*b[2p+1] - a[2p+1]*b[2p]`` is an
         antisymmetric bilinear form invariant under SO(2) rotations of that plane
         (cf. Roy et al., 2-simplicial transformers).
 
         The score is a cyclic contraction of pairwise wedge products, analogous
         to Strassen scoring but with cross products providing rotation invariance::
 
-            A_ijk = Σ_p [ w_p(q_i,k_j)·w_p(k_j,k_k)
-                        - w_p(k_j,k_k)·w_p(q_i,k_k)
-                        - w_p(q_i,k_k)·w_p(q_i,k_j) ]
+            A_ijk = sum_p [ w_p(q_i,k_j)*w_p(k_j,k_k)
+                        - w_p(k_j,k_k)*w_p(q_i,k_k)
+                        - w_p(q_i,k_k)*w_p(q_i,k_j) ]
 
         Symmetric in ``(j, k)``, parameter-free (like Strassen).
         """
@@ -276,12 +276,12 @@ class Rank3Attend(nn.Module):
         k_2d = k_bar.reshape(B, H, N, P, 2)
 
         # Wedge products: w(a, b) = a[...,0]*b[...,1] - a[...,1]*b[...,0]
-        # w_qk[b,h,i,j,p] = wedge(q_i, k_j) in plane p     — (B, H, N, N, P)
+        # w_qk[b,h,i,j,p] = wedge(q_i, k_j) in plane p     - (B, H, N, N, P)
         w_qk = (
             q_2d[:, :, :, None, :, 0] * k_2d[:, :, None, :, :, 1]
             - q_2d[:, :, :, None, :, 1] * k_2d[:, :, None, :, :, 0]
         )
-        # w_kk[b,h,j,k,p] = wedge(k_j, k_k) in plane p     — (B, H, N, N, P)
+        # w_kk[b,h,j,k,p] = wedge(k_j, k_k) in plane p     - (B, H, N, N, P)
         w_kk = (
             k_2d[:, :, :, None, :, 0] * k_2d[:, :, None, :, :, 1]
             - k_2d[:, :, :, None, :, 1] * k_2d[:, :, None, :, :, 0]
@@ -293,9 +293,9 @@ class Rank3Attend(nn.Module):
         w_kk = w_kk * math.sqrt(d)
 
         # Cyclic contraction over planes p (symmetric in j, k):
-        #   term1[i,j,k] = Σ_p w_qk[i,j,p] · w_kk[j,k,p]    (shared j)
-        #   term2[i,j,k] = -Σ_p w_kk[j,k,p] · w_qk[i,k,p]   (shared k)
-        #   term3[i,j,k] = -Σ_p w_qk[i,k,p] · w_qk[i,j,p]   (shared i)
+        #   term1[i,j,k] = sum_p w_qk[i,j,p] * w_kk[j,k,p]    (shared j)
+        #   term2[i,j,k] = -sum_p w_kk[j,k,p] * w_qk[i,k,p]   (shared k)
+        #   term3[i,j,k] = -sum_p w_qk[i,k,p] * w_qk[i,j,p]   (shared i)
         return (
             torch.einsum("bhijp,bhjkp->bhijk", w_qk, w_kk)
             - torch.einsum("bhjkp,bhikp->bhijk", w_kk, w_qk)
@@ -326,7 +326,7 @@ class Rank3Attend(nn.Module):
             score = score.masked_fill(mask, float("-inf"))
 
         # Softmax over (j, k) pairs.
-        # All-masked rows (all -inf) → softmax gives NaN → nan_to_num → 0,
+        # All-masked rows (all -inf) -> softmax gives NaN -> nan_to_num -> 0,
         # guaranteeing zero output for impossible tuples.
         score_flat = score.reshape(B, H, N, N * N)
         alpha = torch.nan_to_num(torch.softmax(score_flat, dim=-1), nan=0.0)
@@ -552,9 +552,9 @@ class HigherOrderAttention(nn.Module):
         if pairwise_bias is not None:
             pw = pairwise_bias  # (B, H, N, N)
             lam2 = self.lambda_2[None, :, None, None, None]
-            # pw[:,:,:,:,None]  → pw_{ij} broadcast over k
-            # pw[:,:,:,None,:]  → pw_{ik} broadcast over j
-            # pw[:,:,None,:,:]  → pw_{jk} broadcast over i
+            # pw[:,:,:,:,None]  -> pw_{ij} broadcast over k
+            # pw[:,:,:,None,:]  -> pw_{ik} broadcast over j
+            # pw[:,:,None,:,:]  -> pw_{jk} broadcast over i
             score = score + lam2 * pw[:, :, :, :, None]
             score = score + lam2 * pw[:, :, :, None, :]
             score = score + lam2 * pw[:, :, None, :, :]
@@ -688,7 +688,7 @@ class HigherOrderAttention(nn.Module):
         # ---- Combine logits in log-space + decomposed bias ----
         combined = dots_r2[:, :, :, :, None] + dots_r2[:, :, :, None, :] + score_r3
         # pw[i,j] and pw[i,k] are already in dots_r2 (folded at line 656-657).
-        # Add the missing pw[j,k] (key-key pairwise bias) directly — in PoE
+        # Add the missing pw[j,k] (key-key pairwise bias) directly - in PoE
         # the pairwise bias is part of the rank-2 expert signal, not a separate
         # learned lift, so no lambda scaling is needed (symmetric with pw_ij/pw_ik).
         if pairwise_bias is not None:
@@ -722,7 +722,7 @@ class Rank3AttentionBlock(nn.Module):
     ``AttentionEncoder`` (mirrors the per-layer MoE pattern).
 
     Triplet inputs (``triplet_bias`` ``(B, H, N, N, N)`` and ``triplet_mask``
-    ``(B, 1, N, N, N)``) are not part of the encoder's bias slot — they live
+    ``(B, 1, N, N, N)``) are not part of the encoder's bias slot - they live
     on the parent ``ParticleTransformer`` as ``_current_triplet_payload`` and
     are fetched here via a non-registered backbone backref.
 
@@ -800,7 +800,7 @@ class Rank3AttentionBlock(nn.Module):
         # so the encoder's class-attention handling skips us.
         self.is_class_attention = False
 
-    def __deepcopy__(self, memo: dict[int, Any]) -> "Rank3AttentionBlock":
+    def __deepcopy__(self, memo: dict[int, Any]) -> Rank3AttentionBlock:
         """Deepcopy that aliases the parent backbone instead of recursing through it.
 
         The backref ``_backbone`` is stored via ``object.__setattr__`` so it is
@@ -893,7 +893,7 @@ class Rank3AttentionBlock(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Rank-3 class attention — CLS queries particle pairs  (O(N²))
+# Rank-3 class attention - CLS queries particle pairs  (O(N^2))
 # ---------------------------------------------------------------------------
 
 
@@ -903,10 +903,10 @@ class Rank3ClassAttend(nn.Module):
     Computes ``A[j, k]`` for every distinct ordered pair ``(j, k)`` with
     ``j < k`` and aggregates ``v_j + v_k`` via marginalisation.
 
-    Score shape ``(B, H, N, N)`` — O(N²) per event, compared to O(N³)
+    Score shape ``(B, H, N, N)`` - O(N^2) per event, compared to O(N^3)
     for full rank-3.  Physically motivated: the readout explicitly
     learns which particle pairs matter for classification (resonance
-    pairs, b-jet pairs from H→bb, top decay products, ...).
+    pairs, b-jet pairs from H->bb, top decay products, ...).
 
     Parameters
     ----------
@@ -1153,10 +1153,10 @@ class Rank3ClassAttentionBlock(nn.Module):
     Architecture per block::
 
         cls = cls + ClassAttention(cls, particles)            # rank-2
-        cls = cls + gate · Rank3ClassAttn(cls, particles)     # rank-3
+        cls = cls + gate * Rank3ClassAttn(cls, particles)     # rank-3
         cls = cls + FFN(cls)
 
-    The rank-2 path is the standard CLS→particle cross-attention.
+    The rank-2 path is the standard CLS->particle cross-attention.
     The rank-3 path lets CLS query particle *pairs*, gated to start
     near-zero and gradually open during training.
 
@@ -1222,7 +1222,7 @@ class Rank3ClassAttentionBlock(nn.Module):
         )
         self.is_masked_norm = getattr(self.attn_r2, "is_masked_norm", False)
 
-        # Rank-3 class attention — own Q/K/V projections (particles only)
+        # Rank-3 class attention - own Q/K/V projections (particles only)
         self.norm_r3, self.norm_r3_is_masked = select_norm(
             norm_type,
             dim,
@@ -1243,7 +1243,7 @@ class Rank3ClassAttentionBlock(nn.Module):
             qk_norm_type=resolved_qk_norm_type,
         )
 
-        # Pairwise bias scaling (start at 0 — let training decide)
+        # Pairwise bias scaling (start at 0 - let training decide)
         self.lambda_pw = nn.Parameter(torch.zeros(heads))
 
         # Per-head gate (sigmoid, starts near-zero)
@@ -1257,7 +1257,7 @@ class Rank3ClassAttentionBlock(nn.Module):
                 std=rank3_config.lazy_init_scale / math.sqrt(dim),
             )
 
-        # DropPath — separate instances for rank-2, rank-3, and FF so drops are independent
+        # DropPath - separate instances for rank-2, rank-3, and FF so drops are independent
         self.drop_path_attn = DropPath(drop_path_rate) if drop_path_rate > 0.0 else nn.Identity()
         self.drop_path_r3 = DropPath(drop_path_rate) if drop_path_rate > 0.0 else nn.Identity()
         self.drop_path_ff = DropPath(drop_path_rate) if drop_path_rate > 0.0 else nn.Identity()
@@ -1291,7 +1291,7 @@ class Rank3ClassAttentionBlock(nn.Module):
         cls_token : Tensor
             Shape ``(B, 1, D)``.
         particles : Tensor
-            Shape ``(B, N, D)`` — already LayerNorm'd by ``final_particle_ln``.
+            Shape ``(B, N, D)`` - already LayerNorm'd by ``final_particle_ln``.
         mask : Tensor | None
             Standard class attention mask ``(B, 1, 1, N+1)``.
         pairwise_bias : Tensor | None
@@ -1351,7 +1351,7 @@ class Rank3ClassAttentionBlock(nn.Module):
         stream : DenseTokenStream
             Carries main tokens, ``side`` with a CLS slice, and ``valid``.
         mask : Tensor | None
-            Ignored — the standard class-attention mask is rebuilt internally
+            Ignored - the standard class-attention mask is rebuilt internally
             from ``stream.valid`` so the rank-2 path matches ``AttentionBlock``.
         bias : Tensor | None
             Optional rank-2 pairwise bias ``(B, H, N, N)``. Forwarded as

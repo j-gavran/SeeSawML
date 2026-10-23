@@ -1,6 +1,6 @@
 """Tests for :class:`seesawml.models.attention.pooling.FieldAttentionPool`.
 
-Covers the standalone module — shape contract, query / attention parameter
+Covers the standalone module - shape contract, query / attention parameter
 wiring, gradient flow, and the deliberately-unmasked padded-row case.
 End-to-end integration with `FieldEmbedder` / `Composer` lives in
 `test_embedders.py` and `test_composer.py`.
@@ -16,9 +16,9 @@ import torch.nn as nn
 from seesawml.models.attention.layers import CrossAttention
 from seesawml.models.attention.pooling import FieldAttentionPool
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # construction
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_empty_modality_names_raises() -> None:
@@ -109,9 +109,9 @@ def test_field_attention_pool_per_modality_query_params() -> None:
     assert pool.row_query["jets"].data_ptr() != pool.row_query["electrons"].data_ptr()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # shape contract: dense / varlen / event leading layouts
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_dense_shape() -> None:
@@ -133,7 +133,7 @@ def test_field_attention_pool_varlen_shape() -> None:
 def test_field_attention_pool_event_shape() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["events"])
-    x = torch.randn(4, 3, 16)  # (B, F, E) — event scalars
+    x = torch.randn(4, 3, 16)  # (B, F, E) - event scalars
     out = pool(x, "events")
     assert out.shape == (4, 16)
 
@@ -147,7 +147,7 @@ def test_field_attention_pool_with_ff_preserves_shape() -> None:
 
 
 def test_field_attention_pool_single_field_F_equals_one() -> None:
-    """F=1 is supported even though the Composer auto-skips singletons — the
+    """F=1 is supported even though the Composer auto-skips singletons - the
     pool itself must not assume F >= 2."""
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"])
@@ -167,9 +167,9 @@ def test_field_attention_pool_empty_leading_dims() -> None:
     assert torch.isfinite(out).all()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # error paths
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_unknown_modality_raises() -> None:
@@ -186,9 +186,9 @@ def test_field_attention_pool_wrong_dim_raises() -> None:
         pool(x, "jets")
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # per-modality query behaviour
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_identical_queries_give_identical_outputs() -> None:
@@ -222,9 +222,9 @@ def test_field_attention_pool_different_queries_give_different_outputs() -> None
     assert not torch.allclose(out_jets, out_el)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # gradient flow
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_gradient_flow_attention_only() -> None:
@@ -288,7 +288,7 @@ def test_field_attention_pool_shared_attn_across_modalities() -> None:
 
 def test_field_attention_pool_attn_is_shared_across_modalities() -> None:
     """At `depth=1` there is exactly one cross-attention module on the pool,
-    regardless of the number of modalities — that is the whole point of the
+    regardless of the number of modalities - that is the whole point of the
     design."""
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets", "electrons", "muons"])
     attn_modules = [m for m in pool.modules() if m.__class__.__name__ == "CrossAttention"]
@@ -308,7 +308,7 @@ def test_field_attention_pool_residual_added_externally_not_doubled() -> None:
     (no internal residual) and the pool adds it externally exactly once.
 
     If `CrossAttention` ever changes to add its own residual, this test will
-    fail loudly — the alternative is a silent 2x query bias bug.
+    fail loudly - the alternative is a silent 2x query bias bug.
     """
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], depth=1)
@@ -317,7 +317,7 @@ def test_field_attention_pool_residual_added_externally_not_doubled() -> None:
     # Zero out every parameter of the cross-attention so attn(q, kv) == 0
     # exactly. Then the pool's forward must equal final_norm(row_query). If
     # the attention silently added an internal residual, the output would be
-    # final_norm(2 * row_query) instead — different magnitude pre-norm but
+    # final_norm(2 * row_query) instead - different magnitude pre-norm but
     # RMSNorm divides out scale, so scale-up of the input alone doesn't change
     # the output, hence we compare against the normed row query directly.
     attn = cast(CrossAttention, pool.attns[0])
@@ -346,7 +346,7 @@ def test_field_attention_pool_final_norm_applied() -> None:
     # RMSNorm by default
     assert pool.final_norm.__class__.__name__ == "RMSNorm"
 
-    # output magnitude must be controlled (RMS ~ O(1)) thanks to final norm —
+    # output magnitude must be controlled (RMS ~ O(1)) thanks to final norm -
     # we feed an artificially large stack and the output cannot scale linearly
     out_small = pool(torch.randn(2, 3, 4, 8) * 1.0, "jets")
     out_large = pool(torch.randn(2, 3, 4, 8) * 1000.0, "jets")
@@ -362,9 +362,9 @@ def test_field_attention_pool_final_norm_uses_norm_type_layernorm() -> None:
     assert pool.final_norm.__class__.__name__ == "LayerNorm"
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # optional per-cell field_mask
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_to_kv_has_no_bias() -> None:
@@ -374,11 +374,11 @@ def test_field_attention_pool_to_kv_has_no_bias() -> None:
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
     layer0 = cast(CrossAttention, pool.attns[0])
     # mypy can prove these are statically None from the nn.Linear(..., bias=False)
-    # construction, so the asserts read as tautological — but we keep them as a
+    # construction, so the asserts read as tautological - but we keep them as a
     # runtime trip-wire in case the constructor ever changes.
-    assert layer0.to_kv.bias is None  # type: ignore[unreachable]
+    assert layer0.to_kv.bias is None
     assert layer0.to_q.bias is None  # type: ignore[unreachable]
-    assert layer0.to_out.bias is None  # type: ignore[unreachable]
+    assert layer0.to_out.bias is None
 
 
 def test_field_attention_pool_field_mask_shape() -> None:
@@ -417,7 +417,7 @@ def test_field_attention_pool_field_mask_all_invalid_row_does_not_nan() -> None:
 
 
 def test_field_attention_pool_field_mask_affects_output() -> None:
-    """Masking a field must change the output vs no mask — confirms the mask
+    """Masking a field must change the output vs no mask - confirms the mask
     actually flows into the attention call."""
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], dropout=0.0)
@@ -430,14 +430,14 @@ def test_field_attention_pool_field_mask_affects_output() -> None:
     assert not torch.allclose(out_unmasked, out_masked)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # robustness: no F-axis mask, padded rows must not NaN
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_no_nan_with_zero_input() -> None:
-    """An all-zero `(B, O, F, E)` stack — emulating the padded-row case where
-    every field embedding has been zeroed by `_apply_transform` — must not
+    """An all-zero `(B, O, F, E)` stack - emulating the padded-row case where
+    every field embedding has been zeroed by `_apply_transform` - must not
     produce NaN. The pool intentionally applies no F-axis key padding mask, so
     a softmax over zero K still produces a finite output."""
     torch.manual_seed(0)
@@ -462,9 +462,9 @@ def test_field_attention_pool_no_nan_with_mixed_zero_and_real_rows() -> None:
     assert torch.isfinite(out).all()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # state-dict round trip
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_attention_pool_state_dict_round_trip() -> None:

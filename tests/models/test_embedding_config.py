@@ -15,6 +15,9 @@ embedding pipeline reads at construction time:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import FrozenInstanceError
+
 import pytest
 import torch
 from seesawml.models.embeddings.config import (
@@ -34,9 +37,9 @@ from seesawml.models.embeddings.periodic import PeriodicSpec
 from seesawml.models.embeddings.piecewise import PiecewiseSpec
 from torch.utils import _pytree as pytree
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # constant sets
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_variable_kinds_set() -> None:
@@ -63,9 +66,9 @@ def test_nn_scaler_transforms_set() -> None:
     assert NN_SCALER_TRANSFORMS == frozenset({"standard", "minmax", "logit", "standard_logit"})
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # FieldSpec
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_field_spec_defaults() -> None:
@@ -82,7 +85,7 @@ def test_field_spec_defaults() -> None:
 def test_field_spec_is_frozen() -> None:
     """FieldSpec is `frozen=True` so it can be safely shared / hashed."""
     spec = FieldSpec(name="pt", kind="continuous")
-    with pytest.raises(Exception):  # FrozenInstanceError
+    with pytest.raises(FrozenInstanceError):
         spec.name = "eta"  # type: ignore[misc]
 
 
@@ -93,9 +96,9 @@ def test_field_spec_is_hashable() -> None:
     assert hash(a) == hash(b)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # DenseTokenStream / VarlenTokenStream / SideTokens
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _toy_dense_stream(B: int = 2, N: int = 3, D: int = 4) -> DenseTokenStream:
@@ -106,7 +109,7 @@ def _toy_dense_stream(B: int = 2, N: int = 3, D: int = 4) -> DenseTokenStream:
     )
 
 
-def _toy_varlen_stream(lens: list[int] = [2, 1, 3], D: int = 4) -> VarlenTokenStream:
+def _toy_varlen_stream(lens: Sequence[int] = (2, 1, 3), D: int = 4) -> VarlenTokenStream:
     T = sum(lens)
     cu = torch.zeros(len(lens) + 1, dtype=torch.int32)
     cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
@@ -152,9 +155,9 @@ def test_side_tokens_default_slices() -> None:
     assert side.slices == {}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # pytree registration
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_dense_stream_pytree_round_trip() -> None:
@@ -201,9 +204,9 @@ def test_pytree_can_map_over_dense_stream() -> None:
     torch.testing.assert_close(doubled.tokens, s.tokens * 2)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # is_tracing
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_is_tracing_returns_false_outside_tracing() -> None:
@@ -211,9 +214,9 @@ def test_is_tracing_returns_false_outside_tracing() -> None:
     assert is_tracing() is False
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # build_field_spec
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_build_field_spec_basic_continuous() -> None:
@@ -346,9 +349,9 @@ def test_build_field_spec_non_quantile_ignores_bins_per_source() -> None:
     assert spec.piecewise is None
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: nested pytree, value equality, error paths
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_dense_stream_with_nested_side_round_trips_via_pytree() -> None:

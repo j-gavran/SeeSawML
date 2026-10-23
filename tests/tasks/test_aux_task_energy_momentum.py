@@ -28,7 +28,6 @@ from seesawml.models.tasks.auxiliary import (
 from seesawml.models.tasks.base import build_task
 from seesawml.registry import TASK_REGISTRY
 
-
 # Reusable specs for the standard ttHcc layout.
 JET_SPEC = ModalityKinematicSpec(modality="jet", pt="jet_pt", eta="jet_eta", phi="jet_phi", energy="jet_e")
 EL_MASSLESS_SPEC = ModalityKinematicSpec(modality="el", pt="el_pt", eta="el_eta", phi="el_phi")
@@ -36,7 +35,7 @@ EL_SPEC = ModalityKinematicSpec(modality="el", pt="el_pt", eta="el_eta", phi="el
 
 
 class _View:
-    """Minimal stand-in for SourceBatchView — the task only reads ``view.inputs``."""
+    """Minimal stand-in for SourceBatchView - the task only reads ``view.inputs``."""
 
     def __init__(self, inputs):
         self.inputs = inputs
@@ -48,7 +47,7 @@ class _View:
 
 
 def _single_jet_inputs(pt: float, eta: float, phi: float, energy: float) -> dict:
-    """One event, one jet — easy to hand-check against the analytical 4-momentum."""
+    """One event, one jet - easy to hand-check against the analytical 4-momentum."""
     return {
         "jet": {
             "jet_pt": torch.tensor([[pt]], dtype=torch.float32),
@@ -62,7 +61,7 @@ def _single_jet_inputs(pt: float, eta: float, phi: float, energy: float) -> dict
 
 def _gaussian_pred(mu: torch.Tensor, sigma: float) -> torch.Tensor:
     """Build a `(B, 2*C)` logits tensor with mean=`mu` and width=`sigma` (post-softplus)."""
-    # softplus(rho) + sigma_min ≈ sigma  =>  rho ≈ log(exp(sigma - sigma_min) - 1)
+    # softplus(rho) + sigma_min ~ sigma  =>  rho ~ log(exp(sigma - sigma_min) - 1)
     sigma_min = 1.0e-3
     target_softplus = max(sigma - sigma_min, 1.0e-6)
     rho_value = math.log(math.expm1(target_softplus))
@@ -246,7 +245,7 @@ def test_momentum_unit_falls_back_to_the_particle_attention_unit(caplog: pytest.
     same = EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_unit": "mev"}, momentum_unit="MeV")
     assert same.modalities[2].rest_mass == pytest.approx(105.658)
 
-    with pytest.raises(ValueError, match="differs from particle_attention.momentum_unit"):
+    with pytest.raises(ValueError, match=r"differs from particle_attention.momentum_unit"):
         EnergyMomentumTask.from_config({"kind": "energy_momentum", "momentum_unit": "GeV"}, momentum_unit="MeV")
 
 
@@ -288,7 +287,7 @@ def test_default_modalities_include_jets_and_leptons() -> None:
 
 
 def test_modality_kinematic_spec_uses_custom_field_names() -> None:
-    """Field names are taken verbatim — no `f"{short}_pt"` inference."""
+    """Field names are taken verbatim - no `f"{short}_pt"` inference."""
     spec = ModalityKinematicSpec(modality="myobj", pt="my_pT", eta="my_ETA", phi="my_PHI", energy="my_E")
     inputs = {
         "myobj": {

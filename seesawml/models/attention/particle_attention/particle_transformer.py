@@ -8,7 +8,7 @@ from torch import nn
 
 from seesawml.models.attention.attend import scatter_pairwise_bias
 from seesawml.models.attention.blocks import AttentionEncoder, VarlenAttentionEncoder
-from seesawml.models.attention.config import AttentionEncoderConfig
+from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     METConfig,
     METInjectionConfig,
@@ -341,7 +341,7 @@ class ParticleTransformer(Backbone):
 
         self.register_buffer("_scatter_index", torch.tensor(idx, dtype=torch.long), persistent=False)
 
-    def _setup_moe(self, moe_config: "MoEConfig", embedding_dim: int) -> None:
+    def _setup_moe(self, moe_config: MoEConfig, embedding_dim: int) -> None:
         """Replace the FFN inside selected encoder layers with an MoE variant.
 
         Two MoE kinds, picked per layer block:
@@ -389,7 +389,7 @@ class ParticleTransformer(Backbone):
         self._moe_aux_coef = float(moe_config.aux_coef)
 
     @staticmethod
-    def _resolve_moe_layers(layers_cfg, depth: int) -> list[int]:
+    def _resolve_moe_layers(layers_cfg: list[int] | None, depth: int) -> list[int]:
         """Resolve `layers` from a per-block config to a sorted list of indices."""
         if layers_cfg is None:
             raise ValueError(f"Layers must be set explicitly (a list of layer indices in [0, {depth})).")
@@ -475,7 +475,7 @@ class ParticleTransformer(Backbone):
             return None
         return self._moe_aux_coef * self._moe_aux_buffer
 
-    def _setup_pooling(self, block_config) -> None:
+    def _setup_pooling(self, block_config: AttentionBlockConfig) -> None:
         """Build the pre-logits pooling module."""
         if self.pooling_config.kind == "class":
             return None

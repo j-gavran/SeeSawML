@@ -17,6 +17,7 @@ These tests pin down:
 from __future__ import annotations
 
 import math
+from dataclasses import FrozenInstanceError
 
 import pytest
 import torch
@@ -28,9 +29,9 @@ from seesawml.models.embeddings.periodic import (
     build_periodic_encoder,
 )
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # PeriodicSpec
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_spec_defaults() -> None:
@@ -43,13 +44,13 @@ def test_spec_defaults() -> None:
 
 def test_spec_is_frozen() -> None:
     spec = PeriodicSpec(n_frequencies=8)
-    with pytest.raises(Exception):  # dataclasses.FrozenInstanceError
+    with pytest.raises(FrozenInstanceError):
         spec.n_frequencies = 16  # type: ignore[misc]
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # PeriodicEncodingLayer
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_periodic_layer_requires_positive_n_frequencies() -> None:
@@ -93,7 +94,7 @@ def test_periodic_layer_shape_agnostic_forward() -> None:
     for shape in [(5,), (2, 3), (2, 3, 5)]:
         x = torch.rand(*shape)
         out = layer(x)
-        assert out.shape == shape + (8,)
+        assert out.shape == (*shape, 8)
 
 
 def test_periodic_layer_sin_cos_concat_order() -> None:
@@ -181,9 +182,9 @@ def test_periodic_layer_nan_input_produces_nan_output() -> None:
     assert torch.isnan(out).any()
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # LearnablePeriodicEncodingLayer
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_wrapper_output_shape() -> None:
@@ -220,7 +221,7 @@ def test_wrapper_shape_agnostic_forward() -> None:
     for shape in [(5,), (2, 3), (2, 3, 5)]:
         x = torch.rand(*shape)
         out = layer(x)
-        assert out.shape == shape + (4,)
+        assert out.shape == (*shape, 4)
 
 
 def test_wrapper_nan_produces_garbage_projection() -> None:
@@ -342,9 +343,9 @@ def test_wrapper_valid_rows_independent_of_padded_garbage() -> None:
     torch.testing.assert_close(out_a, out_b, atol=1e-6, rtol=0.0)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # build_periodic_encoder
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_build_learnable_periodic() -> None:
@@ -393,9 +394,9 @@ def test_build_periodic_learn_frequencies_passed_through() -> None:
     assert not isinstance(mod.periodic.frequencies, nn.Parameter)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Determinism
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_wrapper_idempotent_on_repeated_forward() -> None:
@@ -411,9 +412,9 @@ def test_wrapper_idempotent_on_repeated_forward() -> None:
     torch.testing.assert_close(a, b, atol=1e-6, rtol=0.0)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Edge cases: minimums, empty input, state_dict, numerical stability
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_periodic_layer_empty_input() -> None:
@@ -439,7 +440,7 @@ def test_periodic_layer_n_frequencies_one_minimum() -> None:
         layer.frequencies.copy_(torch.tensor([1.0]))
     out = layer(torch.tensor([0.0, 0.25]))
     # at x=0: [sin(0), cos(0)] = [0, 1]
-    # at x=0.25, c=1: phase=π/2, [sin(π/2), cos(π/2)] = [1, 0]
+    # at x=0.25, c=1: phase=pi/2, [sin(pi/2), cos(pi/2)] = [1, 0]
     torch.testing.assert_close(out, torch.tensor([[0.0, 1.0], [1.0, 0.0]]), atol=1e-6, rtol=0.0)
 
 

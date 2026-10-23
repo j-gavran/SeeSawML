@@ -1,6 +1,7 @@
 import math
 from abc import abstractmethod
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import torch
 from omegaconf import OmegaConf
@@ -33,17 +34,14 @@ class WeightHead(Task):
     @abstractmethod
     def predicted_weight_all(self, logits: torch.Tensor, source_name_indices: torch.Tensor | int) -> torch.Tensor:
         """Conditional means `w_bar_k(x)` for every class, `(B, K)`, signed physical units."""
-        pass
 
     @abstractmethod
     def floor_scale_rows(self) -> torch.Tensor | None:
         """Per-(source, class) composition-floor scale `f_sk`, `(S, K)`, or `None` when unresolved."""
-        pass
 
     @abstractmethod
     def floor_scale_valid_rows(self) -> torch.Tensor | None:
         """Optional boolean mask matching `floor_scale_rows`. `None` means every element is valid."""
-        pass
 
     @abstractmethod
     def predicted_weight_variance_all(
@@ -52,12 +50,10 @@ class WeightHead(Task):
         source_name_indices: torch.Tensor | int,
     ) -> torch.Tensor | None:
         """Conditional `Var[W|x,k]`, `(B, K)` physical units squared, or `None` for a point-estimate head."""
-        pass
 
     @abstractmethod
     def target_weight(self, view: Any) -> torch.Tensor:
         """The weight each event trains towards, `(B,)` physical units: `view.w` with the `max_weight_ratio` cap."""
-        pass
 
     @classmethod
     def _pop_shared_task_config(

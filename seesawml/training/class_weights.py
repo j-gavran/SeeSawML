@@ -1,4 +1,5 @@
 import os
+from contextlib import nullcontext
 from typing import Any
 
 from f9columnar.utils.helpers import load_pickle
@@ -111,14 +112,6 @@ def _resolve_per_source_weights(
         out[idx] = [float(weights_dict.get(i, 0.0)) for i in range(n_classes)]
 
     return out
-
-
-class _nullcontext:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *_):
-        return False
 
 
 def _set_loss_param(task_cfg: Any, key: str, value: Any) -> None:
@@ -282,7 +275,7 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
 
         # per-task: lives next to `class_weights: auto` in the same task block
         # pop so it's not forwarded to the task constructor as an unknown kwarg
-        with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else _nullcontext():
+        with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else nullcontext():
             power = float(task_cfg.pop("class_weight_power", 1.0))
 
         weights: list[float] | list[list[float]]
@@ -324,10 +317,10 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
         if target_field == "loss_params.weight":
             _set_loss_param(task_cfg, "weight", weights)
         else:
-            with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else _nullcontext():
+            with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else nullcontext():
                 task_cfg[target_field] = weights
 
-        with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else _nullcontext():
+        with open_dict(task_cfg) if OmegaConf.is_config(task_cfg) else nullcontext():
             task_cfg["class_weights"] = "resolved"
 
         logger.info(f"Task {task_cfg.get('name', '?')!r}: added weights to {target_field} (mode={mode!r})")

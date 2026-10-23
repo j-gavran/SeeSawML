@@ -12,7 +12,7 @@ import math
 
 import pytest
 import torch
-from seesawml.models.tasks.base import TASK_REGISTRY, HeadConfig, build_task
+from seesawml.models.tasks.base import TASK_REGISTRY, EmbeddingResidualHead, HeadConfig, build_task
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 
 
@@ -63,6 +63,7 @@ def test_build_head_bias_layout() -> None:
     mu_init = [0.4, 1.8]
     task = MDNWeightRegressionTask(n_classes=2, n_components=3, head_mu_init=mu_init)
     head = task.build_head(embedding_dim=8)
+    assert isinstance(head.fc_out, torch.nn.Linear)
     bias = head.fc_out.bias.view(2, 3, 3)
 
     assert torch.allclose(bias[:, :, 0], torch.zeros(2, 3))
@@ -77,6 +78,7 @@ def test_build_head_bias_layout() -> None:
 def test_build_head_default_mu_seed_is_asinh_one() -> None:
     task = MDNWeightRegressionTask(n_classes=2, n_components=1)
     head = task.build_head(embedding_dim=8)
+    assert isinstance(head.fc_out, torch.nn.Linear)
     bias = head.fc_out.bias.view(2, 1, 3)
     assert torch.allclose(bias[:, 0, 1], torch.full((2,), math.asinh(1.0)), atol=1e-6)
 
@@ -171,6 +173,7 @@ def test_loss_only_true_class_gets_gradient() -> None:
     view = _View(y=torch.tensor([0, 2]), w=torch.tensor([1.0, 2.0]))
     task.loss(logits, view).backward()
 
+    assert logits.grad is not None
     grad = logits.grad.view(2, 3, 2, 3)
     # event 0 has true class 0 -> classes 1, 2 have zero grad; event 1 has true class 2 -> 0, 1 zero
     assert (grad[0, 1] == 0).all() and (grad[0, 2] == 0).all()
@@ -421,7 +424,6 @@ def test_add_weight_lambdas_pre_pass(tmp_path, monkeypatch) -> None:
     import pickle
 
     from omegaconf import OmegaConf
-
     from seesawml.training.z_per_class import add_weight_lambdas
     from seesawml.utils.helpers import get_hash_key
 
@@ -469,7 +471,6 @@ def test_unified_weight_statistics_bakes_only_lambda_for_mdn(tmp_path, monkeypat
     import pickle
 
     from omegaconf import OmegaConf
-
     from seesawml.training.z_per_class import add_weight_head_statistics
     from seesawml.utils.helpers import get_hash_key
 
@@ -517,14 +518,15 @@ def test_unified_weight_statistics_bakes_only_lambda_for_mdn(tmp_path, monkeypat
     assert cfg.head_mu_init[0] == pytest.approx(math.asinh((20.0 / 8.0) / ((0.1 * 2 + 0.4 * 6) / 8)))
 
     task = MDNWeightRegressionTask.from_config(cfg, classes=["sig", "bkg"])
-    assert torch.allclose(task.floor_scale_rows(), torch.tensor([[0.1, 2.0], [0.4, 5.0]]))
+    floor_scale_rows = task.floor_scale_rows()
+    assert floor_scale_rows is not None
+    assert torch.allclose(floor_scale_rows, torch.tensor([[0.1, 2.0], [0.4, 5.0]]))
 
 
 def test_add_weight_lambdas_missing_median_raises(tmp_path, monkeypatch) -> None:
     import pickle
 
     from omegaconf import OmegaConf
-
     from seesawml.training.z_per_class import add_weight_lambdas
     from seesawml.utils.helpers import get_hash_key
 
@@ -619,6 +621,7 @@ def test_embedding_residual_head_math_and_detach() -> None:
     cfg = HeadConfig(embedding_residual=True, detach_features=True, detach_embedding_residual=False)
     task = MDNWeightRegressionTask(n_classes=2, n_components=1, head_config=cfg)
     head = task.build_head(embedding_dim=8)
+    assert isinstance(head, EmbeddingResidualHead)
 
     x = torch.randn(4, 8, requires_grad=True)
     emb = torch.randn(4, 8, requires_grad=True)
@@ -655,6 +658,7 @@ def test_embedding_residual_bias_seeding_survives_wrapping() -> None:
         n_classes=2, n_components=2, head_config=HeadConfig(embedding_residual=True), head_mu_init=[0.3, 1.1]
     )
     head = task.build_head(embedding_dim=8)
+    assert isinstance(head.fc_out, torch.nn.Linear)
     bias = head.fc_out.bias.view(2, 2, 3)
     assert torch.allclose(bias[:, 0, 1], torch.tensor([0.3 - 0.75, 1.1 - 0.75]), atol=1e-6)
 

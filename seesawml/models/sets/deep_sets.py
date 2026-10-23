@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
@@ -97,7 +98,7 @@ class DeepSetsConfig(ModelConfig):
         backbone_cfg: Mapping[str, Any],
         embedders_cfg: Mapping[str, Any],
         attn_config: AttentionEncoderConfig,
-    ) -> "DeepSetsConfig":
+    ) -> DeepSetsConfig:
         sp = str(backbone_cfg.get("set_pooling", "mean")).lower()
         if sp not in _VALID_POOLINGS:
             raise ValueError(f"DeepSets.set_pooling must be one of {sorted(_VALID_POOLINGS)}, got {sp!r}.")

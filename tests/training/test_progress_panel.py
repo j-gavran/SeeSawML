@@ -101,7 +101,7 @@ def test_the_metrics_band_is_absent_until_something_is_logged() -> None:
     logged = _plain(panel.render([_task()], {"train_metrics/loss": 0.586}, "SeeSawML", bounded_run=True))
 
     assert "train_metrics/loss" in logged
-    assert bare.count("─") < logged.count("─")
+    assert bare.count("\N{BOX DRAWINGS LIGHT HORIZONTAL}") < logged.count("\N{BOX DRAWINGS LIGHT HORIZONTAL}")
 
 
 def test_a_metric_is_formatted_as_the_theme_asks() -> None:
@@ -136,7 +136,7 @@ def test_a_field_is_divided_from_the_next_but_not_from_its_own_value() -> None:
     fields = [("Run elapsed", Text("2:51:11")), ("Tokens/s", Text("816.81k"))]
     rendered = _plain(_panel()._fields(fields, 2))
 
-    assert "Run elapsed 2:51:11 │ Tokens/s 816.81k" in rendered
+    assert "Run elapsed 2:51:11 \N{BOX DRAWINGS LIGHT VERTICAL} Tokens/s 816.81k" in rendered
 
 
 def test_the_panel_renders_before_any_loop_has_started() -> None:

@@ -391,10 +391,10 @@ class FieldEmbedder(nn.Module):
 
         Output shape: `[..., F, dim]` where `F == len(self.fields)`. Stack
         order matches `self.fields`, so each F slot consistently
-        identifies one configured field — downstream pools can rely on
+        identifies one configured field - downstream pools can rely on
         per-slot learning.
 
-        `self.fuse_norm` is NOT applied here — the downstream pool runs its
+        `self.fuse_norm` is NOT applied here - the downstream pool runs its
         own pre-norm cross-attention, so a second norm before pooling
         would suppress per-field magnitude signal the pool may want.
         """

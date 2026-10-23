@@ -147,7 +147,7 @@ def _accumulate_per_group(
 
 
 def _resolve_inverse_labels(labels: list[str], encountered: set[int]) -> dict[int, str]:
-    """Map integer label → human-readable name using the user-supplied ordered list.
+    """Map integer label -> human-readable name using the user-supplied ordered list.
 
     `labels[i]` is the name for integer label `i`. Encountered labels
     outside `[0, len(labels))` fall back to `str(int)`.
@@ -311,11 +311,11 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         do_mc = bool(weights_calc.get("mc", True))
 
     if not (do_class or do_mc):
-        logger.warning("Both class and MC weight computations are disabled — nothing to do.")
+        logger.warning("Both class and MC weight computations are disabled - nothing to do.")
         return
 
     sources_yaml = OmegaConf.to_container(dataset_conf, resolve=True)
-    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()  # type: ignore[arg-type]
+    sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
     extra_hash = get_hash_key(dataset_conf, to_hash=True)

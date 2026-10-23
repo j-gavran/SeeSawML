@@ -2,7 +2,6 @@ import os
 
 import pytest
 from omegaconf import OmegaConf
-
 from seesawml.utils.helpers import get_hash_key
 
 

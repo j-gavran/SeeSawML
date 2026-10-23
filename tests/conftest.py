@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-
 from seesawml.utils.logging import logger
 
 # set environment variables needed by seesawml at import time
@@ -54,8 +53,9 @@ class TestData:
             for url in TAR_URLS:
                 try:
                     print(f"\nDownloading test data tar from {url}...")
-                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req) as resp, open(tar_path, "wb") as f:
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})  # noqa: S310
+                    # without a timeout an unreachable mirror hangs the test session
+                    with urllib.request.urlopen(req, timeout=60) as resp, open(tar_path, "wb") as f:  # noqa: S310
                         f.write(resp.read())
                     break
                 except urllib.error.URLError as e:

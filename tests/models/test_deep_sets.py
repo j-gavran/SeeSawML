@@ -18,7 +18,6 @@ import torch
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.backbone import Backbone
-from seesawml.registry import BACKBONE_REGISTRY
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import (
@@ -30,6 +29,7 @@ from seesawml.models.sets.deep_sets import DeepSets, DeepSetsBlock, DeepSetsConf
 from seesawml.models.tasks.base import HeadConfig, Task
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
+from seesawml.registry import BACKBONE_REGISTRY
 
 PARTICLE_FIELDS = {"jets": "jet", "electrons": "el", "muons": "mu"}
 CAPS = {"jets": 6, "electrons": 3, "muons": 3}
@@ -179,7 +179,6 @@ def _make_varlen_batch(lens: dict[str, list[int]], seed: int = 0) -> dict[str, d
     from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
 
     torch.manual_seed(seed)
-    B = len(next(iter(lens.values())))
     culens = {name: _lens_to_culens(lens[name]) for name in PARTICLE_FIELDS}
 
     batch: dict[str, dict[str, torch.Tensor]] = {}
@@ -212,9 +211,9 @@ def _make_varlen_batch(lens: dict[str, list[int]], seed: int = 0) -> dict[str, d
     return batch
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Backbone-API plumbing
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def test_deep_sets_inherits_backbone() -> None:
@@ -264,9 +263,9 @@ def test_deep_sets_block_residual_passthrough_at_init() -> None:
     torch.testing.assert_close(y, x)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Forward pass: dense and varlen
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("set_pooling", ["mean", "sum", "max", "attention"])
@@ -407,9 +406,9 @@ def test_attention_pool_multi_query_forward_shape(combine: str) -> None:
     assert out["t_b"].shape == (B, 1)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Permutation equivariance + masking
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 def _shuffle_modality(mod: dict[str, torch.Tensor], seed: int) -> dict[str, torch.Tensor]:
@@ -418,7 +417,7 @@ def _shuffle_modality(mod: dict[str, torch.Tensor], seed: int) -> dict[str, torc
     """
     g = torch.Generator().manual_seed(seed)
     valid = mod["valid"]
-    B, N = valid.shape
+    B, _N = valid.shape
     out = {k: v.clone() for k, v in mod.items()}
 
     for b in range(B):
@@ -458,10 +457,10 @@ def test_padding_does_not_influence_output(set_pooling: str) -> None:
     batch = _make_dense_batch(2, base_lens)
 
     # Create a "fully padded" version by setting padded positions to absurd
-    # garbage but leaving `valid` alone — this should exactly match the
+    # garbage but leaving `valid` alone - this should exactly match the
     # pristine batch's output.
     garbled = {name: {k: v.clone() for k, v in mod.items()} for name, mod in batch.items()}
-    for name, mod in garbled.items():
+    for mod in garbled.values():
         valid = mod["valid"]
         invalid = ~valid
         for k, v in mod.items():
@@ -476,9 +475,9 @@ def test_padding_does_not_influence_output(set_pooling: str) -> None:
     torch.testing.assert_close(a, b, atol=1e-4, rtol=1e-4)
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 # Norm options + grad flow
-# ─────────────────────────────────────────────────────────────────────────────
+# -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("norm_type", ["LayerNorm", "RMSNorm", "SetNorm"])
@@ -494,7 +493,7 @@ def test_dense_forward_with_norm_types(norm_type: str) -> None:
 
 
 def test_setnorm_permutation_invariance() -> None:
-    """SetNorm uses set-statistics — the model must still be permutation invariant."""
+    """SetNorm uses set-statistics - the model must still be permutation invariant."""
     model = _make_model(norm_type="SetNorm", set_pooling="mean", n_classes=3)
     batch = _make_dense_batch(3, {"jets": [4, 2, 3], "electrons": [1, 2, 0], "muons": [0, 1, 2]})
 
@@ -569,4 +568,4 @@ def test_grad_flows_through_model() -> None:
 
     # at least one phi-block parameter received a gradient
     any_grad = any((p.grad is not None and p.grad.abs().sum() > 0) for p in model.phi.parameters())
-    assert any_grad, "no gradient reached the φ encoder"
+    assert any_grad, "no gradient reached the phi encoder"

@@ -471,7 +471,9 @@ def _make_particle_embedder(short: str, dim: int) -> ParticleEmbedder:
 
 
 def _make_model(*, with_ftag: bool, dim: int = 16, heads: int = 2):
-    embedders = {name: _make_particle_embedder(short, dim) for name, short in _FIELDS.items()}
+    embedders: dict[str, torch.nn.Module] = {
+        name: _make_particle_embedder(short, dim) for name, short in _FIELDS.items()
+    }
     composer = Composer(
         embedders=embedders,
         dim=dim,
@@ -526,7 +528,7 @@ def test_model_builds_ftag_channels_and_gate() -> None:
     # ftag channels live in the shared embedder - no dedicated ftag parameters anywhere
     assert not any("ftag" in n for n, _ in model.named_parameters())
     # shared embedder consumes kinematic + ftag channels
-    expected_channels = ("delta_r", "kt", "z", "m2") + FTAG_QUANTITIES
+    expected_channels = ("delta_r", "kt", "z", "m2", *FTAG_QUANTITIES)
     assert model.pairwise_calculator.active_quantities == expected_channels
     # the gate enables ftag channels only for the jet modality
     names = [s.object_name for s in model._particle_attention_specs]
@@ -560,7 +562,7 @@ def test_extraction_reads_flavor_from_modality_spec() -> None:
         }
     batch["jets"]["jet_ftag_quantile"] = torch.full((B, _CAPS["jets"]), 3.0)  # gated -> read
 
-    _, _, _, _, invalid, modality_ids, flavor = model._extract_kinematics(batch)
+    _, _, _, _, _invalid, modality_ids, flavor = model._extract_kinematics(batch)
     assert flavor is not None
     jet_idx = model._modality_index["jets"]
     is_jet = modality_ids == jet_idx

@@ -1,5 +1,6 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 from torch import nn
@@ -460,7 +461,7 @@ class FieldAttentionPool(nn.Module):
             given, padded fields are excluded from the softmax denominator
             (no per-cell weight leak). Rows that would mask every field
             are silently un-masked to avoid the NaN-from-all-masked
-            softmax trap — those rows produce a finite but meaningless
+            softmax trap - those rows produce a finite but meaningless
             pooled vector that downstream `zero_pad_tokens` is expected
             to zero out. When `None` (default), no F-axis mask is used.
 

@@ -1,6 +1,7 @@
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 import onnx
@@ -452,6 +453,7 @@ class TestRealBackboneExport:
             "2L_Run2": {f"c{i}": float(i + 1) for i in range(_N_CLASSES)},
             "2L_Run3": {f"c{i}": float(100 + i) for i in range(_N_CLASSES)},
         }
+        assert isinstance(backbone.tasks[0], ClassificationTask)
         backbone.tasks[0]._per_source_mc_weight_yields = all_yields
 
         exporter = ONNXExporter(
@@ -553,6 +555,7 @@ class TestRealBackboneExport:
 
     def test_resolve_source_training_yields_unknown_source_raises(self) -> None:
         backbone = _make_real_particle_transformer()
+        assert isinstance(backbone.tasks[0], ClassificationTask)
         backbone.tasks[0]._per_source_mc_weight_yields = {"2L_Run2": {"c0": 1.0}}
 
         with pytest.raises(KeyError, match="no training yields"):
@@ -1510,7 +1513,7 @@ class TestFixedMlMass:
         assert onnx_path.is_file()
 
         # The exported ONNX should produce identical outputs no matter what value the
-        # caller writes into the `mlmass` column — the FixedMlMass wrapper overrides it
+        # caller writes into the `mlmass` column - the FixedMlMass wrapper overrides it
         # to 125.0 inside the graph before the inner wrapper consumes it.
         rng = np.random.default_rng(0)
         B = 3

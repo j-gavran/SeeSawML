@@ -9,7 +9,6 @@ import pytest
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
 from omegaconf import DictConfig, OmegaConf
-
 from seesawml.training import tune as tune_module
 from seesawml.training.tune import _build_study, _objective_value, _tune_run
 
@@ -179,7 +178,7 @@ def test_unknown_sampler_raises() -> None:
     cfg = _cfg()
     cfg.tune_config.sampler = "NoSuchSampler"
 
-    with pytest.raises(ValueError, match="optuna.samplers does not have"):
+    with pytest.raises(ValueError, match=r"optuna.samplers does not have"):
         _tune_run(cfg, argparse.Namespace())
 
 

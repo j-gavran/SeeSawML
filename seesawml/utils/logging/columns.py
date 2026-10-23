@@ -1,11 +1,9 @@
-import datetime
 import math
 import time
 from collections import deque
 from datetime import timedelta
-from typing import Any, Deque
+from typing import Any
 
-from rich.console import RenderableType
 from rich.progress import (
     Progress,
     ProgressColumn,
@@ -44,7 +42,7 @@ class BatchesProcessedColumn(ProgressColumn):
         self.style = style
         super().__init__()
 
-    def render(self, task: Any) -> RenderableType:
+    def render(self, task: Any) -> Text:
         # the total is only known when the epoch length is, which is opt-in: see `epoch_progress_bar`
         if task.total is None or not math.isfinite(task.total):
             return Text(f"{int(task.completed)}", style=self.style)
@@ -85,7 +83,7 @@ class RemainingTimeColumn(ProgressColumn):
         if self.current_epoch == 0 or self.remaining_delta is None:
             return Text("?", style=self.style)
 
-        return Text(f"{datetime.timedelta(seconds=int(self.remaining_delta))}", style=self.style)
+        return Text(f"{timedelta(seconds=int(self.remaining_delta))}", style=self.style)
 
 
 class TotalTimeColumn(ProgressColumn):
@@ -97,7 +95,7 @@ class TotalTimeColumn(ProgressColumn):
     def render(self, task: Task | None) -> Text:
         total_delta = time.time() - self.start_time
 
-        return Text(f"{datetime.timedelta(seconds=int(total_delta))}", style=self.style)
+        return Text(f"{timedelta(seconds=int(total_delta))}", style=self.style)
 
 
 class ThroughputColumn(ProgressColumn):
@@ -110,7 +108,7 @@ class ThroughputColumn(ProgressColumn):
         self.style = style
         super().__init__()
         self.window_seconds = float(window_seconds)
-        self._samples: Deque[tuple[float, int]] = deque()
+        self._samples: deque[tuple[float, int]] = deque()
 
     def add(self, count: int) -> None:
         """Record `count` units of work done, now."""

@@ -1,7 +1,7 @@
 import math
 import time
 from collections import deque
-from typing import Any, Deque, Literal
+from typing import Any, Literal
 
 import torch
 from lightning.pytorch.callbacks import RichProgressBar
@@ -12,8 +12,8 @@ from rich.progress import TaskID
 
 from seesawml.training.unified import iter_combined_batch
 from seesawml.utils.constants import METADATA_MODALITY
-from seesawml.utils.logging.columns import ThroughputColumn
 from seesawml.utils.logging import logger
+from seesawml.utils.logging.columns import ThroughputColumn
 from seesawml.utils.logging.progress_panel import ProgressPanel
 
 
@@ -32,11 +32,11 @@ class CustomRichProgressBar(RichProgressBar):
             metrics="bold white",
             metrics_format=".4g",
         )
-        super().__init__(*args, theme=theme, **kwargs)  # type: ignore[misc, arg-type]
+        super().__init__(*args, theme=theme, **kwargs)  # type: ignore[misc]
 
         self.current_epoch = 0
         self.max_epochs = 0
-        self.epoch_durations: Deque[float] = deque(maxlen=10)
+        self.epoch_durations: deque[float] = deque(maxlen=10)
         self.epoch_start_time = 0.0
         self.last_refresh = 0.0
 
@@ -166,7 +166,7 @@ class CustomRichProgressBar(RichProgressBar):
         remaining_epochs = self.max_epochs - (current_epoch + 1)
         return max(0.0, remaining_epochs * avg_time)
 
-    def configure_columns(self, trainer: Trainer) -> list:  # type: ignore[override]
+    def configure_columns(self, trainer: Trainer) -> list:
         """None: `render_panel` draws the display, so Lightning's one-line task table never renders."""
         return []
 

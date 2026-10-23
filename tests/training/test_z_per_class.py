@@ -13,8 +13,7 @@ import os
 
 import pytest
 from f9columnar.utils.helpers import dump_pickle
-from omegaconf import OmegaConf
-
+from omegaconf import DictConfig, OmegaConf
 from seesawml.training.z_per_class import (
     _is_concrete_z_list,
     _per_source_sumw_counts,
@@ -24,13 +23,12 @@ from seesawml.training.z_per_class import (
 )
 from seesawml.utils.helpers import get_hash_key
 
-
 # --------------------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------------------
 
 
-def _make_dataset_conf(source_names: list[str]) -> OmegaConf:
+def _make_dataset_conf(source_names: list[str]) -> DictConfig:
     """A minimal multi-source dataset_conf with a deterministic hash key.
 
     `name` / `classes` / `features` feed `get_hash_key`; `sources` is the
@@ -329,7 +327,7 @@ def test_is_concrete_z_list_variants():
 # --------------------------------------------------------------------------------------
 
 
-def _model_conf_with_tasks(tasks: list[dict], classes: list[str] | None = None) -> OmegaConf:
+def _model_conf_with_tasks(tasks: list[dict], classes: list[str] | None = None) -> DictConfig:
     body: dict = {"tasks": tasks}
     if classes is not None:
         body["classes"] = classes
@@ -447,7 +445,7 @@ def test_add_no_tasks_is_noop(results_dir):
 
 def test_add_non_config_model_conf_is_noop(results_dir):
     # an object without `.get` is ignored
-    add_z_per_class(object(), _make_dataset_conf(["srcA"]))  # type: ignore[arg-type]
+    add_z_per_class(object(), _make_dataset_conf(["srcA"]))
 
 
 def test_add_missing_class_count_raises(results_dir):
@@ -482,7 +480,6 @@ def test_add_weight_lambdas_absent_cell_names_no_events(tmp_path, monkeypatch) -
     import pickle
 
     from omegaconf import OmegaConf
-
     from seesawml.training.z_per_class import add_weight_lambdas
     from seesawml.utils.helpers import get_hash_key
 
@@ -515,7 +512,6 @@ def test_add_weight_lambdas_absent_cell_names_no_events(tmp_path, monkeypatch) -
 
 def test_add_weight_lambdas_missing_class_count_raises() -> None:
     from omegaconf import OmegaConf
-
     from seesawml.training.z_per_class import add_weight_lambdas
 
     dataset_conf = OmegaConf.create({"sources": [{"id": 0, "name": "srcA"}]})

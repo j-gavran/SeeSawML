@@ -122,7 +122,7 @@ def test_consistency_term_uses_named_field_for_higgs_cc() -> None:
         consistency_weight=1.0,
         consistency_field="mcc",
     )
-    # Consistency term is restricted to signal events (class index 0) by design —
+    # Consistency term is restricted to signal events (class index 0) by design -
     # background events have no physical resonance interpretation for the mcc
     # mass field. Use all-signal y so the consistency NLL actually engages.
     y = torch.tensor([0, 0, 0, 0])
@@ -320,7 +320,7 @@ def test_build_task_via_registry() -> None:
 
 def test_combined_signal_plus_consistency_loss() -> None:
     """Both terms active, perfect log-space prediction matching both anchors,
-    sigma=1 -> total loss ≈ 0."""
+    sigma=1 -> total loss ~ 0."""
     task = ResonanceRegressionTask(
         target_mass_gev=DEFAULT_HIGGS_MASS_GEV,
         signal_class_indices=[0],

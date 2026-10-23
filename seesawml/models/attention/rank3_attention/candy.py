@@ -289,9 +289,9 @@ class CANDY(ParticleTransformer):
             features, triplet_mask_sub = self.triplet_calculator(pt, eta, phi, energy.float(), invalid)
             triplet_bias = self.triplet_embedder(features, triplet_mask_sub)
             if self._partial_participation or n_total != pt.shape[1]:
-                triplet_bias = self._scatter_triplet_bias(triplet_bias, n_total)  # type: ignore[arg-type]
+                triplet_bias = self._scatter_triplet_bias(triplet_bias, n_total)
 
-        # Build the full-stream (B, 1, N_total³) padding mask
+        # Build the full-stream (B, 1, N_total^3) padding mask
         valid_full = stream.valid  # (B, N_total)
         triplet_adj_mask = self._build_triplet_adjacency_mask(~valid_full)
 
@@ -299,7 +299,7 @@ class CANDY(ParticleTransformer):
         # scatter index is forbidden in any triplet slot
         if self._partial_participation or n_total != pt.shape[1]:
             participating = torch.zeros(n_total, dtype=torch.bool, device=valid_full.device)
-            participating[self._scatter_index] = True  # type: ignore[index]
+            participating[self._scatter_index] = True
             non_part = ~participating  # (N_total,)
             non_part_b = non_part.unsqueeze(0).expand(valid_full.shape[0], -1)
             non_part_3d = non_part_b[:, :, None, None] | non_part_b[:, None, :, None] | non_part_b[:, None, None, :]

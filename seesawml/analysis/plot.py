@@ -1,6 +1,7 @@
 import argparse
 import copy
 import dataclasses
+import itertools
 import logging
 import math
 import multiprocessing
@@ -13,7 +14,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any, cast
 
 import awkward as ak
-import matplotlib
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
@@ -67,7 +68,7 @@ from seesawml.utils.k_folding import KFolding, KFoldingManager
 from seesawml.utils.logging import logger
 
 # the plots are drawn without a display, also in the drawing processes
-matplotlib.use("Agg")
+mpl.use("Agg")
 
 STAGES = ("train", "val", "test")
 
@@ -126,7 +127,7 @@ class PlotSettings:
         fold_field: str = "eventNumber",
         task: str | None = None,
         weight_task: str | None = None,
-        compile: bool = False,
+        compile: bool = False,  # noqa: A002 - the YAML key
         precision: str | None = None,
         accelerator: str = "auto",
         devices: int | str | list[int] = "auto",
@@ -1126,7 +1127,7 @@ def user_processors(block: dict[str, Any] | None) -> list[Processor]:
 
     names = list(graph.processors)
     expected = []
-    for first, second in zip(names, names[1:]):
+    for first, second in itertools.pairwise(names):
         expected.append((first, second))
 
     if graph.processors_edges != expected:
@@ -1372,7 +1373,7 @@ def pdf_jobs(
                 title=conf.title or f"{title}, {region}",
             )
             if com is not None:
-                region_conf.com = com
+                region_conf.com = com  # type: ignore[assignment]  # F9 types it as a float, a combined com is a label
 
             # F9 draws a region without data as MC only, with the S/B and Z panels in place of the data ratio
             if region in settings.blind_regions:

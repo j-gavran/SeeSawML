@@ -445,7 +445,7 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
     event_loop.run(data_only=has_data and not has_mc, mc_only=has_mc and not has_data)
 
     for writer in writers:
-        writer.close()  # type: ignore[attr-defined]
+        writer.close()
 
     if shuffle_piles:
         for source_output in source_outputs:

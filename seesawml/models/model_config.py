@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from seesawml.models.attention.config import AttentionEncoderConfig
@@ -52,4 +53,3 @@ class ModelConfig(ABC):
         attn_config: AttentionEncoderConfig,
     ) -> ModelConfig:
         """Parse a `model_conf.backbone` YAML block into this config."""
-        pass

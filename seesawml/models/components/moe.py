@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -13,10 +14,10 @@ from seesawml.models.components.norms import select_norm
 from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 
 
-class RoutingMode(str, Enum):
+class RoutingMode(Enum):
     """Top-k assignment policy."""
 
-    TOKEN_CHOICE = "token_choice"
+    TOKEN_CHOICE = "token_choice"  # noqa: S105 - a routing mode, not a secret
     EXPERT_CHOICE = "expert_choice"
 
 
@@ -398,7 +399,7 @@ class MoEFFN(nn.Module):
         ).to(self._expert_util_per_source_per_modality_count.dtype)
 
     def _run_experts_packed(self, packed: torch.Tensor) -> torch.Tensor:
-        """`(n_experts, capacity, D) → (n_experts, capacity, D)` via stacked bmm."""
+        """`(n_experts, capacity, D) -> (n_experts, capacity, D)` via stacked bmm."""
         # first linear: (E, C, D) @ (E, D, 2H) -> (E, C, 2H)
         gated = torch.bmm(packed, self.expert_w_in) + self.expert_b_in.unsqueeze(1)
         # SwiGLU: split last dim into (value, gate), apply silu to gate

@@ -22,7 +22,7 @@ def _prepare_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         logger.opt(colors=True).info(f"<bold><cyan>Step {i}/{len(steps)} - {desc} ({name}).</cyan></bold>")
         try:
             run(cfg, args)
-        except Exception:
+        except Exception:  # noqa: BLE001 - raised below once every step ran
             failed.append(name)
             logger.opt(colors=True).exception(f"<red>Step {name!r} failed - continuing with the next step.</red>")
 

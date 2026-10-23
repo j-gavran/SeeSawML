@@ -64,7 +64,7 @@ class TestAttentionBlockSelf:
             class_attention=True,
             gated=True,
         )
-        assert all(layer.attn.gated for layer in encoder.layers)
+        assert all(cast(AttentionBlock, layer).attn.gated for layer in encoder.layers)
 
     def test_preserves_stream_shape(self) -> None:
         block = AttentionBlock(
@@ -187,7 +187,7 @@ class TestAttentionBlockClassAttention:
             class_attention=True,
         ).eval()
         stream = _make_dense(1, 4, 16, [4], with_cls=False)
-        with pytest.raises(RuntimeError, match="class-attention block requires stream.side"):
+        with pytest.raises(RuntimeError, match=r"class-attention block requires stream.side"):
             block(stream)
 
     def test_class_attention_missing_group_raises(self) -> None:

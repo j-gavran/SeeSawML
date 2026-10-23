@@ -287,14 +287,19 @@ class TestSWACheckpointIntegration:
         assert _n_averaged(resumed) == 2
 
 
+class _HeadsModel(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.backbone = nn.Linear(4, 4)
+        self.heads = nn.ModuleDict({"classification": nn.Linear(4, 1), "weight_reg": nn.Linear(4, 1)})
+
+
 class _HeadsModule(L.LightningModule):
     """A backbone with two task heads under `model.heads`, the layout of the unified module."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.model = nn.Module()
-        self.model.backbone = nn.Linear(4, 4)
-        self.model.heads = nn.ModuleDict({"classification": nn.Linear(4, 1), "weight_reg": nn.Linear(4, 1)})
+        self.model = _HeadsModel()
 
     def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
         features = self.model.backbone(batch)
@@ -326,13 +331,18 @@ class TestEMATasks:
         for parameter in module.parameters():
             parameter.data.fill_(2.0)
 
+        weight_reg = module.model.heads["weight_reg"]
+        classification = module.model.heads["classification"]
+        assert isinstance(weight_reg, nn.Linear)
+        assert isinstance(classification, nn.Linear)
+
         cb.on_validation_epoch_start(trainer, module)
-        assert torch.all(module.model.heads["weight_reg"].weight == 1.0)
-        assert torch.all(module.model.heads["classification"].weight == 2.0)
+        assert torch.all(weight_reg.weight == 1.0)
+        assert torch.all(classification.weight == 2.0)
         assert torch.all(module.model.backbone.weight == 2.0)
 
         cb.on_validation_epoch_end(trainer, module)
-        assert torch.all(module.model.heads["weight_reg"].weight == 2.0)
+        assert torch.all(weight_reg.weight == 2.0)
 
     def test_train_end_copies_only_the_task_head(self) -> None:
         module = _HeadsModule()
@@ -345,8 +355,11 @@ class TestEMATasks:
         for parameter in module.parameters():
             parameter.data.fill_(2.0)
 
+        weight_reg = module.model.heads["weight_reg"]
+        assert isinstance(weight_reg, nn.Linear)
+
         cb.on_train_end(trainer, module)
-        assert torch.all(module.model.heads["weight_reg"].weight == 1.0)
+        assert torch.all(weight_reg.weight == 1.0)
         assert torch.all(module.model.backbone.weight == 2.0)
 
     def test_checkpoint_averages_only_the_task_head(self, tmp_path: Path) -> None:

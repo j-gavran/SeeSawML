@@ -5,7 +5,7 @@ End-to-end coverage:
 * :func:`unpack_source_batch` extracts ``y``/``w``/``source_id`` from
   per-source CombinedLoader payloads.
 * :class:`TokenConditioning` applies modality + additive source
-  embeddings — verified by varying ``source_ids`` and confirming logits
+  embeddings - verified by varying ``source_ids`` and confirming logits
   change.
 * :class:`WeightedLossBuffer` indexes per-source weights correctly.
 * :class:`MultiSourceDatasetScaler` fits per-source scalers, the composer
@@ -36,6 +36,7 @@ from seesawml.models.embeddings.embedders import TokenConditioning
 from seesawml.models.tasks.auxiliary import EnergyMomentumTask
 from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.unified import (
     UnifiedLightningModule,
@@ -68,10 +69,10 @@ _CLASSES = [
 
 def _common_collate() -> dict:
     # Modality names match the ParticleTransformer's OBJECTS_SHORT_NAMES
-    # ("electrons" → "el", "muons" → "mu") so the kinematics extractor can
+    # ("electrons" -> "el", "muons" -> "mu") so the kinematics extractor can
     # resolve `mod[f"{short}_pt"]`.
     #
-    # Use "padding" layout in tests — varlen requires `flex_attention` which
+    # Use "padding" layout in tests - varlen requires `flex_attention` which
     # JIT-compiles via torch.inductor and isn't reliable on the CPU CI path.
     return {
         "modalities": {
@@ -125,7 +126,7 @@ def _common_processors() -> dict:
     }
 
 
-# Source-name → source_id mapping used by every test that calls
+# Source-name -> source_id mapping used by every test that calls
 # `unpack_source_batch`. Mirrors what `UnifiedLightningModule._step` does at
 # runtime via `model.source_name_to_source_id`.
 _NAME_TO_SID = {"2L_Run2": 0, "2L_Run3": 1}
@@ -204,7 +205,7 @@ def _embedders(scaled: bool = False) -> dict:
                 "kind": "particle",
                 "fields": [
                     # jet_ftag_quantile is int32 in the test ROOT files so the
-                    # fitter routes it to the categ pool — leaving it out of
+                    # fitter routes it to the categ pool - leaving it out of
                     # the embedder keeps the load-side standard-cols list
                     # (jet_e, jet_eta, jet_phi, jet_pt) hash-aligned with the fitter.
                     {"name": "jet_e", "kind": "continuous", "transform": "standard"},
@@ -231,7 +232,7 @@ def _embedders(scaled: bool = False) -> dict:
             },
         }
 
-    # Unscaled config — use log1p / periodic / none so raw unscaled values
+    # Unscaled config - use log1p / periodic / none so raw unscaled values
     # don't blow up the optimizer in the no-scaler tests.
     return {
         "events": {
@@ -286,7 +287,7 @@ def _model_config(
     tasks: list[dict] | None = None,
     trackers: dict | None = None,
 ) -> dict:
-    """Tiny ParticleTransformer config — small enough to run on CPU in seconds.
+    """Tiny ParticleTransformer config - small enough to run on CPU in seconds.
 
     ``pooling`` / ``pooling_mode`` flow through to
     :class:`seesawml.models.attention.particle_attention.particle_transformer.ParticleTransformer`:
@@ -495,7 +496,7 @@ def test_token_conditioning_additive_changes_with_source() -> None:
     out0 = cond(s0).tokens
     out1 = cond(s1).tokens
 
-    # Same input + modality IDs but different source_ids ⇒ different outputs
+    # Same input + modality IDs but different source_ids => different outputs
     assert not torch.allclose(out0, out1)
 
 
@@ -609,7 +610,7 @@ def test_duplicate_source_id_is_accepted_and_routed_per_name(sources_cfg: dict) 
     assert {n for n, _ in per_source} == {"2L_Run2", "2L_Run3"}
 
     for src_name, src_batch in per_source:
-        # In `dup_cfg` both sources have id=0 — pass that fixed value, not the
+        # In `dup_cfg` both sources have id=0 - pass that fixed value, not the
         # default `_NAME_TO_SID` which maps to {0, 1}. Source-name index is
         # per-name (0, 1) regardless of shared source_id.
         dup_name_to_idx = {"2L_Run2": 0, "2L_Run3": 1}
@@ -671,7 +672,9 @@ def test_detach_weight_head_probe_params_identified(sources_cfg: dict) -> None:
         shared_task_kwargs={"classes": _CLASSES},
     )
     # the probe map is exactly the weight-head params, nothing from the backbone/classifier
-    expected = {id(p): "weight_reg" for p in module.model.heads["weight_reg"].parameters()}
+    heads = module.model.heads
+    assert isinstance(heads, nn.ModuleDict)
+    expected = {id(p): "weight_reg" for p in heads["weight_reg"].parameters()}
     assert module._probe_param_ids == expected
     assert expected  # non-empty
 
@@ -702,8 +705,10 @@ def test_configure_gradient_clipping_separates_each_probe(sources_cfg: dict) -> 
     assert set(module._probe_param_ids.values()) == {"weight_reg", "weight_reg_b"}
 
     clip = 5.0
-    spiking = {id(p) for p in module.model.heads["weight_reg"].parameters()}
-    quiet = [p for p in module.model.heads["weight_reg_b"].parameters()]
+    heads = module.model.heads
+    assert isinstance(heads, nn.ModuleDict)
+    spiking = {id(p) for p in heads["weight_reg"].parameters()}
+    quiet = [p for p in heads["weight_reg_b"].parameters()]
     for p in module.parameters():
         p.grad = torch.ones_like(p) * (1000.0 if id(p) in spiking else 1e-3)
 
@@ -720,7 +725,7 @@ def test_configure_gradient_clipping_separates_each_probe(sources_cfg: dict) -> 
     quiet_after = _group_grad_norm(quiet)
     assert quiet_after.item() == pytest.approx(quiet_before.item(), rel=1e-5)
 
-    spiking_params = [p for p in module.model.heads["weight_reg"].parameters()]
+    spiking_params = [p for p in heads["weight_reg"].parameters()]
     spiking_after = _group_grad_norm(spiking_params)
     assert spiking_after.item() == pytest.approx(clip, rel=1e-4)
 
@@ -908,7 +913,10 @@ def test_lightning_fit_runs_one_step_with_rank3_layers(sources_cfg: dict, tmp_pa
 
     from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBlock
 
-    layers = classifier.model.main_encoder.layers
+    backbone = classifier.model
+    assert isinstance(backbone, ParticleTransformer)
+    layers = backbone.main_encoder.layers
+    assert isinstance(layers, nn.ModuleList)
     assert isinstance(layers[1], Rank3AttentionBlock), (
         f"layer 1 should be Rank3AttentionBlock (install router target); got {type(layers[1]).__name__}"
     )
@@ -957,7 +965,7 @@ def test_loss_decreases_over_a_few_steps(sources_cfg: dict, tmp_path: Path) -> N
 
     assert all(torch.tensor(losses).isfinite()), f"non-finite loss in {losses}"
 
-    # Loose check — early-batch noise on tiny test data can mask the trend.
+    # Loose check - early-batch noise on tiny test data can mask the trend.
     # Compare the highest-loss batch to the final batch instead of running
     # mean halves; the contract is "at least one optimizer step actually
     # reduced the loss below the worst seen value."
@@ -967,7 +975,7 @@ def test_loss_decreases_over_a_few_steps(sources_cfg: dict, tmp_path: Path) -> N
 def test_moe_swaps_ffn_inside_attention_layers(sources_cfg: dict) -> None:
     """Legacy single-block ``backbone.moe`` config swaps the FFN with a learned MoE.
 
-    The legacy schema (no ``blocks`` key) is still accepted — treated as
+    The legacy schema (no ``blocks`` key) is still accepted - treated as
     a single ``learned`` block at the configured layers. Per-block aux
     losses accumulate onto the backbone and are exposed via
     :attr:`ParticleTransformer.last_moe_aux_loss`; the trainer folds it
@@ -1084,7 +1092,7 @@ def test_multi_task_pipeline_runs_with_lambda_weights(sources_cfg: dict) -> None
 
     Two tasks share the encoder; each task has its own head and its own
     loss in :attr:`UnifiedLightningModule.tasks`. The total training
-    loss is ``Σ_t λ_t · loss_t``. The Backbone dedupes duplicate task
+    loss is ``sum_t lambda_t * loss_t``. The Backbone dedupes duplicate task
     registry names by suffixing later instances with ``__1``, ``__2``,
     so each task gets a unique head slot.
     """
@@ -1160,13 +1168,13 @@ def test_per_source_feature_scalers_load(scaled_sources_cfg: dict) -> None:
     assert set(composer.nn_scalers.keys()) == {"2L_Run2", "2L_Run3"}
 
 
-@pytest.mark.skip(reason="See test_per_source_feature_scalers_load — same hash-key fixture bug.")
+@pytest.mark.skip(reason="See test_per_source_feature_scalers_load - same hash-key fixture bug.")
 def test_per_source_scaling_transforms_data(scaled_sources_cfg: dict) -> None:
     """Each loaded scaler actually rescales the inputs (not a no-op pass-through).
 
     Both test sources point to the same ROOT files in this fixture (the test
     only has one stash of test data), so the *fitted* scalers come out
-    numerically identical between sources — but each one must still transform
+    numerically identical between sources - but each one must still transform
     raw inputs (means != raw, stds != 1).
     """
     cfg = OmegaConf.create(_model_config(scaled=True))
@@ -1207,10 +1215,10 @@ def test_per_source_scaling_transforms_data(scaled_sources_cfg: dict) -> None:
                 break
         if changed:
             break
-    assert changed, "Per-source scaler did not transform any column — fitting/lookup broken."
+    assert changed, "Per-source scaler did not transform any column - fitting/lookup broken."
 
 
-@pytest.mark.skip(reason="See test_per_source_feature_scalers_load — same hash-key fixture bug.")
+@pytest.mark.skip(reason="See test_per_source_feature_scalers_load - same hash-key fixture bug.")
 def test_pipeline_with_scaled_sources_runs(scaled_sources_cfg: dict, tmp_path: Path) -> None:
     """Full pipeline with per-source scaling runs and loss is finite."""
     cfg = OmegaConf.create(_model_config(scaled=True))
@@ -1322,6 +1330,7 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
     task_by_name = {task.name: task for task in classifier._tasks}
     assert task_by_name["mean_weight_regression"].output_dim == len(_CLASSES)
     assert task_by_name["mean_weight_regression_nll"].output_dim == 2 * len(_CLASSES)
+    assert isinstance(task_by_name["mean_weight_regression_nll"], MeanWeightRegressionTask)
     assert task_by_name["mean_weight_regression_nll"].nll is True
     assert task_by_name["mdn_weight_regression"].output_dim == len(_CLASSES) * 4 * 3
 
@@ -1410,7 +1419,7 @@ def test_partial_participation_pairwise_only_on_listed_modalities(sources_cfg: d
 
 def test_partial_participation_side_modality_spec_raises(sources_cfg: dict) -> None:
     """A spec naming a *side* modality (like ``events``) is rejected by the
-    backbone — particle attention only operates on main-stream modalities.
+    backbone - particle attention only operates on main-stream modalities.
     """
     cfg = OmegaConf.create(_model_config())
     cfg.backbone.particle_attention = OmegaConf.create(
@@ -1440,7 +1449,7 @@ def test_partial_participation_side_modality_spec_raises(sources_cfg: dict) -> N
         }
     )
 
-    with pytest.raises(ValueError, match="not.*composer main modalities"):
+    with pytest.raises(ValueError, match=r"not.*composer main modalities"):
         build_unified_module(
             cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
         )
@@ -1473,7 +1482,7 @@ def test_aux_tasks_registered_after_load_registered() -> None:
 
 
 def _aux_task_head() -> dict:
-    """Identity-style minimal head — keeps the test config tiny."""
+    """Identity-style minimal head - keeps the test config tiny."""
     return {
         "n_layers": 0,
         "dropout": 0.0,
@@ -1513,7 +1522,7 @@ def test_energy_momentum_task_runs_end_to_end(sources_cfg: dict) -> None:
                     "name": "energy_momentum",
                     "lambda": 0.1,
                     "head": _aux_task_head(),
-                    # Explicit kinematic-field names — match the test
+                    # Explicit kinematic-field names - match the test
                     # collate's modality keys (``jets``/``electrons``/``muons``)
                     # and field names (``jet_pt`` etc.).
                     "modalities": [
@@ -1594,7 +1603,7 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
     Four aux tasks share the encoder with the primary classifier; each
     has its own cross-attention query slot (``pooling_mode='per_task'``)
     and its own head. We drive a single training step and verify the
-    combined loss is finite — proving the integration of every piece
+    combined loss is finite - proving the integration of every piece
     (per-task pooling, per-task tracking).
     """
     extra = [
@@ -1777,6 +1786,7 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
         cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
     )
     mean_nll = next(task for task in classifier._tasks if task.name == "mean_weight_regression_nll")
+    assert isinstance(mean_nll, MeanWeightRegressionTask)
     assert mean_nll.nll is True
     assert mean_nll.beta == pytest.approx(1.0)
     assert mean_nll.output_dim == 2 * len(_CLASSES)
@@ -1786,7 +1796,7 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     def _capture(name, value, *args, **kwargs):
         captured[name] = float(value.item()) if isinstance(value, torch.Tensor) else float(value)
 
-    classifier.log = _capture  # type: ignore[assignment]
+    classifier.log = _capture  # type: ignore[method-assign]
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1812,8 +1822,11 @@ def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
         shared_task_kwargs={"classes": _CLASSES},
     ).eval()
 
-    head = module.model.heads["weight_reg"]
+    backbone = module.model
+    assert isinstance(backbone, ParticleTransformer)
+    head = backbone.heads["weight_reg"]
     assert hasattr(head, "norm")
+    assert isinstance(head.norm, nn.Module)
     norm_ids = {id(p) for p in head.norm.parameters()}
     assert norm_ids <= module._probe_param_ids.keys()  # LayerNorm clipped with the probe group
 
@@ -1833,8 +1846,8 @@ def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
     assert out["weight_reg"].shape == (view.y.shape[0], len(_CLASSES) * 3 * 3)
     assert torch.isfinite(out["weight_reg"]).all()
     # the stash was produced during forward
-    assert module.model._current_embedding_pool is not None
-    assert module.model._current_embedding_pool.shape[0] == view.y.shape[0]
+    assert backbone._current_embedding_pool is not None
+    assert backbone._current_embedding_pool.shape[0] == view.y.shape[0]
 
 
 def test_attached_embedding_residual_warns_about_probe_clipping(sources_cfg: dict, caplog) -> None:
@@ -1904,6 +1917,7 @@ def test_configure_gradient_clipping_zero_is_an_unconditional_noop(
         )
         assert not delegated  # neither Lightning nor the custom path may run
         for p in module.parameters():
+            assert p.grad is not None
             assert torch.equal(p.grad, torch.ones_like(p))
 
     # `None` still delegates (Lightning's default no-clip handling)

@@ -70,7 +70,7 @@ def test_met_injector_rejects_unknown_mode() -> None:
 
 
 def test_met_injector_gate_init_bias_shifts_sigmoid() -> None:
-    """gate_init_bias=+10 → gate ≈ 1 at init → out ≈ x + v."""
+    """gate_init_bias=+10 -> gate ~ 1 at init -> out ~ x + v."""
     torch.manual_seed(0)
     inj = METInjector(mode="gate", embed_dim=4, gate_init_bias=10.0)
     x = torch.randn(2, 3, 4)
@@ -324,7 +324,7 @@ def test_met_injection_gradients_flow() -> None:
     """Backward through `_inject_met` populates met_embedder + met_injector grads.
 
     Capture the dense stream produced by `_inject_met` and compute a loss
-    directly on its tokens — the default CLS pooling in this test fixture
+    directly on its tokens - the default CLS pooling in this test fixture
     reads the side CLS only, which never sees the main-token injection
     (StreamFuser is unconfigured), so a loss on the final logits would
     have zero gradient through the injection path.
@@ -374,7 +374,7 @@ def test_met_feature_calculator_dim_matches_embedder_input() -> None:
 
 
 # ---------------------------------------------------------------------------
-# YAML → METInjectionConfig / per-modality METConfig round-trip
+# YAML -> METInjectionConfig / per-modality METConfig round-trip
 # ---------------------------------------------------------------------------
 
 _JET_ENTRY = {

@@ -1,5 +1,8 @@
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from functools import partial
 from types import ModuleType
+from typing import ClassVar
 
 import torch
 import torch.nn.functional as F
@@ -202,7 +205,7 @@ def build_adjacency_mask(
     """Build an asymmetric `(B, 1, Nq, Nk)` adjacency mask from validity
     arrays, where `True` marks positions to MASK OUT.
 
-    Returns `None` if no masking is needed (both valid arrays absent) —
+    Returns `None` if no masking is needed (both valid arrays absent) -
     this lets SDPA pick its fastest kernel.
 
     `Nq` is only used to synthesise an all-valid query mask when
@@ -261,7 +264,7 @@ class Attend(nn.Module):
     - Dehghani et al., "Scaling Vision Transformers to 22 Billion Parameters" (arXiv:2302.05442)
     """
 
-    _SDP_BACKENDS: dict[str, str] = {
+    _SDP_BACKENDS: ClassVar[dict[str, str]] = {
         "enable_math": "MATH",
         "enable_flash": "FLASH_ATTENTION",
         "enable_mem_efficient": "EFFICIENT_ATTENTION",
@@ -330,7 +333,7 @@ class Attend(nn.Module):
         self._sdp_backend_keys: list[str] = [k for k, v in used.items() if v]
 
     @property
-    def sdp_context_manager(self):
+    def sdp_context_manager(self) -> Callable[[], AbstractContextManager[None]]:
         backends = [getattr(SDPBackend, self._SDP_BACKENDS[k]) for k in self._sdp_backend_keys]
         return partial(torch.nn.attention.sdpa_kernel, backends=backends)
 

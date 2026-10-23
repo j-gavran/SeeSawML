@@ -1,21 +1,21 @@
 """Comprehensive unit tests for Rank-3 attention (Rank3Attend).
 
 Tests 1-15 cover:
- 1. _get_distinct_triplet_mask — shape, diagonal zeros, symmetry, valid count
- 2. _score_hadamard — output shape
- 3. _score_esp — output shape, differs from hadamard
- 4. _score_strassen — output shape
- 5. _score_sum_of_dets — output shape, non-zero
- 6. _apply_masks_and_softmax — masked positions -> zero weight
- 7. _compute_score — end-to-end scoring, finite values
- 8. _aggregate_minimal — marginalisation matches naive O(N^3) loop (float64)
- 9. _aggregate_rich — output shape
-10. forward — with/without mask, with/without bias, no NaN
-11. All 4 scoring methods parametrised — non-zero output, correct shape
-12. Gradient flow — output.sum().backward(), params have .grad
-13. score_clamp — scores within bounds, forward with extreme inputs
-14. learnable_temperature — param exists and affects output
-15. separate_rank3_keys — to_k_r3 exists on HigherOrderAttention
+ 1. _get_distinct_triplet_mask - shape, diagonal zeros, symmetry, valid count
+ 2. _score_hadamard - output shape
+ 3. _score_esp - output shape, differs from hadamard
+ 4. _score_strassen - output shape
+ 5. _score_sum_of_dets - output shape, non-zero
+ 6. _apply_masks_and_softmax - masked positions -> zero weight
+ 7. _compute_score - end-to-end scoring, finite values
+ 8. _aggregate_minimal - marginalisation matches naive O(N^3) loop (float64)
+ 9. _aggregate_rich - output shape
+10. forward - with/without mask, with/without bias, no NaN
+11. All 4 scoring methods parametrised - non-zero output, correct shape
+12. Gradient flow - output.sum().backward(), params have .grad
+13. score_clamp - scores within bounds, forward with extreme inputs
+14. learnable_temperature - param exists and affects output
+15. separate_rank3_keys - to_k_r3 exists on HigherOrderAttention
 
 Run:
     /data0/lenartj/Analysis/ml_venv/bin/python -m pytest \
@@ -28,13 +28,12 @@ import math
 
 import pytest
 import torch
-from torch import Tensor
-
 from seesawml.models.attention.rank3_attention.attention import (
     HigherOrderAttention,
     Rank3Attend,
 )
 from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config
+from torch import Tensor
 
 # ---- default dimensions ----
 B, N, D, H = 2, 5, 16, 2
@@ -221,7 +220,7 @@ class TestScoreHadamard:
 
 
 class TestScoreEsp:
-    """Test 3: _score_esp — shape and differs from hadamard."""
+    """Test 3: _score_esp - shape and differs from hadamard."""
 
     def test_shape(self) -> None:
         torch.manual_seed(42)
@@ -250,7 +249,7 @@ class TestScoreEsp:
 
 
 class TestScoreStrassen:
-    """Test 4: _score_strassen — output shape (B, H, N, N, N)."""
+    """Test 4: _score_strassen - output shape (B, H, N, N, N)."""
 
     def test_shape(self) -> None:
         torch.manual_seed(42)
@@ -277,7 +276,7 @@ class TestScoreStrassen:
 
 
 class TestScoreSumOfDets:
-    """Test 5: _score_sum_of_dets — shape, non-zero, requires even dim_head."""
+    """Test 5: _score_sum_of_dets - shape, non-zero, requires even dim_head."""
 
     def test_shape(self) -> None:
         torch.manual_seed(42)
@@ -366,7 +365,7 @@ class TestApplyMasksAndSoftmax:
 
 
 class TestComputeScore:
-    """Test 7: end-to-end scoring — shape and finite values."""
+    """Test 7: end-to-end scoring - shape and finite values."""
 
     @pytest.mark.parametrize("scoring", ["hadamard", "esp", "strassen", "sum_of_dets"])
     def test_shape_and_finite(self, scoring: str) -> None:
@@ -389,7 +388,7 @@ class TestComputeScore:
 
 
 # =========================================================================
-# Test 8: _aggregate_minimal — marginalisation vs naive O(N^3) loop
+# Test 8: _aggregate_minimal - marginalisation vs naive O(N^3) loop
 # =========================================================================
 
 
@@ -453,12 +452,12 @@ class TestAggregateMinimal:
 
 
 # =========================================================================
-# Test 9: _aggregate_rich — output shape
+# Test 9: _aggregate_rich - output shape
 # =========================================================================
 
 
 class TestAggregateRich:
-    """Test 9: _aggregate_rich — output shape (B, H, N, d_h)."""
+    """Test 9: _aggregate_rich - output shape (B, H, N, d_h)."""
 
     def test_output_shape(self) -> None:
         torch.manual_seed(42)
@@ -480,7 +479,7 @@ class TestAggregateRich:
 
 
 # =========================================================================
-# Test 10: forward — with/without mask, with/without bias
+# Test 10: forward - with/without mask, with/without bias
 # =========================================================================
 
 
@@ -556,7 +555,7 @@ class TestForward:
 
 
 class TestAllScoringParametrised:
-    """Test 11: all 4 scoring methods — non-zero output, correct shape."""
+    """Test 11: all 4 scoring methods - non-zero output, correct shape."""
 
     @pytest.mark.parametrize("scoring", ["hadamard", "esp", "strassen", "sum_of_dets"])
     def test_forward_produces_nonzero_output(self, scoring: str) -> None:
@@ -586,7 +585,7 @@ class TestAllScoringParametrised:
 
 
 class TestGradientFlow:
-    """Test 12: output.sum().backward() — no error, params have .grad."""
+    """Test 12: output.sum().backward() - no error, params have .grad."""
 
     @pytest.mark.parametrize("scoring", ["hadamard", "esp", "strassen", "sum_of_dets"])
     def test_backward_no_error(self, scoring: str) -> None:
@@ -627,7 +626,7 @@ class TestGradientFlow:
 
 
 class TestScoreClamp:
-    """Test 13: score_clamp — scores within bounds, no NaN with extremes."""
+    """Test 13: score_clamp - scores within bounds, no NaN with extremes."""
 
     def test_clamped_scores_within_bounds(self) -> None:
         """After _compute_score + clamp in _apply_masks_and_softmax,
@@ -679,7 +678,7 @@ class TestScoreClamp:
 
 
 class TestLearnableTemperature:
-    """Test 14: learnable temperature — param exists and affects output."""
+    """Test 14: learnable temperature - param exists and affects output."""
 
     def test_temperature_param_exists(self) -> None:
         attend = _make_rank3_attend(scoring="esp", learnable_temperature=True, dropout_p=0.0)
@@ -727,7 +726,7 @@ class TestLearnableTemperature:
 
 
 class TestSeparateRank3Keys:
-    """Test 15: separate_rank3_keys — to_k_r3 exists on HigherOrderAttention."""
+    """Test 15: separate_rank3_keys - to_k_r3 exists on HigherOrderAttention."""
 
     def test_to_k_r3_exists_when_enabled(self) -> None:
         """HigherOrderAttention with separate_rank3_keys=True should have to_k_r3."""
