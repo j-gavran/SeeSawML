@@ -46,7 +46,6 @@ Inside your plugin module, call the matching decorator from
 `seesawml.registry`:
 
 ```python
-from seesawml.commands import Command
 from seesawml.models.backbone import Backbone
 from seesawml.registry import (
     register_backbone,
@@ -62,11 +61,9 @@ class MyBackbone(Backbone):
     ...
 
 
-def _my_run(cfg, args):
+@register_command(name="my-cmd", help="My custom command.")
+def my_cmd(cfg, args):
     print("running my-cmd")
-
-
-register_command(Command(name="my-cmd", help="My custom command.", run=_my_run))
 ```
 
 Each registered backbone, task, tracker, or processor becomes available by
@@ -79,7 +76,8 @@ Naming rules per registry:
 - tasks key on the `name` class attribute.
 - trackers key on the `kind` class attribute.
 - processors key on the class name, or the explicit `name=` argument.
-- commands key on the `Command.name` field.
+- commands key on the `Command.name` field, or the explicit `name=` kwarg of the
+  decorator, or the function name.
 
 Re-registering the same object under the same name is a no-op. Registering a
 different object under an existing name raises `ValueError`.

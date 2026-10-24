@@ -1,6 +1,7 @@
 import argparse
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from omegaconf import DictConfig
 
@@ -39,16 +40,46 @@ class Command:
 COMMAND_REGISTRY: dict[str, Command] = {}
 
 
-def register_command(cmd: Command) -> Command:
-    """Add a `Command` instance to `COMMAND_REGISTRY`, keyed by `cmd.name`.
+def register_command(
+    cmd: Command | None = None,
+    *,
+    name: str | None = None,
+    help: str = "",  # noqa: A002
+    add_args: ArgsAdder | None = None,
+    needs_config: bool = True,
+) -> Any:
+    """Add a `Command` to `COMMAND_REGISTRY`, keyed by `cmd.name`.
+
+    Use as a decorator on the run function or imperatively:
 
     ```python
+    @register_command(name="my-cmd", help="...")
+    def my_cmd(cfg, args):
+        ...
+
     my_cmd = register_command(Command(name="my-cmd", help="...", run=my_run))
     ```
+
+    The decorator replaces the function with the registered `Command`. The
+    name defaults to the function name.
 
     Re-registering the same `Command` instance is a no-op. Registering a
     different `Command` under an existing name raises `ValueError`.
     """
+    if cmd is None:
+
+        def _decorator(run: RunFn) -> Command:
+            command = Command(
+                name=name or run.__name__,
+                help=help,
+                add_args=add_args,
+                run=run,
+                needs_config=needs_config,
+            )
+            return register_command(command)
+
+        return _decorator
+
     if not isinstance(cmd, Command):
         raise TypeError(f"register_command expected a Command, got {type(cmd).__name__}.")
 
