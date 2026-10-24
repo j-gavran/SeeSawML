@@ -1,0 +1,34 @@
+# Training: optimizer, learning rate schedule, stopping and checkpoints.
+# See https://seesawml.docs.cern.ch/config/training/
+training:
+  steps_per_epoch: null # null is one pass over the training events
+  epochs: null # no fixed length, the cooldown ends the run
+  max_epochs: ${training_config.training.epochs} # `seesawml tune` sets epochs to the budget of a trial
+
+  optimizer:
+    optimizer_name: AdamW
+    optimizer_params:
+      lr: 1.0e-3
+      weight_decay: 0.01
+
+  # WSD: warmup, a stable phase until the validation loss stalls, then one cooldown
+  scheduler:
+    scheduler_name: WSD
+    interval: step
+    scheduler_params:
+      warmup_steps: 500
+      max_lr: ${training_config.training.optimizer.optimizer_params.lr}
+      decay_steps_perc: 0.2 # the cooldown is 20% of the stable-phase steps
+      anneal_strategy: inv_sqrt
+
+  # starts the cooldown when the validation loss stops improving, the run stops after it
+  lr_plateau:
+    mode: cooldown
+    monitor: val_metrics/loss
+    monitor_mode: min
+    patience: 3
+
+  early_stop_patience: null # the cooldown ends the run, early stopping would cut it off
+  monitor: val_metrics/loss
+  monitor_mode: min
+  save_top_k: 3

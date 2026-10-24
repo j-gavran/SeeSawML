@@ -6,6 +6,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 
 | Step | Command | Notes |
 |---|---|---|
+| Write the configs of a new analysis | `seesawml first-time-setup --format {flat,jagged}` | Once - writes the needed YAML files into `ANALYSIS_ML_CONFIG_DIR` |
 | Convert ROOT to HDF5 | `seesawml convert` | Optional - direct ROOT loading is also supported |
 | Compute feature scalers | `seesawml scale` | Optional - only needed when using continuous feature scaling |
 | Compute quantile bins | `seesawml quantiles` | Optional - only needed for quantile transforms |

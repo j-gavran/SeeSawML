@@ -104,6 +104,8 @@ test:
         # submit tests
         - tests/submit/test_arc_handler.py
         - tests/submit/test_arc_submit.py
+        # utils tests
+        - tests/utils/test_first_time_setup.py
         # pipeline integration tests
         - tests/training/test_tthcc_signal_training.py
         - tests/training/test_e2e_pipeline.py

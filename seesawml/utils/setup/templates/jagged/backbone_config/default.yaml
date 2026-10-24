@@ -1,0 +1,45 @@
+# Backbone: the model and its checkpoints.
+# See https://seesawml.docs.cern.ch/config/backbone/ and https://seesawml.docs.cern.ch/config/particle_transformer/
+embedding_dim: 64
+
+checkpoint:
+  save_path: null # null is $ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>
+  load: null      # the .ckpt in save_path to load
+  continue_training: false
+
+backbone:
+  model: ParticleTransformer
+  depth: 4
+
+  pooling:
+    kind: cross
+    mode: shared
+
+  attention:
+    embedding_dim: ${backbone_config.embedding_dim}
+    heads: 4
+    dim_head: 16
+    attn_dropout: 0.1
+    ff_hidden_mult: 2
+    ff_dropout: 0.1
+    ff_block_variant: SwiGLU
+    qk_norm_type: RMSNorm
+    norm_type: RMSNorm
+    varlen_backend: triton
+
+  # Pairwise features of each particle modality
+  particle_attention:
+    kinematics_dtype: float64
+    momentum_unit: MeV
+    modalities:
+      - modality: jet
+        pt: jet_pt
+        eta: jet_eta
+        phi: jet_phi
+        energy: jet_e
+        quantities: [delta_r, kt, z, m2]
+
+  compile: true
+  compile_kwargs:
+    fullgraph: true
+    dynamic: true

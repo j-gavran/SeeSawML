@@ -1,0 +1,28 @@
+# Tune: the optuna study of `seesawml tune`, one training run for each trial.
+# Hold off the cooldown of the WSD schedule for the budget of a trial:
+#   seesawml --config-name <config> tune ++training_config.training.lr_plateau.patience=10
+# See https://seesawml.docs.cern.ch/config/tune/
+study_name: ${dataset_config.name}
+storage: sqlite:///${oc.env:ANALYSIS_ML_OUTPUT_DIR}/optuna/${tune_config.study_name}.db # a rerun continues the study
+monitor: val_metrics/loss
+direction: minimize
+max_epochs: 10 # the epochs of each trial
+n_trials: 20
+
+hyperparameters:
+  # the max_lr of the scheduler reads the optimizer lr, so it follows
+  lr:
+    suggest: float
+    low: 1.0e-4
+    high: 1.0e-2
+    log: true
+    targets:
+      - training_config.training.optimizer.optimizer_params.lr
+
+  weight_decay:
+    suggest: float
+    low: 1.0e-4
+    high: 1.0e-1
+    log: true
+    targets:
+      - training_config.training.optimizer.optimizer_params.weight_decay

@@ -1,0 +1,31 @@
+# Features: how the branches become tokens of the backbone. Every modality here must be in `dataset_config.collate`.
+# See https://seesawml.docs.cern.ch/config/features/
+embedders:
+  # One token for each jet
+  jet:
+    kind: particle
+    per_field_norm: true
+    fields:
+      - {name: jet_e,   kind: continuous, transform: standard}
+      - {name: jet_pt,  kind: continuous, transform: standard}
+      - {name: jet_eta, kind: continuous, transform: standard}
+      - {name: jet_phi, kind: continuous, transform: periodic}
+
+  # One token for the event-level branches
+  events:
+    kind: event
+    n_tokens: 1
+    per_field_norm: true
+    fields:
+      - {name: met,    kind: continuous, transform: standard}
+      - {name: metphi, kind: continuous, transform: periodic}
+
+composer:
+  dim: 32
+  add_cls: false # the cross pooling of the backbone replaces the CLS token
+
+# The event token joins the particle stream before the backbone
+stream_fuser:
+  dim: ${backbone_config.embedding_dim}
+  pre_backbone_groups: [events]
+  class_attn_groups: []

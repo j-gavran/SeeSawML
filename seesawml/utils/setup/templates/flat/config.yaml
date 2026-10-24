@@ -1,0 +1,45 @@
+# Entry point: every `seesawml` command composes this file (`--config-name config_flat`).
+# See https://seesawml.docs.cern.ch/start/config_yaml/
+hydra:
+  output_subdir: null
+  run:
+    dir: .
+
+defaults:
+  - _self_
+  - hdf5_config: default_flat
+  - dataset_config: default_root_flat # default_hdf5_flat reads the piles of `seesawml convert`
+  - features_config: default_flat # direct_flat gives the branches straight to the DNN, without an encoder for each field
+  - backbone_config: default_flat
+  - tasks_config: default
+  - training_config: default
+  - trackers_config: default
+  - tune_config: default # read only by `seesawml tune`
+  - analysis_config: default_flat
+  - override hydra/hydra_logging: disabled
+
+min_logging_level: info # debug, info, warning, error or critical
+
+experiment_config:
+  experiment_name: ${dataset_config.name}
+  run_name: null # null makes <experiment_name>_<model>_<timestamp>
+
+  save_dir: null     # null is $ANALYSIS_ML_LOGS_DIR/mlruns
+  tracker_path: null # null is $ANALYSIS_ML_RESULTS_DIR/metrics
+
+  seed: 0
+
+  accelerator: gpu
+  devices: auto
+  precision: 32-true
+  float32_matmul_precision: medium
+
+  # null is one pass over the data, set a number for a quick test run
+  limit_train_batches: null
+  limit_val_batches: null
+
+  num_sanity_val_steps: 0
+  check_eval_n_epoch: 1
+  log_every_n_steps: 50
+  check_metrics_n_epoch: 1
+  plot_metrics_n_epoch: 1

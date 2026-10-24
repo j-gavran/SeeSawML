@@ -1,0 +1,13 @@
+# Trackers: the metrics and plots of each validation. See https://seesawml.docs.cern.ch/config/trackers/
+trackers:
+  multiclass_auroc:
+    kind: MulticlassAUROC
+    n_classes: ${len:${dataset_config.labels}}
+    classes: ${dataset_config.labels}
+    plot: true
+
+  multiclass_confmat:
+    kind: MulticlassConfusionMatrix
+    n_classes: ${len:${dataset_config.labels}}
+    classes: ${dataset_config.labels}
+    plot: true

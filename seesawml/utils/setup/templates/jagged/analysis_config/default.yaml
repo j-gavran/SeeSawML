@@ -1,0 +1,28 @@
+# Analysis: the histograms of `seesawml plot`. See https://seesawml.docs.cern.ch/config/analysis/
+plot:
+  # The checkpoint that scores the events. Set it after `seesawml train`, e.g.
+  # ["${oc.env:ANALYSIS_ML_MODELS_DIR}/checkpoints/<run_name>/<checkpoint>.ckpt"]
+  checkpoints: null
+
+  # the events that the model did not train on
+  stages: [test]
+
+  precision: ${experiment_config.precision}
+
+  # One input: the files and the processors of the training source
+  inputs:
+    ntuples:
+      title: ${dataset_config.name}
+
+  # every entry whose name holds {label} is copied for each class
+  expand:
+    label: ${dataset_config.labels}
+
+  histograms:
+    jet_pt: {hist_bins: 50, hist_range: [0.0, 5.0e5], xlabel: "Jet $p_T$ [MeV]"}
+    met: {hist_bins: 50, hist_range: [0.0, 500.0], xlabel: "$E_T^{miss}$ [GeV]"}
+    # the score of each class
+    classification_{label}: {hist_bins: 50, hist_range: [0.0, 1.0], xlabel: "p({label})"}
+
+  regions:
+    all: {}

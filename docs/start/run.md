@@ -417,6 +417,26 @@ seesawml --config-name config cut-scan --run-name plots_v1 analysis_config.cut_s
 
 ## Utilities
 
+### `seesawml first-time-setup`
+
+Write all the configs of a new analysis: a small classifier for ROOT ntuples, the conversion to HDF5 piles, and the plots. A file that is already there is not overwritten.
+
+| Flag | Description |
+|---|---|
+| `--format {flat,jagged}` | Required. `flat`: a [DNN](../config/dnn.md) on event-level branches. `jagged`: a [ParticleTransformer](../config/particle_transformer.md) on objects such as jets. |
+| `--dir DIR` | Directory to write to. Default: `$ANALYSIS_ML_CONFIG_DIR`. |
+
+The files of a format end in `_<format>`, so both formats fit in one directory and share the `default` tasks, training, trackers and [tune](../config/tune.md) configs. The entry point is `config_<format>.yaml`, give it to every command with `--config-name`.
+
+`default_root_<format>` reads the ntuples. `dataset_config=default_hdf5_<format>` reads the piles of `seesawml convert` instead. For `flat`, `features_config=direct_flat` gives the branches to the DNN without an encoder for each field.
+
+Fill in each `???`, and replace the example branches with yours. `seesawml yaml-config` names the first `???` that is still open. After `seesawml train`, set `analysis_config.plot.checkpoints` for `seesawml plot`.
+
+```shell
+seesawml first-time-setup --format jagged
+seesawml --config-name config_jagged yaml-config --save-path config_resolved.yaml
+```
+
 ### `seesawml hdf5-content`
 
 Histogram every column in every HDF5 pile under a source directory.

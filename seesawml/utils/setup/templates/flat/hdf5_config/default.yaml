@@ -1,0 +1,56 @@
+# Convert: `seesawml convert` writes ROOT ntuples into HDF5 piles, in $ANALYSIS_ML_DATA_DIR/<source name>.
+# See https://seesawml.docs.cern.ch/config/hdf5/
+
+# The classes. The LabelProcessor matches each entry to the dataset name of a file, e.g. `ttbar` for `ttbar.Nominal.root`
+labels: ??? # e.g. [signal, ttbar, Zjets]
+
+convert_config:
+  step_size: 256 # events read per step, a small step mixes the files finer into the piles
+  num_workers: 4
+  shuffle_piles: true
+
+# The branches of the `events` modality of the dataset config, and eventNumber, which gives the fold of each event
+flat:
+  output: [eventNumber, ptl1, etal1, phil1, met, metphi, njets]
+  extra_input: [eventWeight]      # read by the WeightsProcessor, not stored
+  extra_output: [w, y, source_id] # made by the processors
+
+enforce_types:
+  eventNumber: int64
+  njets: int64 # a categorical field needs integers
+
+sources:
+  - name: ${dataset_config.name} # the piles go to $ANALYSIS_ML_DATA_DIR/<name>
+    id: 0
+    data:
+      reader: root
+      paths: ??? # e.g. ["${oc.env:ANALYSIS_ML_NTUPLES_DIR}/*.Nominal.root"]
+      key: ???   # the TTree inside the ROOT files, e.g. NOSYS/physics
+
+    # null makes one loader for each file
+    partitioned:
+      partitions: null
+
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+          - LabelProcessor
+          - WeightsProcessor
+          - PileWriterProcessor
+
+        CheckpointProcessor: {name: input}
+
+        LabelProcessor:
+          labels: ${hdf5_config.labels}
+
+        WeightsProcessor:
+          weights_field: eventWeight
+
+        PileWriterProcessor:
+          n_piles: 32
+          default_chunk_shape: 128
+          append: true # the loaders of the files write into the same piles
+          # each event goes to the piles of fold eventNumber % 10, in $ANALYSIS_ML_DATA_DIR/<name>/fold_<k>
+          kfolds_modulo: 10
+          kfolds_field: eventNumber

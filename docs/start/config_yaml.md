@@ -2,6 +2,9 @@
 
 SeeSawML uses [Hydra](https://hydra.cc/docs/intro/) to compose its configuration from multiple YAML files. All config files live under `ANALYSIS_ML_CONFIG_DIR`.
 
+!!! important "New analysis"
+    [`seesawml first-time-setup`](run.md#seesawml-first-time-setup) writes all the configs that an analysis needs into this directory. Note that these are just templates: you must edit them to set the correct paths, features, and tasks for your analysis. The models are also just examples: you can use them as-is, or replace them with your own architectures.
+
 ## Entry-Point File
 
 Each analysis has one top-level entry-point YAML (e.g. `config.yaml`). It declares a Hydra `defaults` list that selects one file from each config group subdirectory, and sets `experiment_config` inline:

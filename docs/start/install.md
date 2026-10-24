@@ -75,6 +75,9 @@ Use `track -p <PORT>` to start the MLFlow UI
 
 And that is it! You are now ready to use SeeSawML in your analysis.
 
+!!! important "New analysis"
+    Write the configs of a new analysis into `ANALYSIS_ML_CONFIG_DIR` with [`seesawml first-time-setup --format {flat,jagged}`](run.md#seesawml-first-time-setup).
+
 ## Container Support
 
 The Docker image is based on NVIDIA CUDA image with cuDNN on Ubuntu, pulled from CERN's registry mirror. It provides a GPU-ready environment with Python, system dependencies, and all Python packages installed system-wide via `uv`. PyTorch is installed with CUDA wheel support. The image sets `SEESAWML_DOCKER=1` so that downstream scripts can detect they are running inside a container.

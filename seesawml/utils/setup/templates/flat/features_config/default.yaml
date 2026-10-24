@@ -1,0 +1,18 @@
+# Features: each branch gets an encoder of its own, and the DNN reads their sum.
+# See https://seesawml.docs.cern.ch/config/dnn/
+embedders:
+  events:
+    kind: event
+    n_tokens: 1
+    per_field_norm: true
+    fields:
+      - {name: ptl1,   kind: continuous, transform: standard}
+      - {name: etal1,  kind: continuous, transform: standard}
+      - {name: phil1,  kind: continuous, transform: periodic}
+      - {name: met,    kind: continuous, transform: standard}
+      - {name: metphi, kind: continuous, transform: periodic}
+      - {name: njets,  kind: categorical} # each number of jets gets a learned vector
+
+composer:
+  dim: ${backbone_config.embedding_dim} # the width of the DNN body
+  add_cls: false # the DNN makes no tokens

@@ -1,0 +1,15 @@
+# Tasks: the heads and their losses. See https://seesawml.docs.cern.ch/config/tasks/
+classes: ${dataset_config.labels}
+
+tasks:
+  - name: classification
+    classes: ${tasks_config.classes}
+    loss:
+      loss_name: ce
+    class_weights: auto # needs `seesawml weights --class`
+    head:
+      n_layers: 1
+      hidden_dim: ${backbone_config.embedding_dim}
+      mult: 1
+      activation: SwiGLU
+      norm_type: RMSNorm

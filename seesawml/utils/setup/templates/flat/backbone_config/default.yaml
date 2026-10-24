@@ -1,0 +1,21 @@
+# Backbone: the model and its checkpoints.
+# See https://seesawml.docs.cern.ch/config/backbone/ and https://seesawml.docs.cern.ch/config/dnn/
+embedding_dim: 64
+
+checkpoint:
+  save_path: null # null is $ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>
+  load: null      # the .ckpt in save_path to load
+  continue_training: false
+
+backbone:
+  model: DNN
+  depth: 4
+  ff_block_variant: SwiGLU
+  ff_hidden_mult: 2.0
+  dropout: 0.1
+  norm_type: LayerNorm
+  residual: true
+
+  compile: true
+  compile_kwargs:
+    fullgraph: true

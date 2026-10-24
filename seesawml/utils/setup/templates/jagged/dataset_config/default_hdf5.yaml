@@ -1,0 +1,65 @@
+# Dataset: the HDF5 piles that `seesawml convert` writes with hdf5_config, and how their events reach the model.
+# See https://seesawml.docs.cern.ch/config/dataset/
+name: ??? # e.g. my_analysis, used in the logs, in the names of the run and the cached files, and as the piles directory
+
+batch_size: 1024
+
+# The classes the piles were written with
+labels: ${hdf5_config.labels}
+
+# The folds the piles were written in. The current fold is the test fold, the next one validates, the others train.
+# `seesawml train-kfold` trains one model for each fold
+k_folding:
+  current_fold: 0
+  n_folds: ${hdf5_config.sources.0.processors.start_graph.PileWriterProcessor.kfolds_modulo}
+
+sources:
+  - name: ${dataset_config.name}
+    id: 0
+    data:
+      reader: piles
+      folds_path: ${oc.env:ANALYSIS_ML_DATA_DIR}/${hdf5_config.sources.0.name} # the fold_<k> directories of the piles
+      num_workers: 4
+      step_size: 16384
+      shuffle: true # each worker reads its piles in a new order every epoch
+      drop_last: true
+
+    collate:
+      # The branches of each modality, as hdf5_config wrote them
+      modalities:
+        jet: [jet_e, jet_pt, jet_eta, jet_phi]
+        events: [met, metphi]
+      modalities_metadata:
+        events: [y, w, source_id]
+      sort_by_variable:
+        jet: jet_pt
+      layout: varlen
+
+    # The piles already hold the label `y` and the weight `w`, and the fold directories split the stages
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+
+        CheckpointProcessor: {name: input}
+
+    feature_scaling:
+      numer_scaler_type: standard
+      categ_scaler_type: categorical
+      save_path: null # null is $ANALYSIS_ML_RESULTS_DIR
+
+    sampling:
+      batch_size: ${dataset_config.batch_size}
+
+# How the sources fill one batch: each source gets a share of total_batch_size in proportion to its events, so all
+# sources finish together and an epoch reads every event once
+mixing:
+  combined_mode: max_size
+  total_batch_size: ${dataset_config.batch_size}
+  weight_strategy: proportional_to_size
+
+# Settings for `seesawml weights`
+weights_calc:
+  class: true
+  mc: true
+  labels: ${hdf5_config.labels}

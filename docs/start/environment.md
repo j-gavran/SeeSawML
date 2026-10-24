@@ -46,8 +46,8 @@ These five variables must be set. The setup script does not stop when one of the
 
     to let the allocator remap freed pages for new block sizes instead.
 
-!!! note "The setup script makes four directories"
-    The script makes `ANALYSIS_ML_DATA_DIR`, `ANALYSIS_ML_RESULTS_DIR`, `ANALYSIS_ML_MODELS_DIR`, and `ANALYSIS_ML_LOGS_DIR` when they do not exist. The other variables must point at something that exists.
+!!! note "The setup script makes five directories"
+    The script makes `ANALYSIS_ML_CONFIG_DIR`, `ANALYSIS_ML_DATA_DIR`, `ANALYSIS_ML_RESULTS_DIR`, `ANALYSIS_ML_MODELS_DIR`, and `ANALYSIS_ML_LOGS_DIR` when they do not exist. The other variables must point at something that exists.
 
 !!! note "Virtual environment location"
     It is strongly recommended to set `ANALYSIS_ML_VENV_PATH` to a directory with sufficient disk space. If it is not set, `uv` creates `.venv` inside the SeeSawML submodule directory, which may be inconvenient when the submodule is shared across projects.

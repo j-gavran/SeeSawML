@@ -1,0 +1,87 @@
+# Dataset: the ROOT ntuples, and how their events reach the model.
+# See https://seesawml.docs.cern.ch/config/dataset/
+name: ??? # e.g. my_analysis, used in the logs, in the names of the run and the cached files, and as the piles directory
+
+batch_size: 1024
+
+# The classes. The LabelProcessor matches each entry to the dataset name of a file, e.g. `ttbar` for `ttbar.Nominal.root`
+labels: ??? # e.g. [signal, ttbar, Zjets]
+
+sources:
+  - name: ${dataset_config.name}
+    id: 0
+    data:
+      reader: root
+      paths: ??? # e.g. ["${oc.env:ANALYSIS_ML_NTUPLES_DIR}/*.Nominal.root"]
+      key: ???   # the TTree inside the ROOT files, e.g. NOSYS/physics
+      num_workers: 4
+      step_size: 16384
+      drop_last: true
+
+    collate:
+      # The event-level branches, the DNN reads one modality. Replace the examples with the branches of your ntuples
+      modalities:
+        events: [ptl1, etal1, phil1, met, metphi, njets]
+      modalities_metadata:
+        events: [eventWeight, eventNumber, y, w, source_id]
+
+    # Each class reads the same number of chunks, so every batch holds all the classes in proportion to their events
+    partitioned:
+      partitions: ??? # the files of each class, as regex on the file names, e.g. {signal: ["^signal"], ttbar: ["^ttbar\\."]}
+      partition_mode: max_size        # every event once in an epoch
+      equalize_partition_chunks: true # cut each class into the same number of chunks
+      shuffle_batch_partitions: true  # mix the classes inside each batch
+
+    processors:
+      start_graph:
+        chain:
+          - CheckpointProcessor
+          - SafeCastProcessor
+          - StageSplitProcessor
+          - LabelProcessor
+          - WeightsProcessor
+
+        CheckpointProcessor: {name: input}
+
+        # a categorical field needs integers
+        SafeCastProcessor:
+          dtype_dct:
+            njets: int64
+
+        # eventNumber % 10: 80% train, 10% validation, 10% test
+        StageSplitProcessor:
+          branch: eventNumber # the branch to split on
+          divisor: 10
+          splits:
+            train: [2, 3, 4, 5, 6, 7, 8, 9]
+            val: [0]
+            test: [1]
+
+        LabelProcessor:
+          labels: ${dataset_config.labels}
+          other_label: false
+
+        WeightsProcessor:
+          weights_field: eventWeight # replace with the name of the branch that holds the event weights
+          drop_source: true
+
+    feature_scaling:
+      numer_scaler_type: standard
+      categ_scaler_type: categorical
+      save_path: null # null is $ANALYSIS_ML_RESULTS_DIR
+
+    sampling:
+      batch_size: ${dataset_config.batch_size}
+
+# How the sources fill one batch: each source gets a share of total_batch_size in proportion to its events, so all
+# sources finish together and an epoch reads every event once
+mixing:
+  combined_mode: max_size
+  total_batch_size: ${dataset_config.batch_size}
+  weight_strategy: proportional_to_size
+
+# Settings for `seesawml weights`
+weights_calc:
+  class: true
+  mc: true
+  labels: ${dataset_config.labels}
