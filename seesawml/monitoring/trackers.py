@@ -95,6 +95,10 @@ class TrackerTask(Metric):
         """Trainer hook: the modality id -> name map, for the trackers that label by modality."""
         return None
 
+    def bind_tasks(self, tasks: list[Any]) -> None:
+        """Trainer hook: the tasks of the model, for the trackers that read a task head."""
+        return None
+
     def _key_for(self, source_id: int) -> str:
         if self._source_id_to_name and source_id in self._source_id_to_name:
             return self._source_id_to_name[source_id]

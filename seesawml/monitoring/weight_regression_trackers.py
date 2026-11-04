@@ -5,12 +5,15 @@ from typing import Any
 import numpy as np
 import torch
 
+from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
 from seesawml.monitoring.tracker_tasks import _batch_weights, _parse_signal_groups, _resolve_optional_class_labels
 from seesawml.monitoring.trackers import TrackerTask
 from seesawml.monitoring.weight_regression_plotting import (
     plot_log_ratio_linearity,
     plot_log_ratio_residuals,
     plot_log_ratio_reweighting,
+    plot_weight_pull,
+    plot_weight_yield,
 )
 from seesawml.registry import register_tracker
 from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
@@ -627,3 +630,166 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
 
         for (label, group), pages in self._cached.items():
             plot_log_ratio_reweighting(pages, f"{group}_{label}", save_dir, postfix)
+
+
+@register_tracker
+class WeightPullTrackerTask(TrackerTask):
+    """Compare the learned mean weight `<w_bar_k(x)>` of the weight head with the MC mean `<w>`, per class and
+    source.
+
+    Offset: `<w_bar> / <w> - 1`. Pull: `<w_bar> - <w>` over the error of the mean residual. Yield share:
+    `sum(w_bar) - sum(w)` over the MC yield of the source. `w` is the raw MC weight, without the
+    `max_weight_ratio` cap.
+
+    Logs `weight_yield_error_<source>`, the sum of the absolute yield shares, and plots
+    `weight_offset_<source>_<postfix>.pdf`, `weight_pull_<source>_<postfix>.pdf` and
+    `weight_yield_<source>_<postfix>.pdf`.
+
+    YAML
+    ----
+    ```yaml
+    weight_pull:
+      kind: WeightPull
+      task: weight_reg
+      classes: *classes
+      plot: true
+    ```
+    """
+
+    kind = "WeightPull"
+
+    _sums: torch.Tensor
+
+    def __init__(
+        self,
+        classes: Mapping[str, int] | list[str] | None = None,
+        n_classes: int | None = None,
+        name: str = "weight_pull",
+        plot: bool = False,
+    ) -> None:
+        super().__init__(name=name, plot=plot)
+
+        class_labels = _resolve_optional_class_labels(classes, n_classes)
+        self.n_classes = len(class_labels)
+        self.class_names = [""] * self.n_classes
+        for label, index in class_labels.items():
+            self.class_names[index] = label
+
+        self.n_sources = 0
+        self._head: WeightHead | None = None
+
+        # source label -> one row per class, cached for plotting
+        self._cached: dict[str, list[dict[str, Any]]] = {}
+
+    def bind_tasks(self, tasks: list[Any]) -> None:
+        """Find the weight head that `task` names."""
+        if self.bound_task is None:
+            raise ValueError(f"{self.task_name}: set `task` to the weight head.")
+
+        head = WeightRegressionManager.find_head(tasks, self.bound_task)
+        if head.n_classes != self.n_classes:
+            raise ValueError(
+                f"{self.task_name}: the weight head has {head.n_classes} classes, `classes` has {self.n_classes}."
+            )
+
+        # a plain attribute, so the head is not a submodule of the tracker and not in its state_dict
+        object.__setattr__(self, "_head", head)
+
+    def bind_source_names(self, mapping: dict[int, str | list[str]]) -> None:
+        """Map the source indices to names and size the sums for every source."""
+        super().bind_source_names(mapping)
+
+        self.n_sources = max(mapping) + 1 if mapping else 1
+        # [source, class, sum (1, w, w_bar, (w_bar - w)^2, w^2)]
+        shape = (self.n_sources, self.n_classes, 5)
+        self.add_state("_sums", default=torch.zeros(shape, dtype=torch.float64), dist_reduce_fx="sum")
+
+    def update(self, logits: torch.Tensor, view: Any) -> None:
+        """`logits` are the outputs of the weight head."""
+        if self._head is None or self.n_sources == 0:
+            raise RuntimeError(f"{self.task_name}: bind_tasks and bind_source_names must run before update.")
+
+        target = view.y.detach().long().view(-1)
+        source = view.source_name_indices.detach().long().view(-1)
+
+        w_bar_all = self._head.predicted_weight_all(logits.detach(), source)  # (B, K)
+        w_bar = w_bar_all.gather(1, target.unsqueeze(1)).squeeze(1).double()
+        w = view.w.detach().double().view(-1)
+
+        # flat index into [source, class, sum]
+        index = (source * self.n_classes + target) * 5
+        sums = self._sums.view(-1)
+        sums.index_add_(0, index, torch.ones_like(w))
+        sums.index_add_(0, index + 1, w)
+        sums.index_add_(0, index + 2, w_bar)
+        sums.index_add_(0, index + 3, (w_bar - w).square())
+        sums.index_add_(0, index + 4, w.square())
+
+    def compute(self) -> dict[str, torch.Tensor]:
+        if self.n_sources == 0:
+            return {}
+
+        sums = self._sums.detach().cpu().numpy()
+
+        out: dict[str, torch.Tensor] = {}
+        self._cached.clear()
+
+        for s in range(self.n_sources):
+            # the MC yield of all classes of the source, the scale of the yield shares
+            total_yield = float(sums[s, :, 1].sum())
+
+            rows: list[dict[str, Any]] = []
+            for k in range(self.n_classes):
+                n, sum_w, sum_w_bar, sum_residual_squares, sum_w_squares = sums[s, k]
+                if n < 2.0 or sum_w == 0.0:
+                    continue
+
+                actual = sum_w / n
+                learned = sum_w_bar / n
+                bias = learned - actual
+
+                # the sample variance of the residuals w_bar - w, the mean residual is the bias
+                variance = (sum_residual_squares / n - bias**2) * n / (n - 1.0)
+                if variance <= 0.0:
+                    continue
+
+                # the statistical error of the MC mean
+                actual_error = math.sqrt(max(sum_w_squares / n - actual**2, 0.0) / (n - 1.0))
+
+                rows.append(
+                    {
+                        "label": self.class_names[k],
+                        "pull": bias / math.sqrt(variance / n),
+                        "learned": learned,
+                        "actual": actual,
+                        "offset": bias / actual,
+                        "offset_error": actual_error / abs(actual),
+                        "yield_share": (sum_w_bar - sum_w) / total_yield,
+                    }
+                )
+
+            if not rows:
+                continue
+
+            label = self._key_for(s)
+            yield_error = 0.0
+            for row in rows:
+                yield_error += abs(row["yield_share"])
+
+            out[f"weight_yield_error_{label}"] = torch.tensor(yield_error)
+            self._cached[label] = rows
+
+        return out
+
+    def reset(self) -> None:
+        super().reset()
+        self._cached.clear()
+
+    def plot(self, save_dir: str, postfix: str = "") -> None:
+        if not self.plot_enabled:
+            return None
+
+        for label, rows in self._cached.items():
+            plot_weight_pull(rows, label, save_dir, postfix, x="offset")
+            plot_weight_pull(rows, label, save_dir, postfix, x="pull")
+            plot_weight_yield(rows, label, save_dir, postfix)

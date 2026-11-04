@@ -12,6 +12,7 @@ import pytest
 import torch
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.monitoring.tracker_tasks import PerSourceSignificanceTrackerTask, SignificanceTrackerTask
 from seesawml.monitoring.trackers import TrackerBuilder
@@ -686,3 +687,101 @@ def test_reweighting_plots(tmp_path) -> None:
     tracker.plot(str(tmp_path), postfix="val")
 
     assert {path.name for path in tmp_path.glob("*.pdf")} == {"reweighting_sig_vs_bkg_Run2_val.pdf"}
+
+
+# --------------------------------------------------------------------------------------
+# the weight pull
+# --------------------------------------------------------------------------------------
+
+_MEANS = [2.0, 1.0, 0.5]
+
+
+def _weight_pull(plot: bool = False) -> Any:
+    config = {"weight_pull": {"kind": "WeightPull", "task": "weight_reg", "classes": list(_CLASSES), "plot": plot}}
+    (tracker,) = TrackerBuilder(config).build()
+    tracker.bind_tasks(
+        [
+            ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW),
+            MeanWeightRegressionTask(n_classes=_K, standardize_by_z=False, task_name="weight_reg"),
+        ]
+    )
+    tracker.bind_source_names({0: "Run2", 1: "Run3"})
+    return tracker
+
+
+def _weight_toy(n: int, seed: int, source_name_index: int = 0, scale: float = 1.0) -> tuple[torch.Tensor, _View]:
+    """`n` events per class with `w ~ N(mean_k, 1)`, so a part of them is negative, and a head that learned
+    `scale * mean_k`."""
+    generator = torch.Generator().manual_seed(seed)
+    y = torch.arange(_K).repeat_interleave(n)
+    means = torch.tensor(_MEANS)
+    w = means[y] + torch.randn(_K * n, generator=generator)
+    logits = (scale * means).expand(_K * n, _K)
+    return logits, _View(y=y, w=w, source_name_index=source_name_index)
+
+
+def test_weight_pull_of_a_right_head() -> None:
+    tracker = _weight_pull()
+    logits, view = _weight_toy(50_000, seed=0)
+    tracker.update(logits, view)
+    out = tracker.compute()
+
+    assert set(out) == {"weight_yield_error_Run2"}
+    for row in tracker._cached["Run2"]:
+        assert abs(row["pull"]) < 4.0
+        assert row["learned"] == pytest.approx(row["actual"], abs=0.02)
+        # the offset is within about 4 statistical errors of the MC mean
+        assert abs(row["offset"]) < 4.0 * row["offset_error"]
+
+
+def test_weight_pull_finds_a_biased_head() -> None:
+    """A head 5% too high: offsets of +0.05, and the yield shares are the excess over the yield of all classes."""
+    tracker = _weight_pull()
+    logits, view = _weight_toy(50_000, seed=1, scale=1.05)
+    tracker.update(logits, view)
+    out = tracker.compute()
+
+    total = view.w.double().sum().item()
+    excess = []
+    for k, row in enumerate(tracker._cached["Run2"]):
+        assert row["pull"] > 4.0
+        # the learned mean is the float32 head output, 1.05 * mean_k
+        learned = logits[0, k].double().item()
+        sum_w = view.w.double()[view.y == k].sum().item()
+        assert row["offset"] == pytest.approx(learned * 50_000 / sum_w - 1.0, rel=1e-6)
+        excess.append(learned * 50_000 - sum_w)
+        assert row["yield_share"] == pytest.approx(excess[-1] / total, rel=1e-6)
+
+    assert out["weight_yield_error_Run2"].item() == pytest.approx(sum(abs(e) for e in excess) / total, rel=1e-6)
+
+
+def test_weight_pull_per_source_and_plots(tmp_path) -> None:
+    pytest.importorskip("matplotlib")
+    tracker = _weight_pull(plot=True)
+    for source_name_index in (0, 1):
+        logits, view = _weight_toy(1_000, seed=2 + source_name_index, source_name_index=source_name_index)
+        tracker.update(logits, view)
+
+    assert set(tracker.compute()) == {"weight_yield_error_Run2", "weight_yield_error_Run3"}
+
+    tracker.plot(str(tmp_path), postfix="val")
+    assert {path.name for path in tmp_path.glob("*.pdf")} == {
+        "weight_offset_Run2_val.pdf",
+        "weight_offset_Run3_val.pdf",
+        "weight_pull_Run2_val.pdf",
+        "weight_pull_Run3_val.pdf",
+        "weight_yield_Run2_val.pdf",
+        "weight_yield_Run3_val.pdf",
+    }
+
+
+def test_weight_pull_needs_the_weight_head() -> None:
+    (tracker,) = TrackerBuilder({"weight_pull": {"kind": "WeightPull", "classes": list(_CLASSES)}}).build()
+    with pytest.raises(ValueError, match="set `task`"):
+        tracker.bind_tasks(_tasks())
+
+    (tracker,) = TrackerBuilder(
+        {"weight_pull": {"kind": "WeightPull", "task": "classification", "n_classes": _K}}
+    ).build()
+    with pytest.raises(ValueError, match="not a WeightHead"):
+        tracker.bind_tasks(_tasks())

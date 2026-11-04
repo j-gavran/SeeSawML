@@ -312,6 +312,7 @@ class UnifiedLightningModule(L.LightningModule):
         # trackers that need a backbone handle and/or source/modality-name maps
         for tracker in self.trackers:
             tracker.bind_model(self.model)
+            tracker.bind_tasks(self._tasks)
             tracker.bind_source_names(source_index_to_name)
             tracker.bind_modality_names(modality_id_to_name)
 

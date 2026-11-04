@@ -121,6 +121,7 @@ These keys apply to every tracker entry.
 | `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
 | `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the classifier, corrected or alone, learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
 | `LogRatioReweighting` | [`LogRatioReweightingTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioReweightingTrackerTask) | Checks that the signal weighted by $e^{-D}$ gives the background in each listed histogram. Plot-only, see [Log-Ratio Tests](#log-ratio-tests). |
+| `WeightPull` | [`WeightPullTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.WeightPullTrackerTask) | Pull of the learned mean weight of the weight head against the MC mean weight, per class and source, see [Weight Pull](#weight-pull). |
 
 !!! note "Per-source variants"
     The `PerSource*` trackers key their internal accumulators on `view.source_name` (falling back to `source_<id>` when no name is set). They rely on each per-source dataloader yielding batches in `source_name`, which is the default behaviour of the data module. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys when they have different names.
@@ -231,6 +232,53 @@ plots are `reweighting_<group>_<source>_<postfix>.pdf`, one page per field.
       histograms:
         met:   {bins: 40, range: [0.0, 500.0], xlabel: "$E_T^{miss}$ [GeV]"}
         el_pt: {bins: 40, range: [0.0, 1000.0], unit_factor: 1.0e-3, xlabel: "Electron $p_T$ [GeV]"}
+    ```
+
+## Weight Pull
+
+`WeightPull` compares the learned mean weight $\langle \bar{w}_k(x) \rangle$ of the weight head with the
+MC mean weight $\langle w \rangle$, for each class and source. Set `task` to the weight head and `classes` to
+its classes. $w$ is the raw MC weight, without the `max_weight_ratio` cap.
+
+The tracker makes 3 plots:
+
+- `weight_offset_<source>_<postfix>.pdf`
+
+    How wrong is the head? The offset $\langle \bar{w} \rangle / \langle w \rangle - 1$ of each class is the
+    relative bias of the learned mean weight against the MC mean weight.
+
+- `weight_pull_<source>_<postfix>.pdf`
+
+    Is the bias significant? The pull $(\langle \bar{w} \rangle - \langle w \rangle) / \sigma$ divides the bias
+    by $\sigma$, the error of the mean of the residuals $\bar{w}_k(x) - w$. A pull of
+    $|\langle \bar{w} \rangle - \langle w \rangle| / \sigma \lesssim 2$ agrees with a statistical fluctuation.
+    A class with many events and a narrow weight spread has a small $\sigma$, so a negligible offset gives a
+    large pull. Read the offset first.
+
+- `weight_yield_<source>_<postfix>.pdf`
+
+    Does the bias change the yield? The yield share $(\sum \bar{w} - \sum w) / \sum_{\mathrm{all}} w$ is the
+    error of the class yield as a fraction of the MC yield of the source. A large offset on a small class, such
+    as a signal, is small here. A small offset on a dominant background is not.
+
+The tracker also logs $\varepsilon_s$ as `weight_yield_error_<source>`:
+
+$$
+\delta_{sk} = \frac{\sum_{i \in s,k} \left( \bar{w}_k(x_i) - w_i \right)}{\sum_{i \in s} w_i},
+\qquad
+\varepsilon_s = \sum_{k} \left| \delta_{sk} \right|
+$$
+
+The sums over $i \in s,k$ run over the events of class $k$ in source $s$, the sum over $i \in s$ over all
+events of the source.
+
+!!! example "The pull of the weight head"
+    ```yaml
+    weight_pull:
+      kind: WeightPull
+      task: weight_reg
+      classes: *classes
+      plot: true
     ```
 
 ## Putting It Together
