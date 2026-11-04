@@ -157,7 +157,7 @@ Used by `seesawml onnx-export`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `source_name` | (required) | Must match a `name` in `dataset_config.sources`. |
+| `source_name` | (required without `--sources`) | Must match a `name` in `dataset_config.sources`. `onnx-export --sources` replaces it. |
 | `source_id` | `null` | The source ID that the wrapper sets on all inference events. `null` reads the ID of `source_name` from the model. If you set this key and the model has an ID for the same name, the two values must agree. If they do not agree, the run stops with an error. |
 | `task` | (required) | Must match a `name` in `tasks_config.tasks`. |
 | `num_classes` | `null` | Number of output classes. Set `null` for raw logits, set `N` to bake softmax into the ONNX graph. |

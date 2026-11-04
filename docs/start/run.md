@@ -301,11 +301,27 @@ Export a trained model as a single-source, single-task ONNX graph.
 
 | Flag | Default | Description |
 |---|---|---|
-| `-o` / `--output-dir` | `<checkpoint.save_path>/onnx` | Directory to write the `.onnx` file and metadata `.json`. |
-| `-n` / `--name` | `experiment_config.run_name` or checkpoint stem | Base name for the exported files. |
+| `--checkpoints` | `backbone_config.checkpoint` | Run directories or `.ckpt` files to export. Glob patterns are allowed. |
+| `--checkpoint` | `best` | The checkpoint of a run directory: the best monitored value of the top-k files, or `last.ckpt`. A `.ckpt` file is exported as given. |
+| `--sources` | `backbone_config.inference.source_name` | Sources to export. Each source gives one graph. |
+| `-o` / `--output-dir` | `<run directory>/onnx` | Directory to write the `.onnx` file and metadata `.json`. |
+| `-n` / `--name` | the run directory name | Base name for the exported files. Use it only with one checkpoint. |
 | `--opset` | `17` | ONNX opset version. |
 
-Writes `<name>.onnx` and `<name>_metadata.json` (class labels, feature names).
+Writes `<name>_<source>_<task>.onnx` and `<name>_<source>_<task>_metadata.json` (class labels, feature names) into a
+timestamped directory. To export all the folds of a k-fold training for two sources:
+
+```bash
+seesawml --config-name typeIIseesaw_multiclass_2L onnx-export \
+    --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_2L_fold*" \
+    --sources typeIIseesaw_2L_Run2 typeIIseesaw_2L_Run3
+```
+
+The export uses the `backbone_config.inference` block of the config for all checkpoints, so export one channel at a time.
+
+!!! note "Overrides after a list flag"
+    `--checkpoints` and `--sources` take all the words that follow them. Put Hydra overrides before these flags, or
+    after `--`.
 
 ### `seesawml plot`
 

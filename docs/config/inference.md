@@ -15,7 +15,7 @@ an ONNX graph for one source and one task, and a JSON metadata file next to it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `source_name` | (required) | The one source that the graph is conditioned on. Must match a `name` in `dataset_config.sources`. The export resolves it to a `source_id` and writes both into the metadata file. |
+| `source_name` | (required without `--sources`) | The one source that the graph is conditioned on. Must match a `name` in `dataset_config.sources`. The export resolves it to a `source_id` and writes both into the metadata file. `--sources` replaces it with a list of sources, one graph each. |
 | `source_id` | `null` | The id-keyed index of the source. `null` reads the ID of `source_name` from the model. If you set both, the two values must agree, or the export stops with an error. |
 | `task` | (required) | The one task head to export. Must match a `name` or a `task_name` in `tasks_config.tasks`. The name goes into the metadata file as `task_name`. |
 | `num_classes` | `null` | The number of classes. An integer puts the softmax into the graph. `null` gives the raw logits. See the table below. |
@@ -43,7 +43,7 @@ A composed export also holds the block `weight_correction`, which records the se
 the composition. See [the ONNX metadata reference](onnx.md) for every field.
 
 !!! warning "What the export needs"
-    - `backbone_config.checkpoint.load` must name the checkpoint file, and `save_path` must find it.
+    - Without `--checkpoints`, `backbone_config.checkpoint.load` must name the checkpoint file, and `save_path` must find it.
     - A model with jagged modalities needs [`composer.expected_max_tokens`](features.md#composer). The export pads the objects of each modality to that length, and it stops with an error when the block is absent or when it does not name a jagged modality.
     - The training yields must hold the chosen source, when the task has yields at all. A task with yields for other sources but not for this one stops the export with an error. A task with no yields is permitted, and the metadata file then holds no `training_yields`.
 
@@ -52,9 +52,14 @@ the composition. See [the ONNX metadata reference](onnx.md) for every field.
     with `use_varlen=false` before the export, and the rebuild copies every trained weight.
 
 !!! tip "Command line flags"
-    `--output-dir` selects where the two files go. Without it they go to `<checkpoint.save_path>/onnx`.
-    `--name` selects the base name of the two files. The export adds the source and the task to it.
+    `--checkpoints` selects run directories or checkpoint files. Glob patterns are allowed.
+    `--checkpoint` selects the `best` or the `last` checkpoint of a run directory, and the default is `best`.
+    `--sources` exports one graph for each source.
+    `--output-dir` selects where the two files go. Without it they go to `<run directory>/onnx`.
+    `--name` selects the base name of the two files. The default is the name of the run directory. The export adds the
+    source and the task to it.
     `--opset` selects the ONNX opset version, and the default is `17`.
+    The [command reference](../start/run.md#seesawml-onnx-export) shows an example for all the folds of a training.
 
 !!! note "An empty class list gives a warning"
     The export reads the class names of the task from `tasks_config`. Without them the

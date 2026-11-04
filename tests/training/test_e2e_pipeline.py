@@ -311,7 +311,14 @@ def test_full_cli_pipeline_e2e(
         checkpoint_save_path=str(ckpt_dir),
         inference_block=inference_block,
     )
-    onnx_args = argparse.Namespace(output_dir=str(onnx_out), name="e2e_model", opset=17)
+    onnx_args = argparse.Namespace(
+        output_dir=str(onnx_out),
+        name="e2e_model",
+        opset=17,
+        checkpoints=None,
+        checkpoint="best",
+        sources=None,
+    )
     _onnx_export_run(cfg_for_onnx, onnx_args)
 
     # the export tags the base name with the configured source_name and task, and

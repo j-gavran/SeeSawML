@@ -13,6 +13,7 @@ from seesawml.inference.onnx_export import (
     _force_math_sdp_backend,
     _is_varlen_backbone,
     dense_backbone,
+    resolve_checkpoints,
     resolve_source_training_yields,
 )
 from seesawml.inference.wrapper import (
@@ -1664,3 +1665,63 @@ def test_binary_classifier_composed_export_matches_the_composition(tmp_path: Pat
     assert torch_out.shape == (4, 2)
     np.testing.assert_allclose(torch_out, expected, atol=1e-6)
     np.testing.assert_allclose(ort_out, torch_out, atol=1e-5, rtol=1e-4)
+
+
+def _write_run(run_dir: Path, values: list[float], monitor_mode: str = "min") -> None:
+    """Write a run directory with its `config.yaml`, a `last.ckpt` and one top-k checkpoint per monitor value."""
+    run_dir.mkdir()
+    training = {"monitor": "val_metrics/loss", "monitor_mode": monitor_mode}
+    OmegaConf.save({"training_config": {"training": training}}, run_dir / "config.yaml")
+    (run_dir / "last.ckpt").touch()
+    for step, value in enumerate(values):
+        (run_dir / f"{run_dir.name}_epoch={step}_step={step * 10}_val_metrics_loss={value:.5f}.ckpt").touch()
+
+
+def test_resolve_checkpoints_globs_run_directories(tmp_path: Path) -> None:
+    """A glob gives every run directory, with its best or its last checkpoint."""
+    _write_run(tmp_path / "run_fold0", [0.3, 0.1, 0.2])
+    _write_run(tmp_path / "run_fold1", [0.2, 0.4])
+    pattern = str(tmp_path / "run_fold*")
+
+    best = resolve_checkpoints([pattern], "best")
+    assert [path.name for path in best] == [
+        "run_fold0_epoch=1_step=10_val_metrics_loss=0.10000.ckpt",
+        "run_fold1_epoch=0_step=0_val_metrics_loss=0.20000.ckpt",
+    ]
+
+    last = resolve_checkpoints([pattern], "last")
+    assert last == [tmp_path / "run_fold0" / "last.ckpt", tmp_path / "run_fold1" / "last.ckpt"]
+
+
+def test_resolve_checkpoints_best_follows_the_monitor_mode(tmp_path: Path) -> None:
+    """The best checkpoint is the highest value for `max`, and the earliest step of a tie."""
+    _write_run(tmp_path / "max_run", [0.3, 0.1, 0.3], monitor_mode="max")
+    _write_run(tmp_path / "tie_run", [0.2, 0.2])
+
+    (best_max,) = resolve_checkpoints([str(tmp_path / "max_run")], "best")
+    assert best_max.name == "max_run_epoch=0_step=0_val_metrics_loss=0.30000.ckpt"
+
+    (best_tie,) = resolve_checkpoints([str(tmp_path / "tie_run")], "best")
+    assert best_tie.name == "tie_run_epoch=0_step=0_val_metrics_loss=0.20000.ckpt"
+
+
+def test_resolve_checkpoints_keeps_a_checkpoint_file(tmp_path: Path) -> None:
+    """A .ckpt file is exported as given, whatever the `best` or `last` choice."""
+    _write_run(tmp_path / "run", [0.3, 0.1])
+    ckpt = tmp_path / "run" / "run_epoch=0_step=0_val_metrics_loss=0.30000.ckpt"
+
+    assert resolve_checkpoints([str(ckpt)], "last") == [ckpt]
+
+
+def test_resolve_checkpoints_rejects_bad_paths(tmp_path: Path) -> None:
+    """A pattern without a match, a run without top-k checkpoints and a file that is not a .ckpt raise."""
+    _write_run(tmp_path / "run", [])
+
+    with pytest.raises(FileNotFoundError, match="matches"):
+        resolve_checkpoints([str(tmp_path / "missing_*")], "best")
+
+    with pytest.raises(FileNotFoundError, match="val_metrics/loss"):
+        resolve_checkpoints([str(tmp_path / "run")], "best")
+
+    with pytest.raises(ValueError, match="not a run directory"):
+        resolve_checkpoints([str(tmp_path / "run" / "config.yaml")], "best")

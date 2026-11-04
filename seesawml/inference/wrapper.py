@@ -10,6 +10,25 @@ from torch import nn
 from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 
+_INFERENCE_KEYS = frozenset(
+    {
+        "source_name",
+        "source_id",
+        "task",
+        "num_classes",
+        "ml_mass",
+        "flat",
+        "jagged",
+        "modality_overrides",
+        "weight_task",
+        "composition_eps",
+    }
+)
+_INFERENCE_FROM_DICT_KEYS = _INFERENCE_KEYS - {"modality_overrides"}
+_INFERENCE_FROM_EMBEDDERS_KEYS = _INFERENCE_KEYS - {"flat", "jagged"}
+
+WRAPPER_OVERRIDE_KEYS = frozenset(_INFERENCE_KEYS - {"flat", "jagged", "modality_overrides"})
+
 
 @dataclass
 class InferenceFlatModality:
@@ -91,11 +110,7 @@ def infer_modalities_from_embedders(
             onnx_input = override.get("onnx_input")
 
             if (valid_type_field is None) != (valid_type_values is None):
-                raise ValueError(
-                    f"modality_overrides[{name!r}]: `valid_type_field` and `valid_type_values` "
-                    "must be set together (or both omitted, in which case the trailing column "
-                    "is treated as a pre-computed boolean valid mask)."
-                )
+                raise ValueError(f"{name!r}: valid_type_field/valid_type_values must be set together.")
 
             jagged.append(
                 InferenceJaggedModality(
@@ -117,26 +132,6 @@ def infer_modalities_from_embedders(
         )
 
     return flat, jagged
-
-
-_INFERENCE_KEYS = frozenset(
-    {
-        "source_name",
-        "source_id",
-        "task",
-        "num_classes",
-        "ml_mass",
-        "flat",
-        "jagged",
-        "modality_overrides",
-        "weight_task",
-        "composition_eps",
-    }
-)
-_INFERENCE_FROM_DICT_KEYS = _INFERENCE_KEYS - {"modality_overrides"}
-_INFERENCE_FROM_EMBEDDERS_KEYS = _INFERENCE_KEYS - {"flat", "jagged"}
-
-WRAPPER_OVERRIDE_KEYS = frozenset(_INFERENCE_KEYS - {"flat", "jagged", "modality_overrides"})
 
 
 def _reject_unknown_inference_keys(

@@ -70,10 +70,10 @@ Runs the full training loop via PyTorch Lightning. Checkpoints are saved to `ANA
 ### 6. Export to ONNX
 
 ```shell
-seesawml onnx-export
+seesawml onnx-export --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>"
 ```
 
-Loads the best checkpoint, swaps the varlen attention to a dense-compatible backend, traces the model, and writes a `.onnx` file plus a metadata json file (class labels, feature names) to `ANALYSIS_ML_RESULTS_DIR`.
+Loads the best checkpoint of the run, swaps the varlen attention to a dense-compatible backend, traces the model, and writes a `.onnx` file plus a metadata json file (class labels, feature names) to `<run directory>/onnx`. See the [command reference](run.md#seesawml-onnx-export) for all the folds of a k-fold training.
 
 ### 7. Plots
 

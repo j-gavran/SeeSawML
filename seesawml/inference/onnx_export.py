@@ -1,6 +1,8 @@
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import time
 import warnings
@@ -647,6 +649,27 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
         default=_DEFAULT_OPSET,
         help="ONNX opset version.",
     )
+    parser.add_argument(
+        "--checkpoints",
+        nargs="+",
+        type=str,
+        default=None,
+        help="Run directories or .ckpt files, glob patterns allowed (default: `backbone_config.checkpoint`).",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        choices=["best", "last"],
+        default="best",
+        help="The checkpoint of a run directory: the best monitored value of the top-k files, or last.ckpt "
+        "(default: best).",
+    )
+    parser.add_argument(
+        "--sources",
+        nargs="+",
+        type=str,
+        default=None,
+        help="Sources to export, one graph each (default: `backbone_config.inference.source_name`).",
+    )
 
 
 def resolve_class_labels(model_conf: Any, task_name: str) -> dict[str, int]:
@@ -695,14 +718,14 @@ def resolve_training_yields(backbone: nn.Module, task_name: str) -> dict[str, di
         if getattr(task, "name", None) != task_name:
             continue
 
-        yields = getattr(task, "event_yields", None)
+        yields: Any = getattr(task, "event_yields", None)
         if not yields:
             return None
 
         if OmegaConf.is_config(yields):
             yields = OmegaConf.to_container(yields, resolve=True)
 
-        return yields  # type: ignore[return-value]
+        return yields
 
     return None
 
@@ -730,7 +753,7 @@ def resolve_checkpoint_k_folding(hparams: Any) -> KFolding | None:
     return folding
 
 
-def _resolve_checkpoint_path(cfg: DictConfig) -> str:
+def resolve_config_checkpoints(cfg: DictConfig) -> str:
     backbone_cfg = cfg.backbone_config
     if "checkpoint" not in backbone_cfg:
         raise RuntimeError("backbone_config.checkpoint is required to locate the model state dict.")
@@ -748,17 +771,78 @@ def _resolve_checkpoint_path(cfg: DictConfig) -> str:
     return str(Path(save_path) / load_name)
 
 
+def choose_checkpoint(run_dir: Path, training: DictConfig, choice: str) -> Path:
+    """Return the `best` or the `last` checkpoint of a run directory."""
+    if choice == "last":
+        last = run_dir / "last.ckpt"
+        if not last.is_file():
+            raise FileNotFoundError(f"No last.ckpt in {run_dir}.")
+
+        return last
+
+    # the monitor and the file name of the ModelCheckpoint in training, see `get_callbacks`
+    monitor = str(training.get("monitor", "val_metrics/loss"))
+    monitor_mode = str(training.get("monitor_mode", "min"))
+    pattern = re.compile(rf"_step=(\d+)_{re.escape(monitor.replace('/', '_'))}=(.+)\.ckpt$")
+
+    candidates: list[tuple[float, int, Path]] = []
+    for path in run_dir.glob("*.ckpt"):
+        match = pattern.search(path.name)
+        if match is None:
+            continue
+
+        value = float(match.group(2))
+        if monitor_mode == "max":
+            value = -value
+
+        candidates.append((value, int(match.group(1)), path))
+
+    if not candidates:
+        raise FileNotFoundError(f"No checkpoint with a {monitor} value in {run_dir}.")
+
+    # the earliest step wins a tie
+    return min(candidates)[2]
+
+
+def resolve_checkpoints(patterns: list[str], choice: str) -> list[Path]:
+    """Expand the glob patterns into checkpoint files, with the `choice` checkpoint of each run directory."""
+    checkpoints: list[Path] = []
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern))
+        if not matches:
+            raise FileNotFoundError(f"No run directory or checkpoint matches {pattern}.")
+
+        for match in matches:
+            path = Path(match)
+            if path.is_dir():
+                training = OmegaConf.load(path / "config.yaml").training_config.training
+                path = choose_checkpoint(path, training, choice)
+            elif path.suffix != ".ckpt":
+                raise ValueError(f"{path} is not a run directory or a .ckpt file.")
+
+            checkpoints.append(path)
+
+    return checkpoints
+
+
 def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     config = Configuration.from_omegaconf(cfg)
     config.set_run_name()
     config.setup_dirs(verbose=False)
 
-    ckpt_path = _resolve_checkpoint_path(cfg)
-    model = load_checkpoint(ckpt_path, disable_compile=True, disable_trackers=True)
+    if args.checkpoints is None:
+        ckpt_paths = [Path(resolve_config_checkpoints(cfg))]
+    else:
+        ckpt_paths = resolve_checkpoints(args.checkpoints, args.checkpoint)
 
-    backbone = model.model
-    if not isinstance(backbone, nn.Module):
-        raise TypeError(f"Expected `model.model` to be an nn.Module backbone, got {type(backbone).__name__}.")
+    if args.name is not None and len(ckpt_paths) > 1:
+        raise ValueError(f"`--name` names the export of one checkpoint, got {len(ckpt_paths)} checkpoints.")
+
+    found = f"Exporting {len(ckpt_paths)} checkpoints:"
+    for ckpt_path in ckpt_paths:
+        found += f"\n  {ckpt_path}"
+
+    logger.info(found)
 
     inference_raw = OmegaConf.to_container(cfg.backbone_config.inference, resolve=True)
     if not isinstance(inference_raw, dict):
@@ -766,73 +850,92 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     inference_dct: dict[str, Any] = {str(k): v for k, v in inference_raw.items()}
 
-    model_conf = model.hparams.get("model_conf")
-    if model_conf is None or "embedders" not in model_conf:
-        raise RuntimeError("ONNX export requires `model.hparams.model_conf.embedders`.")
+    sources: list[str] | None = args.sources
+    if sources is None:
+        source_name = inference_dct.get("source_name")
+        if source_name is None:
+            raise ValueError("Give `--sources` or `backbone_config.inference.source_name`.")
 
-    embedders_raw = OmegaConf.to_container(model_conf.embedders, resolve=True)
-    if not isinstance(embedders_raw, dict):
-        raise RuntimeError("model_conf.embedders must be a mapping.")
+        sources = [str(source_name)]
 
-    embedders_cfg: dict[str, dict[str, Any]] = {
-        str(k): {str(kk): vv for kk, vv in v.items()} if isinstance(v, dict) else {} for k, v in embedders_raw.items()
-    }
+    for ckpt_path in ckpt_paths:
+        model = load_checkpoint(str(ckpt_path), disable_compile=True, disable_trackers=True)
 
-    inference_cfg = InferenceConfig.from_embedders(embedders_cfg, inference_dct)
+        backbone = model.model
+        if not isinstance(backbone, nn.Module):
+            raise TypeError(f"Expected `model.model` to be an nn.Module backbone, got {type(backbone).__name__}.")
 
-    composer_max_tokens: dict[str, int] = {}
-    composer_cfg = model_conf.get("composer")
-    if composer_cfg is not None:
-        raw_max = composer_cfg.get("expected_max_tokens")
-        if raw_max is not None:
-            composer_max_tokens = {str(k): int(v) for k, v in raw_max.items()}
+        model_conf = model.hparams.get("model_conf")
+        if model_conf is None or "embedders" not in model_conf:
+            raise RuntimeError("ONNX export requires `model.hparams.model_conf.embedders`.")
 
-    if not composer_max_tokens and inference_cfg.jagged:
-        raise RuntimeError("ONNX export requires `model_conf.composer.expected_max_tokens`.")
+        embedders_raw = OmegaConf.to_container(model_conf.embedders, resolve=True)
+        if not isinstance(embedders_raw, dict):
+            raise RuntimeError("model_conf.embedders must be a mapping.")
 
-    output_dir = args.output_dir
-    if output_dir is None:
-        output_dir = str(Path(ckpt_path).parent / "onnx")
+        embedders_cfg: dict[str, dict[str, Any]] = {}
+        for modality, embedder in embedders_raw.items():
+            embedder_cfg: dict[str, Any] = {}
+            if isinstance(embedder, dict):
+                for key, value in embedder.items():
+                    embedder_cfg[str(key)] = value
 
-    name = args.name
-    if name is None:
-        run_name = cfg.experiment_config.get("run_name") if "experiment_config" in cfg else None
-        name = run_name or Path(ckpt_path).stem
+            embedders_cfg[str(modality)] = embedder_cfg
 
-    label_task = inference_cfg.task
+        composer_max_tokens: dict[str, int] = {}
+        composer_cfg = model_conf.get("composer")
+        if composer_cfg is not None:
+            raw_max = composer_cfg.get("expected_max_tokens")
+            if raw_max is not None:
+                composer_max_tokens = {str(k): int(v) for k, v in raw_max.items()}
 
-    name = f"{name}_{inference_cfg.source_name}_{label_task}"
+        output_dir = args.output_dir
+        if output_dir is None:
+            output_dir = str(ckpt_path.parent / "onnx")
 
-    class_labels = resolve_class_labels(model_conf, label_task)
-    if not class_labels and inference_cfg.num_classes is not None:
-        logger.warning(
-            f"ONNX export: no `classes` list found for task {label_task!r} in "
-            "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
-        )
+        # the run directory names the exports of its checkpoint
+        base_name = args.name if args.name is not None else ckpt_path.parent.name
 
-    training_yields = resolve_source_training_yields(backbone, inference_cfg.task, inference_cfg.source_name)
-    if training_yields is not None:
-        logger.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
+        folding = resolve_checkpoint_k_folding(model.hparams)
+        if folding is not None:
+            logger.info(f"ONNX export: the checkpoint holds {folding.describe()}, writing it into the metadata.")
 
-    folding = resolve_checkpoint_k_folding(model.hparams)
-    if folding is not None:
-        logger.info(f"ONNX export: the checkpoint holds {folding.describe()}, writing it into the metadata.")
+        config_yaml = ckpt_path.parent / "config.yaml"
 
-    config_yaml = Path(ckpt_path).parent / "config.yaml"
+        for source in sources:
+            inference_cfg = InferenceConfig.from_embedders(embedders_cfg, inference_dct | {"source_name": source})
 
-    exporter = ONNXExporter(
-        backbone=backbone,
-        inference_cfg=inference_cfg,
-        output_dir=output_dir,
-        composer_max_tokens=composer_max_tokens,
-        class_labels=class_labels,
-        training_yields=training_yields,
-        fold=folding.current_fold if folding is not None else None,
-        n_folds=folding.n_folds if folding is not None else None,
-        config_yaml=config_yaml,
-        opset=args.opset,
-    )
-    exporter.export(name)
+            if not composer_max_tokens and inference_cfg.jagged:
+                raise RuntimeError("ONNX export requires `model_conf.composer.expected_max_tokens`.")
+
+            label_task = inference_cfg.task
+
+            name = f"{base_name}_{inference_cfg.source_name}_{label_task}"
+
+            class_labels = resolve_class_labels(model_conf, label_task)
+            if not class_labels and inference_cfg.num_classes is not None:
+                logger.warning(
+                    f"ONNX export: no `classes` list found for task {label_task!r} in "
+                    "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
+                )
+
+            training_yields = resolve_source_training_yields(backbone, inference_cfg.task, inference_cfg.source_name)
+            if training_yields is not None:
+                logger.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
+
+            exporter = ONNXExporter(
+                backbone=backbone,
+                inference_cfg=inference_cfg,
+                output_dir=output_dir,
+                composer_max_tokens=composer_max_tokens,
+                class_labels=class_labels,
+                training_yields=training_yields,
+                fold=folding.current_fold if folding is not None else None,
+                n_folds=folding.n_folds if folding is not None else None,
+                config_yaml=config_yaml,
+                opset=args.opset,
+            )
+            exporter.export(name)
 
 
 onnx_export = Command(
