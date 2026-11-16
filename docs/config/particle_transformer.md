@@ -23,9 +23,10 @@ The block is optional. Omit `particle_attention`, or omit its `modalities` list,
 | `pairwise_embedder` | defaults | The shared pairwise-bias embedder. See [the pairwise embedder](#pairwise-embedder). |
 | `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities` and the optional `met` and `ftag` blocks. |
 | `met_injection` | `null` | MET token-injection path. See [MET injection](#met-injection). |
-| `log_kind` | `log1p` | Log of the kinematic pair channels, `log1p` or `log`. Values below `epsilon` clamp to `log(1e-6) = -13.8`. The signed Fox-Wolfram kernels always keep the signed `log1p`. |
-| `kinematics_dtype` | `float32` | Precision of the pair kinematics, `float32` or `float64`. Set `float64` for every new model. |
-| `momentum_unit` | `GeV` | Unit of the `pt`, `energy` and MET columns after every processor, `GeV` or `MeV` in any case. Rest masses and the ftag mass window are written in GeV and converted to this unit. Keep `GeV` if a [`ScaleBranchProcessor`](dataset.md#scalebranchprocessor) already converts the columns from MeV. |
+| `log_kind` | `log1p` | Log of the kinematic pair channels and of the MET `ln_m_t`, `log1p` or `log`. Values below `epsilon` clamp to `log(1e-6) = -13.8`. The signed Fox-Wolfram kernels always keep the signed `log1p`. |
+| `kinematics_dtype` | `float32` | Precision of the pair kinematics, `float32` or `float64`. `float64` also takes the MET `ln_m_t` in its precise form, which keeps the transverse mass of a particle close to the MET in `phi`. Set `float64` for every new model. |
+| `momentum_unit` | `GeV` | Unit of the `pt` and `energy` columns after every processor, `GeV` or `MeV` in any case. Rest masses and the ftag mass window are written in GeV and converted to this unit. Keep `GeV` if a [`ScaleBranchProcessor`](dataset.md#scalebranchprocessor) already converts the columns from MeV. |
+| `met_unit` | `momentum_unit` | Unit of the MET `pt` column of the `met` blocks and of `met_injection`, `GeV` or `MeV` in any case. The column is converted to `momentum_unit` before the MET channels are computed. Set it when the MET comes in another unit than the particle momenta, e.g. `met` in GeV next to `jet_pt` in MeV. |
 
 Per-modality entry keys:
 

@@ -399,6 +399,10 @@ class BlockTransfer:
         if current_attention.momentum_unit != unit:
             raise ValueError(f"backbone_config.pretrained: `pairwise_embedder` needs momentum_unit {unit!r}.")
 
+        met_unit = pretrained_attention.met_unit or unit
+        if current_attention.met_scale != pretrained_attention.met_scale:
+            raise ValueError(f"backbone_config.pretrained: `pairwise_embedder` needs met_unit {met_unit!r}.")
+
         current_pairwise = self.checkpoint.pairwise_keys(target.model_conf["backbone"])
         pretrained_pairwise = self.checkpoint.pairwise_keys(pretrained_conf["backbone"])
         ConfigBlock(current_pairwise, _PAIRWISE_FREE_KEYS).require_same_as(

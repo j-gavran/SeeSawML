@@ -10,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 import torch
@@ -1375,6 +1376,98 @@ def test_momentum_unit_is_gev_by_default_and_warns_where_masses_are_used(caplog:
         build_particle_attention(
             {"particle_attention": {"modalities": MASS_ENTRIES, "momentum_unit": "keV"}}, {"el": {}, "mu": {}}
         )
+
+
+@pytest.mark.parametrize(
+    ("momentum_unit", "met_unit", "scale"),
+    [("MeV", None, 1.0), ("MeV", "MeV", 1.0), ("MeV", "GeV", 1.0e3), ("mev", "gev", 1.0e3), ("GeV", "MeV", 1.0e-3)],
+)
+def test_met_unit_converts_the_met_column_into_the_momentum_unit(
+    momentum_unit: str, met_unit: str | None, scale: float
+) -> None:
+    """`met_unit` is `momentum_unit` when not set, a GeV MET next to MeV momenta is scaled by 1000."""
+    from seesawml.models.attention.particle_attention.config import build_particle_attention
+
+    block: dict = {"modalities": MASS_ENTRIES, "momentum_unit": momentum_unit}
+    if met_unit is not None:
+        block["met_unit"] = met_unit
+
+    parsed = build_particle_attention({"particle_attention": block}, {"el": {}, "mu": {}})
+    assert parsed is not None and parsed.met_unit == (met_unit or momentum_unit).lower()
+    assert parsed.met_scale == pytest.approx(scale)
+
+
+def test_met_unit_is_validated() -> None:
+    """A unit outside `MOMENTUM_UNITS` stops the parse, and a config built without `met_unit` keeps the MET as is."""
+    from seesawml.models.attention.particle_attention.config import ParticleAttentionConfig, build_particle_attention
+
+    with pytest.raises(ValueError, match="met_unit must be one of"):
+        build_particle_attention(
+            {"particle_attention": {"modalities": MASS_ENTRIES, "momentum_unit": "MeV", "met_unit": "keV"}},
+            {"el": {}, "mu": {}},
+        )
+
+    with pytest.raises(ValueError, match="met_unit must be one of"):
+        ParticleAttentionConfig(specs=[], met_unit="keV")
+
+    assert ParticleAttentionConfig(specs=[], momentum_unit="mev").met_scale == 1.0
+
+
+def _met_ln_m_t(
+    phi: float, met_phi: float = 0.0, pt: float = 5.0e4, met: float = 8.0e4, **calculator: Any
+) -> torch.Tensor:
+    """`ln_m_t` of one particle at `phi` with the MET at `met_phi`."""
+    from seesawml.models.attention.particle_attention.met import METParticleFeatureCalculator
+
+    calc = METParticleFeatureCalculator(quantities=("ln_m_t",), **calculator)
+    return calc(torch.tensor([[pt]]), torch.tensor([[phi]]), torch.tensor([met]), torch.tensor([met_phi]))
+
+
+def test_met_ln_m_t_of_a_particle_close_to_the_met_in_phi_in_float64() -> None:
+    """The float32 `1 - cos(dphi)` is zero at `dphi = 1e-4`, float64 kinematics keep the m_T as `2 sin^2(dphi / 2)`."""
+    dphi = float(torch.tensor(1.0e-4))  # the float32 angle the calculator sees
+    expected = 0.5 * math.log1p(4 * 5.0e4 * 8.0e4 * math.sin(0.5 * dphi) ** 2)  # m_T^2 = 40
+
+    in_float32 = _met_ln_m_t(1.0e-4)
+    in_float64 = _met_ln_m_t(1.0e-4, kinematics_dtype=torch.float64)
+
+    assert in_float32.dtype == in_float64.dtype == torch.float32
+    assert in_float32.item() == pytest.approx(0.0, abs=1.0e-6)  # clamped
+    assert in_float64.item() == pytest.approx(expected, rel=1.0e-6)
+
+    # away from the MET both agree
+    assert _met_ln_m_t(1.0, kinematics_dtype=torch.float64).item() == pytest.approx(_met_ln_m_t(1.0).item(), rel=1e-6)
+
+
+def test_met_ln_m_t_of_a_particle_across_the_phi_seam_in_float64() -> None:
+    """The precise m_T takes the unwrapped `dphi`: a particle at `phi = 3` is 0.28 from a MET at `phi = -3`."""
+    expected = 0.5 * math.log1p(4 * 5.0e4 * 8.0e4 * math.sin(3.0) ** 2)
+
+    in_float64 = _met_ln_m_t(3.0, met_phi=-3.0, kinematics_dtype=torch.float64)
+    assert in_float64.item() == pytest.approx(expected, rel=1e-6)
+    assert in_float64.item() == pytest.approx(_met_ln_m_t(3.0, met_phi=-3.0).item(), rel=1e-6)
+
+
+@pytest.mark.parametrize("kinematics_dtype", [torch.float32, torch.float64])
+def test_met_ln_m_t_follows_log_kind(kinematics_dtype: torch.dtype) -> None:
+    """`ln_m_t` is `0.5 log1p(m_T^2)` by default and `0.5 log(m_T^2)` with `log_kind: log`, clamped at `epsilon`."""
+    # m_T^2 = 2 pt met (1 - cos(pi / 2)) = 2
+    ln_m_t = _met_ln_m_t(0.5 * math.pi, pt=1.0, met=1.0, kinematics_dtype=kinematics_dtype)
+    assert ln_m_t.item() == pytest.approx(0.5 * math.log(3.0), rel=1e-6)
+
+    ln_m_t = _met_ln_m_t(0.5 * math.pi, pt=1.0, met=1.0, log_kind="log", kinematics_dtype=kinematics_dtype)
+    assert ln_m_t.item() == pytest.approx(0.5 * math.log(2.0), rel=1e-6)
+
+    # a particle along the MET has m_T = 0, `log` clamps it at 0.5 log(1e-6)
+    ln_m_t = _met_ln_m_t(0.0, log_kind="log", kinematics_dtype=kinematics_dtype)
+    assert ln_m_t.item() == pytest.approx(0.5 * math.log(1.0e-6), rel=1e-6)
+
+
+def test_met_calculator_rejects_an_unknown_log_kind() -> None:
+    from seesawml.models.attention.particle_attention.met import METParticleFeatureCalculator
+
+    with pytest.raises(ValueError, match="log_kind must be 'log1p' or 'log'"):
+        METParticleFeatureCalculator(log_kind="log10")
 
 
 # ===================================================================

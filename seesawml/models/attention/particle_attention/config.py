@@ -299,6 +299,7 @@ class ParticleAttentionConfig:
     log_kind: str = "log1p"
     kinematics_dtype: str = "float32"
     momentum_unit: str = "gev"
+    met_unit: str | None = None  # `None` is `momentum_unit`
 
     def __post_init__(self) -> None:
         if self.kinematics_dtype not in ("float32", "float64"):
@@ -306,6 +307,9 @@ class ParticleAttentionConfig:
 
         if self.momentum_unit not in MOMENTUM_UNITS:
             raise ValueError(f"momentum_unit must be one of {list(MOMENTUM_UNITS)}, got {self.momentum_unit!r}.")
+
+        if self.met_unit is not None and self.met_unit not in MOMENTUM_UNITS:
+            raise ValueError(f"met_unit must be one of {list(MOMENTUM_UNITS)}, got {self.met_unit!r}.")
 
         met_blocks = [spec.met for spec in self.specs if spec.met is not None]
         for met_block in met_blocks[1:]:
@@ -316,6 +320,13 @@ class ParticleAttentionConfig:
         for ftag_block in ftag_blocks[1:]:
             if replace(ftag_block, flavor=ftag_blocks[0].flavor) != ftag_blocks[0]:
                 raise ValueError("Every modality that declares an `ftag:` block must declare it identically.")
+
+    @property
+    def met_scale(self) -> float:
+        """Factor taking the MET `pt` column from `met_unit` to `momentum_unit`, `1.0` when they agree."""
+        if self.met_unit is None:
+            return 1.0
+        return MOMENTUM_UNITS[self.met_unit] / MOMENTUM_UNITS[self.momentum_unit]
 
     @property
     def met_config(self) -> METConfig | None:
@@ -646,6 +657,7 @@ def build_particle_attention(
     ```yaml
     particle_attention:
         momentum_unit: MeV            # the unit of the pt and energy fields, GeV by default
+        met_unit: GeV                 # the unit of the MET pt field, momentum_unit by default
         pairwise_embedder:
             ...                       # optional (see _build_pairwise_embedder_config)
         modalities:
@@ -689,6 +701,12 @@ def build_particle_attention(
 
     mass_scale = 1.0 / MOMENTUM_UNITS[momentum_unit]
 
+    # the MET column can come in another unit than the particle momenta, it is converted to `momentum_unit`
+    raw_met_unit = pa_cfg.get("met_unit", None)
+    met_unit = momentum_unit if raw_met_unit is None else str(raw_met_unit).lower()
+    if met_unit not in MOMENTUM_UNITS:
+        raise ValueError(f"met_unit must be one of {list(MOMENTUM_UNITS)}, got {raw_met_unit!r}.")
+
     specs: list[ParticleFeatureSpec] = []
     for entry in raw_modalities:
         if not isinstance(entry, Mapping):
@@ -713,6 +731,7 @@ def build_particle_attention(
         log_kind=str(pa_cfg.get("log_kind", "log1p")),
         kinematics_dtype=str(pa_cfg.get("kinematics_dtype", "float32")),
         momentum_unit=momentum_unit,
+        met_unit=met_unit,
     )
 
 

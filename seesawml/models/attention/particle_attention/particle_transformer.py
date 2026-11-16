@@ -118,6 +118,9 @@ class ParticleTransformer(Backbone):
         elif self.particle_attention is not None:
             logger.warning("kinematics_dtype is set to float32: use float64 for new models!")
 
+        # factor taking the MET pt column into the unit of the particle momenta (`met_unit`)
+        self._met_scale = self.particle_attention.met_scale if self.particle_attention is not None else 1.0
+
         self._setup_particle_attention(
             embedding_dim=embedding_dim,
             num_heads=block_config.heads,
@@ -196,7 +199,11 @@ class ParticleTransformer(Backbone):
         # MET config
         met_pairwise: METPairwiseFeatures | None = None
         if met_cfg is not None:
-            self.met_calculator = METParticleFeatureCalculator(quantities=met_cfg.quantities)
+            self.met_calculator = METParticleFeatureCalculator(
+                quantities=met_cfg.quantities,
+                log_kind=self.particle_attention.log_kind,
+                kinematics_dtype=self._kinematics_dtype,
+            )
             met_pairwise = METPairwiseFeatures(quantities=met_cfg.quantities)
 
         # Ftag config
@@ -291,7 +298,11 @@ class ParticleTransformer(Backbone):
         self._inject_met_enabled = inj_cfg is not None
 
         if inj_cfg is not None:
-            self.met_injection_calculator = METParticleFeatureCalculator(quantities=inj_cfg.quantities)
+            self.met_injection_calculator = METParticleFeatureCalculator(
+                quantities=inj_cfg.quantities,
+                log_kind=self.particle_attention.log_kind,
+                kinematics_dtype=self._kinematics_dtype,
+            )
             inj_embed_dim = inj_cfg.embedding_dim if inj_cfg.embedding_dim is not None else embedding_dim
             self.met_embedder = METFeatureEmbedder(
                 input_dim=self.met_injection_calculator.feature_dim,
@@ -930,6 +941,8 @@ class ParticleTransformer(Backbone):
 
         pt, phi = kin[0], kin[2]
         met_pt = met_events[met_cfg.pt]
+        if self._met_scale != 1.0:
+            met_pt = met_pt * self._met_scale
         met_phi = met_events[met_cfg.phi]
 
         return calculator(pt, phi, met_pt, met_phi)

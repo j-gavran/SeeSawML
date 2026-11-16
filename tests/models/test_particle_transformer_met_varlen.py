@@ -12,6 +12,7 @@ the quantity-modality mask.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import pytest
 import torch
@@ -60,6 +61,7 @@ def _make_specs(
     *,
     with_met: bool,
     only_modalities: list[str] | None = None,
+    **attention: Any,
 ) -> ParticleAttentionConfig:
     """Build a ParticleAttentionConfig.
 
@@ -95,7 +97,7 @@ def _make_specs(
         if name in only_modalities
     ]
 
-    return ParticleAttentionConfig(specs=specs)
+    return ParticleAttentionConfig(specs=specs, **attention)
 
 
 def _make_model(
@@ -106,6 +108,7 @@ def _make_model(
     dim: int = 16,
     heads: int = 2,
     dim_head: int = 8,
+    **attention: Any,
 ) -> ParticleTransformer:
     embedders: dict[str, torch.nn.Module] = {
         name: _make_particle_embedder(short, dim) for name, short in FIELDS_PER_OBJ.items()
@@ -121,7 +124,7 @@ def _make_model(
         needs_kinematics=False,
     )
 
-    particle_attention = _make_specs(with_met=with_met, only_modalities=only_modalities)
+    particle_attention = _make_specs(with_met=with_met, only_modalities=only_modalities, **attention)
     model_config = ParticleTransformerConfig(particle_attention=particle_attention)
 
     attn_block = AttentionBlockConfig(
@@ -322,6 +325,44 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
     gate = model._quantity_modality_gate(modality_ids)
     assert gate.shape == pair_features.shape and gate.dtype == torch.bool
     assert torch.isfinite(pair_features * gate.to(pair_features.dtype)).all()
+
+
+def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:
+    """A GeV MET with `met_unit: GeV` next to MeV momenta gives the MET features of the same MET in MeV."""
+    batch = _make_varlen_batch_with_met(jet_lens=[3, 4, 1], el_lens=[1, 0, 2], mu_lens=[0, 2, 1], seed=7)
+    batch_mev = {**batch, "events": {**batch["events"], "met": batch["events"]["met"] * 1.0e3}}
+
+    in_mev = _make_model(use_varlen=True, with_met=True, momentum_unit="mev")
+    in_gev = _make_model(use_varlen=True, with_met=True, momentum_unit="mev", met_unit="gev")
+
+    features = []
+    for model, model_batch in ((in_mev, batch_mev), (in_gev, batch)):
+        pa = model.particle_attention
+        assert pa is not None and pa.met_config is not None
+        kin = model._extract_kinematics_varlen(model_batch)
+        features.append(model._compute_met_features(model_batch, kin, pa.met_config, model.met_calculator))
+
+    torch.testing.assert_close(features[1], features[0])
+
+    # without `met_unit` the GeV column would give a smaller m_T, by sqrt(1000)
+    kin = in_mev._extract_kinematics_varlen(batch)
+    assert in_mev.particle_attention is not None and in_mev.particle_attention.met_config is not None
+    unscaled = in_mev._compute_met_features(batch, kin, in_mev.particle_attention.met_config, in_mev.met_calculator)
+    assert not torch.allclose(unscaled[..., -1], features[0][..., -1])
+
+
+def test_met_calculator_takes_log_kind_and_kinematics_dtype() -> None:
+    """The MET features follow `log_kind` and `kinematics_dtype` of the particle attention, and stay float32."""
+    model = _make_model(use_varlen=True, with_met=True, log_kind="log", kinematics_dtype="float64")
+    assert model.met_calculator.log_kind == "log"
+    assert model.met_calculator.kinematics_dtype == torch.float64
+
+    batch = _make_varlen_batch_with_met(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=3)
+    kin = model._extract_kinematics_varlen(batch)
+    assert model.particle_attention is not None and model.particle_attention.met_config is not None
+    features = model._compute_met_features(batch, kin, model.particle_attention.met_config, model.met_calculator)
+    assert features.dtype == torch.float32
+    assert torch.isfinite(features).all()
 
 
 def test_partial_participation_varlen_constructs() -> None:

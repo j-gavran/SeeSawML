@@ -25,6 +25,8 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
         self,
         quantities: tuple[str, ...] | list[str] | None = None,
         epsilon: float = 1e-6,
+        log_kind: str = "log1p",
+        kinematics_dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__(epsilon=epsilon)
 
@@ -35,6 +37,12 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
             if q not in self.AVAILABLE_QUANTITIES:
                 raise ValueError(f"Unknown MET quantity '{q}'. Available: {self.AVAILABLE_QUANTITIES}")
         self.quantities = tuple(quantities)
+
+        self.log_kind = str(log_kind)
+        if self.log_kind not in ("log1p", "log"):
+            raise ValueError(f"log_kind must be 'log1p' or 'log', got {self.log_kind!r}.")
+
+        self.kinematics_dtype = kinematics_dtype
 
     @property
     def feature_dim(self) -> int:
@@ -81,7 +89,8 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
             delta_phi = self._wrap_delta_phi(particle_phi - met_phi)
 
             # Pre-compute intermediates only when needed
-            needs_cos = "cos_dphi" in self.quantities or "ln_m_t" in self.quantities
+            precise = self.kinematics_dtype == torch.float64
+            needs_cos = "cos_dphi" in self.quantities or ("ln_m_t" in self.quantities and not precise)
             cos_dphi = torch.cos(delta_phi) if needs_cos else None
 
             computed: list[torch.Tensor] = []
@@ -91,8 +100,16 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
                 elif q == "sin_dphi":
                     computed.append(torch.sin(delta_phi))
                 elif q == "ln_m_t":
-                    m_t_sq = 2 * particle_pt * met_pt * (1 - cos_dphi)  # type: ignore[operator]
-                    computed.append(0.5 * self._log1p_clamp(m_t_sq))
+                    if precise:
+                        # 1 - cos(dphi) as 2 sin^2(dphi / 2)
+                        m_t_sq = 4 * particle_pt * met_pt * torch.sin(0.5 * (particle_phi - met_phi)).square()
+                    else:
+                        m_t_sq = 2 * particle_pt * met_pt * (1 - cos_dphi)  # type: ignore[operator]
+
+                    if self.log_kind == "log":
+                        computed.append(0.5 * self._log_clamp(m_t_sq))
+                    else:
+                        computed.append(0.5 * self._log1p_clamp(m_t_sq))
 
             return torch.stack(computed, dim=-1)
 

@@ -24,6 +24,7 @@ from seesawml.inference.wrapper import (
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
+    METConfig,
     ParticleAttentionConfig,
     ParticleFeatureSpec,
     ParticleTransformerConfig,
@@ -288,14 +289,20 @@ def _make_real_dnn() -> DNN:
     return model
 
 
-def _make_real_particle_transformer_prepended_events(kinematics_dtype: str = "float32") -> ParticleTransformer:
+def _make_real_particle_transformer_prepended_events(
+    kinematics_dtype: str = "float32", with_met: bool = False
+) -> ParticleTransformer:
     """ParticleTransformer whose stream carries a prepended event token.
 
     The pairwise bias then covers fewer tokens than the stream, so it has to be
     scattered onto the full token axis (`_finalize_bias`). Every other real
     variant has `stream_fuser=None`, where the bias already spans the stream and
     the scatter is skipped, so this is the only export that exercises it.
+
+    `with_met` adds the MET pair channels, with the two event columns standing
+    in for the MET `pt` and `phi`.
     """
+    met = METConfig(event_modality="events", pt=_FLAT_COLS[0], phi=_FLAT_COLS[1]) if with_met else None
     events = EventEmbedder(
         fields=[FieldSpec(name=c, kind="continuous", transform="none") for c in _FLAT_COLS],
         dim=_DIM,
@@ -338,6 +345,7 @@ def _make_real_particle_transformer_prepended_events(kinematics_dtype: str = "fl
                 phi="jet_phi",
                 energy="jet_e",
                 quantities=("delta_r", "kt", "z", "m2"),
+                met=met,
             ),
         ],
         kinematics_dtype=kinematics_dtype,
@@ -646,10 +654,11 @@ def test_prepended_event_token_onnx_matches_torch(tmp_path: Path) -> None:
     np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
 
 
-def test_float64_kinematics_export_matches_torch_without_float64_cos(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_met", [False, True])
+def test_float64_kinematics_export_matches_torch_without_float64_cos(tmp_path: Path, with_met: bool) -> None:
     """A `kinematics_dtype: float64` model exports, matches torch in onnxruntime and has no float64 `Cos`."""
     exporter = ONNXExporter(
-        backbone=_make_real_particle_transformer_prepended_events(kinematics_dtype="float64"),
+        backbone=_make_real_particle_transformer_prepended_events(kinematics_dtype="float64", with_met=with_met),
         inference_cfg=_real_flat_plus_jagged_cfg(),
         output_dir=tmp_path,
         composer_max_tokens={"jets": _MAX_OBJECTS},
@@ -672,6 +681,8 @@ def test_float64_kinematics_export_matches_torch_without_float64_cos(tmp_path: P
     # the pair kinematics run in float64, and onnxruntime 1.20 has no float64 `Cos`
     assert "Exp" in float64_ops
     assert "Cos" not in float64_ops
+    # the MET features keep their trigonometry in float32
+    assert "Sin" not in float64_ops
 
 
 # ---------------------------------------------------------------------------
