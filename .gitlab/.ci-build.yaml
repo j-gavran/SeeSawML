@@ -8,7 +8,9 @@ build-image:
     STORAGE_DRIVER: vfs
     BUILDAH_FORMAT: docker
     BUILDAH_ISOLATION: chroot
+    CONTAINERS_STORAGE_CONF: /tmp/storage.conf
   before_script:
+    - printf '[storage]\ndriver = "vfs"\n' > "$CONTAINERS_STORAGE_CONF"
     - buildah login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
     # Build the image with both tags

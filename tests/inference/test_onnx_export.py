@@ -678,7 +678,7 @@ def test_float64_kinematics_export_matches_torch_without_float64_cos(tmp_path: P
             if dtypes.get(name) == onnx.TensorProto.DOUBLE:
                 float64_ops.add(node.op_type)
 
-    # the pair kinematics run in float64, and onnxruntime 1.20 has no float64 `Cos`
+    # the pair kinematics run in float64, their trigonometry stays in float32
     assert "Exp" in float64_ops
     assert "Cos" not in float64_ops
     # the MET features keep their trigonometry in float32
