@@ -29,7 +29,7 @@ def sequence_colors(n_colors: int) -> list[str] | list[tuple[float, float, float
 
 
 def atlas_label(
-    ax: plt.Axes, loc: int = 0, llabel: str = "Internal", rlabel: str = "", fontsize: int = 12, **kwargs: Any
+    ax: plt.Axes, loc: int = 1, llabel: str = "Internal", rlabel: str = "", fontsize: int = 12, **kwargs: Any
 ) -> None:
     hep.atlas.label(
         loc=loc,
@@ -95,7 +95,7 @@ def plot_binary_roc(fpr: np.ndarray, tpr: np.ndarray, au_roc: float, save_path: 
     ax.set_title(f"AUROC={au_roc:.6e}", fontsize=16, loc="right")
     ax.legend(loc="lower right")
 
-    atlas_label(ax, loc=0, fontsize=16)
+    atlas_label(ax, loc=1, fontsize=16)
     save_plot(fig, f"{save_path}/roc_curve_{save_postfix}.pdf", use_format="pdf")
 
 
@@ -197,7 +197,7 @@ def plot_binary_bkg_rej_vs_sig_eff(
 
     ax.legend(handles=handles, loc="best", fontsize=11, title=r"Bkg. rejection at fixed $\varepsilon_\mathrm{sig}$")
 
-    atlas_label(ax, loc=0, fontsize=16)
+    atlas_label(ax, loc=1, fontsize=16)
     save_plot(fig, f"{save_path}/bkg_rej_vs_sig_eff_curve_{save_postfix}.pdf", use_format="pdf")
 
 
@@ -214,7 +214,7 @@ def plot_binary_precision_recall(
     ax.set_ylabel("Precision", fontsize=16)
     ax.set_title(f"AUPRC={au_prc:.6e}", fontsize=16, loc="right")
 
-    atlas_label(ax, loc=0, fontsize=16)
+    atlas_label(ax, loc=1, fontsize=16)
     save_plot(fig, f"{save_path}/precision_recall_curve_{save_postfix}.pdf", use_format="pdf")
 
 
@@ -333,7 +333,7 @@ def plot_binary_model_score(
     ax.set_ylabel(ylabel, fontsize=16)
     ax.legend(loc="upper right")
 
-    atlas_label(ax, loc=0, fontsize=16)
+    atlas_label(ax, loc=1, fontsize=16)
     save_plot(fig, f"{save_path}/model_score_{save_postfix}.pdf", use_format="pdf")
 
 
@@ -441,7 +441,7 @@ def plot_multiclass_model_score(
 
     ax.legend(loc="upper right", fontsize=12)
 
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
     if is_softmax:
         ax.set_xlim(-0.01, 1.01)
         save_plot(fig, f"{save_path}/multiclass_score_{save_postfix}.pdf", use_format="pdf")
@@ -495,7 +495,7 @@ def plot_multiclass_one_vs_rest_roc(
     ax.set_ylabel("True Positive Rate")
     ax.legend(loc="lower right", fontsize=12)
 
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
 
     save_plot(fig, f"{save_path}/multiclass_roc_curve_{save_postfix}.pdf", use_format="pdf")
 
@@ -538,7 +538,7 @@ def plot_multiclass_discriminant(
     ax.set_yscale("log")
 
     ax.legend(loc="upper right", fontsize=12)
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
     save_plot(fig, f"{save_path}/multiclass_log_discriminant_{save_postfix}.pdf", use_format="pdf")
 
 
@@ -599,7 +599,7 @@ def plot_multiclass_one_vs_rest_score(
         ax.set_ylabel("Events (normalized)", fontsize=16)
         ax.set_yscale("log")
         ax.legend(loc="upper right", fontsize=12)
-        atlas_label(ax, loc=0, fontsize=14)
+        atlas_label(ax, loc=1, fontsize=14)
 
         ax.set_xlim(-0.01, 1.01)
 
@@ -674,7 +674,7 @@ def plot_multiclass_discriminant_one_vs_rest(
         ax.set_ylabel("Events", fontsize=16)
         ax.set_yscale("log")
         ax.legend(loc="upper right", fontsize=12)
-        atlas_label(ax, loc=0, fontsize=14)
+        atlas_label(ax, loc=1, fontsize=14)
 
         figs.append(fig)
         plt.close(fig)
@@ -741,7 +741,7 @@ def plot_grouped_multiclass_score(
         ax.set_ylabel("Events (normalized)", fontsize=16)
         ax.set_yscale("log")
         ax.legend(loc="upper right", fontsize=12)
-        atlas_label(ax, loc=0, fontsize=14)
+        atlas_label(ax, loc=1, fontsize=14)
         ax.set_xlim(-0.01, 1.01)
 
         figs.append(fig)
@@ -803,7 +803,7 @@ def plot_grouped_multiclass_discriminant(
         ax.set_ylabel("Events", fontsize=16)
         ax.set_yscale("log")
         ax.legend(loc="upper right", fontsize=12)
-        atlas_label(ax, loc=0, fontsize=14)
+        atlas_label(ax, loc=1, fontsize=14)
 
         figs.append(fig)
         plt.close(fig)
@@ -858,7 +858,7 @@ def plot_group_one_vs_rest_score(
     ax.set_ylabel("Events (normalized)", fontsize=16)
     ax.set_yscale("log")
     ax.legend(loc="upper right", fontsize=12)
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
 
     save_plot(fig, f"{save_path}/one_vs_rest_group_score_{group_name}_{save_postfix}.pdf", use_format="pdf")
 
@@ -888,7 +888,7 @@ def plot_group_one_vs_rest_roc(
     ax.set_xlabel("False Positive Rate")
     ax.set_ylabel("True Positive Rate")
     ax.legend(loc="lower right", fontsize=12)
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
 
     save_plot(fig, f"{save_path}/one_vs_rest_group_roc_{group_name}_{save_postfix}.pdf", use_format="pdf")
 
@@ -930,7 +930,7 @@ def plot_group_one_vs_rest_discriminant(
     ax.set_ylabel("Events", fontsize=16)
     ax.set_yscale("log")
     ax.legend(loc="upper right", fontsize=12)
-    atlas_label(ax, loc=0, fontsize=14)
+    atlas_label(ax, loc=1, fontsize=14)
 
     save_plot(
         fig,
