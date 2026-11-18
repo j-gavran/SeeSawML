@@ -4,7 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from lightning.pytorch.utilities.types import LRSchedulerTypeUnion
 from torch import nn
+
+from seesawml.utils.logging import logger
 
 
 @dataclass(frozen=True)
@@ -112,3 +115,19 @@ class FinetuneSchedule:
             return 0.0
 
         return self.lr_scales.get(prefix, 1.0)
+
+    def scale_learning_rates(self, scheduler: LRSchedulerTypeUnion, step: int) -> None:
+        """Multiply the scheduled learning rate of every parameter group by the scale of its block.
+
+        Parameters
+        ----------
+        scheduler : LRSchedulerTypeUnion
+            The scheduler, which gives the unscaled learning rate of every group of its optimizer.
+        step : int
+            Number of optimizer steps done so far. A frozen block has the scale zero before `unfreeze_after_steps`.
+        """
+        for group, base_lr in zip(scheduler.optimizer.param_groups, scheduler.get_last_lr(), strict=True):
+            group["lr"] = base_lr * self.scale_at(group.get("prefix", ""), step)
+
+        if step == self.unfreeze_after_steps:
+            logger.info(f"Finetune: {list(self.freeze)} unfrozen after {step} optimizer steps.")

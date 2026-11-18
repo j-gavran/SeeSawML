@@ -2,6 +2,7 @@ import math
 from typing import Any
 
 import torch
+from omegaconf import DictConfig, OmegaConf
 from pytorch_optimizer import get_supported_lr_schedulers, load_lr_scheduler
 from torch.optim.lr_scheduler import LRScheduler
 from torch.optim.swa_utils import SWALR
@@ -748,3 +749,45 @@ def select_nn_lr_scheduler(
     scheduler = get_lr_scheduler(scheduler_name)
 
     return scheduler(optimizer, **scheduler_params)
+
+
+def build_lr_scheduler(optimizer: torch.optim.Optimizer, scheduler_cfg: DictConfig) -> tuple[LRScheduler, str]:
+    """Build the learning-rate scheduler of the `training.scheduler` block.
+
+    Parameters
+    ----------
+    optimizer : torch.optim.Optimizer
+        The optimizer whose learning rates the scheduler sets.
+    scheduler_cfg : DictConfig
+        The `training.scheduler` block: `scheduler_name`, `scheduler_params` and `interval`.
+
+    Returns
+    -------
+    tuple[LRScheduler, str]
+        The scheduler and its `interval`, `step` or `epoch`.
+
+    Raises
+    ------
+    ValueError
+        If the scheduler declares a `STEP_UNIT` that is not the `interval`.
+    """
+    scheduler_params_src = scheduler_cfg.get("scheduler_params", None)
+    scheduler_params: dict[str, Any] | None = None
+    if scheduler_params_src is not None:
+        scheduler_params = OmegaConf.to_container(  # type: ignore[assignment]
+            scheduler_params_src, resolve=True, throw_on_missing=True
+        )
+
+    scheduler = select_nn_lr_scheduler(scheduler_cfg.scheduler_name, optimizer, scheduler_params)
+
+    interval = scheduler_cfg.get("interval", "step")
+
+    required_unit = getattr(scheduler, "STEP_UNIT", None)
+    if required_unit is not None and interval != required_unit:
+        raise ValueError(
+            f"Scheduler {type(scheduler).__name__} declares STEP_UNIT={required_unit!r} "
+            f"but Lightning lr_scheduler config has interval={interval!r}. Set "
+            f"`scheduler.interval: {required_unit}` in the training YAML."
+        )
+
+    return scheduler, interval

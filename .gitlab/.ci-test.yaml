@@ -82,6 +82,7 @@ test:
         - tests/training/test_muon.py
         - tests/training/test_pretrained.py
         - tests/training/test_topk_model_average.py
+        - tests/training/test_trainer_utils.py
         - tests/training/test_tracker_tasks.py
         - tests/training/test_losses.py
         - tests/training/test_tune.py

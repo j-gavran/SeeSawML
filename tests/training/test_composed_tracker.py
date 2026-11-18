@@ -5,7 +5,7 @@ r"""The classifier corrected by the weight head.
 """
 
 import math
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 import pytest
@@ -14,13 +14,13 @@ from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
+from seesawml.monitoring.tracker_runner import TrackerRunner
 from seesawml.monitoring.tracker_tasks import PerSourceSignificanceTrackerTask, SignificanceTrackerTask
 from seesawml.monitoring.trackers import TrackerBuilder
 from seesawml.monitoring.weight_regression_trackers import (
     LogRatioLinearityTrackerTask,
     LogRatioReweightingTrackerTask,
 )
-from seesawml.training.unified import UnifiedLightningModule
 
 _K = 3
 _PSCW = [[2.0, 0.5, 1.0], [4.0, 0.25, 1.0]]
@@ -60,6 +60,22 @@ def _tasks() -> list[Any]:
 
 def _manager() -> WeightRegressionManager:
     return WeightRegressionManager(_tasks(), "classification", "weight_reg", 1.0e-4)
+
+
+class _Module:
+    """What the tracker runner reads of the Lightning module in `flush`."""
+
+    current_epoch = 0
+    global_step = 0
+
+    class trainer:
+        is_global_zero = True
+
+    def __init__(self) -> None:
+        self.logged: dict[str, object] = {}
+
+    def log(self, key: str, value: object, **kwargs: Any) -> None:
+        self.logged[key] = value
 
 
 # --------------------------------------------------------------------------------------
@@ -154,28 +170,23 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
     class _Recorder:
         def __init__(self, kind: str, name: str, remove_priors: bool) -> None:
             self.kind = kind
-            self.name = name
+            self.task_name = name
             self.remove_priors = remove_priors
             self.bound_task = "classification"
 
         def update(self, logits: torch.Tensor, view: Any) -> None:
-            seen[self.name] = logits
+            seen[self.task_name] = logits
 
-    class _Shim:
-        trackers: ClassVar[list[Any]] = [
-            _Recorder("MulticlassConfusionMatrix", "plain", False),
-            _Recorder("MulticlassConfusionMatrix", "corrected", True),
-            _Recorder("BinaryROC", "binary", True),
-        ]
-        _tracker_composition: ClassVar[dict[str, Any]] = {"classification": manager}
-        _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
-
-        def _resolve_tracker_task_name(self, tracker: Any) -> str:
-            return tracker.bound_task
+    trackers: list[Any] = [
+        _Recorder("MulticlassConfusionMatrix", "plain", False),
+        _Recorder("MulticlassConfusionMatrix", "corrected", True),
+        _Recorder("BinaryROC", "binary", True),
+    ]
+    runner = TrackerRunner(trackers, _tasks(), composition={"classification": manager})
 
     view = _View(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
     logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K * 2 * 3)}
-    UnifiedLightningModule._update_trackers(_Shim(), logits, view)  # type: ignore[arg-type]
+    runner.update(logits, view)
 
     composed = manager(logits, view.source_name_indices)
     assert torch.equal(seen["plain"], logits["classification"])
@@ -192,28 +203,49 @@ def test_flush_gives_corrected_metrics_their_own_keys() -> None:
     corrected = BackgroundRejectionTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, name="rej_corrected")
     corrected.remove_priors = True
 
-    logged: dict[str, object] = {}
-
-    class _Shim:
-        trackers: ClassVar[list[Any]] = [plain, corrected]
-        plot_dir = None
-        current_epoch = 0
-        global_step = 0
-
-        class trainer:
-            is_global_zero = True
-
-        def log(self, key: str, value: object, **kwargs: Any) -> None:
-            logged[key] = value
+    runner = TrackerRunner([plain, corrected], _tasks(), composition={"classification": _manager()})
+    module = _Module()
 
     view = _View(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
     for tracker in (plain, corrected):
         tracker.update(torch.randn(6, _K), view)
 
-    UnifiedLightningModule._flush_trackers(_Shim(), "val")  # type: ignore[arg-type]
+    runner.flush(module, "val")  # type: ignore[arg-type]
 
-    assert "val_metrics/rej_eff50_grp" in logged
-    assert "val_metrics/rej_eff50_grp_corrected" in logged
+    assert "val_metrics/rej_eff50_grp" in module.logged
+    assert "val_metrics/rej_eff50_grp_corrected" in module.logged
+
+
+def test_validation_within_an_epoch_runs_only_the_trackers_without_on_epoch_end() -> None:
+    """Within an epoch only the trackers with `on_epoch_end: false` update and flush, at its end all of them."""
+    tracker_conf = {"kind": "BackgroundRejection", "signal_groups": _GROUPS, "classes": _CLASSES}
+    every, end = TrackerBuilder({"every": tracker_conf | {"on_epoch_end": False}, "end": tracker_conf}).build()
+    assert not every.on_epoch_end
+    assert end.on_epoch_end
+
+    def _no_compute() -> dict[str, torch.Tensor]:
+        raise AssertionError("a tracker that saw no batch must not be computed")
+
+    runner = TrackerRunner([every, end], _tasks())
+    module = _Module()
+    view = _View(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
+    logits = {"classification": torch.randn(6, _K)}
+
+    runner.start(epoch_end=False)
+    runner.update(logits, view)
+    assert every.update_count == 1
+    assert end.update_count == 0
+
+    end.compute = _no_compute  # type: ignore[method-assign]
+    runner.flush(module, "val")  # type: ignore[arg-type]
+    assert "val_metrics/rej_eff50_grp" in module.logged
+    del end.compute
+
+    # at the end of an epoch every tracker runs
+    runner.start(epoch_end=True)
+    runner.update(logits, view)
+    assert every.update_count == 1
+    assert end.update_count == 1
 
 
 # --------------------------------------------------------------------------------------
@@ -483,22 +515,6 @@ class _CountRecorder:
         self.seen[self.name] = logits
 
 
-def _count_shim(trackers: list[Any], classifier: ClassificationTask) -> Any:
-    """The trainer parts that hand the logits to the trackers."""
-
-    class _Shim:
-        _tasks: ClassVar[list[Any]] = [classifier]
-        _convert_binary_logits = UnifiedLightningModule._convert_binary_logits
-        _remove_class_weights = UnifiedLightningModule._remove_class_weights
-
-        def _resolve_tracker_task_name(self, tracker: Any) -> str:
-            return "classification"
-
-    shim = _Shim()
-    shim.trackers = trackers  # type: ignore[attr-defined]
-    return shim
-
-
 def test_trainer_removes_the_auto_class_weights_for_the_count_trackers() -> None:
     """The count tracker reads `z - log a_sk` of its source, `-inf` for a class without events in the source."""
     seen: dict[str, torch.Tensor] = {}
@@ -508,7 +524,7 @@ def test_trainer_removes_the_auto_class_weights_for_the_count_trackers() -> None
     view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
     view.source_name_indices = torch.tensor([0, 1])
     logits = {"classification": torch.randn(2, _K)}
-    UnifiedLightningModule._update_trackers(_count_shim(trackers, classifier), logits, view)  # type: ignore[arg-type]
+    TrackerRunner(trackers, [classifier]).update(logits, view)  # type: ignore[arg-type]
 
     expected = logits["classification"] - torch.log(torch.tensor([[2.0, 0.5, 1.0], [4.0, 1.0, 1.0]]))
     expected[1, 1] = float("-inf")
@@ -523,8 +539,7 @@ def test_trainer_removes_the_manual_class_weights_for_the_count_trackers() -> No
 
     view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
     logits = {"classification": torch.randn(2, _K)}
-    shim = _count_shim([_CountRecorder("counts", True, seen)], classifier)
-    UnifiedLightningModule._update_trackers(shim, logits, view)  # type: ignore[arg-type]
+    TrackerRunner([_CountRecorder("counts", True, seen)], [classifier]).update(logits, view)  # type: ignore[list-item]
 
     assert torch.equal(seen["counts"], logits["classification"] - torch.log(weight))
 
@@ -548,8 +563,7 @@ def test_counts_linearity_of_a_class_weighted_classifier() -> None:
     for tracker in (corrected, raw):
         tracker.bind_source_names({0: "Run2"})
 
-    shim = _count_shim([corrected], classifier)
-    UnifiedLightningModule._update_trackers(shim, {"classification": logits}, view)  # type: ignore[arg-type]
+    TrackerRunner([corrected], [classifier]).update({"classification": logits}, view)
     raw.update(logits, view)
 
     assert 0.3 < float(corrected.compute()["linearity_chi2ndf_grp_Run2_counts"]) < 2.5

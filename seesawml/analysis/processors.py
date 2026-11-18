@@ -14,7 +14,7 @@ from f9columnar.pipeline.processors import Processor
 from omegaconf import OmegaConf
 
 from seesawml.registry import register_processor
-from seesawml.training.unified import model_inputs
+from seesawml.training.batch import model_inputs
 from seesawml.utils.logging import logger
 
 

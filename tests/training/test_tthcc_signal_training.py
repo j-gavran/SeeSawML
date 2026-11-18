@@ -38,12 +38,8 @@ from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
-from seesawml.training.unified import (
-    UnifiedLightningModule,
-    build_unified_module,
-    iter_combined_batch,
-    unpack_source_batch,
-)
+from seesawml.training.batch import iter_combined_batch, unpack_source_batch
+from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 
 ensure_processors_registered()  # populate PROCESSORS_REGISTRY (lazy) before snapshotting it
 _ML_EXTRA_PROCESSORS = list(PROCESSORS_REGISTRY.values())
@@ -127,7 +123,7 @@ def _common_processors() -> dict:
 
 
 # Source-name -> source_id mapping used by every test that calls
-# `unpack_source_batch`. Mirrors what `UnifiedLightningModule._step` does at
+# `unpack_source_batch`. Mirrors what `UnifiedLightningModule._run_sources` does at
 # runtime via `model.source_name_to_source_id`.
 _NAME_TO_SID = {"2L_Run2": 0, "2L_Run3": 1}
 _NAME_TO_IDX = {"2L_Run2": 0, "2L_Run3": 1}
@@ -519,7 +515,7 @@ def test_weighted_loss_buffer_indexes_per_source() -> None:
 
 def test_classification_task_runs_without_source_weights() -> None:
     """ClassificationTask produces a finite loss in isolation (no source weighting)."""
-    from seesawml.training.unified import SourceBatchView
+    from seesawml.training.batch import SourceBatchView
 
     task = ClassificationTask(n_classes=3)
 
@@ -1667,13 +1663,13 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
 
     Two tasks share the encoder; a tracker bound to ``classification__1``
     must see *that* task's logits, not the primary task's. We probe
-    :meth:`UnifiedLightningModule._update_trackers` directly with a stub
-    tracker.
+    :meth:`TrackerRunner.update` directly with a stub tracker.
     """
     from types import SimpleNamespace
 
+    from seesawml.monitoring.tracker_runner import TrackerRunner
     from seesawml.monitoring.trackers import TrackerTask
-    from seesawml.training.unified import SourceBatchView
+    from seesawml.training.batch import SourceBatchView
 
     class _StubTracker(TrackerTask):
         kind = "stub"
@@ -1691,20 +1687,14 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
         def reset(self) -> None:
             self.last_logits = None
 
-    classifier = SimpleNamespace()
-    classifier._tasks = [
+    tasks = [
         SimpleNamespace(name="classification"),
         SimpleNamespace(name="classification__1"),
     ]
     primary_tr = _StubTracker(name="primary_acc")
     secondary_tr = _StubTracker(name="secondary_acc")
     secondary_tr.bound_task = "classification__1"
-    classifier.trackers = [primary_tr, secondary_tr]
-    classifier._tracker_composition = {}
-
-    classifier._resolve_tracker_task_name = UnifiedLightningModule._resolve_tracker_task_name.__get__(classifier)
-    classifier._convert_binary_logits = UnifiedLightningModule._convert_binary_logits.__get__(classifier)
-    classifier._update_trackers = UnifiedLightningModule._update_trackers.__get__(classifier)
+    runner = TrackerRunner([primary_tr, secondary_tr], tasks)  # type: ignore[arg-type]
 
     B = 4
     primary_logits = torch.randn(B, 9)
@@ -1725,7 +1715,7 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
         source_name_indices=torch.zeros(B, dtype=torch.long),
     )
 
-    classifier._update_trackers(logits_dict, view)
+    runner.update(logits_dict, view)
 
     assert primary_tr.last_logits is not None
     assert secondary_tr.last_logits is not None
@@ -1737,6 +1727,7 @@ def test_per_task_tracker_unknown_bound_task_raises() -> None:
     """A tracker bound to a non-existent task name fails loudly."""
     from types import SimpleNamespace
 
+    from seesawml.monitoring.tracker_runner import TrackerRunner
     from seesawml.monitoring.trackers import TrackerTask
 
     class _StubTracker(TrackerTask):
@@ -1751,13 +1742,12 @@ def test_per_task_tracker_unknown_bound_task_raises() -> None:
 
         def reset(self): ...
 
-    classifier = SimpleNamespace()
-    classifier._tasks = [SimpleNamespace(name="classification")]
     bad_tr = _StubTracker(name="bad")
     bad_tr.bound_task = "no_such_task"
+    runner = TrackerRunner([bad_tr], [SimpleNamespace(name="classification")])  # type: ignore[list-item]
 
     with pytest.raises(ValueError, match="not in registered tasks"):
-        UnifiedLightningModule._resolve_tracker_task_name(classifier, bad_tr)  # type: ignore[arg-type]
+        runner.task_name_of(bad_tr)
 
 
 def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:

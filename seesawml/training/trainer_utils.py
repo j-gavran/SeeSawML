@@ -424,6 +424,31 @@ def _is_distributed_run(experiment_conf: Any) -> bool:
     return _available_device_count(experiment_conf) > 1
 
 
+def validate_at_epoch_end(trainer: L.Trainer) -> None:
+    """Make a trainer also validate at the end of every training epoch.
+
+    With `val_check_interval` Lightning validates every N training batches, counted over the whole run, and not
+    when an epoch ends. The trackers with `on_epoch_end: true` then never run. This adds one validation after the
+    last batch of every epoch. A validation of the interval that falls on that batch is not run twice.
+
+    Parameters
+    ----------
+    trainer : L.Trainer
+        The trainer to change. Its validations of `val_check_interval` stay as they are.
+    """
+    epoch_loop = trainer.fit_loop.epoch_loop
+    should_check_val = epoch_loop._should_check_val_fx
+
+    def should_check_val_or_epoch_end(data_fetcher: Any) -> bool:
+        if should_check_val(data_fetcher):
+            return True
+
+        # the last batch of the epoch, the test of `UnifiedLightningModule.on_validation_start`
+        return epoch_loop._should_check_val_epoch() and epoch_loop._num_ready_batches_reached()
+
+    epoch_loop._should_check_val_fx = should_check_val_or_epoch_end  # type: ignore[method-assign]
+
+
 def get_trainer(
     experiment_conf: DictConfig,
     training_conf: DictConfig,
@@ -504,5 +529,8 @@ def get_trainer(
         limit_val_batches=experiment_conf.get("limit_val_batches", None),
         profiler=profiler,
     )
+
+    if val_check_interval is not None:
+        validate_at_epoch_end(trainer)
 
     return trainer

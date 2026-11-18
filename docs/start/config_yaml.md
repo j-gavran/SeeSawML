@@ -109,7 +109,7 @@ OmegaConf built-ins:
 | `check_eval_n_epoch` | `1` | Run validation every N epochs. |
 | `check_metrics_n_epoch` | `1` | Run the trackers (`trackers_config`) on every Nth validation epoch. `null` never runs them during training, which saves their time in short runs like a tuning study. The validation loss is logged either way. |
 | `plot_metrics_n_epoch` | `1` | Draw the tracker plots every N epochs. Plots come only on epochs that also run the trackers, so with `check_metrics_n_epoch: 2` and `plot_metrics_n_epoch: 3` they come every 6 epochs. `null` never plots during training but still logs the tracker metrics. |
-| `val_check_interval` | `null` | Step-based validation interval. When set, overrides `check_eval_n_epoch`. |
+| `val_check_interval` | `null` | Validate every N training steps. When set, overrides `check_eval_n_epoch`. A validation also runs at the end of every epoch, which is where the trackers with [`on_epoch_end: true`](../config/trackers.md#common-fields) run. |
 | `num_sanity_val_steps` | `0` | Number of sanity validation steps before training starts. |
 | `refresh_rate` | `10` | How many times a second the progress panel is redrawn. |
 | `log_every_n_steps` | `null` | Log metrics to MLflow / Comet every N steps. When `null`, Lightning's default applies. |

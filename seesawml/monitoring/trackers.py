@@ -35,6 +35,10 @@ class TrackerTask(Metric):
     # the kinds that can read the corrected scores
     supports_remove_priors: bool = False
 
+    # `on_epoch_end: false` in the YAML, set by the builder: the tracker also runs in the validations that
+    # `val_check_interval` adds within an epoch, by default it runs only in the one that ends the epoch
+    on_epoch_end: bool = True
+
     # set by the tracker: it reads the classifier without the class weights of its loss, whose softmax is the
     # posterior of the event counts
     remove_class_weights: bool = False
@@ -162,6 +166,7 @@ class TrackerBuilder:
             kind = cfg.pop("kind", None)
             bound_task = cfg.pop("task", None)
             remove_priors = bool(cfg.pop("remove_priors", False))
+            on_epoch_end = bool(cfg.pop("on_epoch_end", True))
 
             if kind is None:
                 raise ValueError(f"Tracker {instance_name!r}: missing `kind`.")
@@ -186,6 +191,7 @@ class TrackerBuilder:
             cfg.setdefault("name", instance_name)
             tracker = tracker_cls(**cfg)
             tracker.remove_priors = remove_priors
+            tracker.on_epoch_end = on_epoch_end
 
             if bound_task is not None:
                 tracker.bound_task = str(bound_task)

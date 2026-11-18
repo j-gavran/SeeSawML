@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import torch
+from omegaconf import DictConfig, OmegaConf
 from pytorch_optimizer import get_supported_optimizers, load_optimizer
 from torch.nn.parameter import Parameter
 from torch.optim._muon import _adjust_lr
@@ -314,3 +315,54 @@ def select_nn_optimizer(
     optimizer = get_optimizer(optimizer_name, prefer_torch=True)
 
     return optimizer(parameters, **optimizer_params)
+
+
+def build_optimizer(
+    model: torch.nn.Module,
+    opt_cfg: DictConfig,
+    prefix_of: Callable[[str], str] | None = None,
+) -> torch.optim.Optimizer:
+    """Build the optimizer of the `training.optimizer` block for the parameters of a model.
+
+    The parameters go into the groups of `split_no_decay_param_groups` for `no_decay_1d`, for Muon and for a
+    finetune schedule. Otherwise the optimizer gets them as one group.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        The model whose parameters the optimizer updates.
+    opt_cfg : DictConfig
+        The `training.optimizer` block: `optimizer_name`, `optimizer_params` and `no_decay_1d`.
+    prefix_of : Callable[[str], str] | None
+        Maps a parameter name to its block in a finetune schedule. `None` without a schedule.
+
+    Returns
+    -------
+    torch.optim.Optimizer
+        The optimizer named by `optimizer_name`, built with `optimizer_params`.
+    """
+    optimizer_params_src = opt_cfg.get("optimizer_params", None)
+    optimizer_params: dict[str, Any] | None = None
+    if optimizer_params_src is not None:
+        optimizer_params = OmegaConf.to_container(optimizer_params_src, resolve=True)  # type: ignore[assignment]
+
+    no_decay_1d = bool(opt_cfg.get("no_decay_1d", False))
+    if optimizer_params is not None and "no_decay_1d" in optimizer_params:
+        no_decay_1d = bool(optimizer_params.pop("no_decay_1d")) or no_decay_1d
+
+    is_muon = str(opt_cfg.optimizer_name).lower() == "muon"
+
+    params_or_groups: Iterator[Parameter] | list[dict[str, Any]]
+    if no_decay_1d or is_muon or prefix_of is not None:
+        wd = float(optimizer_params.get("weight_decay", 0.0)) if optimizer_params else 0.0
+        params_or_groups = split_no_decay_param_groups(
+            model,
+            weight_decay=wd,
+            no_decay_1d=no_decay_1d,
+            prefix_of=prefix_of,
+            muon=is_muon,
+        )
+    else:
+        params_or_groups = model.parameters()
+
+    return select_nn_optimizer(opt_cfg.optimizer_name, params_or_groups, optimizer_params)

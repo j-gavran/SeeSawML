@@ -50,7 +50,7 @@ from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.registry import ensure_processors_registered
-from seesawml.training.unified import model_inputs
+from seesawml.training.batch import model_inputs
 from seesawml.utils.k_folding import KFolding
 
 # per sample: eventWeight, met and the jagged el_pt of each event; the same sample in two directories is one group

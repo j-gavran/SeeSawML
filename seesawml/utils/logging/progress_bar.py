@@ -10,7 +10,7 @@ from lightning.pytorch.trainer import Trainer
 from rich.console import RenderableType
 from rich.progress import TaskID
 
-from seesawml.training.unified import iter_combined_batch
+from seesawml.training.batch import iter_combined_batch
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import ThroughputColumn

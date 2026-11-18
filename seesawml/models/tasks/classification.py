@@ -25,7 +25,7 @@ class ClassificationTask(Task):
     * `use_2d_weights` (the per-event weight `w_2d` of `Weights2DProcessor`)
 
     `source_weights` (per-name gradient balance) is owned by the trainer
-    and applied at the cross-source aggregation in `_step`.
+    and applied at the cross-source aggregation in `_run_sources`.
     """
 
     name = "classification"

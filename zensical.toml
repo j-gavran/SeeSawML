@@ -116,7 +116,9 @@ nav = [
       { Tasks = "api/models/tasks.md" },
     ] },
     { Monitoring = [
+      { Diagnostics = "api/monitoring/diagnostics.md" },
       { "Tracker Plotting" = "api/monitoring/tracker_plotting.md" },
+      { "Tracker Runner" = "api/monitoring/tracker_runner.md" },
       { "Tracker Tasks" = "api/monitoring/tracker_tasks.md" },
       { Trackers = "api/monitoring/trackers.md" },
       { "Weight Regression Plotting" = "api/monitoring/weight_regression_plotting.md" },
@@ -139,6 +141,7 @@ nav = [
       { "Renumber Piles" = "api/scripts/renumber_piles.md" },
     ] },
     { Training = [
+      { Batch = "api/training/batch.md" },
       { "Class Weights" = "api/training/class_weights.md" },
       { EMA = "api/training/ema.md" },
       { Finetune = "api/training/finetune.md" },
@@ -148,6 +151,7 @@ nav = [
       { "MC Weights" = "api/training/mc_weights.md" },
       { Optimizers = "api/training/optimizers.md" },
       { Pretrained = "api/training/pretrained.md" },
+      { "Probe Gradients" = "api/training/probe_gradients.md" },
       { "Source Weights" = "api/training/source_weights.md" },
       { Train = "api/training/train.md" },
       { "Trainer Utils" = "api/training/trainer_utils.md" },

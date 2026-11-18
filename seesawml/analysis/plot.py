@@ -60,10 +60,10 @@ from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManage
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
+from seesawml.training.batch import model_inputs
 from seesawml.training.train import load_checkpoint
 from seesawml.training.train_kfold import fold_run_name
 from seesawml.training.trainer_utils import resolve_device_list
-from seesawml.training.unified import model_inputs
 from seesawml.utils.k_folding import KFolding, KFoldingManager
 from seesawml.utils.logging import logger
 
