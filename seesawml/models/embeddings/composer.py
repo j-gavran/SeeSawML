@@ -207,7 +207,7 @@ class Composer(nn.Module):
                 raise KeyError(
                     f"Composer: no nn_scaler for source_name={source_name!r}. "
                     f"Known sources: {sorted(self.nn_scalers.keys())}. "
-                    f"Check `inference.source_name` (or training source list) matches the scaler keys exactly."
+                    f"Check `inference.source_names` (or training source list) matches the scaler keys exactly."
                 )
 
             batch = self.nn_scalers[source_name](batch)

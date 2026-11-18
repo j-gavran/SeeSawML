@@ -12,24 +12,26 @@ build-image:
   before_script:
     - printf '[storage]\ndriver = "vfs"\n' > "$CONTAINERS_STORAGE_CONF"
     - buildah login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - dnf -y install skopeo
   script:
-    # Build the image with both tags
-    - buildah bud -t $DOCKER_IMAGE_TAG -t $DOCKER_IMAGE .
-    # Push both tags to registry
-    - buildah push $DOCKER_IMAGE_TAG
-    - buildah push $DOCKER_IMAGE
+    # Commit straight to the registry,
+    - buildah bud -t docker://$DOCKER_IMAGE_TAG .
+    # Add the latest tag in the registry
+    - skopeo copy --src-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" --dest-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" docker://$DOCKER_IMAGE_TAG docker://$DOCKER_IMAGE
   rules:
     - if: '$CI_PROJECT_NAMESPACE != "ijs-f9-ljubljana"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         - Dockerfile
+        - .gitlab/.ci-build.yaml
         - docker/**/*
         - pyproject.toml
         - uv.lock
     - if: '$CI_COMMIT_BRANCH'
       changes:
         - Dockerfile
+        - .gitlab/.ci-build.yaml
         - docker/**/*
         - pyproject.toml
         - uv.lock

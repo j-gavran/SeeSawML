@@ -3,8 +3,6 @@ import glob
 import json
 import os
 import re
-import shutil
-import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -347,10 +345,6 @@ class ONNXExporter:
         Optional held-out fold of a cross validation.
     n_folds : int
         Optional number of folds `fold` was one of.
-    config_yaml : str or pathlib.Path
-        Optional path to the run's resolved `config.yaml` (written next to the
-        checkpoint at train time). When it exists it is copied into each export
-        bundle alongside the `.onnx` and `_metadata.json`.
     opset : int
         ONNX opset version to target.
     dummy_batch_size : int
@@ -374,7 +368,6 @@ class ONNXExporter:
         training_yields: dict[str, float] | None = None,
         fold: int | None = None,
         n_folds: int | None = None,
-        config_yaml: str | Path | None = None,
         opset: int = _DEFAULT_OPSET,
         dummy_batch_size: int = 2,
         wrapper: InferenceWrapper | None = None,
@@ -384,7 +377,6 @@ class ONNXExporter:
         self.backbone = backbone
         self.inference_cfg = inference_cfg
         self.output_dir = Path(output_dir)
-        self.config_yaml = Path(config_yaml) if config_yaml is not None else None
         self.opset = int(opset)
         self.dummy_batch_size = int(dummy_batch_size)
 
@@ -476,42 +468,25 @@ class ONNXExporter:
 
         return [float(z) for z in row[0].tolist()]
 
-    def _make_dir(self, name: str) -> Path:
-        """Create a fresh, timestamped directory under `output_dir` for this export."""
-        bundle_dir = self.output_dir / f"{name}_{time.strftime('%Y%m%d_%H%M%S')}"
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        return bundle_dir
+    def export(self, name: str) -> Path:
+        """Run torch.onnx.export and write the metadata into `output_dir`.
 
-    def _copy_config_yaml(self, bundle_dir: Path, name: str) -> None:
-        """Copy the run's resolved `config.yaml` into the bundle, if it exists."""
-        if self.config_yaml is None:
-            return
-
-        if not self.config_yaml.exists():
-            logger.warning(f"No resolved config at {self.config_yaml}, skipping the config copy.")
-            return
-
-        dst = bundle_dir / f"{name}.yaml"
-        shutil.copyfile(self.config_yaml, dst)
-        logger.info(f"Wrote config: {dst}")
-        return
-
-    def export(self, name: str, timestamped: bool = True) -> Path:
-        """Run torch.onnx.export and write the metadata + resolved config into a fresh dir.
-
-        `timestamped=False` writes into `output_dir` itself, where the analysis reads the models. The files replace
-        those of an earlier export only once they pass the torch/onnxruntime check.
+        The files replace those of an earlier export with the same name only once they pass the torch/onnxruntime
+        check.
         """
-        bundle_dir = self._make_dir(name)
-        onnx_path = bundle_dir / f"{name}.onnx"
-        metadata_path = bundle_dir / f"{name}_metadata.json"
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        onnx_path = self.output_dir / f"{name}.onnx"
+        metadata_path = self.output_dir / f"{name}_metadata.json"
+
+        # hidden temporary files, renamed only after the check, so a failed export keeps the earlier one
+        onnx_tmp = self.output_dir / f".{onnx_path.name}.tmp"
+        metadata_tmp = self.output_dir / f".{metadata_path.name}.tmp"
 
         self.wrapper.eval()
-        device = (
-            next(self.wrapper.parameters()).device
-            if any(True for _ in self.wrapper.parameters())
-            else torch.device("cpu")
-        )
+
+        parameter = next(self.wrapper.parameters(), None)
+        device = torch.device("cpu") if parameter is None else parameter.device
 
         dummy_inputs = _build_dummy_inputs(
             self.inference_cfg,
@@ -547,7 +522,7 @@ class ONNXExporter:
             torch.onnx.export(
                 traced_module,
                 dummy_inputs,
-                str(onnx_path),
+                str(onnx_tmp),
                 input_names=input_names,
                 output_names=[output_name],
                 dynamic_axes=dynamic_axes,
@@ -567,32 +542,22 @@ class ONNXExporter:
             z_per_class=self._source_z_per_class(),
         )
 
-        with metadata_path.open("w") as f:
+        with metadata_tmp.open("w") as f:
             json.dump(metadata.to_dict() | self.extra_metadata, f, indent=2, sort_keys=True)
 
-        logger.info(f"Wrote model: {onnx_path}")
-        logger.info(f"Wrote metadata: {metadata_path}")
-
-        self._copy_config_yaml(bundle_dir, name)
-
         self._verify_onnx_match(
-            onnx_path=onnx_path,
+            onnx_path=onnx_tmp,
             traced_module=traced_module,
             dummy_inputs=dummy_inputs,
             input_names=input_names,
             output_name=output_name,
         )
 
-        if timestamped:
-            return onnx_path
+        onnx_tmp.replace(onnx_path)
+        metadata_tmp.replace(metadata_path)
+        logger.info(f"Wrote {onnx_path} and its metadata.")
 
-        for path in sorted(bundle_dir.iterdir()):
-            path.replace(self.output_dir / path.name)
-
-        bundle_dir.rmdir()
-        logger.info(f"Moved the checked export into {self.output_dir}")
-
-        return self.output_dir / onnx_path.name
+        return onnx_path
 
     @staticmethod
     def _verify_onnx_match(
@@ -641,7 +606,7 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
         "--name",
         type=str,
         default=None,
-        help="Base name of the exported files.",
+        help="Base name of the exported files (default: `experiment_config.experiment_name`).",
     )
     parser.add_argument(
         "--opset",
@@ -662,13 +627,6 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
         default="best",
         help="The checkpoint of a run directory: the best monitored value of the top-k files, or last.ckpt "
         "(default: best).",
-    )
-    parser.add_argument(
-        "--sources",
-        nargs="+",
-        type=str,
-        default=None,
-        help="Sources to export, one graph each (default: `backbone_config.inference.source_name`).",
     )
 
 
@@ -835,9 +793,6 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     else:
         ckpt_paths = resolve_checkpoints(args.checkpoints, args.checkpoint)
 
-    if args.name is not None and len(ckpt_paths) > 1:
-        raise ValueError(f"`--name` names the export of one checkpoint, got {len(ckpt_paths)} checkpoints.")
-
     found = f"Exporting {len(ckpt_paths)} checkpoints:"
     for ckpt_path in ckpt_paths:
         found += f"\n  {ckpt_path}"
@@ -850,13 +805,21 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     inference_dct: dict[str, Any] = {str(k): v for k, v in inference_raw.items()}
 
-    sources: list[str] | None = args.sources
-    if sources is None:
-        source_name = inference_dct.get("source_name")
-        if source_name is None:
-            raise ValueError("Give `--sources` or `backbone_config.inference.source_name`.")
+    # one graph per source, by label: a list labels each source with its own name
+    source_names = inference_dct.pop("source_names", None)
+    sources: dict[str, str] = {}
+    if isinstance(source_names, list):
+        for source in source_names:
+            sources[str(source)] = str(source)
+    elif isinstance(source_names, dict):
+        for label, source in source_names.items():
+            sources[str(label)] = str(source)
 
-        sources = [str(source_name)]
+    if not sources:
+        raise ValueError("Set `backbone_config.inference.source_names`.")
+
+    base_name = args.name if args.name is not None else str(cfg.experiment_config.experiment_name)
+    exported: set[str] = set()
 
     for ckpt_path in ckpt_paths:
         model = load_checkpoint(str(ckpt_path), disable_compile=True, disable_trackers=True)
@@ -893,16 +856,11 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         if output_dir is None:
             output_dir = str(ckpt_path.parent / "onnx")
 
-        # the run directory names the exports of its checkpoint
-        base_name = args.name if args.name is not None else ckpt_path.parent.name
-
         folding = resolve_checkpoint_k_folding(model.hparams)
         if folding is not None:
             logger.info(f"ONNX export: the checkpoint holds {folding.describe()}, writing it into the metadata.")
 
-        config_yaml = ckpt_path.parent / "config.yaml"
-
-        for source in sources:
+        for label, source in sources.items():
             inference_cfg = InferenceConfig.from_embedders(embedders_cfg, inference_dct | {"source_name": source})
 
             if not composer_max_tokens and inference_cfg.jagged:
@@ -910,7 +868,16 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
             label_task = inference_cfg.task
 
-            name = f"{base_name}_{inference_cfg.source_name}_{label_task}"
+            # <name>.<label>.fold<k>, the task is in the metadata as task_name
+            name = f"{base_name}.{label}"
+            if folding is not None:
+                name += f".fold{folding.current_fold}"
+
+            # a new export replaces an older one, but not one of the same command
+            if name in exported:
+                raise ValueError(f"Two checkpoints export to {name}.")
+
+            exported.add(name)
 
             class_labels = resolve_class_labels(model_conf, label_task)
             if not class_labels and inference_cfg.num_classes is not None:
@@ -932,8 +899,8 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 training_yields=training_yields,
                 fold=folding.current_fold if folding is not None else None,
                 n_folds=folding.n_folds if folding is not None else None,
-                config_yaml=config_yaml,
                 opset=args.opset,
+                extra_metadata={"source_label": label},
             )
             exporter.export(name)
 

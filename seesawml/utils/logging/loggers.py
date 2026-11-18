@@ -59,7 +59,7 @@ class LoggerSettings:
     # a file has no terminal width, so the origin is pushed to this column instead
     file_width: int = 140
 
-    quiet_libraries: tuple[str, ...] = ("matplotlib",)
+    quiet_libraries: tuple[str, ...] = ("matplotlib", "numexpr")
     noise: tuple[str, ...] = ("\N{ELECTRIC LIGHT BULB} Tip",)
 
     level_styles: dict[str, str] = field(

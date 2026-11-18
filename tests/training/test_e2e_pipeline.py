@@ -163,7 +163,7 @@ def _full_cfg(
 def _inference_cfg() -> dict[str, Any]:
     """`backbone_config.inference` for ONNX export. Matches the unscaled embedders."""
     return {
-        "source_name": "2L_Run2",
+        "source_names": {"Run2": "2L_Run2"},
         "task": "classification",
         "num_classes": len(_CLASSES),
         "modality_overrides": {
@@ -270,6 +270,7 @@ def test_full_cli_pipeline_e2e(
     assert ckpt_dir.is_dir(), f"train stage: checkpoint dir missing {ckpt_dir}"
     ckpts = sorted(ckpt_dir.glob("*.ckpt"))
     assert ckpts, f"train stage: no .ckpt files under {ckpt_dir}"
+    assert (ckpt_dir / "metrics.csv").is_file(), f"train stage: no metrics.csv under {ckpt_dir}"
 
     # The trainer always saves `last.ckpt`; prefer it for downstream stages.
     last_ckpt = ckpt_dir / "last.ckpt"
@@ -317,20 +318,13 @@ def test_full_cli_pipeline_e2e(
         opset=17,
         checkpoints=None,
         checkpoint="best",
-        sources=None,
     )
     _onnx_export_run(cfg_for_onnx, onnx_args)
 
-    # the export tags the base name with the configured source_name and task, and
-    # writes a fresh timestamped bundle dir (`<stem>_<timestamp>/`) per call
-    export_stem = f"e2e_model_{inference_block['source_name']}_{inference_block['task']}"
-    bundle_dirs = sorted(p for p in onnx_out.glob(f"{export_stem}_*") if p.is_dir())
-    assert bundle_dirs, f"onnx-export: no bundle dir matching {export_stem}_* under {onnx_out}"
-    bundle_dir = bundle_dirs[-1]
-
-    onnx_file = bundle_dir / f"{export_stem}.onnx"
+    # <name>.<label>, no fold without k-folding, written into the output directory itself
+    onnx_file = onnx_out / "e2e_model.Run2.onnx"
     assert onnx_file.is_file(), f"onnx-export: file missing {onnx_file}"
-    metadata_file = bundle_dir / f"{export_stem}_metadata.json"
+    metadata_file = onnx_out / "e2e_model.Run2_metadata.json"
     assert metadata_file.is_file(), f"onnx-export: metadata missing {metadata_file}"
 
     # ------------------------------------------------------------------
@@ -357,6 +351,7 @@ def test_full_cli_pipeline_e2e(
         metadata = json.load(f)
     assert "class_labels" in metadata, "onnx-export: metadata missing class_labels"
     assert "feature_names" in metadata, "onnx-export: metadata missing feature_names"
+    assert metadata["source_name"] == "2L_Run2" and metadata["source_label"] == "Run2"
     assert metadata.get("model_type") == "jagged", (
         f"onnx-export: metadata missing model_type=jagged, got {metadata.get('model_type')!r}"
     )

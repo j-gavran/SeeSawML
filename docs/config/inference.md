@@ -10,13 +10,13 @@ model, and composes a weight head with `analysis_config.plot.weight_task`.
 
 ## `onnx-export`
 
-The command [`seesawml onnx-export`](../start/run.md#seesawml-onnx-export) writes two files:
-an ONNX graph for one source and one task, and a JSON metadata file next to it.
+The command [`seesawml onnx-export`](../start/run.md#seesawml-onnx-export) writes two files for each source in
+`source_names`: an ONNX graph for that source and one task, and a JSON metadata file next to it.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `source_name` | (required without `--sources`) | The one source that the graph is conditioned on. Must match a `name` in `dataset_config.sources`. The export resolves it to a `source_id` and writes both into the metadata file. `--sources` replaces it with a list of sources, one graph each. |
-| `source_id` | `null` | The id-keyed index of the source. `null` reads the ID of `source_name` from the model. If you set both, the two values must agree, or the export stops with an error. |
+| `source_names` | (required) | The sources to export, one graph each. Each must match a `name` in `dataset_config.sources`. Give a list, for example `[typeIIseesaw_2L_Run2, typeIIseesaw_2L_Run3]`, or a mapping from label to source, for example `{Run2: typeIIseesaw_2L_Run2}`. A list labels each source with its own name. The label names the files and goes into the metadata file as `source_label`. The export resolves each source to a `source_id` and writes both into the metadata file. |
+| `source_id` | `null` | The id-keyed index of the source. `null` reads the ID of each source from the model. If you set it, it must agree with the ID of each source, or the export stops with an error. |
 | `task` | (required) | The one task head to export. Must match a `name` or a `task_name` in `tasks_config.tasks`. The name goes into the metadata file as `task_name`. |
 | `num_classes` | `null` | The number of classes. An integer puts the softmax into the graph. `null` gives the raw logits. See the table below. |
 | `ml_mass` | `null` | A fixed mass hypothesis in GeV, written into the graph. The flat inputs must hold a column whose name contains `mlmass`, in any combination of capital and small letters. `null` gives no mass hypothesis. |

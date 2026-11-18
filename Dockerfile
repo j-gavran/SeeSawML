@@ -1,5 +1,5 @@
 # Use NVIDIA CUDA base image with Python for PyTorch GPU support
-FROM registry.cern.ch/docker.io/nvidia/cuda:13.3.0-runtime-ubuntu24.04
+FROM registry.cern.ch/docker.io/nvidia/cuda:13.3.0-base-ubuntu24.04
 
 # Set working directory
 WORKDIR /app

@@ -101,6 +101,7 @@ nav = [
     { Inference = [
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
+      { "Rucio Upload" = "api/inference/rucio_upload.md" },
       { "Top-k Model Average" = "api/inference/topk_model_average.md" },
       { Wrapper = "api/inference/wrapper.md" },
     ] },
@@ -117,6 +118,7 @@ nav = [
     ] },
     { Monitoring = [
       { Diagnostics = "api/monitoring/diagnostics.md" },
+      { "Export Metrics" = "api/monitoring/export_metrics.md" },
       { "Tracker Plotting" = "api/monitoring/tracker_plotting.md" },
       { "Tracker Runner" = "api/monitoring/tracker_runner.md" },
       { "Tracker Tasks" = "api/monitoring/tracker_tasks.md" },

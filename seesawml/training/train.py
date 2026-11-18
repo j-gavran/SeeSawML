@@ -11,6 +11,7 @@ from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.embeddings.composer import ComposerAux
+from seesawml.monitoring.export_metrics import export_metrics
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.pretrained import PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
@@ -256,6 +257,13 @@ def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Call
         if ckpt:
             logger.info(f"Loading weights from {ckpt} (no resume)")
         trainer.fit(model, dm)
+
+    if save_path and trainer.is_global_zero:
+        try:
+            written = export_metrics(Path(save_path), config.experiment_config)
+            logger.info(f"Wrote training metrics to {written}.")
+        except Exception as error:  # noqa: BLE001 - a failed metrics export must not fail a finished training
+            logger.warning(f"Failed to write training metrics: {type(error).__name__}: {error}")
 
     return trainer
 

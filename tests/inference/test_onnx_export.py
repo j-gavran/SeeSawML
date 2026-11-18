@@ -527,8 +527,8 @@ class TestRealBackboneExport:
         assert "fold" not in md
         assert "n_folds" not in md
 
-    def test_untimestamped_export_lands_in_output_dir(self, tmp_path: Path) -> None:
-        """`timestamped=False` moves the checked files into `output_dir` itself and leaves no other directory."""
+    def test_export_lands_in_output_dir(self, tmp_path: Path) -> None:
+        """The export writes the checked files into `output_dir` itself and leaves no temporary file or directory."""
         exporter = ONNXExporter(
             backbone=_make_real_particle_transformer(),
             inference_cfg=_real_jagged_only_cfg(),
@@ -536,14 +536,12 @@ class TestRealBackboneExport:
             composer_max_tokens={"jets": _MAX_OBJECTS},
         )
 
-        onnx_path = exporter.export("live", timestamped=False)
+        onnx_path = exporter.export("live")
 
         assert onnx_path == tmp_path / "live.onnx"
         assert sorted(path.name for path in tmp_path.iterdir()) == ["live.onnx", "live_metadata.json"]
 
-    def test_a_failed_check_keeps_the_previous_untimestamped_export(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_failed_check_keeps_the_previous_export(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """An export that fails the torch/onnxruntime check never replaces the model in `output_dir`."""
         (tmp_path / "live.onnx").write_bytes(b"previous model")
         exporter = ONNXExporter(
@@ -558,7 +556,7 @@ class TestRealBackboneExport:
 
         monkeypatch.setattr(exporter, "_verify_onnx_match", failed_check)
         with pytest.raises(AssertionError, match="disagree"):
-            exporter.export("live", timestamped=False)
+            exporter.export("live")
 
         assert (tmp_path / "live.onnx").read_bytes() == b"previous model"
 
@@ -1117,64 +1115,6 @@ class TestWrapperShapes:
         ort_out = sess.run(["probs"], ort_inputs)[0]
 
         np.testing.assert_allclose(torch_out, ort_out, atol=1e-4, rtol=1e-3)
-
-    def test_export_creates_bundle_dir_with_config(self, tmp_path: Path) -> None:
-        """Each export writes a fresh subdir holding the .onnx, _metadata.json and a copied config.yaml."""
-        cfg = _wrapper_shape_cfg(flat=False, jagged=True)
-        backbone = DummyBackbone(n_classes=_N_CLASSES).eval()
-        _warm_up_lazy(backbone, cfg)
-
-        # stand-in for the resolved config `seesawml train` writes next to the checkpoint
-        config_yaml = tmp_path / "config.yaml"
-        config_yaml.write_text("experiment_config:\n  run_name: unit_test\n")
-
-        exporter = ONNXExporter(
-            backbone=backbone,
-            inference_cfg=cfg,
-            output_dir=tmp_path,
-            composer_max_tokens={"jets": _MAX_OBJECTS},
-            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
-            config_yaml=config_yaml,
-        )
-
-        name = "bundle"
-        onnx_path = exporter.export(name)
-        bundle_dir = onnx_path.parent
-
-        # the bundle is a fresh subdirectory of output_dir, not output_dir itself
-        assert bundle_dir.is_dir()
-        assert bundle_dir != tmp_path
-        assert bundle_dir.parent == tmp_path
-
-        # all three artifacts live inside the bundle and share the export-name stem
-        assert (bundle_dir / f"{name}.onnx").is_file()
-        assert (bundle_dir / f"{name}_metadata.json").is_file()
-        copied = bundle_dir / f"{name}.yaml"
-        assert copied.is_file()
-        assert copied.read_text() == config_yaml.read_text()
-
-    def test_export_without_config_yaml_yields_two_file_bundle(self, tmp_path: Path) -> None:
-        """A missing config.yaml leaves a 2-file bundle (onnx + metadata) and does not crash."""
-        cfg = _wrapper_shape_cfg(flat=False, jagged=True)
-        backbone = DummyBackbone(n_classes=_N_CLASSES).eval()
-        _warm_up_lazy(backbone, cfg)
-
-        exporter = ONNXExporter(
-            backbone=backbone,
-            inference_cfg=cfg,
-            output_dir=tmp_path,
-            composer_max_tokens={"jets": _MAX_OBJECTS},
-            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
-            config_yaml=tmp_path / "does_not_exist.yaml",
-        )
-
-        name = "no_cfg"
-        onnx_path = exporter.export(name)
-        bundle_dir = onnx_path.parent
-
-        assert (bundle_dir / f"{name}.onnx").is_file()
-        assert (bundle_dir / f"{name}_metadata.json").is_file()
-        assert not (bundle_dir / f"{name}.yaml").exists()
 
 
 class TestMultiFlatExport:

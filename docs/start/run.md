@@ -107,7 +107,8 @@ Checkpoint behaviour is controlled by `backbone_config.checkpoint`:
 | `pretrained.path` set, `checkpoint.load` set, `continue_training: true` | Resume the finetune run, the architecture still follows the pretrained checkpoint, the transfer is not applied again. |
 | `pretrained.path` set, `checkpoint.load` set, `continue_training: false` | Error, drop one of the two. |
 
-Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`.
+Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`. At the end of the training, the
+run directory also gets `metrics.csv`: every value that the run logged to mlflow or comet.
 
 #### Reading the progress panel
 
@@ -303,25 +304,120 @@ Export a trained model as a single-source, single-task ONNX graph.
 |---|---|---|
 | `--checkpoints` | `backbone_config.checkpoint` | Run directories or `.ckpt` files to export. Glob patterns are allowed. |
 | `--checkpoint` | `best` | The checkpoint of a run directory: the best monitored value of the top-k files, or `last.ckpt`. A `.ckpt` file is exported as given. |
-| `--sources` | `backbone_config.inference.source_name` | Sources to export. Each source gives one graph. |
 | `-o` / `--output-dir` | `<run directory>/onnx` | Directory to write the `.onnx` file and metadata `.json`. |
-| `-n` / `--name` | the run directory name | Base name for the exported files. Use it only with one checkpoint. |
+| `-n` / `--name` | `experiment_config.experiment_name` | Base name for the exported files. |
 | `--opset` | `17` | ONNX opset version. |
 
-Writes `<name>_<source>_<task>.onnx` and `<name>_<source>_<task>_metadata.json` (class labels, feature names) into a
-timestamped directory. To export all the folds of a k-fold training for two sources:
+Each source in `backbone_config.inference.source_names` gives one graph. The export writes `<name>.<label>.fold<k>.onnx`
+and `<name>.<label>.fold<k>_metadata.json` (source, label, fold, task, class labels, feature names) into the output
+directory, for example `typeIIseesaw_multiclass_2L.Run2.fold9.onnx`. A checkpoint without k-folding gives
+`<name>.<label>.onnx`. A new export replaces the files of an earlier export with the same name, but only after it
+passes the torch/onnxruntime check. Two checkpoints of one command must not give the same name. To export all the folds
+of a k-fold training:
 
 ```bash
 seesawml --config-name typeIIseesaw_multiclass_2L onnx-export \
-    --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_2L_fold*" \
-    --sources typeIIseesaw_2L_Run2 typeIIseesaw_2L_Run3
+    --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_2L_fold*"
 ```
 
 The export uses the `backbone_config.inference` block of the config for all checkpoints, so export one channel at a time.
 
 !!! note "Overrides after a list flag"
-    `--checkpoints` and `--sources` take all the words that follow them. Put Hydra overrides before these flags, or
-    after `--`.
+    `--checkpoints` takes all the words that follow it. Put Hydra overrides before this flag, or after `--`.
+
+### `seesawml rucio-model-upload`
+
+Upload trained models to rucio. A model is one checkpoint, the resolved `config.yaml` and the training metrics of each of
+its runs, and optionally its ONNX files with their metadata files. Set up rucio first.
+
+!!! warning "Use rucio 35.6.0"
+    Set up rucio with `setupATLAS && lsetup "rucio 35.6.0"`. There are some issues with the newer versions that make the upload fail.
+
+!!! Example "Models with their ONNX files"
+
+    ```shell
+    setupATLAS && lsetup "rucio 35.6.0"
+    seesawml rucio-model-upload --tag TypeII.v4 --revision 1 --rse SIGNET_LOCALGROUPDISK --dry-run \
+        --onnx $ANALYSIS_ML_MODELS_DIR/onnx/typeIIseesaw_multiclass_*.onnx \
+        --checkpoints $ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_*_fold*
+    ```
+
+    The tag becomes a container with one container for each model. Each revision of a model is a dataset in it:
+
+    ```text
+    user.<account>.SeeSawML.<tag>                                   container, one per tag
+    └── user.<account>.SeeSawML.<tag>.<experiment>                  container, one per model
+        └── user.<account>.SeeSawML.<tag>.<experiment>.r<revision>  dataset, one per revision
+            ├── <dataset>.<label>.fold<k>.onnx                      one per source and fold
+            ├── <dataset>.<label>.fold<k>_metadata.json             the metadata of the ONNX file
+            ├── <dataset>.fold<k>.ckpt                              one per fold, for all sources
+            ├── <dataset>.fold<k>.yaml                              the config.yaml of the run
+            └── <dataset>.fold<k>.csv                               the metrics.csv of the run, if it has one
+    ```
+
+    `<dataset>` is the full name of the dataset. `<label>` is the `source_label` in the metadata of the ONNX file: its
+    label in `backbone_config.inference.source_names`. `<k>` is the fold that the run holds out, 0 without k-folding.
+    The upload makes these names. It does not use the names of the local files. With the command above and
+    `source_names: {Run2: typeIIseesaw_2L_Run2, Run3: typeIIseesaw_2L_Run3}`, the Run 2 ONNX file of fold 9 of the 2L
+    model is:
+
+    ```text
+    user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1.Run2.fold9.onnx
+    ```
+
+    The upload closes a dataset when it holds all its files, and only then attaches it to the container of its model.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--onnx PATH [PATH ...]` | none | ONNX files. Each `<name>.onnx` needs its `<name>_metadata.json` next to it. Leave out to upload only the checkpoints and configs. |
+| `--checkpoints DIR [DIR ...]` | required | The run directories, each with its `config.yaml`. |
+| `--checkpoint` | `best` | `best` is the top-k checkpoint with the best value of `training.monitor`. `last` is `last.ckpt`. Use the checkpoint that you exported. |
+| `-t`, `--tag TAG` | required | The release name, for example `TypeII.v4`. The container is `user.<account>.SeeSawML.<tag>`, from `$RUCIO_ACCOUNT`. |
+| `-r`, `--revision N` | required | The revision of the models. A rucio name can not be used again, so upload a changed model with a new revision. It goes into the container of the model, next to the older revisions. |
+| `--rse RSE` | required | The storage for the files, for example `SIGNET_LOCALGROUPDISK`. Your account needs a quota there. |
+| `--dry-run` | off | Show the checkpoints, the datasets and the files, upload nothing. |
+
+!!! Tip "Check the models"
+
+    List all tags and models, the models of a tag, the revisions of a model, the files of a revision and its rule:
+
+    ```shell
+    rucio list-dids --filter type=container 'user.jgavrano:user.jgavrano.SeeSawML.*'
+    rucio list-content user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4
+    rucio list-content user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L
+    rucio list-files user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1
+    rucio list-rules user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1
+    ```
+
+!!! Tip "Download the models"
+
+    Download one revision of a model, all revisions of a model, or all models of a tag:
+
+    ```shell
+    rucio download user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1
+    rucio download user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L
+    rucio download user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4
+    ```
+
+    `rucio download` puts all files into one directory with the name of the DID that you give. It does not make the
+    nested directories of the containers. The file names tell the models, revisions, sources and folds apart.
+
+!!! Tip "Delete the models"
+
+    The upload puts one rule on each dataset. Delete that rule to free the space:
+
+    ```shell
+    rucio delete-rule --rses SIGNET_LOCALGROUPDISK user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1
+    ```
+
+    To remove the entries from the catalogue too, erase each dataset, then the container of the model and the
+    container of the tag:
+
+    ```shell
+    rucio erase user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L.r1
+    rucio erase user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4.typeIIseesaw_multiclass_2L
+    rucio erase user.jgavrano:user.jgavrano.SeeSawML.TypeII.v4
+    ```
 
 ### `seesawml plot`
 
