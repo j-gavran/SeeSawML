@@ -427,9 +427,9 @@ def _is_distributed_run(experiment_conf: Any) -> bool:
 def validate_at_epoch_end(trainer: L.Trainer) -> None:
     """Make a trainer also validate at the end of every training epoch.
 
-    With `val_check_interval` Lightning validates every N training batches, counted over the whole run, and not
-    when an epoch ends. The trackers with `on_epoch_end: true` then never run. This adds one validation after the
-    last batch of every epoch. A validation of the interval that falls on that batch is not run twice.
+    With `val_check_interval` Lightning validates every N training batches of an epoch, and not when the epoch ends.
+    The trackers with `on_epoch_end: true` then never run. This adds one validation after the last batch of every
+    epoch. A validation of the interval that falls on that batch is not run twice.
 
     Parameters
     ----------
@@ -476,7 +476,8 @@ def get_trainer(
         check_val_every_n_epoch = experiment_conf.check_eval_n_epoch
     else:
         logger.info(f"Setting val_check_interval to {val_check_interval}.")
-        check_val_every_n_epoch = None
+        # count the interval within each epoch, so every epoch gets the same validations
+        check_val_every_n_epoch = 1
 
     # `experiment_config.profiler` (optional) selects a Lightning profiler:
     #   - "simple"   per-action wallclock summary (recommended for first cut)

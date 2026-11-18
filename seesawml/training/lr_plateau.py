@@ -13,7 +13,8 @@ class LRPlateauTrigger(L.Callback):
     ----------
     mode : str
         `cooldown` fires once and hands the rest of the run to the scheduler's decay
-        phase. The run stops at the first validation after the decay phase. `drop`
+        phase. The run stops at the first validation after the decay phase, which is
+        then the last validation of the run and runs every tracker. `drop`
         stays armed and multiplies the stable learning rate by `factor` on every stall
         (ReduceLROnPlateau style, but keeping the warmup phase).
     monitor : str
@@ -118,21 +119,27 @@ class LRPlateauTrigger(L.Callback):
 
         return value > self._best + self.min_delta
 
-    def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
-        if trainer.sanity_checking:
+    def on_validation_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        """End the run with this validation if a fired cooldown has finished its decay phase.
+
+        It stops here and not at the end of the validation: Lightning calls this before the module's own
+        `on_validation_start`, which then sees `should_stop` and runs every tracker in the last validation.
+        """
+        if trainer.sanity_checking or self._armed:
             return None
 
-        # a fired cooldown ends the run at the first validation after its decay phase
-        if not self._armed:
-            scheduler = self._scheduler
-            if scheduler is None or scheduler.decay_start_step is None or scheduler.decay_steps is None:
-                return None
+        scheduler = self._scheduler
+        if scheduler is None or scheduler.decay_start_step is None or scheduler.decay_steps is None:
+            return None
 
-            decay_end = scheduler.decay_start_step + scheduler.decay_steps
-            if trainer.global_step >= decay_end:
-                logger.info(f"lr_plateau: the WSD cooldown ended at step {decay_end}, stopping the run.")
-                trainer.should_stop = True
+        decay_end = scheduler.decay_start_step + scheduler.decay_steps
+        if trainer.global_step >= decay_end:
+            logger.info(f"lr_plateau: the WSD cooldown ended at step {decay_end}, stopping the run.")
+            trainer.should_stop = True
 
+    def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        # a fired cooldown no longer watches the monitor, `on_validation_start` ends the run
+        if trainer.sanity_checking or not self._armed:
             return None
 
         # under DDP every rank runs this

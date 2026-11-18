@@ -1,12 +1,19 @@
 """Tests for the plateau-driven LR triggers used by unbounded (WSD) runs."""
 
+from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import lightning as L
 import pytest
 import torch
+from lightning.pytorch.utilities.types import OptimizerLRScheduler
+from omegaconf import OmegaConf
 from seesawml.training.lr_plateau import LRPlateauTrigger
 from seesawml.training.lr_schedulers import WSDScheduler
+from seesawml.training.trainer_utils import get_trainer
+from torch.utils.data import DataLoader, IterableDataset
 
 
 def _wsd_scheduler() -> WSDScheduler:
@@ -30,6 +37,8 @@ def _trainer(scheduler: object, global_step: int = 0) -> MagicMock:
 
 
 def _validate(trigger: LRPlateauTrigger, trainer: MagicMock, value: float) -> None:
+    """Run the hooks of one validation, in the order Lightning calls them."""
+    trigger.on_validation_start(trainer, MagicMock())
     trainer.callback_metrics["val_metrics/loss"] = torch.tensor(value)
     trigger.on_validation_end(trainer, MagicMock())
 
@@ -106,6 +115,20 @@ class TestCooldownMode:
 
         trainer.global_step = 600
         _validate(trigger, trainer, 0.9)
+        assert trainer.should_stop is True
+
+    def test_the_stop_is_set_before_the_module_starts_the_last_validation(self) -> None:
+        # the module reads `should_stop` in its own `on_validation_start`, which Lightning calls after this one
+        scheduler = _wsd_scheduler()
+        trigger = LRPlateauTrigger(mode="cooldown", patience=1)
+        trainer = _trainer(scheduler, global_step=500)
+        trainer.should_stop = False
+        trigger.on_train_start(trainer, MagicMock())
+        _validate(trigger, trainer, 1.0)
+        _validate(trigger, trainer, 1.1)
+
+        trainer.global_step = 600
+        trigger.on_validation_start(trainer, MagicMock())
         assert trainer.should_stop is True
 
     def test_improvement_resets_the_counter(self) -> None:
@@ -238,3 +261,75 @@ class TestResume:
 
         _validate(resumed, _trainer(resumed_scheduler, global_step=200), 5.0)
         assert _decay_start(resumed_scheduler) is None
+
+
+class _Batches(IterableDataset):
+    """A dataset without a length, like the pile loaders of a training."""
+
+    def __init__(self, n_batches: int) -> None:
+        self.n_batches = n_batches
+
+    def __iter__(self) -> Iterator[torch.Tensor]:
+        for _ in range(self.n_batches):
+            yield torch.ones(2)
+
+
+class _StallingModule(L.LightningModule):
+    """A module whose validation loss never improves, so the cooldown fires at the second validation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.zeros(()))
+        # for every validation: the epoch, the training batches done in it, and `should_stop` at its start
+        self.validations: list[tuple[int, int, bool]] = []
+
+    def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
+        return (self.weight * batch).sum()
+
+    def validation_step(self, batch: torch.Tensor, batch_idx: int) -> None:
+        self.log("val_metrics/loss", torch.tensor(1.0))
+
+    def on_validation_start(self) -> None:
+        ready = self.trainer.fit_loop.epoch_loop.batch_progress.current.ready
+        self.validations.append((self.current_epoch, ready, bool(self.trainer.should_stop)))
+
+    def configure_optimizers(self) -> OptimizerLRScheduler:
+        optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+        scheduler = WSDScheduler(optimizer, warmup_steps=1, max_lr=0.1, decay_steps=4, final_lr=1e-3)
+        return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+
+def test_a_cooldown_ending_within_an_epoch_stops_at_a_validation_that_starts_with_should_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last validation of the run starts with `should_stop` set, so the module runs every tracker in it."""
+    # the default checkpoint callback of Lightning writes into the working directory
+    monkeypatch.chdir(tmp_path)
+    experiment_conf = OmegaConf.create(
+        {
+            "accelerator": "cpu",
+            "devices": 1,
+            "precision": "32-true",
+            "log_every_n_steps": 1,
+            "num_sanity_val_steps": 0,
+            "check_eval_n_epoch": 1,
+            "val_check_interval": 2,
+            "async_checkpointing": False,
+        }
+    )
+    trigger = LRPlateauTrigger(mode="cooldown", patience=1)
+    trainer = get_trainer(experiment_conf, OmegaConf.create({"max_epochs": 5}), False, [trigger])  # type: ignore[arg-type]
+
+    module = _StallingModule()
+    trainer.fit(module, DataLoader(_Batches(7), batch_size=None), DataLoader(_Batches(1), batch_size=None))
+
+    # 7 batches per epoch, validations every 2 batches and at the end. The cooldown fires at step 4 and decays
+    # until step 8, so the epoch end at 7 is still inside it, and the run stops at batch 2 of the second epoch.
+    assert module.validations == [
+        (0, 2, False),
+        (0, 4, False),
+        (0, 6, False),
+        (0, 7, False),
+        (1, 2, True),
+    ]
+    assert trainer.global_step == 9

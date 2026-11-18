@@ -1,9 +1,18 @@
 from collections.abc import Iterator
+from pathlib import Path
 
 import lightning as L
+import pytest
 import torch
-from seesawml.training.trainer_utils import validate_at_epoch_end
+from omegaconf import OmegaConf
+from seesawml.training.trainer_utils import get_trainer
 from torch.utils.data import DataLoader, IterableDataset
+
+
+@pytest.fixture(autouse=True)
+def _run_in_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the default checkpoint callback of Lightning writes into the working directory
+    monkeypatch.chdir(tmp_path)
 
 
 class _Batches(IterableDataset):
@@ -40,50 +49,48 @@ class _Module(L.LightningModule):
         return torch.optim.SGD(self.parameters(), lr=0.1)
 
 
-def _fit(val_check_interval: int, at_epoch_end: bool) -> list[tuple[int, int, bool]]:
-    """Fit two epochs of 7 batches, validating every `val_check_interval` batches as `get_trainer` sets it up."""
-    module = _Module()
-    trainer = L.Trainer(
-        max_epochs=2,
-        accelerator="cpu",
-        devices=1,
-        logger=False,
-        enable_checkpointing=False,
-        enable_progress_bar=False,
-        enable_model_summary=False,
-        num_sanity_val_steps=0,
-        val_check_interval=val_check_interval,
-        check_val_every_n_epoch=None,
+def _fit(val_check_interval: int | None) -> list[tuple[int, int, bool]]:
+    """Fit two epochs of 7 batches with the trainer of `get_trainer` and return its validations."""
+    experiment_conf = OmegaConf.create(
+        {
+            "accelerator": "cpu",
+            "devices": 1,
+            "precision": "32-true",
+            "log_every_n_steps": 1,
+            "num_sanity_val_steps": 0,
+            "check_eval_n_epoch": 1,
+            "val_check_interval": val_check_interval,
+            "async_checkpointing": False,
+        }
     )
-    if at_epoch_end:
-        validate_at_epoch_end(trainer)
+    training_conf = OmegaConf.create({"max_epochs": 2})
+    trainer = get_trainer(experiment_conf, training_conf, experiment_logger=False, callbacks=[])  # type: ignore[arg-type]
 
+    module = _Module()
     trainer.fit(module, DataLoader(_Batches(7), batch_size=None), DataLoader(_Batches(2), batch_size=None))
 
     return module.validations
 
 
-def test_lightning_alone_does_not_validate_at_the_end_of_an_epoch() -> None:
-    # every 3 batches of the whole run: batches 3 and 6 of the first epoch, 2 and 5 of the second
-    assert _fit(val_check_interval=3, at_epoch_end=False) == [
-        (0, 3, False),
-        (0, 6, False),
-        (1, 2, False),
-        (1, 5, False),
-    ]
+def test_without_an_interval_every_epoch_validates_at_its_end() -> None:
+    assert _fit(val_check_interval=None) == [(0, 7, True), (1, 7, True)]
 
 
-def test_validate_at_epoch_end_adds_one_validation_after_the_last_batch() -> None:
-    assert _fit(val_check_interval=3, at_epoch_end=True) == [
+def test_the_interval_counts_within_each_epoch_and_the_epoch_end_validates() -> None:
+    # every 3 batches of each epoch, and after its last batch
+    assert _fit(val_check_interval=3) == [
         (0, 3, False),
         (0, 6, False),
         (0, 7, True),
-        (1, 2, False),
-        (1, 5, False),
+        (1, 3, False),
+        (1, 6, False),
         (1, 7, True),
     ]
 
 
-def test_validate_at_epoch_end_does_not_validate_twice() -> None:
-    # the validation of the interval falls on the last batch of the epoch
-    assert _fit(val_check_interval=7, at_epoch_end=True) == [(0, 7, True), (1, 7, True)]
+def test_an_interval_on_the_last_batch_validates_once() -> None:
+    assert _fit(val_check_interval=7) == [(0, 7, True), (1, 7, True)]
+
+
+def test_an_interval_longer_than_the_epoch_validates_at_its_end() -> None:
+    assert _fit(val_check_interval=10) == [(0, 7, True), (1, 7, True)]

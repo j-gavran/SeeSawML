@@ -89,7 +89,7 @@ These keys apply to every tracker entry.
 | `name` | (instance key) | Optional override for the tracker's display name. Defaults to the YAML instance key. |
 | `plot` | `false` | When `true`, the tracker writes plots into `plot_dir/<name>/` at the end of each eval epoch. When `false`, only scalars are logged. |
 | `remove_priors` | `false` | Read the classifier corrected by the weight head. Needs the [`composition`](#composed-model-outputs) block, which also says which trackers remove the class yields. |
-| `on_epoch_end` | `true` | Run the tracker only in the validation that ends a training epoch. With `false` it also runs in the validations that [`val_check_interval`](../start/config_yaml.md) adds within an epoch. Test runs every tracker. |
+| `on_epoch_end` | `true` | Run the tracker only in the validation that ends a training epoch, and in the last validation of the run. With `false` it also runs in the validations that [`val_check_interval`](../start/config_yaml.md) adds within an epoch. Test runs every tracker. |
 
 !!! warning "A task with a `task_name` answers only to that name"
     The `task_name` of a task replaces its `name`. Write the `task_name` in `task` when the task has one, and the `name` of the kind when it does not. The other string stops the run with an error that lists the names of the tasks. A weight head with `task_name: weight_reg` therefore takes `task: weight_reg`, not `task: mean_weight_regression`.
