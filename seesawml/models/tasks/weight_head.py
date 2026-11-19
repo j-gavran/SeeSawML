@@ -19,9 +19,8 @@ class WeightHead(Task):
 
     Physical units are the units of the event weight `W` that `WeightsProcessor` reads from
     the ntuple (`eventWeight` by default), so a sum of `W` over events is a weighted yield.
-    The heads can train in other units: `W / Z_sk` for the mean head with `standardize_by_z`,
-    and `asinh(W / lambda_sk)` for the MDN. The means, variances and scales below are always
-    in physical units.
+    The head can train in other units, `W / Z_sk` with `standardize_by_z`. The means,
+    variances and scales below are always in physical units.
 
     Shapes use `B` for the batch size, `S` for the number of source names, and `K` for the
     number of classes. An `(S, K)` table has one element per (source, class) pair. Row `s` belongs
@@ -61,7 +60,7 @@ class WeightHead(Task):
         cfg: Mapping[str, Any],
         shared: Mapping[str, Any],
     ) -> tuple[dict[str, Any], int, float, bool, str | None]:
-        """Pop the `from_config` keys both weight heads share.
+        """Pop the shared `from_config` keys of a weight head.
 
         Returns the remaining mutable config dict plus `(n_classes, loss_lambda, learnable_weight, task_name)`.
         """

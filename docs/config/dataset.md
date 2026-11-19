@@ -635,21 +635,21 @@ The loss does not use the MC weight `w`.
 | Pickle | Triggered by | Used by |
 |--------|--------------|---------|
 | `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` in `tasks_config`, and `source_weights: auto` in `training_config`. |
-| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | Frozen training yields, and both weight-regression pre-passes. Stores per-class counts, signed and squared sums, and `median_abs_w`. |
+| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | Frozen training yields, and the weight-head pre-passes. Stores per-class counts, signed and squared sums, and the quantiles `w_quantiles` of $W$ for the bins of a `symexp` head. |
 
 Both pickles use the same content hash so they stay consistent. Re-run `seesawml weights` whenever the dataset config or the input files change.
 
-The MC cache holds the two scales that the [weight heads](tasks.md#weight-regression-heads) use.
-The first scale is the signed mean $Z_{sk}$. It comes from `sum_w` and `counts`.
-The second scale is the robust $\lambda_{sk} = \operatorname{median}|W|$. It comes from `median_abs_w`.
-A pre-pass of the training resolves the two scales before it makes the tasks, and writes them into the saved config.
+The MC cache holds the scale that the [weight head](tasks.md#weight-regression-heads) uses.
+The scale is the signed mean $Z_{sk}$. It comes from `sum_w` and `counts`.
+A pre-pass of the training resolves the scale before it makes the tasks, and writes it into the saved config.
 A checkpoint therefore loads without the pickles of the preprocessing.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `class` | `true` | Compute per-source per-class event counts. Required when a task sets `class_weights: auto`, and when `training_config` sets `source_weights: auto`. |
-| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when a direct-mean head uses `standardize_by_z: true`, or when an MDN uses `lambda_from_weights: true`. |
+| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when a weight head uses `standardize_by_z: true` or `symexp: true`. |
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
+| `n_w_quantile_bins` | `64` | Number of quantiles of $W$ that `mc` stores for each class, from the minimum to the maximum. A `symexp` weight head gets this many bins for each class. |
 
 !!! note "The command line wins over these two keys"
     `seesawml weights --class` and `seesawml weights --mc` replace `class` and `mc`. With one of the two flags, the command calculates only what the flags name.

@@ -57,7 +57,6 @@ from seesawml.models.backbone import Backbone
 from seesawml.models.model_builder import compile_backbone
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
-from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.batch import model_inputs
@@ -772,7 +771,7 @@ class Checkpoint:
     def class_weights(self, model_source: str, mean_weights: bool) -> dict[str, dict[str, Any]] | None:
         """The class yields of the training, for the prior-corrected discriminants. `None` when the model has none.
 
-        With `mean_weights` and a mean weight head, `mean_w` also gives the mean MC event weight `Z_sk = E[W | s, k]`
+        With `mean_weights` and a weight head, `mean_w` also gives the mean MC event weight `Z_sk = E[W | s, k]`
         of each class of the source that has one, for `event_counts_argmax`.
         """
         yields = resolve_source_training_yields(self.backbone, self.task, model_source)
@@ -787,7 +786,7 @@ class Checkpoint:
         weights: dict[str, Any] = {"sum_w": sum_w}
 
         head = None if self.composition is None else self.composition.head
-        if mean_weights and isinstance(head, MeanWeightRegressionTask):
+        if mean_weights and head is not None:
             rows = head.floor_scale_rows()
             if rows is not None:
                 source_index = self.backbone.source_name_to_index[model_source]
@@ -959,11 +958,6 @@ class TrainedModel:
 
             elif self.checkpoints[0].composition is None:
                 raise ValueError(f"{discriminant.name}: {kind!r} needs a weight head, the checkpoints have none.")
-            elif kind == "event_counts_argmax" and not isinstance(
-                self.checkpoints[0].composition.head, MeanWeightRegressionTask
-            ):
-                head = type(self.checkpoints[0].composition.head).__name__
-                raise ValueError(f"{discriminant.name}: {kind!r} needs a mean weight head, not {head}.")
             else:
                 logger.info(f"{self.task!r} gets no {discriminant.name!r}, it holds no class yields to divide out.")
 

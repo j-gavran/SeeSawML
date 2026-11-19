@@ -20,10 +20,6 @@
     options:
         show_root_heading: true
 
-::: seesawml.models.tasks.weight_regression_mdn
-    options:
-        show_root_heading: true
-
 ::: seesawml.models.tasks.ensemble
     options:
         show_root_heading: true

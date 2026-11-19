@@ -1,7 +1,9 @@
 import argparse
 import os
+from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import torch
 from f9columnar.ml.sources import SourceConfig, SourcesConfigBuilder, StaticCombinedSourcesBuilder
 from f9columnar.utils.helpers import dump_pickle
@@ -25,22 +27,28 @@ from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import get_batch_progress
 
 
+@dataclass
+class SourceAccumulated:
+    counts: dict[int, int]
+    sum_w: dict[int, float]
+    sum_w2: dict[int, float]
+    w_digests: dict[int, TDigest]  # w, for the quantile bins
+
+
 def _accumulate_per_source(
-    source: SourceConfig,
-    builder: StaticCombinedSourcesBuilder,
-    track_median_abs_w: bool = True,
-) -> tuple[dict[int, int], dict[int, float], dict[int, float], dict[int, TDigest]]:
+    source: SourceConfig, builder: StaticCombinedSourcesBuilder, track_digests: bool = True
+) -> SourceAccumulated:
     """One dataloader pass: accumulate per-class `count`, `sum_w`, `sum_w2`.
 
-    When `track_median_abs_w` is enabled, also stream the per-class `|w|`
-    distribution into t-digests for the robust per-class median.
+    When `track_digests` is enabled, also stream the per-class `w` distribution
+    into a t-digest, for the quantiles of `w`.
     """
     dl = builder.build_source_dataloader(source)
 
-    counts: dict[int, int] = {}
-    sum_w: dict[int, float] = {}
-    sum_w2: dict[int, float] = {}
-    digests: dict[int, TDigest] = {}
+    counts_dct: dict[int, int] = {}
+    sum_w_dct: dict[int, float] = {}
+    sum_w2_dct: dict[int, float] = {}
+    w_digests_dct: dict[int, TDigest] = {}
 
     progress = get_batch_progress()
     progress.start()
@@ -73,72 +81,71 @@ def _accumulate_per_source(
 
         y = y.to(torch.long)
         w = w.to(torch.float32)
-        abs_w = w.abs()
 
         for label_int in y.unique().tolist():
             mask = y == label_int
-            counts[label_int] = counts.get(label_int, 0) + int(mask.sum().item())
+            counts_dct[label_int] = counts_dct.get(label_int, 0) + int(mask.sum().item())
             w_label = w[mask]
-            abs_w_label = abs_w[mask]
-            sum_w[label_int] = sum_w.get(label_int, 0.0) + float(w_label.sum().item())
-            sum_w2[label_int] = sum_w2.get(label_int, 0.0) + float((w_label**2).sum().item())
+            sum_w_dct[label_int] = sum_w_dct.get(label_int, 0.0) + float(w_label.sum().item())
+            sum_w2_dct[label_int] = sum_w2_dct.get(label_int, 0.0) + float((w_label**2).sum().item())
 
-            if track_median_abs_w:
-                digest = digests.setdefault(label_int, TDigest())
-                abs_w_np = abs_w_label.numpy()
-                if abs_w_np.size == 1:
+            if track_digests:
+                digest = w_digests_dct.setdefault(label_int, TDigest())
+                w_np = w_label.numpy()
+                if w_np.size == 1:
                     # pytdigest bug: float() fails for 1-element arrays in numpy 2.x.
-                    digest.update(abs_w_np.item())
+                    digest.update(w_np.item())
                 else:
-                    digest.update(abs_w_np)
+                    digest.update(w_np)
 
         progress.update(bar, advance=1)
 
     progress.stop()
 
-    return counts, sum_w, sum_w2, digests
+    return SourceAccumulated(counts_dct, sum_w_dct, sum_w2_dct, w_digests_dct)
 
 
 def _accumulate_per_group(
     group: list[SourceConfig],
     builder: StaticCombinedSourcesBuilder,
-    track_median_abs_w: bool = True,
+    track_digests: bool = True,
 ) -> dict[str, Any] | None:
     """Pool the per-source accumulators produced by `_accumulate_per_source` for
     every member of `group` into a single dict.
 
-    `counts`, `sum_w`, `sum_w2` are summed. The per-class `|w|` t-digests (for the median) are merged.
+    `counts`, `sum_w`, `sum_w2` are summed. The per-class `w` t-digests are merged.
     Returns `None` if every member yielded an empty dataloader.
     """
     pooled: dict[str, dict[int, Any]] = {
         "counts": {},
         "sum_w": {},
         "sum_w2": {},
-        "digests": {},
+        "w_digests": {},
     }
     n_members_with_data = 0
 
     for src in group:
         logger.opt(colors=True).info(f"<green>Starting source {src.name!r} (group source_id={src.source_id}).</green>")
-        counts, sum_w, sum_w2, digests = _accumulate_per_source(
+        accumulated = _accumulate_per_source(
             src,
             builder,
-            track_median_abs_w=track_median_abs_w,
+            track_digests=track_digests,
         )
-        if not counts:
-            logger.warning(f"Source {src.name!r}: empty dataloader; skipping in group accumulation.")
+
+        if not accumulated.counts:
+            logger.warning(f"Source {src.name!r}: empty dataloader, skipping in group accumulation.")
             continue
 
         n_members_with_data += 1
-        for label, c in counts.items():
+        for label, c in accumulated.counts.items():
             pooled["counts"][label] = pooled["counts"].get(label, 0) + c
-            pooled["sum_w"][label] = pooled["sum_w"].get(label, 0.0) + sum_w.get(label, 0.0)
-            pooled["sum_w2"][label] = pooled["sum_w2"].get(label, 0.0) + sum_w2.get(label, 0.0)
+            pooled["sum_w"][label] = pooled["sum_w"].get(label, 0.0) + accumulated.sum_w.get(label, 0.0)
+            pooled["sum_w2"][label] = pooled["sum_w2"].get(label, 0.0) + accumulated.sum_w2.get(label, 0.0)
 
-            new_digest = digests.get(label)
+            new_digest = accumulated.w_digests.get(label)
             if new_digest is not None:
-                existing = pooled["digests"].get(label)
-                pooled["digests"][label] = new_digest if existing is None else TDigest.combine(existing, new_digest)
+                existing = pooled["w_digests"].get(label)
+                pooled["w_digests"][label] = new_digest if existing is None else TDigest.combine(existing, new_digest)
 
     if n_members_with_data == 0:
         return None
@@ -243,21 +250,13 @@ def calculate_class_weights(
     return class_weights
 
 
-def calculate_median_abs_w(digests: dict[int, TDigest], inverse_labels: dict[int, str]) -> dict[int, float]:
-    """Per-class median of `|w|` from the streamed t-digests."""
-    out: dict[int, float] = {}
-    rows: list[tuple[str, float]] = []
-    for label, digest in digests.items():
-        median = float(digest.inverse_cdf(0.5))
-        out[label] = median
-        rows.append((inverse_labels.get(label, str(label)), median))
+def calculate_w_quantiles(w_digests: dict[int, TDigest], n_bins: int) -> dict[int, list[float]]:
+    """Per-class quantiles of `w` from the streamed t-digests, `n_bins` values from the minimum to the maximum."""
+    levels = np.linspace(0.0, 1.0, n_bins)
 
-    width = max((len(name) for name, _ in rows), default=0)
-    lines = ["Per-class median |w|:"]
-    for name, median in rows:
-        lines.append(f"  {name:<{width}}  median(|w|)={median:.3e}")
-
-    logger.info("\n".join(lines))
+    out: dict[int, list[float]] = {}
+    for label, digest in w_digests.items():
+        out[label] = digest.inverse_cdf(levels).tolist()
 
     return out
 
@@ -267,16 +266,20 @@ def calculate_mc_weights(
     sum_w: dict[int, float],
     sum_w2: dict[int, float],
     inverse_labels: dict[int, str],
-    median_abs_w: dict[int, float] | None = None,
+    w_quantiles: dict[int, list[float]] | None = None,
 ) -> dict[str, Any]:
-    total_w = sum(w for label, w in sum_w.items() if inverse_labels[label] != "data")
+    total_w = 0.0
+    for label, w in sum_w.items():
+        if inverse_labels[label] != "data":
+            total_w += w
+
     return {
         "sum_w": sum_w,
         "sum_w2": sum_w2,
         "total_w": total_w,
         "counts": counts,
         "inverse_labels": inverse_labels,
-        "median_abs_w": median_abs_w or {},
+        "w_quantiles": w_quantiles or {},
     }
 
 
@@ -301,6 +304,10 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         raise RuntimeError("`dataset_config.weights_calc.labels` is required (ordered list of class names).")
 
     labels_list = list(labels_list)
+
+    n_w_quantile_bins = int(weights_calc.get("n_w_quantile_bins", 64))
+    if n_w_quantile_bins < 2:
+        raise ValueError(f"weights_calc.n_w_quantile_bins is {n_w_quantile_bins}, it must be at least 2.")
 
     cli_picked = bool(args.class_weights) or bool(args.mc_weights)
     if cli_picked:
@@ -344,7 +351,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     stats_by_source: dict[str, dict[str, Any]] = {}
     for group in groups:
-        pooled = _accumulate_per_group(group, builder, track_median_abs_w=do_mc)
+        pooled = _accumulate_per_group(group, builder, track_digests=do_mc)
         if pooled is None:
             for src in group:
                 logger.warning(f"Source {src.name!r}: empty dataloader, skipping.")
@@ -363,6 +370,7 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             counts = stats["counts"]
             inverse_labels_out = _resolve_inverse_labels(labels_list, set(counts))
 
+            # log calculated class weights
             total = sum(counts.values())
             width = max((len(inverse_labels_out[label]) for label in counts), default=0)
             lines = [f"Class counts for source {source_name!r} (n_events={total:,}):"]
@@ -391,8 +399,9 @@ def _weights_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 sum_w=stats["sum_w"],
                 sum_w2=stats["sum_w2"],
                 inverse_labels=per_source_inverse_labels,
-                median_abs_w=calculate_median_abs_w(stats["digests"], per_source_inverse_labels),
+                w_quantiles=calculate_w_quantiles(stats["w_digests"], n_w_quantile_bins),
             )
+
             out_path = os.path.join(mc_weights_dir, f"{source_name}_{extra_hash}.p")
             logger.info(f"Saving MC weights for source {source_name!r} to {out_path}.")
             dump_pickle(out_path, mc_weights_dct)
@@ -410,7 +419,7 @@ def _add_weights_args(parser: argparse.ArgumentParser) -> None:
         "--mc",
         dest="mc_weights",
         action="store_true",
-        help="Compute per-source MC sums of weights and the per-class median |w|.",
+        help="Compute per-source MC sums of weights and the per-class quantiles of w.",
     )
     add_merge_source_ids_arg(parser)
 

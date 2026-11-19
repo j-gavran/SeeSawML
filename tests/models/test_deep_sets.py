@@ -28,7 +28,7 @@ from seesawml.models.embeddings.embedders import (
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsBlock, DeepSetsConfig
 from seesawml.models.tasks.base import HeadConfig, Task
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.registry import BACKBONE_REGISTRY
 
 PARTICLE_FIELDS = {"jets": "jet", "electrons": "el", "muons": "mu"}
@@ -302,9 +302,9 @@ def test_embedding_residual_task_forward(use_varlen: bool) -> None:
     composer = _make_composer(dim=16)
     tasks: list[Task] = [
         ClassificationTask(n_classes=3, loss_name="ce"),
-        MDNWeightRegressionTask(
+        MeanWeightRegressionTask(
             n_classes=3,
-            n_components=2,
+            standardize_by_z=False,
             task_name="weight_reg",
             head_config=HeadConfig(embedding_residual=True),
         ),

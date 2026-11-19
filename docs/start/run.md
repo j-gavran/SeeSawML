@@ -65,7 +65,7 @@ Cache per-source class counts and/or compute MC sum-of-weights.
 | Flag | Description |
 |---|---|
 | `--class` | Cache per-source class counts. Required when `class_weights: auto` is set on a task. |
-| `--mc` | Compute per-source per-class MC weight statistics: counts, signed and squared sums, and `median_abs_w`. Required by the weight-regression pre-passes, and supplies the frozen training yields used by prior-corrected discriminants. |
+| `--mc` | Compute per-source per-class MC weight statistics: counts, signed and squared sums, and the quantiles of the weight `w_quantiles`. Required by the weight-regression pre-passes, and supplies the frozen training yields used by prior-corrected discriminants. |
 
 `--class` and `--mc` can be passed together. Writes pickles to `ANALYSIS_ML_RESULTS_DIR/class_weights/` and `ANALYSIS_ML_RESULTS_DIR/mc_class_weights/`.
 

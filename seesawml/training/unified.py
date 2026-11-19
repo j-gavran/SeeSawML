@@ -26,11 +26,11 @@ from seesawml.training.batch import SourceBatchView, iter_combined_batch, unpack
 from seesawml.training.class_weights import add_class_weights
 from seesawml.training.finetune import FinetuneSchedule
 from seesawml.training.lr_schedulers import build_lr_scheduler
-from seesawml.training.mc_weights import add_mc_weight_yields
+from seesawml.training.mc_weights import add_mc_weight_yields, add_weight_bins
 from seesawml.training.optimizers import build_optimizer
 from seesawml.training.probe_gradients import clip_grad_norms, find_probe_params, grad_norms
 from seesawml.training.source_weights import add_source_weights
-from seesawml.training.z_per_class import add_weight_head_statistics
+from seesawml.training.z_per_class import add_z_per_class
 
 
 @dataclass(slots=True)
@@ -522,10 +522,6 @@ class UnifiedLightningModule(L.LightningModule):
 
     def on_train_epoch_start(self) -> None:
         self._epoch_loss.reset("train")
-        for task in self._tasks:
-            set_epoch = getattr(task, "set_training_epoch", None)
-            if callable(set_epoch):
-                set_epoch(int(self.current_epoch))
 
     def on_validation_start(self) -> None:
         self._epoch_loss.reset("val")
@@ -678,7 +674,8 @@ def build_unified_module(
     add_class_weights(model_conf, dataset_conf)
     add_source_weights(model_conf, dataset_conf)
     add_mc_weight_yields(model_conf, dataset_conf)
-    add_weight_head_statistics(model_conf, dataset_conf)
+    add_z_per_class(model_conf, dataset_conf)
+    add_weight_bins(model_conf, dataset_conf)
 
     builder = TasksBuilder.from_model_conf(model_conf)
     if extra_tasks:

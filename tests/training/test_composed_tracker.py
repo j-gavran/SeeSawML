@@ -13,7 +13,6 @@ import torch
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.monitoring.tracker_runner import TrackerRunner
 from seesawml.monitoring.tracker_tasks import PerSourceSignificanceTrackerTask, SignificanceTrackerTask
 from seesawml.monitoring.trackers import TrackerBuilder
@@ -24,7 +23,7 @@ from seesawml.monitoring.weight_regression_trackers import (
 
 _K = 3
 _PSCW = [[2.0, 0.5, 1.0], [4.0, 0.25, 1.0]]
-_LAMBDA = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]
+_Z = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]
 _CLASSES = {"sig": 0, "bkg1": 1, "bkg2": 2}
 _GROUPS = {"grp": {"signal": ["sig"], "background": ["bkg1", "bkg2"]}}
 
@@ -48,13 +47,7 @@ class _View:
 def _tasks() -> list[Any]:
     return [
         ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW),
-        MDNWeightRegressionTask(
-            n_classes=_K,
-            n_components=2,
-            sigma_eps=1e-6,
-            task_name="weight_reg",
-            lambda_per_source_class=_LAMBDA,
-        ),
+        MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", z_per_source_class=_Z),
     ]
 
 
@@ -89,7 +82,7 @@ def test_manager_composes_the_physical_posterior() -> None:
 
     n = 32
     cls_logits = torch.randn(n, _K)
-    w_logits = torch.randn(n, _K * 2 * 3) * 0.3
+    w_logits = torch.randn(n, _K)
     view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n), source_name_index=1)
 
     composed = manager({"classification": cls_logits, "weight_reg": w_logits}, view.source_name_indices)
@@ -97,7 +90,7 @@ def test_manager_composes_the_physical_posterior() -> None:
     # manual composition with source row 1
     q_logits = cls_logits - torch.log(torch.tensor(_PSCW[1]))
     w_bar = manager.head.predicted_weight_all(w_logits, view.source_name_indices)
-    floor = 1.0e-4 * torch.tensor(_LAMBDA)[view.source_name_indices]
+    floor = 1.0e-4 * torch.tensor(_Z)[view.source_name_indices]
     expected = torch.softmax(q_logits + torch.log(torch.clamp(w_bar, min=floor)), dim=-1)
 
     assert torch.allclose(torch.softmax(composed, dim=-1), expected, atol=1e-6)
@@ -111,9 +104,7 @@ def test_manager_missing_weight_task_raises() -> None:
 
 
 def test_manager_missing_classifier_task_raises() -> None:
-    weight_head = MDNWeightRegressionTask(
-        n_classes=_K, n_components=2, task_name="weight_reg", lambda_per_source_class=[_LAMBDA[0]]
-    )
+    weight_head = MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", z_per_class=_Z[0])
     with pytest.raises(ValueError, match="Task 'classification' is not on this model"):
         WeightRegressionManager([weight_head], "classification", "weight_reg", 1.0e-4)
 
@@ -122,14 +113,12 @@ def test_manager_composes_a_single_logit_binary_classifier() -> None:
     """A binary ClassificationTask emits ONE logit, the manager reads it as `[0, z]`, so it does not cancel."""
     tasks = [
         ClassificationTask(n_classes=2),  # output_dim == 1
-        MDNWeightRegressionTask(
-            n_classes=2, n_components=2, task_name="weight_reg", lambda_per_source_class=[[0.5, 1.0]]
-        ),
+        MeanWeightRegressionTask(n_classes=2, task_name="weight_reg", z_per_class=[0.5, 1.0]),
     ]
     manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
 
     source = torch.zeros(2, dtype=torch.long)
-    weight_logits = torch.zeros(2, 2 * 2 * 3)
+    weight_logits = torch.zeros(2, 2)
     low = torch.softmax(manager({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, source), -1)
     high = torch.softmax(manager({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, source), -1)
 
@@ -140,12 +129,10 @@ def test_manager_rejects_a_zero_class_weight() -> None:
     """log() of a zero class weight would poison the composed posterior with -inf."""
     tasks = [
         ClassificationTask(n_classes=_K, per_source_class_weight=[[1.0, 0.0, 2.0]]),
-        MDNWeightRegressionTask(
-            n_classes=_K, n_components=2, task_name="weight_reg", lambda_per_source_class=[_LAMBDA[0]]
-        ),
+        MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", z_per_class=_Z[0]),
     ]
     manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
-    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K * 2 * 3)}
+    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K)}
 
     with pytest.raises(ValueError, match="undefined"):
         manager(logits, torch.zeros(2, dtype=torch.long))
@@ -185,7 +172,7 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
     runner = TrackerRunner(trackers, _tasks(), composition={"classification": manager})
 
     view = _View(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
-    logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K * 2 * 3)}
+    logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K)}
     runner.update(logits, view)
 
     composed = manager(logits, view.source_name_indices)
@@ -261,14 +248,14 @@ def _two_source_toy() -> list[tuple[torch.Tensor, _View]]:
     batches: list[tuple[torch.Tensor, _View]] = []
     for source in (0, 1):
         view = _View(y=torch.randint(0, _K, (512,)), w=torch.rand(512) + 0.5, source_name_index=source)
-        logits = {"classification": torch.randn(512, _K), "weight_reg": torch.randn(512, _K * 2 * 3)}
+        logits = {"classification": torch.randn(512, _K), "weight_reg": torch.randn(512, _K)}
         batches.append((manager(logits, view.source_name_indices), view))
 
     return batches
 
 
-def test_corrected_significance_matches_the_composed_significance_it_replaces() -> None:
-    """The numbers of `composed_significance` and `per_source_composed_significance` on this toy, before removal."""
+def test_corrected_significance_of_the_composed_toy() -> None:
+    """Pin the pooled and per-source significance of the composed posterior on this toy."""
     pooled = SignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, n_bins=10)
     pooled.remove_priors = True
     per_source = PerSourceSignificanceTrackerTask(signal_groups=_GROUPS, classes=_CLASSES, n_bins=10)
@@ -279,10 +266,10 @@ def test_corrected_significance_matches_the_composed_significance_it_replaces() 
         pooled.update(composed, view)
         per_source.update(composed, view)
 
-    assert float(pooled.compute()["integrated_grp"]) == pytest.approx(12.06861400604248, rel=1e-6)
+    assert float(pooled.compute()["integrated_grp"]) == pytest.approx(11.8696870803833, rel=1e-6)
     per_source_out = per_source.compute()
-    assert float(per_source_out["integrated_grp_Run2"]) == pytest.approx(7.862858772277832, rel=1e-6)
-    assert float(per_source_out["integrated_grp_Run3"]) == pytest.approx(9.360713005065918, rel=1e-6)
+    assert float(per_source_out["integrated_grp_Run2"]) == pytest.approx(7.704087734222412, rel=1e-6)
+    assert float(per_source_out["integrated_grp_Run3"]) == pytest.approx(9.300278663635254, rel=1e-6)
 
 
 @pytest.mark.parametrize("kind", ["Significance", "PerSourceSignificance"])

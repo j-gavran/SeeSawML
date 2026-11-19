@@ -4,11 +4,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import dill
-import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
-from pytdigest import TDigest
 from seesawml.preprocessing import weights as weights_module
 from seesawml.utils.constants import METADATA_MODALITY
 
@@ -59,17 +57,13 @@ def _run_weights(
     batches: list[tuple[dict[str, Any], None]],
     do_class: bool,
     do_mc: bool,
+    n_w_quantile_bins: int | None = None,
 ) -> None:
-    dataset_config = OmegaConf.create(
-        {
-            "sources": [{"name": source.name}],
-            "weights_calc": {
-                "labels": ["signal", "background"],
-                "class": do_class,
-                "mc": do_mc,
-            },
-        }
-    )
+    weights_calc: dict[str, Any] = {"labels": ["signal", "background"], "class": do_class, "mc": do_mc}
+    if n_w_quantile_bins is not None:
+        weights_calc["n_w_quantile_bins"] = n_w_quantile_bins
+
+    dataset_config = OmegaConf.create({"sources": [{"name": source.name}], "weights_calc": weights_calc})
     config = SimpleNamespace(dataset_config=dataset_config, setup_dirs=lambda verbose=False: None)
     sources_config = SimpleNamespace(sources=[source])
     builder = _Builder({source.name: batches})
@@ -95,14 +89,14 @@ def _run_weights(
     weights_module._weights_run(OmegaConf.create({}), args)
 
 
-def test_singleton_median_is_absolute_weight(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_singleton_quantiles_are_the_weight(monkeypatch: pytest.MonkeyPatch) -> None:
     _disable_progress(monkeypatch)
     source = _source("singleton")
     builder: Any = _Builder({"singleton": [_batch([1], [-7.5])]})
 
-    *_, digests = weights_module._accumulate_per_source(source, builder)
+    digests = weights_module._accumulate_per_source(source, builder).w_digests
 
-    assert weights_module.calculate_median_abs_w(digests, {1: "background"}) == {1: 7.5}
+    assert weights_module.calculate_w_quantiles(digests, 2) == {1: [-7.5, -7.5]}
 
 
 def test_digest_combines_batches_and_sources(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,18 +116,13 @@ def test_digest_combines_batches_and_sources(monkeypatch: pytest.MonkeyPatch) ->
     pooled = weights_module._accumulate_per_group([first, second], builder)
 
     assert pooled is not None
-    expected = TDigest()
-    expected.update(np.array([1.0, 5.0, 3.0, 7.0]))
-    medians = weights_module.calculate_median_abs_w(pooled["digests"], {0: "signal", 1: "background"})
     assert pooled["counts"] == {0: 4, 1: 1}
-    assert pooled["digests"][0].weight == 4
-    assert medians == {
-        0: pytest.approx(float(expected.inverse_cdf(0.5))),
-        1: pytest.approx(2.0),
-    }
+    assert pooled["w_digests"][0].weight == 4
+    # the signed w of both sources: class 0 is [1, -5, 3, -7], class 1 is [2]
+    assert weights_module.calculate_w_quantiles(pooled["w_digests"], 2) == {0: [-7.0, 3.0], 1: [2.0, 2.0]}
 
 
-def test_mc_pickle_persists_median_schema_and_label_mapping(
+def test_mc_pickle_persists_schema_and_label_mapping(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -160,12 +149,45 @@ def test_mc_pickle_persists_median_schema_and_label_mapping(
         "total_w",
         "counts",
         "inverse_labels",
-        "median_abs_w",
+        "w_quantiles",
     }
     assert payload["counts"] == {0: 2, 1: 2}
+    # 64 quantiles of w by default, from the minimum to the maximum
+    assert len(payload["w_quantiles"][0]) == 64
+    assert (payload["w_quantiles"][0][0], payload["w_quantiles"][0][-1]) == (-1.0, 3.0)
+    assert (payload["w_quantiles"][1][0], payload["w_quantiles"][1][-1]) == (10.0, 20.0)
     assert payload["inverse_labels"] == {0: "signal", 1: "background"}
-    assert payload["median_abs_w"] == {0: pytest.approx(2.0), 1: pytest.approx(15.0)}
-    assert payload["median_abs_w"].keys() == payload["inverse_labels"].keys()
+    assert payload["w_quantiles"].keys() == payload["inverse_labels"].keys()
+
+
+def test_mc_pickle_has_n_w_quantile_bins_quantiles(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _run_weights(
+        monkeypatch,
+        tmp_path,
+        source=_source("sample"),
+        batches=[_batch([0, 0, 0, 1], [-1.0, 1.0, 3.0, 10.0])],
+        do_class=False,
+        do_mc=True,
+        n_w_quantile_bins=3,
+    )
+
+    with (tmp_path / "mc_class_weights" / "sample_fixture.p").open("rb") as stream:
+        payload = dill.load(stream)
+
+    assert payload["w_quantiles"] == {0: [-1.0, 1.0, 3.0], 1: [10.0, 10.0, 10.0]}
+
+
+def test_n_w_quantile_bins_must_be_at_least_two(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="n_w_quantile_bins is 1, it must be at least 2"):
+        _run_weights(
+            monkeypatch,
+            tmp_path,
+            source=_source("sample"),
+            batches=[_batch([0], [1.0])],
+            do_class=False,
+            do_mc=True,
+            n_w_quantile_bins=1,
+        )
 
 
 def test_class_only_run_does_not_construct_tdigest(

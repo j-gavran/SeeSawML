@@ -73,29 +73,14 @@ def test_unknown_task_raises() -> None:
         build_task({"name": "no_such_task"})
 
 
-@pytest.mark.parametrize(
-    "config",
-    [
-        {
-            "kind": "mean_weight_regression",
-            "n_classes": 2,
-            "standardize_by_z": False,
-            "compile": True,
-            "compile_kwargs": {"dynamic": True},
-        },
-        {
-            "kind": "mdn_weight_regression",
-            "n_classes": 2,
-            "compile": True,
-            "compile_kwargs": {"dynamic": True},
-        },
-    ],
-    ids=["mean", "mdn"],
-)
-def test_tasks_builder_consumes_compile_keys_before_strict_task_parsing(
-    config: dict,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_tasks_builder_consumes_compile_keys_before_strict_task_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {
+        "kind": "mean_weight_regression",
+        "n_classes": 2,
+        "standardize_by_z": False,
+        "compile": True,
+        "compile_kwargs": {"dynamic": True},
+    }
     seen: list[dict] = []
 
     def fake_compile(fn, **kwargs):

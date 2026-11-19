@@ -1,32 +1,24 @@
-r"""The `WeightHead` contract, the estimator guarantees, and the sigma-clamp regression.
+r"""The `WeightHead` contract and the estimator guarantees.
 
-Three things are pinned here that nothing else pins:
+Two things are pinned here that nothing else pins:
 
-1. **Both heads subclass `WeightHead`** and return physical units, so `InferenceWrapper`,
+1. **The mean head subclasses `WeightHead`** and returns physical units, so `InferenceWrapper`,
    the exporter and the composed trackers stay head-agnostic.
 2. **The estimand.** `test_mse_minimizer_is_conditional_mean` and
    `test_mse_head_closes_exactly_by_bias_stationarity` fit real heads on skewed signed
    data and assert the recovered quantity is the conditional MEAN (not the median), and
-   that per-class closure is exact. The MDN's algebraic mean is separately checked
-   against the analytic value at large sigma. Without these the factorized posterior
+   that per-class closure is exact. Without these the factorized posterior
    rests on an unverified claim.
-3. **The sigma clamp.** `E[w|x]` carries `exp(sigma^2/2)`; clamping the two exponents of
-   `(e^{mu+s} - e^{-mu+s})/2` independently makes the difference collapse to exactly 0
-   once `sigma^2/2` exceeds the clamp, silently reporting a diverging mean as zero.
 """
-
-import math
 
 import pytest
 import torch
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 
 _K = 3
 _Z = [0.4, 1.0, 2.5]
-_LAM = [[0.5, 1.0, 2.0]]
 
 
 def _manager(head) -> WeightRegressionManager:
@@ -53,21 +45,14 @@ def _mean_head(**kw) -> MeanWeightRegressionTask:
     return MeanWeightRegressionTask(n_classes=_K, z_per_class=_Z, **kw)
 
 
-def _mdn_head(**kw) -> MDNWeightRegressionTask:
-    kw.setdefault("n_components", 2)
-    return MDNWeightRegressionTask(n_classes=_K, lambda_per_source_class=_LAM, **kw)
-
-
-@pytest.mark.parametrize("factory", [_mean_head, _mdn_head], ids=["mean", "mdn"])
-def test_head_satisfies_weight_head_protocol(factory) -> None:
-    head = factory()
+def test_head_satisfies_weight_head_protocol() -> None:
+    head = _mean_head()
     assert isinstance(head, WeightHead)
     assert WeightRegressionManager.find_head([head], head.name) is head
 
 
-@pytest.mark.parametrize("factory", [_mean_head, _mdn_head], ids=["mean", "mdn"])
-def test_predicted_weight_all_shape_and_true_class_agreement(factory) -> None:
-    head = factory()
+def test_predicted_weight_all_shape_and_true_class_agreement() -> None:
+    head = _mean_head()
     torch.manual_seed(0)
     logits = torch.randn(7, head.output_dim)
     y = torch.randint(0, _K, (7,))
@@ -241,79 +226,6 @@ def test_mse_head_closes_exactly_by_bias_stationarity() -> None:
         m = y == k
         closure = pred[m, k].mean().item() / w[m].mean().item()
         assert abs(closure - 1.0) < 5e-3, f"class {k}: closure {closure:.5f}"
-
-
-# --------------------------------------------------------------------------------------
-# 3. the sigma clamp
-# --------------------------------------------------------------------------------------
-
-
-def _analytic_mdn_mean(mu: float, sigma: float, lam: float) -> float:
-    return lam * math.sinh(mu) * math.exp(0.5 * sigma**2)
-
-
-@pytest.mark.parametrize("sigma", [1.0, 3.0, 7.0, 7.8, 8.0, 9.5])
-@pytest.mark.parametrize("mu", [0.7, -0.7])
-def test_mdn_mean_matches_analytic_past_the_old_clamp(mu, sigma) -> None:
-    r"""Exact through `sigma^2/2 > 30`, where the two-exponential form returned 0.
-
-    The old form clamped `mu + sigma^2/2` and `-mu + sigma^2/2` separately; once both hit
-    the clamp their difference was identically zero. Sign is checked too: `sinh` is odd,
-    and a negative conditional mean must survive to the composition floor rather than
-    being silently zeroed.
-    """
-    lam = 1.5
-    head = MDNWeightRegressionTask(
-        n_classes=2,
-        n_components=1,
-        sigma_eps=1e-9,
-        sigma_max=1.0e3,  # probe the arithmetic, not the cap
-        lambda_per_source_class=[[lam, lam]],
-    )
-    s_raw = math.log(math.expm1(sigma))  # invert softplus
-    logits = torch.tensor([[0.0, mu, s_raw, 0.0, mu, s_raw]], dtype=torch.float64)
-
-    got = head.predicted_weight_all(logits, 0)[0, 0].item()
-    want = _analytic_mdn_mean(mu, sigma, lam)
-
-    assert math.copysign(1.0, got) == math.copysign(1.0, want)
-    assert got == pytest.approx(want, rel=1e-5)
-
-
-def test_mdn_mean_is_finite_and_nonzero_at_extreme_sigma() -> None:
-    """The specific regression: a large sigma must not produce exactly 0.0."""
-    head = MDNWeightRegressionTask(
-        n_classes=2, n_components=1, sigma_eps=1e-9, sigma_max=1.0e3, lambda_per_source_class=[[1.0, 1.0]]
-    )
-    logits = torch.tensor([[0.0, 0.5, math.log(math.expm1(12.0))] * 2], dtype=torch.float64)
-    got = head.predicted_weight_all(logits, 0)[0, 0].item()
-    assert got != 0.0
-    assert math.isfinite(got)
-
-
-def test_mdn_sigma_is_capped_by_default() -> None:
-    """`sigma_max` bounds the `exp(sigma^2/2)` amplification the NLL does not penalise."""
-    head = MDNWeightRegressionTask(n_classes=2, n_components=1, lambda_per_source_class=[[1.0, 1.0]])
-    logits = torch.tensor([[0.0, 0.5, 500.0, 0.0, 0.5, 500.0]])
-    _, _, sigma = head._mdn_params_all(logits)
-    assert torch.allclose(sigma, torch.full_like(sigma, head.sigma_max))
-    assert torch.isfinite(head.predicted_weight_all(logits, 0)).all()
-
-
-def test_mdn_mean_handles_mu_near_zero_without_cancellation() -> None:
-    """`log|sinh mu|` must stay accurate as `mu -> 0` (heavy +/- cancellation classes)."""
-    head = MDNWeightRegressionTask(
-        n_classes=2, n_components=1, sigma_eps=1e-9, sigma_max=1.0e3, lambda_per_source_class=[[1.0, 1.0]]
-    )
-    for mu in (1e-3, 1e-5):
-        logits = torch.tensor([[0.0, mu, math.log(math.expm1(3.0))] * 2], dtype=torch.float64)
-        got = head.predicted_weight_all(logits, 0)[0, 0].item()
-        assert got == pytest.approx(_analytic_mdn_mean(mu, 3.0, 1.0), rel=1e-4)
-
-
-def test_mdn_sigma_max_must_exceed_sigma_eps() -> None:
-    with pytest.raises(ValueError, match="sigma_max must exceed sigma_eps"):
-        MDNWeightRegressionTask(n_classes=2, sigma_eps=1.0, sigma_max=0.5)
 
 
 def test_manager_composes_a_binary_classifier_as_two_logits() -> None:

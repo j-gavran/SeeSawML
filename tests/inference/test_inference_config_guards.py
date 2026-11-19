@@ -103,12 +103,6 @@ def test_composed_export_records_the_class_means() -> None:
     assert wc["z_per_class"] == [0.5, 2.0]
 
 
-def test_composed_export_without_class_means_omits_them() -> None:
-    """An MDN head has no class means, its scale is `median|W|`."""
-    wc = _meta(num_classes=2, weight_task="weight_reg").to_dict()["weight_correction"]
-    assert "z_per_class" not in wc
-
-
 # --------------------------------------------------------------------------------------
 # 4. constructor-specific keys: accepted-but-ignored is exactly the failure the gate exists for
 # --------------------------------------------------------------------------------------

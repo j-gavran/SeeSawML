@@ -27,7 +27,6 @@ from seesawml.inference.wrapper import (
 )
 from seesawml.models.attention.attend import Attend, VarlenAttend
 from seesawml.models.tasks.weight_head import WeightHead
-from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
 from seesawml.utils.k_folding import KFolding
@@ -230,16 +229,6 @@ def _force_math_sdp_backend(model: nn.Module) -> int:
         logger.info(f"Forced MATH-only SDP backend on {swapped} Attend module(s).")
 
     return swapped
-
-
-def _register_expm1_symbolic(opset: int) -> None:
-    """Teach the TorchScript exporter to lower `aten::expm1`, which it has no symbolic for."""
-
-    def expm1(g: Any, x: torch._C.Value) -> torch._C.Value:
-        one = g.op("Constant", value_t=torch.tensor(1.0))
-        return g.op("Sub", g.op("Exp", x), one)
-
-    torch.onnx.register_custom_op_symbolic("aten::expm1", expm1, opset)
 
 
 def _is_varlen_backbone(backbone: nn.Module) -> bool:
@@ -453,10 +442,10 @@ class ONNXExporter:
     def _source_z_per_class(self) -> list[float] | None:
         """The `Z_sk = E[W | s, k]` of the exported source, in class order, which the graph multiplies into the head.
 
-        `None` without a composition, and for the MDN head, whose scale is `median|W|` and not a mean.
+        `None` without a composition.
         """
         manager = self.wrapper.wbar_manager
-        if manager is None or not isinstance(manager.head, MeanWeightRegressionTask):
+        if manager is None:
             return None
 
         rows = manager.head.floor_scale_rows()
@@ -497,7 +486,6 @@ class ONNXExporter:
 
         swap_varlen_to_dense_sdp(self.wrapper)
         _force_math_sdp_backend(self.wrapper)
-        _register_expm1_symbolic(self.opset)
 
         traced_module: nn.Module = self.wrapper
         if self._ml_mass_idx is not None:

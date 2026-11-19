@@ -130,7 +130,7 @@ def get_callbacks(
     early_stop_patience = training_conf.get("early_stop_patience", None)
     early_stopping: list[L.Callback] = []
     if early_stop_patience is None:
-        logger.info("`early_stop_patience` is null - EarlyStopping disabled.")
+        logger.info("early_stop_patience is null: early stopping disabled.")
     else:
         early_stopping.append(EarlyStopping(monitor=monitor, mode=monitor_mode, patience=int(early_stop_patience)))
 

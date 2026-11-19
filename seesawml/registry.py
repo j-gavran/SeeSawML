@@ -327,7 +327,6 @@ def ensure_tasks_registered() -> None:
         auxiliary,
         classification,
         weight_regression,
-        weight_regression_mdn,
     )
 
     _builtins_loaded["tasks"] = True

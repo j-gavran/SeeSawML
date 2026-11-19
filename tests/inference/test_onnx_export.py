@@ -39,7 +39,6 @@ from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsConfig
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.training.train import load_checkpoint
 from torch import nn
 
@@ -792,70 +791,6 @@ class ComposedExportBackbone(nn.Module):
         }
 
 
-_MDN_COMPONENTS = 2
-_MDN_LAMBDA = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]
-
-
-class MDNComposedExportBackbone(nn.Module):
-    """`ComposedExportBackbone` with the mixture-density weight head instead of the mean head."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        classifier = ClassificationTask(
-            n_classes=_N_CLASSES,
-            task_name=_COMPOSED_CLS_TASK,
-            per_source_class_weight=_COMPOSED_CLASS_WEIGHTS,
-        )
-        weight = MDNWeightRegressionTask(
-            n_classes=_N_CLASSES,
-            n_components=_MDN_COMPONENTS,
-            sigma_eps=1e-6,
-            task_name=_COMPOSED_WEIGHT_TASK,
-            lambda_per_source_class=_MDN_LAMBDA,
-        )
-        self.tasks = nn.ModuleList([classifier, weight])
-        self.source_name_to_source_id = {"src0": 3, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_ID}
-        self.source_name_to_index = {"src0": 0, _COMPOSED_SOURCE_NAME: _COMPOSED_SOURCE_NAME_INDEX}
-
-        self.classifier = nn.Linear(2, _N_CLASSES)
-        # the MDN emits (mixing_logit, mean, raw_scale) per class per component
-        self.weight = nn.Linear(2, _N_CLASSES * _MDN_COMPONENTS * 3)
-        gen = torch.Generator().manual_seed(0)
-        with torch.no_grad():
-            self.classifier.weight.copy_(torch.tensor([[0.4, -0.2], [-0.1, 0.3], [0.2, 0.5]]))
-            self.classifier.bias.copy_(torch.tensor([0.1, -0.2, 0.3]))
-            # Small spread keeps every mixture component in range while still putting both
-            # signs of `mu` through the `log|sinh mu|` path the export has to lower.
-            self.weight.weight.copy_(torch.randn(self.weight.weight.shape, generator=gen) * 0.3)
-            self.weight.bias.copy_(torch.randn(self.weight.bias.shape, generator=gen) * 0.3)
-
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
-        del source_ids, source_name
-        events = batch["events"]
-        features = torch.stack([events["x0"], events["x1"]], dim=-1)
-        return {
-            _COMPOSED_CLS_TASK: self.classifier(features),
-            _COMPOSED_WEIGHT_TASK: self.weight(features),
-        }
-
-
-def _mdn_export_cfg() -> InferenceConfig:
-    return InferenceConfig(
-        source_id=_COMPOSED_SOURCE_ID,
-        source_name=_COMPOSED_SOURCE_NAME,
-        task=_COMPOSED_CLS_TASK,
-        num_classes=_N_CLASSES,
-        flat=[InferenceFlatModality(modality="events", columns=["x0", "x1"])],
-        weight_task=_COMPOSED_WEIGHT_TASK,
-        composition_eps=_COMPOSITION_EPS,
-    )
-
-
 def _composed_export_cfg() -> InferenceConfig:
     return InferenceConfig(
         source_id=_COMPOSED_SOURCE_ID,
@@ -911,51 +846,6 @@ class TestComposedPosteriorExport:
         assert correction["composition_eps"] == pytest.approx(_COMPOSITION_EPS)
         # the Z row of the exported source, the one the graph multiplies into the weight head
         assert correction["z_per_class"] == pytest.approx(_COMPOSED_Z_ROWS[_COMPOSED_SOURCE_NAME_INDEX])
-
-    def test_mdn_weight_head_exports_and_matches_torch(self, tmp_path: Path) -> None:
-        """The MDN head's conditional mean must survive the export, `expm1` and all.
-
-        The head computes `log|sinh mu|` via `expm1`, which the TorchScript exporter has no
-        symbolic for, so this export used to fail with `UnsupportedOperatorError`. The
-        composition tests cover the same head in torch only and cannot catch that.
-        """
-        ort = _onnxruntime_or_skip()
-        cfg = _mdn_export_cfg()
-        exporter = ONNXExporter(
-            backbone=MDNComposedExportBackbone().eval(),
-            inference_cfg=cfg,
-            output_dir=tmp_path,
-            composer_max_tokens={},
-            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
-        )
-
-        onnx_path = exporter.export("composed_mdn")
-        x = np.asarray([[0.2, -0.4], [1.5, 0.7], [-2.0, 1.0], [0.0, 0.0]], dtype=np.float32)
-
-        with torch.inference_mode():
-            torch_out = exporter.wrapper(torch.from_numpy(x)).cpu().numpy()
-
-        session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-        ort_out = session.run(["probs"], {"X_events": x})[0]
-        np.testing.assert_allclose(torch_out, ort_out, atol=1e-5, rtol=1e-4)
-        np.testing.assert_allclose(ort_out.sum(axis=-1), np.ones(x.shape[0]), atol=1e-6)
-
-    def test_mdn_export_writes_no_class_means(self, tmp_path: Path) -> None:
-        """The MDN scale is `median|W|` and not the class mean, so the metadata holds no `z_per_class`."""
-        _onnxruntime_or_skip()
-        exporter = ONNXExporter(
-            backbone=MDNComposedExportBackbone().eval(),
-            inference_cfg=_mdn_export_cfg(),
-            output_dir=tmp_path,
-            composer_max_tokens={},
-            class_labels={f"c{i}": i for i in range(_N_CLASSES)},
-        )
-
-        onnx_path = exporter.export("composed_mdn")
-        with (onnx_path.parent / "composed_mdn_metadata.json").open() as stream:
-            metadata = json.load(stream)
-
-        assert "z_per_class" not in metadata["weight_correction"]
 
     def test_composed_export_with_raw_logits_is_rejected(self) -> None:
         """`num_classes: null` + composition -> a graph the C++ loader refuses. Fail at export."""

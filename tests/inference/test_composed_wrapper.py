@@ -1,6 +1,6 @@
 r"""InferenceWrapper composed-posterior mode.
 
-With `weight_task` set the wrapper builds `z - log(c_ks) + log(max(w_bar, eps*lambda))`
+With `weight_task` set the wrapper builds `z - log(c_ks) + log(max(w_bar, eps*Z_ks))`
 for the pinned source, so its softmax is the physical posterior
 `pi(k|x) ~ w_bar_k(x) q(k|x)` with the classifier's per-(source, class) class-weight
 tilt removed. These tests drive a toy two-head backbone through the real wrapper.
@@ -8,7 +8,6 @@ tilt removed. These tests drive a toy two-head backbone through the real wrapper
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 import pytest
@@ -20,21 +19,16 @@ from seesawml.inference.wrapper import (
     InferenceWrapper,
 )
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
+from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from torch import nn
 
 _K = 3
-_M = 2
 _PSCW = [[2.0, 0.5, 1.0], [4.0, 0.25, 1.0]]  # per-(source, class) c_ks
-_LAMBDA = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]
-
-
-def _softplus_inv(x: float) -> float:
-    return math.log(math.expm1(x))
+_Z = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]  # per-(source, class) Z_ks
 
 
 class _TwoHeadBackbone(nn.Module):
-    """Toy backbone with classification + MDN weight heads and real task objects."""
+    """Toy backbone with classification + mean weight heads and real task objects."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -43,18 +37,12 @@ class _TwoHeadBackbone(nn.Module):
         self.source_name_to_index = {"srcA": 0, "srcB": 1}
         self.tasks = [
             ClassificationTask(n_classes=_K, per_source_class_weight=_PSCW),
-            MDNWeightRegressionTask(
-                n_classes=_K,
-                n_components=_M,
-                sigma_eps=1e-6,
-                task_name="weight_reg",
-                lambda_per_source_class=_LAMBDA,
-            ),
+            MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", z_per_source_class=_Z),
         ]
 
         gen = torch.Generator().manual_seed(0)
         self.w_cls = torch.randn(1, _K, generator=gen)
-        self.w_reg = torch.randn(1, _K * _M * 3, generator=gen) * 0.3
+        self.w_reg = torch.randn(1, _K, generator=gen)
 
     def forward(
         self,
@@ -92,10 +80,10 @@ def test_composed_softmax_equals_manual_composition() -> None:
 
         per_task = backbone({"evt": {"a": X[:, 0]}})
         weight_task = backbone.tasks[1]
-        assert isinstance(weight_task, MDNWeightRegressionTask)
+        assert isinstance(weight_task, MeanWeightRegressionTask)
         q = torch.softmax(per_task["classification"] - torch.log(torch.tensor(_PSCW[0])), dim=-1)
         w_bar = weight_task.predicted_weight_all(per_task["weight_reg"], 0)
-        w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_LAMBDA[0]))
+        w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_Z[0]))
         expected = (w_bar * q) / (w_bar * q).sum(dim=-1, keepdim=True)
 
     assert out.shape == (3, _K)
@@ -113,7 +101,7 @@ def test_composed_uses_pinned_source_row() -> None:
 
     X = torch.tensor([[1.0]])
     with torch.no_grad():
-        # different c_ks and lambda rows -> different posteriors for the same input.
+        # different c_ks and Z rows -> different posteriors for the same input.
         # (source conditioning inside a real backbone would differ too; the toy
         # isolates the composition constants.)
         assert not torch.allclose(w_a(X), w_b(X), atol=1e-6)
@@ -132,17 +120,16 @@ def test_raw_logits_mode_emits_composable_logits() -> None:
 
 def test_floor_engages_on_negative_means() -> None:
     backbone = _TwoHeadBackbone()
-    # push every class-0 component mean strongly negative -> negative w_bar -> floored
+    # push the class-0 mean strongly negative -> negative w_bar -> floored
     with torch.no_grad():
-        params = backbone.w_reg.view(1, _K, _M, 3)
-        params[0, 0, :, 1] = -3.0
+        backbone.w_reg[0, 0] = -3.0
 
     wrapper = InferenceWrapper(backbone, _config()).eval()
     X = torch.tensor([[1.0]])
     with torch.no_grad():
         out = wrapper(X)
         per_task = backbone({"evt": {"a": X[:, 0]}})
-        assert isinstance(backbone.tasks[1], MDNWeightRegressionTask)
+        assert isinstance(backbone.tasks[1], MeanWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
     assert w_bar[0, 0] < 0  # genuinely negative mean
     assert torch.isfinite(out).all()  # the floor kept the log defined
@@ -175,9 +162,9 @@ def test_classifier_without_auto_weights_composes_without_log_c() -> None:
 
         per_task = backbone({"evt": {"a": X[:, 0]}})
         q = torch.softmax(per_task["classification"], dim=-1)
-        assert isinstance(backbone.tasks[1], MDNWeightRegressionTask)
+        assert isinstance(backbone.tasks[1], MeanWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
-        w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_LAMBDA[0]))
+        w_bar = torch.clamp(w_bar, min=1.0e-4 * torch.tensor(_Z[0]))
         expected = (w_bar * q) / (w_bar * q).sum(dim=-1, keepdim=True)
 
     assert wrapper.wbar_manager is not None

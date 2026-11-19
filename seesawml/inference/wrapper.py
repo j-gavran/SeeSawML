@@ -179,9 +179,9 @@ class InferenceConfig:
     jagged : list[InferenceJaggedModality]
         Jagged modality layouts. May be empty (then `Xs` is empty).
     weight_task : str | None
-        Composed-posterior mode: name of a `WeightHead` task (`mean_weight_regression`
-        or `mdn_weight_regression`) whose conditional means w_bar_k(x) multiply the
-        classifier posterior in-graph, `pi(k|x) ~ w_bar_k(x) * q(k|x)`. The wrapper
+        Composed-posterior mode: name of a `mean_weight_regression` task whose
+        conditional means w_bar_k(x) multiply the classifier posterior in-graph,
+        `pi(k|x) ~ w_bar_k(x) * q(k|x)`. The wrapper
         removes the classifier's per-source class-weight tilt (log c_ks, source
         pinned) and floors w_bar at `composition_eps * f_sk`, where f_sk is the
         head's own floor scale. `None` gives a plain single-task output.

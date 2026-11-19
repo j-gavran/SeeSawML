@@ -48,7 +48,6 @@ from seesawml.analysis.plot import (
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
-from seesawml.models.tasks.weight_regression_mdn import MDNWeightRegressionTask
 from seesawml.registry import ensure_processors_registered
 from seesawml.training.batch import model_inputs
 from seesawml.utils.k_folding import KFolding
@@ -462,16 +461,11 @@ def test_a_missing_field_names_the_file(ntuples: Path, results_dir: Path) -> Non
         _run(_config(_plot_config(inputs={"toy": _input(_root_data(ntuples))}, histograms=histograms)))
 
 
-# a binary classifier and an MDN weight head with 2 classes, 2 components and 3 parameters per component
-MDN_LOGITS = 2 * 2 * 3
-
-
+# a binary classifier and a mean weight head with 2 classes
 def _tasks() -> list[Any]:
     return [
         ClassificationTask(n_classes=2),
-        MDNWeightRegressionTask(
-            n_classes=2, n_components=2, task_name="weight_reg", lambda_per_source_class=[[0.5, 1.0]]
-        ),
+        MeanWeightRegressionTask(n_classes=2, task_name="weight_reg", z_per_class=[0.5, 1.0]),
     ]
 
 
@@ -499,7 +493,7 @@ class StubBackbone(torch.nn.Module):
         shift = 0.0 if source_name == "toy" else 100.0
         logit = (total + source_ids + shift).unsqueeze(1).float()
 
-        return {"classification": logit, "weight_reg": torch.zeros(len(logit), MDN_LOGITS)}
+        return {"classification": logit, "weight_reg": torch.zeros(len(logit), 2)}
 
 
 @pytest.mark.parametrize("layout", ["varlen", "padding"])
@@ -562,7 +556,7 @@ def test_the_model_scores_through_the_inference_server(ntuples: Path, layout: st
 
     z = torch.tensor(logits).unsqueeze(1)
     plain = torch.softmax(torch.cat([torch.zeros_like(z), z], dim=1), dim=1)[:, 1].numpy()
-    composed = composition({"classification": z, "weight_reg": torch.zeros(len(z), MDN_LOGITS)}, 0)
+    composed = composition({"classification": z, "weight_reg": torch.zeros(len(z), 2)}, 0)
     corrected = torch.softmax(composed, dim=1)[:, 1].numpy()
 
     for name, probabilities in (("classification", plain), ("classification_corrected", corrected)):
@@ -740,7 +734,7 @@ def test_batch_model_gives_the_backbone_the_training_inputs() -> None:
     class Recorder(torch.nn.Module):
         def forward(self, batch: Any, source_ids: torch.Tensor, source_name: str) -> dict[str, torch.Tensor]:
             seen.update(batch=batch, source_ids=source_ids, source_name=source_name)
-            return {"classification": torch.zeros(3, 1), "weight_reg": torch.ones(3, MDN_LOGITS)}
+            return {"classification": torch.zeros(3, 1), "weight_reg": torch.ones(3, 2)}
 
     outputs = BatchModel(Recorder(), "classification")(modalities, source_name="run3")  # type: ignore[arg-type]
 
@@ -1378,15 +1372,6 @@ def test_event_counts_argmax_divides_by_the_mean_weights_of_the_weight_head(
     region = instances["region"]
     assert isinstance(region, EventCountsArgmax)
     assert region.class_means == [0.5, 2.0]
-
-
-def test_event_counts_argmax_needs_a_mean_weight_head(
-    ntuples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The MDN head of the stub scales by median|W|, it gives no mean weights."""
-    discriminants = {"region": {"kind": "event_counts_argmax", "classes": ["signal", "background"]}}
-    with pytest.raises(ValueError, match="needs a mean weight head"):
-        _region_processor(ntuples, tmp_path, monkeypatch, discriminants, composition=True)
 
 
 def test_a_class_without_mean_weight_does_not_stop_the_other_discriminants(

@@ -650,11 +650,10 @@ def _detach_weight_tasks() -> list[dict]:
             "head": dict(head),
         },
         {
-            "kind": "mdn_weight_regression",
+            "kind": "mean_weight_regression",
             "task_name": "weight_reg",
             "classes": list(_CLASSES),
-            "n_components": 3,
-            "sigma_eps": 0.05,
+            "standardize_by_z": False,
             "head": {**head, "detach_features": True},
         },
     ]
@@ -1277,7 +1276,7 @@ def test_cross_pooling_shared_runs(sources_cfg: dict) -> None:
 
 
 def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) -> None:
-    """Per-task pooling supports both direct-mean layouts alongside the MDN."""
+    """Per-task pooling supports both direct-mean layouts."""
     tasks = [
         {
             "name": "classification",
@@ -1301,12 +1300,6 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
             "beta": 1.0,
             "head": _aux_task_head(),
         },
-        {
-            "name": "mdn_weight_regression",
-            "lambda": 0.1,
-            "n_components": 4,  # pinned: the assertion below states this width explicitly
-            "head": _aux_task_head(),
-        },
     ]
     cfg = OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=tasks))
     classifier = build_unified_module(
@@ -1320,7 +1313,6 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
         "classification",
         "mean_weight_regression",
         "mean_weight_regression_nll",
-        "mdn_weight_regression",
     }
 
     task_by_name = {task.name: task for task in classifier._tasks}
@@ -1328,10 +1320,9 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
     assert task_by_name["mean_weight_regression_nll"].output_dim == 2 * len(_CLASSES)
     assert isinstance(task_by_name["mean_weight_regression_nll"], MeanWeightRegressionTask)
     assert task_by_name["mean_weight_regression_nll"].nll is True
-    assert task_by_name["mdn_weight_regression"].output_dim == len(_CLASSES) * 4 * 3
 
     # Rebuilding from the same legacy beta-NLL config must produce checkpoint-
-    # compatible head widths for all three protocols.
+    # compatible head widths for both layouts.
     rebuilt = build_unified_module(
         OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=copy.deepcopy(tasks))),
         sources_cfg,
@@ -1357,8 +1348,6 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
     # The direct MSE and beta-NLL heads emit K and 2K columns respectively.
     assert out["mean_weight_regression"].shape == (view.y.shape[0], len(_CLASSES))
     assert out["mean_weight_regression_nll"].shape == (view.y.shape[0], 2 * len(_CLASSES))
-    # MDNWeightRegressionTask emits K x M x 3 mixture parameters (M=4 here).
-    assert out["mdn_weight_regression"].shape == (view.y.shape[0], len(_CLASSES) * 4 * 3)
     assert all(torch.isfinite(logits).all() for logits in out.values())
 
 
@@ -1466,7 +1455,6 @@ def test_aux_tasks_registered_after_load_registered() -> None:
         "energy_momentum",
         "resonance_regression",
         "mean_weight_regression",
-        "mdn_weight_regression",
     }
     missing = expected - set(TASK_REGISTRY)
     assert not missing, f"aux tasks missing from registry: {missing}"
@@ -1596,7 +1584,7 @@ def test_resonance_regression_task_runs_end_to_end(sources_cfg: dict) -> None:
 def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_path: Path) -> None:
     """The full aux-task ensemble + per-task cross-attention pooling.
 
-    Four aux tasks share the encoder with the primary classifier; each
+    Three aux tasks share the encoder with the primary classifier; each
     has its own cross-attention query slot (``pooling_mode='per_task'``)
     and its own head. We drive a single training step and verify the
     combined loss is finite - proving the integration of every piece
@@ -1627,23 +1615,18 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
             "standardize_by_z": False,
             "head": _aux_task_head(),
         },
-        {
-            "name": "mdn_weight_regression",
-            "lambda": 0.05,
-            "head": _aux_task_head(),
-        },
     ]
     cfg = OmegaConf.create(_multi_task_cfg(extra, pooling="cross", pooling_mode="per_task"))
 
     classifier = build_unified_module(
         cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
     )
-    # 1 primary + 4 aux = 5 query slots
+    # 1 primary + 3 aux = 4 query slots
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
-    assert backbone.pool.num_queries == 5
-    assert len(classifier._tasks) == 5
-    assert {"mean_weight_regression", "mdn_weight_regression"} <= {task.name for task in classifier._tasks}
+    assert backbone.pool.num_queries == 4
+    assert len(classifier._tasks) == 4
+    assert "mean_weight_regression" in {task.name for task in classifier._tasks}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1764,11 +1747,6 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
                     "beta": 1.0,
                     "head": _aux_task_head(),
                 },
-                {
-                    "name": "mdn_weight_regression",
-                    "lambda": 0.05,
-                    "head": _aux_task_head(),
-                },
             ]
         )
     )
@@ -1796,7 +1774,6 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
 
     assert "train_metrics/total_classification_loss" in captured
     assert "train_metrics/total_mean_weight_regression_nll_loss" in captured
-    assert "train_metrics/total_mdn_weight_regression_loss" in captured
     assert "train_metrics/loss" in captured
 
 
@@ -1833,7 +1810,7 @@ def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
     with torch.no_grad():
         out = module(view.inputs, source_ids=view.source_ids, source_name=view.source_name)
 
-    assert out["weight_reg"].shape == (view.y.shape[0], len(_CLASSES) * 3 * 3)
+    assert out["weight_reg"].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(out["weight_reg"]).all()
     # the stash was produced during forward
     assert backbone._current_embedding_pool is not None
@@ -1919,3 +1896,38 @@ def test_configure_gradient_clipping_zero_is_an_unconditional_noop(
         gradient_clip_algorithm=None,
     )
     assert "gradient_clip_val" in delegated and delegated["gradient_clip_val"] is None
+
+
+def test_symexp_head_names_a_class_whose_weights_sum_to_zero(
+    sources_cfg: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such a class has no usable Z. The Z pre-pass names it before the bins pre-pass divides by its Z."""
+    from f9columnar.utils.helpers import dump_pickle
+    from seesawml.utils.helpers import get_hash_key
+
+    monkeypatch.setenv("ANALYSIS_ML_RESULTS_DIR", str(tmp_path))
+    dataset_conf = OmegaConf.create({"sources": [{"id": sid, "name": name} for name, sid in _NAME_TO_SID.items()]})
+    hash_key = get_hash_key(dataset_conf, to_hash=True)
+
+    (tmp_path / "mc_class_weights").mkdir()
+    n_classes = len(_CLASSES)
+    blob = {
+        "sum_w": {0: 0.0} | {k: 1.0 for k in range(1, n_classes)},
+        "counts": {k: 10 for k in range(n_classes)},
+        "inverse_labels": dict(enumerate(_CLASSES)),
+        "w_quantiles": {k: [-1.0, 1.0] for k in range(n_classes)},
+    }
+    for name in _NAME_TO_SID:
+        dump_pickle(str(tmp_path / "mc_class_weights" / f"{name}_{hash_key}.p"), blob)
+
+    weight_head = {
+        "kind": "mean_weight_regression",
+        "task_name": "weight_reg",
+        "classes": list(_CLASSES),
+        "symexp": True,
+        "head": _aux_task_head(),
+    }
+    cfg = OmegaConf.create(_multi_task_cfg([weight_head]))
+
+    with pytest.raises(ValueError, match=r"'ttH_cc' \(index 0\) has non-positive or non-finite Z"):
+        build_unified_module(cfg, sources_cfg, dataset_conf=dataset_conf, shared_task_kwargs={"classes": _CLASSES})

@@ -87,14 +87,12 @@ $\pi(k\mid x) \propto \bar w_k(x)\, q(k\mid x)$. Three things happen in the form
 3. The wrapper holds $\bar w_k(x)$ at a floor of $\varepsilon f_{sk}$, so the logarithm
    always has a positive argument.
 
-The floor scale $f_{sk}$ comes from the head. It is $Z_{sk} = \mathbb{E}[W \mid s, k]$ for
-[`mean_weight_regression`](tasks.md#mean_weight_regression), and
-$\lambda_{sk} = \operatorname{median}|W|$ for
-[`mdn_weight_regression`](tasks.md#mdn_weight_regression).
+The floor scale $f_{sk}$ comes from the head. It is the $Z_{sk} = \mathbb{E}[W \mid s, k]$ of the
+[`mean_weight_regression`](tasks.md#mean_weight_regression) head.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `weight_task` | `null` | The `task_name` of a `mean_weight_regression` or a `mdn_weight_regression` task, for example `weight_reg`. The composition runs when this key has a value. The head must carry a resolved floor scale: `standardize_by_z: true` or an explicit `z_per_class` for the direct-mean head, and `lambda_from_weights: true` for the MDN. |
+| `weight_task` | `null` | The `task_name` of a `mean_weight_regression` task, for example `weight_reg`. The composition runs when this key has a value. The head must carry a resolved floor scale: `standardize_by_z: true` or an explicit `z_per_class`. |
 | `composition_eps` | `1.0e-4` | The factor $\varepsilon$ of the floor. |
 
 `seesawml plot` composes the same posterior with `analysis_config.plot.weight_task`, see [Model fields](analysis.md#model-fields).

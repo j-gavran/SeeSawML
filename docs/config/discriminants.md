@@ -249,9 +249,8 @@ the region choice would look with the class balance of the MC samples.
 
 $$D = \arg\max_{k \in C} \; \frac{p_k}{Z_k}$$
 
-Like `prior_free_argmax`, the plot computes it only on the `<task>_corrected` output, and it needs a mean weight head
-(`mean_weight_regression`), whose $Z_k$ the plot reads from the checkpoint. An MDN head (`mdn_weight_regression`)
-keeps the median $|W|$ of each class instead of the mean, so it stops the plot with an error.
+Like `prior_free_argmax`, the plot computes it only on the `<task>_corrected` output, and it needs a weight head
+(`mean_weight_regression`), whose $Z_k$ the plot reads from the checkpoint.
 
 ---
 

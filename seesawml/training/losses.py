@@ -222,16 +222,16 @@ class MulticlassFocalLoss(nn.Module):
         )
 
 
-def load_loss_function(loss_name: str) -> type[nn.Module]:
-    if loss_name.lower() in LOSS_FUNCTIONS:
-        return LOSS_FUNCTIONS[loss_name.lower()]  # type: ignore[return-value]
-    raise ValueError(f"Loss function {loss_name} not supported!")
-
-
 class SmoothedWeightedCrossEntropy(nn.Module):
-    """CE with class `weight` applied on the HARD target after label smoothing.
+    """Cross-entropy with label smoothing and a class `weight` from the true class.
 
-    This module computes the smoothed CE first, then multiplies by `W[hard_target]`.
+    `W` is `weight`, `eps` is `label_smoothing` and `C` is the number of classes. The loss of an event of class `y` is:
+
+    - `nn.CrossEntropyLoss`: `(1 - eps) * W[y] * -log p_y + eps / C * sum_c W[c] * -log p_c`
+    - this module: `W[y] * ((1 - eps) * -log p_y + eps / C * sum_c -log p_c)`
+
+    This module also uses `W[y]` for the smoothing term, so the weight only sets how much the event counts. In
+    `nn.CrossEntropyLoss`, the smoothing term moves all events to the classes with a large `W[c]`.
     """
 
     weight: torch.Tensor
@@ -323,6 +323,59 @@ class FactorizedCrossEntropy(nn.Module):
             return loss.sum()
 
         return loss
+
+
+class SymexpTwohotLoss(nn.Module):
+    """Two-hot loss from https://arxiv.org/abs/2301.04104 on given bins, with its own bins for each group.
+
+    A group is for example a class. `bins` is `(n_groups, n_bins)` and increases along each row.
+    """
+
+    bins: torch.Tensor
+
+    def __init__(self, bins: torch.Tensor) -> None:
+        super().__init__()
+        if bins.ndim != 2 or bins.shape[1] < 2:
+            raise ValueError(f"bins must have the shape (n_groups, n_bins >= 2), got {tuple(bins.shape)}.")
+
+        for g in range(bins.shape[0]):
+            if not bool((bins[g].diff() > 0).all()):
+                raise ValueError(f"The bins of group {g} must increase.")
+
+        self.n_bins = int(bins.shape[1])
+        self.register_buffer("bins", bins.float(), persistent=False)
+
+    def _twohot(self, y: torch.Tensor, group: torch.Tensor) -> torch.Tensor:
+        """Split each `y` over the two bins of its group around it. y, group: (B,) -> target: (B, n_bins)."""
+        bins = self.bins.to(y.device)[group]  # (B, n_bins)
+        y = y.clamp(bins[:, 0], bins[:, -1]).unsqueeze(1)  # (B, 1)
+
+        # the bins below and above y, y on the last bin uses the last pair
+        below = (torch.searchsorted(bins, y, right=True) - 1).clamp(0, self.n_bins - 2)  # (B, 1)
+        above = below + 1
+
+        bin_below, bin_above = bins.gather(1, below), bins.gather(1, above)  # (B, 1)
+        w_above = (y - bin_below) / (bin_above - bin_below)  # (B, 1), from 0 at the bin below to 1 at the bin above
+
+        target = torch.zeros_like(bins)
+        target.scatter_(1, below, 1.0 - w_above)
+        target.scatter_(1, above, w_above)
+
+        return target
+
+    def forward(self, logits: torch.Tensor, y: torch.Tensor, group: torch.Tensor) -> torch.Tensor:
+        """logits: (B, n_bins), y, group: (B,) -> loss: (B,)."""
+        return -(self._twohot(y.detach(), group) * F.log_softmax(logits, -1)).sum(-1)
+
+    def inverse(self, logits: torch.Tensor) -> torch.Tensor:
+        """logits: (..., n_groups, n_bins) -> prediction: (..., n_groups)."""
+        return (F.softmax(logits, -1) * self.bins.to(logits.device)).sum(-1)
+
+
+def load_loss_function(loss_name: str) -> type[nn.Module]:
+    if loss_name.lower() in LOSS_FUNCTIONS:
+        return LOSS_FUNCTIONS[loss_name.lower()]  # type: ignore[return-value]
+    raise ValueError(f"Loss function {loss_name} not supported!")
 
 
 def select_nn_loss(loss_name: str, reduction: str = "none", **kwargs: Any) -> nn.Module:

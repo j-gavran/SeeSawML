@@ -135,8 +135,12 @@ def resolve_z_per_class(
 
         z_per_class.append(z_k)
 
-    cells = ", ".join(f"{labels[k]}: Z={z_per_class[k]:.6g} (N={pooled_counts[k]})" for k in range(n_classes))
-    logger.info(f"z_per_class (pooled E[W|K=k] over {len(source_names)} sources): {cells}")
+    width = max(len(label) for label in labels)
+    lines = [f"z_per_class, E[W|K=k] pooled over {len(source_names)} sources:"]
+    for k in range(n_classes):
+        lines.append(f"  {labels[k]:<{width}}  Z={z_per_class[k]:.4e}  N={pooled_counts[k]:,}")
+
+    logger.info("\n".join(lines))
 
     return z_per_class
 
@@ -187,13 +191,26 @@ def resolve_z_per_source_class(
 
         z_rows.append(z_row)
         valid_rows.append(valid_row)
-        cells = ", ".join(
-            f"{labels[k]}: Z={z_row[k]:.6g}" if valid_row[k] else f"{labels[k]}: absent" for k in range(n_classes)
-        )
-        logger.info(f"z_per_source_class[{source_name!r}]: {cells}")
 
     if missing:
         _raise_missing_pickles("z_per_source_class", missing, hash_key)
+
+    # one column for each source
+    width = max(len(label) for label in labels)
+    col = max(len(name) for name in source_names)
+    lines = [
+        "z_per_source_class, E[W|s,K=k] of each source:",
+        f"  {'':<{width}}" + "".join(f"  {n:>{col}}" for n in source_names),
+    ]
+    for k in range(n_classes):
+        row = f"  {labels[k]:<{width}}"
+        for z_row, valid_row in zip(z_rows, valid_rows, strict=True):
+            cell = f"{z_row[k]:.4e}" if valid_row[k] else "absent"
+            row += f"  {cell:>{col}}"
+
+        lines.append(row)
+
+    logger.info("\n".join(lines))
 
     return source_names, z_rows, valid_rows
 
@@ -277,7 +294,7 @@ def _weight_head_kind(task_cfg: Any) -> str | None:
     """
     for field in ("kind", "name", "task_name"):
         value = str(task_cfg.get(field, "") or "")
-        if value in {"mean_weight_regression", "mdn_weight_regression"}:
+        if value == "mean_weight_regression":
             return value
     return None
 
@@ -384,117 +401,3 @@ def add_z_per_class(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
         )
 
     return None
-
-
-def add_weight_lambdas(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Resolve MDN `lambda_from_weights: true` into lambda rows and mean seeds.
-
-    Writes `lambda_per_source_class` (`median|W|` per source and class, no validity
-    mask: every source must populate every class) and `head_mu_init`, then replaces
-    the request with the self-contained `"resolved"` sentinel.
-    """
-    classes_global = _global_classes(model_conf) if hasattr(model_conf, "get") else None
-
-    for task_cfg in _task_configs(model_conf):
-        if _weight_head_kind(task_cfg) != "mdn_weight_regression":
-            continue
-
-        spec = task_cfg.get("lambda_from_weights", None)
-        if spec is None:
-            continue
-
-        if spec == "resolved":
-            if not _is_concrete_z_matrix(task_cfg.get("lambda_per_source_class", None)):
-                raise ValueError(
-                    "MDN task has `lambda_from_weights: resolved` but no concrete `lambda_per_source_class` table."
-                )
-            continue
-
-        if spec is not True:
-            raise ValueError(f"lambda_from_weights must be true, 'resolved', or absent, got {spec!r}.")
-
-        class_names, n_classes = _task_class_names(task_cfg, classes_global, kind="lambda_from_weights")
-        labels = _class_labels(class_names, n_classes)
-
-        source_names = _unique_source_names(dataset_conf, owner="lambda_from_weights")
-        hash_key = get_hash_key(dataset_conf, to_hash=True)
-
-        lam: list[list[float]] = []
-        pooled_sum_w = [0.0] * n_classes
-        pooled_counts = [0] * n_classes
-        pooled_median_w = [0.0] * n_classes
-
-        for source_name in source_names:
-            path = _mc_blob_path(source_name, hash_key)
-            if not os.path.exists(path):
-                raise FileNotFoundError(
-                    f"lambda_from_weights: MC-weights pickle missing for source {source_name!r} at {path}. "
-                    "Run `seesawml weights --mc` to produce it."
-                )
-
-            blob = load_pickle(path)
-            if not isinstance(blob, dict):
-                raise ValueError(f"MC-weights pickle {path} must contain a mapping.")
-            median_abs_w = blob.get("median_abs_w")
-            sum_w = blob.get("sum_w")
-            counts = blob.get("counts")
-            if not median_abs_w:
-                raise ValueError(
-                    f"MC-weights pickle {path} has no `median_abs_w` -- it predates the lambda scheme. "
-                    "Re-run `seesawml weights --mc` to regenerate it."
-                )
-            if sum_w is None or counts is None:
-                raise ValueError(f"MC-weights pickle {path} missing sum_w or counts keys.")
-
-            row: list[float] = []
-            for k in range(n_classes):
-                # an absent (source, class) element must fail with "no events", not with a
-                # misleading complaint about the zero default median
-                n_k = int(counts.get(k, 0))
-                if n_k <= 0:
-                    raise ValueError(
-                        f"lambda_from_weights: class {labels[k]!r} in source {source_name!r} "
-                        "has no events, so its asinh scale is undefined. Unlike the per-source Z table, "
-                        "the MDN's lambda table has no validity mask: every source must populate every class."
-                    )
-                med = float(median_abs_w.get(k, 0.0))
-                if not math.isfinite(med) or med <= 0.0:
-                    raise ValueError(
-                        f"lambda_from_weights: median|w| for class {labels[k]!r} in source "
-                        f"{source_name!r} must be finite and positive, got {med}."
-                    )
-
-                row.append(med)
-                pooled_sum_w[k] += float(sum_w.get(k, 0.0))
-                pooled_counts[k] += n_k
-                pooled_median_w[k] += med * n_k
-            lam.append(row)
-
-        mu_init: list[float] = []
-        for k in range(n_classes):
-            n_k = pooled_counts[k]
-            if n_k <= 0:  # pragma: no cover - every source/class was checked above
-                raise RuntimeError(f"lambda_from_weights: class {labels[k]!r} has no pooled counts.")
-            mean_k = pooled_sum_w[k] / n_k
-            lambda_k = pooled_median_w[k] / n_k
-            if not math.isfinite(mean_k):
-                raise ValueError(f"lambda_from_weights: class {labels[k]!r} has non-finite pooled mean.")
-            mu_init.append(math.asinh(mean_k / lambda_k))
-
-        _set_task_field(task_cfg, "lambda_per_source_class", lam)
-        _set_task_field(task_cfg, "head_mu_init", mu_init)
-        _set_task_field(task_cfg, "lambda_from_weights", "resolved")
-
-        flat = [value for row in lam for value in row]
-        logger.info(
-            f"Task {task_cfg.get('task_name', 'mdn_weight_regression')!r}: resolved lambda and head_mu_init for "
-            f"{source_names} (lambda range [{min(flat):.4g}, {max(flat):.4g}])."
-        )
-
-    return None
-
-
-def add_weight_head_statistics(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Resolve `Z` for the mean head, and `lambda` with the mean seeds for the MDN."""
-    add_z_per_class(model_conf, dataset_conf)
-    add_weight_lambdas(model_conf, dataset_conf)

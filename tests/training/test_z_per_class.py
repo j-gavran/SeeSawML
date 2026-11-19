@@ -14,6 +14,7 @@ import os
 import pytest
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import DictConfig, OmegaConf
+from seesawml.training.mc_weights import add_weight_bins
 from seesawml.training.z_per_class import (
     _is_concrete_z_list,
     _per_source_sumw_counts,
@@ -474,50 +475,171 @@ def test_add_then_task_from_config_consumes_field(results_dir):
     assert task.z_per_class.tolist() == pytest.approx([1.0, 2.0, 3.0])
 
 
-def test_add_weight_lambdas_absent_cell_names_no_events(tmp_path, monkeypatch) -> None:
-    """An absent (source, class) element must fail with "has no events", not with a
-    misleading complaint about the zero default median."""
-    import pickle
+# --------------------------------------------------------------------------------------
+# add_weight_bins -- the quantile bins of the symexp head
+# --------------------------------------------------------------------------------------
 
-    from omegaconf import OmegaConf
-    from seesawml.training.z_per_class import add_weight_lambdas
-    from seesawml.utils.helpers import get_hash_key
 
-    dataset_conf = OmegaConf.create({"sources": [{"id": 0, "name": "srcA"}]})
-    hash_key = get_hash_key(dataset_conf, to_hash=True)
-    cw_dir = tmp_path / "mc_class_weights"
-    cw_dir.mkdir()
-    monkeypatch.setenv("ANALYSIS_ML_RESULTS_DIR", str(tmp_path))
-
-    # class 1 has no events (absent from every dict) in srcA
-    with open(cw_dir / f"srcA_{hash_key}.p", "wb") as f:
-        pickle.dump({"median_abs_w": {0: 0.1}, "sum_w": {0: 30.0}, "counts": {0: 100}}, f)
-
+def test_weight_bins_are_the_quantiles_of_all_sources_in_target_units(results_dir):
+    """The bins of a class are the quantiles of the quantiles of all sources. With `standardize_by_z` each source
+    divides by its own `Z_sk`, without it the bins are in raw `W`. A label outside the classes is skipped."""
+    ds = _make_dataset_conf(["srcA", "srcB"])
+    hk = get_hash_key(ds, to_hash=True)
+    # srcA: Z_0 = 1, Z_1 = 1e-6 ; srcB: Z_0 = 0.5 ; label 2 is outside the 2 classes
+    _write_mc_pickle(
+        results_dir,
+        "srcA",
+        hk,
+        sum_w={0: 10.0, 1: 1e-5, 2: 1.0},
+        counts={0: 10, 1: 10, 2: 1},
+        extra={"w_quantiles": {0: [-2.0, 0.0, 5.0], 1: [-3e-6, 1e-6, 4e-6], 2: [1.0, 1.0, 1.0]}},
+    )
+    _write_mc_pickle(
+        results_dir, "srcB", hk, sum_w={0: 5.0}, counts={0: 10}, extra={"w_quantiles": {0: [-1.0, 1.0, 20.0]}}
+    )
     model_conf = OmegaConf.create(
         {
             "tasks": [
-                {
-                    "kind": "mdn_weight_regression",
-                    "task_name": "weight_reg",
-                    "classes": ["sig", "bkg"],
-                    "lambda_from_weights": True,
-                }
+                {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True},
+                {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "standardize_by_z": False},
+                {"kind": "mean_weight_regression", "n_classes": 2},
             ]
         }
     )
 
-    with pytest.raises(ValueError, match="has no events"):
-        add_weight_lambdas(model_conf, dataset_conf)
+    add_weight_bins(model_conf, ds)
+    standardized, raw, mse = model_conf.tasks
+
+    # W / Z: class 0 is [-2, 0, 5] in srcA and [-2, 2, 40] in srcB, class 1 is [-3, 1, 4] in srcA
+    assert list(standardized.w_bins[0]) == pytest.approx([-2.0, 2.0, 40.0])
+    assert list(standardized.w_bins[1]) == pytest.approx([-3.0, 1.0, 4.0])
+    # W: class 0 is [-2, -1, 0, 1, 5, 20]
+    assert list(raw.w_bins[0]) == pytest.approx([-2.0, 0.5, 20.0])
+    assert list(raw.w_bins[1]) == pytest.approx([-3e-6, 1e-6, 4e-6])
+    assert "w_bins" not in mse
 
 
-def test_add_weight_lambdas_missing_class_count_raises() -> None:
-    from omegaconf import OmegaConf
-    from seesawml.training.z_per_class import add_weight_lambdas
-
-    dataset_conf = OmegaConf.create({"sources": [{"id": 0, "name": "srcA"}]})
+def test_weight_bins_step_evenly_when_weights_tie(results_dir):
+    """Tied weights leave fewer values than bins, then the bins step evenly over the range of the class."""
+    ds = _make_dataset_conf(["srcA"])
+    _write_mc_pickle(
+        results_dir,
+        "srcA",
+        get_hash_key(ds, to_hash=True),
+        sum_w={0: 1.0, 1: 1.0},
+        counts={0: 1, 1: 1},
+        extra={"w_quantiles": {0: [1.0, 1.0, 1.0, 4.0], 1: [2.0, 2.0, 2.0, 2.0]}},
+    )
     model_conf = OmegaConf.create(
-        {"tasks": [{"kind": "mdn_weight_regression", "task_name": "weight_reg", "lambda_from_weights": True}]}
+        {"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "standardize_by_z": False}]}
     )
 
-    with pytest.raises(ValueError, match=r"requires `classes` or `n_classes`"):
-        add_weight_lambdas(model_conf, dataset_conf)
+    add_weight_bins(model_conf, ds)
+
+    assert list(model_conf.tasks[0].w_bins[0]) == pytest.approx([1.0, 2.0, 3.0, 4.0])
+    # a single weight value gets the bins from it to one above it
+    assert list(model_conf.tasks[0].w_bins[1]) == pytest.approx([2.0, 2.0 + 1 / 3, 2.0 + 2 / 3, 3.0])
+
+
+def test_weight_bins_need_events_in_every_class(results_dir):
+    """A class without MC events in any source has no quantiles, so its bins are undefined."""
+    ds = _make_dataset_conf(["srcA"])
+    _write_mc_pickle(
+        results_dir,
+        "srcA",
+        get_hash_key(ds, to_hash=True),
+        sum_w={0: 1.0},
+        counts={0: 1},
+        extra={"w_quantiles": {0: [1.0, 1.0]}},
+    )
+    model_conf = OmegaConf.create(
+        {"tasks": [{"kind": "mean_weight_regression", "classes": ["c0", "c1"], "symexp": True}]}
+    )
+
+    with pytest.raises(ValueError, match="Class 'c1' has no MC events"):
+        add_weight_bins(model_conf, ds)
+
+
+def test_weight_bins_need_the_quantiles_in_the_pickle(results_dir):
+    """A pickle written before `seesawml weights --mc` saved `w_quantiles` raises."""
+    ds = _make_dataset_conf(["srcA"])
+    _write_mc_pickle(results_dir, "srcA", get_hash_key(ds, to_hash=True), sum_w={0: 1.0}, counts={0: 1})
+    model_conf = OmegaConf.create({"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "symexp": True}]})
+
+    with pytest.raises(ValueError, match="missing w_quantiles"):
+        add_weight_bins(model_conf, ds)
+
+
+def test_equidistant_weight_bins_span_the_targets_of_all_sources(results_dir):
+    """`w_bin_spacing: equidistant` spaces the bins evenly from the smallest to the largest target of all sources."""
+    ds = _make_dataset_conf(["srcA", "srcB"])
+    hk = get_hash_key(ds, to_hash=True)
+    # srcA: Z_0 = 1, Z_1 = 1e-6 ; srcB: Z_0 = 0.5
+    _write_mc_pickle(
+        results_dir,
+        "srcA",
+        hk,
+        sum_w={0: 10.0, 1: 1e-5},
+        counts={0: 10, 1: 10},
+        extra={"w_quantiles": {0: [-2.0, 0.0, 5.0], 1: [-3e-6, 1e-6, 4e-6]}},
+    )
+    _write_mc_pickle(
+        results_dir, "srcB", hk, sum_w={0: 5.0}, counts={0: 10}, extra={"w_quantiles": {0: [-1.0, 1.0, 20.0]}}
+    )
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bin_spacing": "equidistant"}
+    model_conf = OmegaConf.create({"tasks": [task]})
+
+    add_weight_bins(model_conf, ds)
+
+    # W / Z: class 0 spans [-2, 40] over both sources, class 1 spans [-3, 4]
+    assert list(model_conf.tasks[0].w_bins[0]) == pytest.approx([-2.0, 19.0, 40.0])
+    assert list(model_conf.tasks[0].w_bins[1]) == pytest.approx([-3.0, 0.5, 4.0])
+
+
+def test_weight_bins_of_a_saved_config_are_kept(results_dir):
+    """The saved config of a checkpoint holds `w_bins`, the pre-pass keeps them and needs no pickles."""
+    ds = _make_dataset_conf(["srcA"])  # no MC pickle
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bins": [[0.0, 1.0], [0.0, 2.0]]}
+    model_conf = OmegaConf.create({"tasks": [task]})
+
+    add_weight_bins(model_conf, ds)
+
+    assert list(model_conf.tasks[0].w_bins[1]) == [0.0, 2.0]
+
+
+@pytest.mark.parametrize("spacing", ["quantile", "equidistant"])
+def test_weight_bins_of_a_constant_weight_in_two_sources_build_the_head(results_dir, spacing: str):
+    """A class with one weight in each source has `W / Z_sk = 1` up to rounding. The pooled values are then closer
+    than float32 can tell apart, and the class gets the bins of a single value."""
+    from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
+
+    ds = _make_dataset_conf(["srcA", "srcB"])
+    hk = get_hash_key(ds, to_hash=True)
+    # class 0 is constant in each source, sum_w / counts is off from the weight by a rounding error
+    _write_mc_pickle(
+        results_dir,
+        "srcA",
+        hk,
+        sum_w={0: 0.0123 * 10 * (1.0 + 1e-7), 1: 10.0},
+        counts={0: 10, 1: 10},
+        extra={"w_quantiles": {0: [0.0123] * 4, 1: [-2.0, 0.0, 1.0, 5.0]}},
+    )
+    _write_mc_pickle(
+        results_dir,
+        "srcB",
+        hk,
+        sum_w={0: 0.0371 * 10 * (1.0 - 5e-8), 1: 10.0},
+        counts={0: 10, 1: 10},
+        extra={"w_quantiles": {0: [0.0371] * 4, 1: [-1.0, 0.5, 2.0, 9.0]}},
+    )
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bin_spacing": spacing}
+    model_conf = OmegaConf.create({"tasks": [task]})
+
+    add_weight_bins(model_conf, ds)
+    add_z_per_class(model_conf, ds)
+    head = MeanWeightRegressionTask.from_config(model_conf.tasks[0])
+
+    assert head.symexp_loss is not None
+    assert head.symexp_loss.bins[0].tolist() == pytest.approx([1.0, 1.0 + 1 / 3, 1.0 + 2 / 3, 2.0], abs=1e-6)
+    # the other class keeps its range
+    assert head.symexp_loss.bins[1, [0, -1]].tolist() == pytest.approx([-2.0, 9.0])

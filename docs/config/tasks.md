@@ -25,7 +25,6 @@ Set `name` (or its alias `kind`) on each entry to select which task to build. Th
 | `energy_momentum` | Regress per-event total visible 4-momentum. |
 | `resonance_regression` | Regress an invariant-mass resonance on signal events. |
 | `mean_weight_regression` | Regress the mean signed MC weight of each class directly. The loss is MSE, or beta-NLL when you set `nll: true`. The head then composes the [physical posterior at inference](inference.md#composed-posterior). |
-| `mdn_weight_regression` | Fit a mixture density of the signed MC weight. The fit works in asinh units, with one scale for each pair of source and class. The mean of the mixture has a closed form, and it composes the same posterior as `mean_weight_regression`. |
 
 ## Common Task Fields
 
@@ -146,7 +145,7 @@ changes with $\mu$.
 ## Auxiliary Regression Tasks
 
 The auxiliary regression heads below share a common shape: a small Gaussian likelihood
-in a transformed target space. Each head emits two scalars per output component, a mean
+in a transformed target space. Each head returns two scalars per output component, a mean
 `mu` and a raw scale `rho`. The scale is mapped to a strictly-positive standard deviation
 through
 
@@ -201,7 +200,7 @@ The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-cond
 
 ### `resonance_regression`
 
-Regress a known invariant-mass resonance on signal events. The head emits one `(mu, sigma)` per event and the loss has two branches: an anchor term pulling `mu` toward $\log(1 + m_{\text{target}})$ on signal events, and an optional consistency term pulling `mu` toward the precomputed event-level invariant mass on the same signal events.
+Regress a known invariant-mass resonance on signal events. The head returns one `(mu, sigma)` per event and the loss has two branches: an anchor term pulling `mu` toward $\log(1 + m_{\text{target}})$ on signal events, and an optional consistency term pulling `mu` toward the precomputed event-level invariant mass on the same signal events.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -249,9 +248,7 @@ negative-weight NLO events), so the classifier posterior is not the physical mix
 Predicting the mean weight per event and putting it in at inference recovers the
 physical answer without changing how the classifier trains.
 
-Two task kinds provide the mean: [`mean_weight_regression`](#mean_weight_regression)
-regresses it directly, [`mdn_weight_regression`](#mdn_weight_regression) fits the full
-conditional density in asinh space and reads the mean off in closed form.
+The task [`mean_weight_regression`](#mean_weight_regression) regresses this mean.
 
 <figure markdown="span">
   ![Weight regression wiring](../images/weight_regression.png){ width="800" }
@@ -288,18 +285,66 @@ With `nll: true` the head returns $2K$ values (means and log-variances) and trai
 beta-NLL (see [this](https://arxiv.org/abs/2203.09168)) instead of MSE, the
 composition still reads only the $K$ means.
 
+With `symexp: true` the head returns $n$ logits for each class, one for each of its bins
+$b_{k1} < \dots < b_{kn}$, with $n$ = `weights_calc.n_w_quantile_bins`. It trains with the
+symexp two-hot loss of DreamerV3 (see [this](https://arxiv.org/abs/2301.04104)), which there
+predicts rewards and returns of very different sizes. A softmax over the logits of class $k$
+gives the probabilities $p_{kj}(x)$ of its bins, and the mean is the expectation over the bins:
+
+$$
+\bar w_k(x) = Z_{sk} \sum_j p_{kj}(x)\, b_{kj}.
+$$
+
+The target $t = W/Z_{sy}$ of an event of class $y$ lies between two adjacent bins,
+$b_{yj} \le t \le b_{y,j+1}$. The two-hot encoding $\tau$ splits the event over these two bins,
+linearly by distance, and is zero for all other bins:
+
+$$
+\tau_j = \frac{b_{y,j+1} - t}{b_{y,j+1} - b_{yj}},
+\qquad
+\tau_{j+1} = \frac{t - b_{yj}}{b_{y,j+1} - b_{yj}}.
+$$
+
+The expectation of $\tau$ over the bins is $t$ itself, so the mean stays exact even in wide
+bins. A target outside the bins moves to the nearest end bin. The loss is the cross-entropy of
+$\tau$ and the bin probabilities of the true class:
+
+$$
+\mathcal{L} = -\sum_j \tau_j \log p_{yj}(x).
+$$
+
+The loss reads only the bin probabilities, not the bin values. Its gradient with respect to a
+logit is $p_{yj} - \tau_j$, between $-1$ and $1$ for any size of $W$. With MSE the gradient
+grows with $t - \bar w$, so a few heavy events decide the updates. The expected loss is smallest
+at $p_{yj}(x) = \mathbb{E}[\tau_j \mid x, y]$, so the expectation over the bins is
+$\mathbb{E}[t \mid x, y]$. The head therefore still learns the conditional mean, not the median
+or the mode.
+
+Each class has its own bins $b_{kj}$. With the default `w_bin_spacing: quantile` they sit at
+the quantiles of its target $W/Z_{sk}$, so each bin holds about the same number of events. A
+class therefore has no bins beyond its own targets, and the loss constrains every bin. With
+`w_bin_spacing: equidistant` the $n$ bins are evenly spaced from the smallest to the largest
+target of the class. `seesawml weights --mc` stores the quantiles of $W$ of each class and
+source, `weights_calc.n_w_quantile_bins` of them (see
+[the MC cache](dataset.md#computing-the-cached-weight-statistics)). The training pre-pass
+divides them by $Z_{sk}$ and takes the same number of quantiles of all sources together, or
+for equidistant bins only their smallest and largest value. It writes the bins into the saved
+config as `w_bins`, so a checkpoint loads without the pickles.
+
 | Key | Default | Description |
 |-----|---------|-------------|
 | `classes` | (falls back to top-level `classes`) | Class list. Its length $K$ **must** equal the classification task's. |
 | `n_classes` | - | Alternative to `classes` when the names are not needed. Must be $\ge 2$. |
 | `lambda` | `1.0` | Per-task loss weight. |
 | `standardize_by_z` | `true` | Target is $W/Z_{sk}$. Set `false` to regress the raw signed $W$, composition then requires an explicit finite, positive $Z$ table. |
-| `exp_mean` | `false` | Read the head output as $\log \bar w$ and exponentiate it, pinning $\bar w > 0$. Off by default: a checkpoint trained without it emits the mean itself. |
+| `exp_mean` | `false` | Read the head output as $\log \bar w$ and exponentiate it, pinning $\bar w > 0$. Off by default: a checkpoint trained without it returns the mean itself. |
 | `max_weight_ratio` | `null` | Cap $\lvert W\rvert$ in the target at this many times $Z_{sk}$. Use it when a few very heavy events (for example a low-statistics MC slice) hold much of a class's weight: without the cap they decide the mean, and the head learns noise. The predicted mean is then too low only where the capped events are. Needs `standardize_by_z: true`. |
-| `nll` | `false` | Emit $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` select the same mode. |
+| `nll` | `false` | Return $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` select the same mode. |
 | `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
+| `symexp` | `false` | Return one logit for each bin of each class and train with the two-hot cross-entropy. Not with `nll` or `exp_mean`, and it turns off `max_weight_ratio`. See: [arxiv:2301.04104](https://arxiv.org/abs/2301.04104). |
+| `w_bin_spacing` | `quantile` | The bins of each class in `symexp` mode: `quantile` at the quantiles of its target, `equidistant` evenly spaced from its smallest to its largest target. |
 | `task_name` | `mean_weight_regression` | Name override. Set it to `weight_reg` to match the `weight_task` key used by the wrapper and the trackers. |
-| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, or $2K$ in `nll` mode, and `act_out` must stay `null`. |
+| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, $2K$ in `nll` mode or $K$ times the number of bins in `symexp` mode, and `act_out` must stay `null`. |
 
 The pre-pass writes the resolved $Z$ tables into the saved config as `z_per_class`
 (pooled) and `z_per_source_class`. Per-class $Z$ differs by era, so era-conditioned
@@ -329,55 +374,6 @@ models use the per-source rows.
           embedding_residual: true
     ```
 
-### `mdn_weight_regression`
-
-The MDN fits the signed weight in $t=\operatorname{asinh}(W/\lambda_{sk})$ space with
-$M$ Gaussian components per class, where $\lambda_{sk}=\operatorname{median}|W|$ is
-resolved per source and class by the training pre-pass. The density loss handles
-negative NLO weights without using them as loss multipliers, and the physical
-conditional mean and variance are analytic:
-
-$$
-\mathbb{E}[W\mid x,k]
-=\lambda_{sk}\sum_m \pi_{km}\sinh(\mu_{km})e^{\sigma_{km}^2/2},
-\qquad
-\operatorname{Var}(W\mid x,k)
-=\lambda_{sk}^2\operatorname{Var}(\sinh t\mid x,k).
-$$
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `classes` | (falls back to top-level `classes`) | Class list, its length is the classifier width $K$. |
-| `n_classes` | - | Alternative to `classes`, must be $\ge 2$. |
-| `lambda` | `1.0` | Per-task loss weight. |
-| `n_components` | `8` | Gaussian components per class. |
-| `sigma_eps` | `0.05` | Positive component-scale floor in asinh units. |
-| `sigma_max` | `6.0` | Component-scale ceiling for the moment readout, bounds the $e^{\sigma^2/2}$ amplification. The NLL sees the uncapped scale, so watch the `sigma_at_cap_frac` metric (fraction of component scales above the cap). |
-| `entropy_floor` | disabled | Optional `{tau, anneal_epochs}` training-only entropy bonus. Its coefficient anneals linearly from `tau` to zero. |
-| `max_weight_ratio` | `null` | Cap $\lvert W\rvert$ in the target at this many times $\lambda_{sk}=\operatorname{median}\lvert W\rvert$. Use it when a few very heavy events hold much of a class's weight: the wide components that fit them carry $e^{\sigma^2/2}$ into the mean and push it too high. The predicted mean is then too low only where the capped events are. The reference is the median, not the mean of `mean_weight_regression`, so the same cut needs a larger number here: a class whose mean is $10\times$ its median needs $200$ for the cut that `20` gives the mean head. |
-| `lambda_from_weights` | (required, set `true`) | Resolve $\lambda_{sk}$ and the mean initialization from the MC-weight caches, the resolved tables are frozen into the saved config. Raises when a `(source, class)` element has no events. |
-| `task_name` | `mdn_weight_regression` | Name override used by wrapper/tracker `weight_task`. |
-| `head` | `null` | Projection head block. Output width is $3KM$ (mixture logits, means, raw scales), and `act_out` must remain `null`. |
-
-!!! example "MDN alternative"
-    ```yaml
-    - kind: mdn_weight_regression
-      task_name: weight_reg
-      classes: *classes
-      n_components: 8
-      sigma_eps: 0.05
-      sigma_max: 6.0
-      lambda_from_weights: true
-      entropy_floor:
-        tau: 0.01
-        anneal_epochs: 10
-      head:
-        n_layers: 2
-        act_out: null
-        detach_features: true
-        embedding_residual: true
-    ```
-
 !!! warning "Composition needs an unweighted count posterior"
     `class_weights: auto` is fine because the wrapper removes its stored bias exactly at inference.
     [`factorized_ce`](#factorized-cross-entropy) is fine too, its minimum is the true class posterior.
@@ -387,9 +383,6 @@ $$
 ## Putting It Together
 
 !!! example "Every task kind in one config"
-    The two weight heads are alternatives, so `mdn_weight_regression` stays commented out.
-    Pick one of them, or neither.
-
     ```yaml
     classes: &classes
       - ttH_cc
@@ -459,18 +452,14 @@ $$
           detach_features: true
           embedding_residual: true
 
-      # 4b. the other weight head. Use this one or the one above, not both.
-      # - name: mdn_weight_regression
+      # 4b. the same weight head with symexp bins. Use this one or the one above, not both.
+      # - name: mean_weight_regression
       #   task_name: weight_reg
       #   lambda: 1.0
       #   classes: *classes
-      #   n_components: 8
-      #   sigma_eps: 0.05
-      #   sigma_max: 6.0
-      #   lambda_from_weights: true
-      #   entropy_floor:
-      #     tau: 0.01
-      #     anneal_epochs: 10
+      #   standardize_by_z: true
+      #   symexp: true
+      #   w_bin_spacing: quantile
       #   head:
       #     n_layers: 2
       #     act_out: null

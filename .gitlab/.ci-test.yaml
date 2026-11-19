@@ -68,7 +68,6 @@ test:
         - tests/tasks/test_aux_task_energy_momentum.py
         - tests/tasks/test_aux_task_resonance.py
         - tests/tasks/test_tasks.py
-        - tests/tasks/test_mdn_weight_regression_task.py
         - tests/tasks/test_nll_weight_head.py
         - tests/tasks/test_weight_head_protocol.py
         - tests/tasks/test_weight_regression_task.py
