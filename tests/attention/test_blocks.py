@@ -297,6 +297,52 @@ class TestVarlenAttentionBlock:
             )
 
 
+class _OnesAttention(torch.nn.Module):
+    """Stand-in for the CUDA-only varlen attention, so the block runs on the CPU."""
+
+    def forward(
+        self, x: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int, bias: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        return torch.ones_like(x)
+
+
+class TestVarlenAttentionBlockDropPath:
+    def test_drop_path_is_per_event(self) -> None:
+        """Both branches are dropped for a whole event, never for single tokens of it."""
+        torch.manual_seed(0)
+        block = VarlenAttentionBlock(
+            embedding_dim=16,
+            heads=2,
+            dim_head=8,
+            mlp_dim=32,
+            attn_dropout=0.0,
+            ff_dropout=0.0,
+            drop_path_rate=0.5,
+        ).train()
+        block.attn = _OnesAttention()  # type: ignore[assignment]
+
+        lens = torch.tensor([4, 1, 6, 3] * 16)
+        cu = torch.cat([torch.zeros(1, dtype=torch.long), lens.cumsum(dim=0)]).to(torch.int32)
+        n_tokens = int(cu[-1])
+        stream = VarlenTokenStream(
+            tokens=torch.randn(n_tokens, 16),
+            cu_seqlens=cu,
+            max_seqlen=6,
+            modality_ids=torch.zeros(n_tokens, dtype=torch.long),
+        )
+        out = block(stream)
+
+        # a token is unchanged only when both of its branches were dropped
+        changed = (out.tokens != stream.tokens).any(dim=-1)  # (T_total,)
+        n_unchanged_events = 0
+        for b in range(lens.shape[0]):
+            event = changed[cu[b] : cu[b + 1]]
+            assert event.all() or not event.any()
+            n_unchanged_events += int(not event.any())
+
+        assert 0 < n_unchanged_events < lens.shape[0]
+
+
 class TestAttentionEncoder:
     def test_stacks_expected_number_of_blocks(self) -> None:
         enc = AttentionEncoder(

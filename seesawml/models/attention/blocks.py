@@ -88,13 +88,35 @@ class _AttentionBlockBase(nn.Module):
             self.drop_path_ff = DropPath(drop_path_rate)
 
     def _apply_residual_mods(
-        self, x: torch.Tensor, layer_scale: nn.Module | None, drop_path: nn.Module | None
+        self,
+        x: torch.Tensor,
+        layer_scale: nn.Module | None,
+        drop_path: nn.Module | None,
+        cu_seqlens: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        """Apply LayerScale and DropPath to a residual branch.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Residual branch, dense `(B, N, D)` or packed `(T_total, D)`.
+        layer_scale : nn.Module | None
+            LayerScale of the branch, skipped when None.
+        drop_path : nn.Module | None
+            DropPath of the branch, skipped when None.
+        cu_seqlens : torch.Tensor | None
+            Cumulative sequence lengths `(B + 1,)` of a packed `x`, so DropPath drops whole samples.
+
+        Returns
+        -------
+        torch.Tensor
+            The modified branch, same shape as `x`.
+        """
         if layer_scale is not None:
             x = layer_scale(x)
 
         if drop_path is not None:
-            x = drop_path(x)
+            x = drop_path(x, cu_seqlens)
 
         return x
 
@@ -247,14 +269,15 @@ class VarlenAttentionBlock(_AttentionBlockBase):
         bias: torch.Tensor | None = None,
     ) -> VarlenTokenStream:
         x = stream.tokens
-        attn_out = self.attn(x, stream.cu_seqlens, stream.max_seqlen, bias=bias)
+        cu_seqlens = stream.cu_seqlens
+        attn_out = self.attn(x, cu_seqlens, stream.max_seqlen, bias=bias)
 
         if self.residual:
-            x = x + self._apply_residual_mods(attn_out, self.layer_scale_attn, self.drop_path_attn)
+            x = x + self._apply_residual_mods(attn_out, self.layer_scale_attn, self.drop_path_attn, cu_seqlens)
         else:
             x = attn_out
 
-        x = x + self._apply_residual_mods(self.ff(x), self.layer_scale_ff, self.drop_path_ff)
+        x = x + self._apply_residual_mods(self.ff(x), self.layer_scale_ff, self.drop_path_ff, cu_seqlens)
 
         return VarlenTokenStream(
             tokens=x,

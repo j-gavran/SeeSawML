@@ -50,6 +50,32 @@ class TestDropPath:
         out = dp(x)
         torch.testing.assert_close(out.mean(dim=0), x.mean(dim=0), atol=0.05, rtol=0.05)
 
+    def test_packed_tokens_share_one_draw_per_sample(self) -> None:
+        """With `cu_seqlens` the tokens of a sample are kept or dropped together, an empty sample included."""
+        torch.manual_seed(0)
+        dp = DropPath(drop_prob=0.5).train()
+        lens = torch.tensor([3, 1, 0, 5] * 32)
+        cu = torch.cat([torch.zeros(1, dtype=torch.long), lens.cumsum(dim=0)]).to(torch.int32)
+        out = dp(torch.ones(int(cu[-1]), 4), cu)
+
+        n_dropped = 0
+        for b in range(lens.shape[0]):
+            rows = out[cu[b] : cu[b + 1]]
+            if rows.shape[0] == 0:
+                continue
+
+            # the whole sample is 0 (dropped) or 2 (kept, scaled by 1/keep_prob)
+            assert (rows == rows[0, 0]).all()
+            n_dropped += int(rows[0, 0] == 0)
+
+        assert 20 < n_dropped < 76  # about half of the 96 samples with tokens
+
+    def test_packed_batch_of_one(self) -> None:
+        torch.manual_seed(0)
+        dp = DropPath(drop_prob=0.5).train()
+        out = dp(torch.ones(5, 4), torch.tensor([0, 5], dtype=torch.int32))
+        assert (out == out[0, 0]).all()
+
 
 class TestLayerScale:
     def test_forward_multiplies_per_channel(self) -> None:
