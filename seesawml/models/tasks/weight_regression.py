@@ -8,13 +8,13 @@ from torch import nn
 from seesawml.models.tasks.base import HeadConfig, build_head_config, make_head
 from seesawml.models.tasks.weight_head import WeightHead
 from seesawml.registry import register_task
-from seesawml.training.losses import SymexpTwohotLoss
+from seesawml.training.losses import TwohotLoss
 from seesawml.utils.logging import logger
 
 
 @register_task
 class MeanWeightRegressionTask(WeightHead):
-    """Regress the class-conditional mean of the signed MC weight by plain MSE or by symexp two-hot cross-entropy.
+    """Regress the class-conditional mean of the signed MC weight by plain MSE or by a two-hot cross-entropy over bins.
 
     Parameters
     ----------
@@ -38,11 +38,11 @@ class MeanWeightRegressionTask(WeightHead):
         The composition still uses only the means. Default `False` (plain MSE).
     beta : float, optional
         Beta-NLL exponent in `[0, 1]` (default `0.5`). Used only when `nll=True`.
-    symexp : bool, optional
-        If `True`, the head gives logits over the `w_bins` of each class and trains with the `SymexpTwohotLoss`.
+    binned_mean : bool, optional
+        If `True`, the head gives logits over the `w_bins` of each class and trains with the `TwohotLoss`.
         The mean is the expectation over the bins. Turns off `max_weight_ratio`.
     w_bin_spacing : str, optional
-        The bins of each class in symexp mode: `quantile` (default) at the quantiles of its target, `equidistant`
+        The bins of each class in binned_mean mode: `quantile` (default) at the quantiles of its target, `equidistant`
         evenly spaced from its smallest to its largest target. Read by the pre-pass `add_weight_bins`.
     w_bins : list[list[float]] | None, optional
         The bins of each class, `(K, n_bins)`, in the units of the target, `W / Z_sk` with `standardize_by_z`.
@@ -77,7 +77,7 @@ class MeanWeightRegressionTask(WeightHead):
         task_name: str | None = None,
         nll: bool = False,
         beta: float = 0.5,
-        symexp: bool = False,
+        binned_mean: bool = False,
         w_bin_spacing: str = "quantile",
         w_bins: list[list[float]] | None = None,
         exp_mean: bool = False,
@@ -114,36 +114,36 @@ class MeanWeightRegressionTask(WeightHead):
             if not self.standardize_by_z:
                 raise ValueError("max_weight_ratio caps W / Z, set standardize_by_z: true.")
 
-        self.symexp = bool(symexp)
+        self.binned_mean = bool(binned_mean)
 
         self.w_bin_spacing = str(w_bin_spacing)
         if self.w_bin_spacing not in ("quantile", "equidistant"):
             raise ValueError(f"w_bin_spacing is {self.w_bin_spacing!r}, it must be quantile or equidistant.")
 
-        if self.w_bin_spacing == "equidistant" and not self.symexp:
-            raise ValueError("w_bin_spacing: equidistant needs symexp.")
+        if self.w_bin_spacing == "equidistant" and not self.binned_mean:
+            raise ValueError("w_bin_spacing: equidistant needs binned_mean.")
 
-        self.symexp_loss: SymexpTwohotLoss | None = None
+        self.twohot_loss: TwohotLoss | None = None
 
-        if self.symexp:
+        if self.binned_mean:
             if self.nll:
-                raise ValueError("symexp is incompatible with nll.")
+                raise ValueError("binned_mean is incompatible with nll.")
 
             if self.exp_mean:
-                raise ValueError("symexp is incompatible with exp_mean.")
+                raise ValueError("binned_mean is incompatible with exp_mean.")
 
             if w_bins is None:
-                raise ValueError("symexp requires w_bins.")
+                raise ValueError("binned_mean requires w_bins.")
 
             bins = torch.tensor(w_bins, dtype=torch.float32)  # (K, n_bins)
             if bins.shape[0] != self.n_classes:
                 raise ValueError(f"w_bins needs the bins of each of the {self.n_classes} classes, got {bins.shape[0]}.")
 
             if self.max_weight_ratio is not None:
-                logger.warning("Ignoring max_weight_ratio when using symexp.")
+                logger.warning("Ignoring max_weight_ratio when using binned_mean.")
                 self.max_weight_ratio = None
 
-            self.symexp_loss = SymexpTwohotLoss(bins)
+            self.twohot_loss = TwohotLoss(bins)
 
         # Z is also the floor scale of the composition
         self._register_z_norm(
@@ -258,9 +258,9 @@ class MeanWeightRegressionTask(WeightHead):
 
     @property
     def output_dim(self) -> int:
-        # K means, 2K = [means, log-variances] in nll mode, or K * n_bins bin logits in symexp mode
-        if self.symexp_loss is not None:
-            return self.n_classes * self.symexp_loss.n_bins
+        # K means, 2K = [means, log-variances] in nll mode, or K * n_bins bin logits in binned_mean mode
+        if self.twohot_loss is not None:
+            return self.n_classes * self.twohot_loss.n_bins
 
         return 2 * self.n_classes if self.nll else self.n_classes
 
@@ -279,11 +279,11 @@ class MeanWeightRegressionTask(WeightHead):
     def _mean_block(self, logits: torch.Tensor) -> torch.Tensor:
         """The `(B, K)` conditional means in target units, float32, exponentiated when `exp_mean`.
 
-        In symexp mode, the mean of each class is the expectation over its bins.
+        In binned_mean mode, the mean of each class is the expectation over its bins.
         """
-        if self.symexp_loss is not None:
-            bin_logits = logits.float().reshape(-1, self.n_classes, self.symexp_loss.n_bins)  # (B, K, n_bins)
-            return self.symexp_loss.inverse(bin_logits)
+        if self.twohot_loss is not None:
+            bin_logits = logits.float().reshape(-1, self.n_classes, self.twohot_loss.n_bins)  # (B, K, n_bins)
+            return self.twohot_loss.inverse(bin_logits)
 
         means = logits[:, : self.n_classes].float()
         if self.exp_mean:
@@ -378,11 +378,11 @@ class MeanWeightRegressionTask(WeightHead):
     def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
         """Plain MSE on the true-class column between the prediction and the (signed) target.
 
-        In symexp mode, the two-hot cross-entropy on the bins of the true class.
+        In binned_mean mode, the two-hot cross-entropy on the bins of the true class.
         """
-        if self.symexp_loss is not None:
+        if self.twohot_loss is not None:
             self._validate_logits(logits)
-            n_bins = self.symexp_loss.n_bins
+            n_bins = self.twohot_loss.n_bins
             y = view.y.long().view(-1, 1, 1).expand(-1, 1, n_bins)
 
             with torch.autocast(device_type=logits.device.type, enabled=False):
@@ -390,7 +390,7 @@ class MeanWeightRegressionTask(WeightHead):
                 true_bin_logits = bin_logits.gather(1, y).squeeze(1)  # (B, n_bins)
                 target = self._target(view, torch.float32)
                 true_class = view.y.long().view(-1)
-                loss = self.symexp_loss(true_bin_logits, target, true_class)
+                loss = self.twohot_loss(true_bin_logits, target, true_class)
 
                 return loss.mean()
 
@@ -485,9 +485,9 @@ class MeanWeightRegressionTask(WeightHead):
         `standardize_by_z`  target = `W / Z_k` when True (default); else `W`.
         `z_per_class`     `list[float]` of per-class signed-weight means,
                             length `K` - written by the pre-pass `add_z_per_class`.
-        `symexp`          use the `SymexpTwohotLoss` (default False).
-        `w_bin_spacing`   `quantile` (default) or `equidistant` bins for symexp.
-        `w_bins`          bins of each class for symexp - written by the pre-pass `add_weight_bins`.
+        `binned_mean`     use the `TwohotLoss` (default False).
+        `w_bin_spacing`   `quantile` (default) or `equidistant` bins for binned_mean.
+        `w_bins`          bins of each class for binned_mean - written by the pre-pass `add_weight_bins`.
         `exp_mean`        head output is `log` of the mean (default False).
         `max_weight_ratio`  cap `|W|` in the target at this many times `Z` (default None).
         `lambda`          per-task loss weight (default 1.0).
@@ -497,7 +497,7 @@ class MeanWeightRegressionTask(WeightHead):
         cfg, n_classes, loss_lambda, learnable_weight, task_name = cls._pop_shared_task_config(cfg, shared)
 
         standardize_by_z = bool(cfg.pop("standardize_by_z", True))
-        symexp = bool(cfg.pop("symexp", False))
+        binned_mean = bool(cfg.pop("binned_mean", False))
         w_bin_spacing = str(cfg.pop("w_bin_spacing", "quantile"))
         w_bins = cls._resolve_config(cfg.pop("w_bins", None))
         exp_mean = bool(cfg.pop("exp_mean", False))
@@ -542,7 +542,7 @@ class MeanWeightRegressionTask(WeightHead):
             task_name=task_name,
             nll=nll,
             beta=beta,
-            symexp=symexp,
+            binned_mean=binned_mean,
             w_bin_spacing=w_bin_spacing,
             w_bins=w_bins,
             exp_mean=exp_mean,

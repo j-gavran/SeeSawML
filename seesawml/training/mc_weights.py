@@ -144,7 +144,7 @@ def add_mc_weight_yields(model_conf: DictConfig, dataset_conf: DictConfig) -> No
 
 
 def add_weight_bins(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
-    """Write the bins of each class onto every `symexp` mean weight head, as `w_bins`.
+    """Write the bins of each class onto every mean weight head with `binned_mean`, as `w_bins`.
 
     The bins are the quantiles of the target, `W / Z_sk` with `standardize_by_z` (the default), else `W`. Each source
     stores the quantiles of `w` of each class, and the bins of a class are the quantiles of those of all sources. So
@@ -165,13 +165,13 @@ def add_weight_bins(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
 
     for task_cfg in tasks:
         kind = task_cfg.get("kind", None) or task_cfg.get("name", None)
-        if kind != "mean_weight_regression" or not task_cfg.get("symexp", False):
+        if kind != "mean_weight_regression" or not task_cfg.get("binned_mean", False):
             continue
 
         if task_cfg.get("w_bins", None) is not None:
             continue
 
-        class_names, n_classes = _task_class_names(task_cfg, classes_global, kind="symexp")
+        class_names, n_classes = _task_class_names(task_cfg, classes_global, kind="binned_mean")
         labels = _class_labels(class_names, n_classes)
 
         standardize_by_z = bool(task_cfg.get("standardize_by_z", True))

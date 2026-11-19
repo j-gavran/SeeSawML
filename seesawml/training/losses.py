@@ -325,7 +325,7 @@ class FactorizedCrossEntropy(nn.Module):
         return loss
 
 
-class SymexpTwohotLoss(nn.Module):
+class TwohotLoss(nn.Module):
     """Two-hot loss from https://arxiv.org/abs/2301.04104 on given bins, with its own bins for each group.
 
     A group is for example a class. `bins` is `(n_groups, n_bins)` and increases along each row.

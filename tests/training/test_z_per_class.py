@@ -476,7 +476,7 @@ def test_add_then_task_from_config_consumes_field(results_dir):
 
 
 # --------------------------------------------------------------------------------------
-# add_weight_bins -- the quantile bins of the symexp head
+# add_weight_bins -- the quantile bins of the binned_mean head
 # --------------------------------------------------------------------------------------
 
 
@@ -500,8 +500,8 @@ def test_weight_bins_are_the_quantiles_of_all_sources_in_target_units(results_di
     model_conf = OmegaConf.create(
         {
             "tasks": [
-                {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True},
-                {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "standardize_by_z": False},
+                {"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True},
+                {"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True, "standardize_by_z": False},
                 {"kind": "mean_weight_regression", "n_classes": 2},
             ]
         }
@@ -531,7 +531,7 @@ def test_weight_bins_step_evenly_when_weights_tie(results_dir):
         extra={"w_quantiles": {0: [1.0, 1.0, 1.0, 4.0], 1: [2.0, 2.0, 2.0, 2.0]}},
     )
     model_conf = OmegaConf.create(
-        {"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "standardize_by_z": False}]}
+        {"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True, "standardize_by_z": False}]}
     )
 
     add_weight_bins(model_conf, ds)
@@ -553,7 +553,7 @@ def test_weight_bins_need_events_in_every_class(results_dir):
         extra={"w_quantiles": {0: [1.0, 1.0]}},
     )
     model_conf = OmegaConf.create(
-        {"tasks": [{"kind": "mean_weight_regression", "classes": ["c0", "c1"], "symexp": True}]}
+        {"tasks": [{"kind": "mean_weight_regression", "classes": ["c0", "c1"], "binned_mean": True}]}
     )
 
     with pytest.raises(ValueError, match="Class 'c1' has no MC events"):
@@ -564,7 +564,7 @@ def test_weight_bins_need_the_quantiles_in_the_pickle(results_dir):
     """A pickle written before `seesawml weights --mc` saved `w_quantiles` raises."""
     ds = _make_dataset_conf(["srcA"])
     _write_mc_pickle(results_dir, "srcA", get_hash_key(ds, to_hash=True), sum_w={0: 1.0}, counts={0: 1})
-    model_conf = OmegaConf.create({"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "symexp": True}]})
+    model_conf = OmegaConf.create({"tasks": [{"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True}]})
 
     with pytest.raises(ValueError, match="missing w_quantiles"):
         add_weight_bins(model_conf, ds)
@@ -586,7 +586,7 @@ def test_equidistant_weight_bins_span_the_targets_of_all_sources(results_dir):
     _write_mc_pickle(
         results_dir, "srcB", hk, sum_w={0: 5.0}, counts={0: 10}, extra={"w_quantiles": {0: [-1.0, 1.0, 20.0]}}
     )
-    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bin_spacing": "equidistant"}
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True, "w_bin_spacing": "equidistant"}
     model_conf = OmegaConf.create({"tasks": [task]})
 
     add_weight_bins(model_conf, ds)
@@ -599,7 +599,7 @@ def test_equidistant_weight_bins_span_the_targets_of_all_sources(results_dir):
 def test_weight_bins_of_a_saved_config_are_kept(results_dir):
     """The saved config of a checkpoint holds `w_bins`, the pre-pass keeps them and needs no pickles."""
     ds = _make_dataset_conf(["srcA"])  # no MC pickle
-    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bins": [[0.0, 1.0], [0.0, 2.0]]}
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True, "w_bins": [[0.0, 1.0], [0.0, 2.0]]}
     model_conf = OmegaConf.create({"tasks": [task]})
 
     add_weight_bins(model_conf, ds)
@@ -632,14 +632,14 @@ def test_weight_bins_of_a_constant_weight_in_two_sources_build_the_head(results_
         counts={0: 10, 1: 10},
         extra={"w_quantiles": {0: [0.0371] * 4, 1: [-1.0, 0.5, 2.0, 9.0]}},
     )
-    task = {"kind": "mean_weight_regression", "n_classes": 2, "symexp": True, "w_bin_spacing": spacing}
+    task = {"kind": "mean_weight_regression", "n_classes": 2, "binned_mean": True, "w_bin_spacing": spacing}
     model_conf = OmegaConf.create({"tasks": [task]})
 
     add_weight_bins(model_conf, ds)
     add_z_per_class(model_conf, ds)
     head = MeanWeightRegressionTask.from_config(model_conf.tasks[0])
 
-    assert head.symexp_loss is not None
-    assert head.symexp_loss.bins[0].tolist() == pytest.approx([1.0, 1.0 + 1 / 3, 1.0 + 2 / 3, 2.0], abs=1e-6)
+    assert head.twohot_loss is not None
+    assert head.twohot_loss.bins[0].tolist() == pytest.approx([1.0, 1.0 + 1 / 3, 1.0 + 2 / 3, 2.0], abs=1e-6)
     # the other class keeps its range
-    assert head.symexp_loss.bins[1, [0, -1]].tolist() == pytest.approx([-2.0, 9.0])
+    assert head.twohot_loss.bins[1, [0, -1]].tolist() == pytest.approx([-2.0, 9.0])

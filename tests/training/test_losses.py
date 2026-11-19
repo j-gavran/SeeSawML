@@ -8,7 +8,7 @@ from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.training.class_weights import add_class_weights
-from seesawml.training.losses import FactorizedCrossEntropy, SymexpTwohotLoss, select_nn_loss
+from seesawml.training.losses import FactorizedCrossEntropy, TwohotLoss, select_nn_loss
 
 
 def _events(n_classes: int, n_events: int = 200) -> tuple[torch.Tensor, torch.Tensor]:
@@ -152,32 +152,32 @@ def test_manual_class_weights_refuse_the_factorized_ce() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# SymexpTwohotLoss: given bins, one row for each group
+# TwohotLoss: given bins, one row for each group
 # --------------------------------------------------------------------------------------
 
 _BINS = torch.tensor([[-1.0, 0.0, 0.5, 2.0], [-10.0, 0.0, 40.0, 100.0]])
 
 
-def test_symexp_twohot_keeps_the_target_on_the_bins_of_its_group() -> None:
+def test_twohot_keeps_the_target_on_the_bins_of_its_group() -> None:
     """The two-hot target sums to 1 and its expectation is the target, clamped to the bins of the group."""
     group = torch.tensor([0, 1, 1, 0])
-    twohot = SymexpTwohotLoss(_BINS)._twohot(torch.tensor([0.25, 50.0, 200.0, -7.0]), group)
+    twohot = TwohotLoss(_BINS)._twohot(torch.tensor([0.25, 50.0, 200.0, -7.0]), group)
 
     assert twohot.sum(-1).tolist() == pytest.approx([1.0] * 4)
     assert (twohot * _BINS[group]).sum(-1).tolist() == pytest.approx([0.25, 50.0, 100.0, -1.0])
 
 
-def test_symexp_inverse_reads_each_group_on_its_own_bins() -> None:
+def test_twohot_inverse_reads_each_group_on_its_own_bins() -> None:
     """All probability on the last bin gives the last bin of each group."""
     logits = torch.zeros(1, 2, 4)
     logits[..., -1] = 100.0
 
-    assert SymexpTwohotLoss(_BINS).inverse(logits)[0].tolist() == pytest.approx([2.0, 100.0])
+    assert TwohotLoss(_BINS).inverse(logits)[0].tolist() == pytest.approx([2.0, 100.0])
 
 
-def test_symexp_bins_are_a_buffer_outside_the_state_dict() -> None:
+def test_twohot_bins_are_a_buffer_outside_the_state_dict() -> None:
     """The bins move to the device with the module. A checkpoint does not store them, the config holds them."""
-    loss = SymexpTwohotLoss(_BINS)
+    loss = TwohotLoss(_BINS)
 
     assert "bins" in dict(loss.named_buffers())
     assert "bins" not in loss.state_dict()
@@ -190,6 +190,6 @@ def test_symexp_bins_are_a_buffer_outside_the_state_dict() -> None:
         (torch.tensor([[0.0, 1.0, 2.0], [0.0, 1.0, 1.0]]), "The bins of group 1 must increase"),
     ],
 )
-def test_symexp_bins_validation_raises(bins: torch.Tensor, match: str) -> None:
+def test_twohot_bins_validation_raises(bins: torch.Tensor, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        SymexpTwohotLoss(bins)
+        TwohotLoss(bins)

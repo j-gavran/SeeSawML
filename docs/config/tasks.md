@@ -285,9 +285,9 @@ With `nll: true` the head returns $2K$ values (means and log-variances) and trai
 beta-NLL (see [this](https://arxiv.org/abs/2203.09168)) instead of MSE, the
 composition still reads only the $K$ means.
 
-With `symexp: true` the head returns $n$ logits for each class, one for each of its bins
+With `binned_mean: true` the head returns $n$ logits for each class, one for each of its bins
 $b_{k1} < \dots < b_{kn}$, with $n$ = `weights_calc.n_w_quantile_bins`. It trains with the
-symexp two-hot loss of DreamerV3 (see [this](https://arxiv.org/abs/2301.04104)), which there
+two-hot loss of DreamerV3 (see [this](https://arxiv.org/abs/2301.04104)), which there
 predicts rewards and returns of very different sizes. A softmax over the logits of class $k$
 gives the probabilities $p_{kj}(x)$ of its bins, and the mean is the expectation over the bins:
 
@@ -341,10 +341,10 @@ config as `w_bins`, so a checkpoint loads without the pickles.
 | `max_weight_ratio` | `null` | Cap $\lvert W\rvert$ in the target at this many times $Z_{sk}$. Use it when a few very heavy events (for example a low-statistics MC slice) hold much of a class's weight: without the cap they decide the mean, and the head learns noise. The predicted mean is then too low only where the capped events are. Needs `standardize_by_z: true`. |
 | `nll` | `false` | Return $2K$ and train with beta-NLL instead of MSE. `loss: nll` / `loss: beta_nll` select the same mode. |
 | `beta` | `0.5` | Beta-NLL exponent, in $[0, 1]$. Read only when `nll` is on. |
-| `symexp` | `false` | Return one logit for each bin of each class and train with the two-hot cross-entropy. Not with `nll` or `exp_mean`, and it turns off `max_weight_ratio`. See: [arxiv:2301.04104](https://arxiv.org/abs/2301.04104). |
-| `w_bin_spacing` | `quantile` | The bins of each class in `symexp` mode: `quantile` at the quantiles of its target, `equidistant` evenly spaced from its smallest to its largest target. |
+| `binned_mean` | `false` | Return one logit for each bin of each class and train with the two-hot cross-entropy. Not with `nll` or `exp_mean`, and it turns off `max_weight_ratio`. See: [arxiv:2301.04104](https://arxiv.org/abs/2301.04104). |
+| `w_bin_spacing` | `quantile` | The bins of each class in `binned_mean` mode: `quantile` at the quantiles of its target, `equidistant` evenly spaced from its smallest to its largest target. |
 | `task_name` | `mean_weight_regression` | Name override. Set it to `weight_reg` to match the `weight_task` key used by the wrapper and the trackers. |
-| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, $2K$ in `nll` mode or $K$ times the number of bins in `symexp` mode, and `act_out` must stay `null`. |
+| `head` | `null` | Projection head block, see [`head`](#head). `output_dim` is $K$, $2K$ in `nll` mode or $K$ times the number of bins in `binned_mean` mode, and `act_out` must stay `null`. |
 
 The pre-pass writes the resolved $Z$ tables into the saved config as `z_per_class`
 (pooled) and `z_per_source_class`. Per-class $Z$ differs by era, so era-conditioned
@@ -452,13 +452,13 @@ models use the per-source rows.
           detach_features: true
           embedding_residual: true
 
-      # 4b. the same weight head with symexp bins. Use this one or the one above, not both.
+      # 4b. the same weight head with two-hot bins. Use this one or the one above, not both.
       # - name: mean_weight_regression
       #   task_name: weight_reg
       #   lambda: 1.0
       #   classes: *classes
       #   standardize_by_z: true
-      #   symexp: true
+      #   binned_mean: true
       #   w_bin_spacing: quantile
       #   head:
       #     n_layers: 2

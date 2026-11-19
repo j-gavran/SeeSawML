@@ -1898,7 +1898,7 @@ def test_configure_gradient_clipping_zero_is_an_unconditional_noop(
     assert "gradient_clip_val" in delegated and delegated["gradient_clip_val"] is None
 
 
-def test_symexp_head_names_a_class_whose_weights_sum_to_zero(
+def test_binned_mean_head_names_a_class_whose_weights_sum_to_zero(
     sources_cfg: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Such a class has no usable Z. The Z pre-pass names it before the bins pre-pass divides by its Z."""
@@ -1924,7 +1924,7 @@ def test_symexp_head_names_a_class_whose_weights_sum_to_zero(
         "kind": "mean_weight_regression",
         "task_name": "weight_reg",
         "classes": list(_CLASSES),
-        "symexp": True,
+        "binned_mean": True,
         "head": _aux_task_head(),
     }
     cfg = OmegaConf.create(_multi_task_cfg([weight_head]))

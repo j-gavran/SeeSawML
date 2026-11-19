@@ -681,7 +681,7 @@ def test_target_weight_without_a_cap_is_the_weight() -> None:
 
 
 # --------------------------------------------------------------------------------------
-# symexp: the two-hot bins of each class
+# binned_mean: the two-hot bins of each class
 # --------------------------------------------------------------------------------------
 
 
@@ -690,19 +690,19 @@ def _w_bins() -> list[list[float]]:
     return [torch.linspace(-1.0, 2.0, 12).tolist(), torch.linspace(-10.0, 100.0, 12).tolist()]
 
 
-def test_symexp_output_has_the_bins_of_every_class() -> None:
-    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, symexp=True, w_bins=_w_bins())
+def test_binned_mean_output_has_the_bins_of_every_class() -> None:
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, binned_mean=True, w_bins=_w_bins())
 
     assert task.output_dim == 2 * 12
-    assert task.symexp_loss is not None
-    assert task.symexp_loss.bins[:, -1].tolist() == pytest.approx([2.0, 100.0])
+    assert task.twohot_loss is not None
+    assert task.twohot_loss.bins[:, -1].tolist() == pytest.approx([2.0, 100.0])
 
 
-def test_symexp_loss_and_mean_use_the_bins_of_the_true_class() -> None:
+def test_twohot_loss_and_mean_use_the_bins_of_the_true_class() -> None:
     """W = 45 is outside the bins of class 0, so only the bins of class 1 give it back."""
-    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, symexp=True, w_bins=_w_bins())
-    assert task.symexp_loss is not None
-    twohot = task.symexp_loss._twohot(torch.tensor([45.0]), torch.tensor([1]))  # (1, 12)
+    task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, binned_mean=True, w_bins=_w_bins())
+    assert task.twohot_loss is not None
+    twohot = task.twohot_loss._twohot(torch.tensor([45.0]), torch.tensor([1]))  # (1, 12)
     logits = torch.zeros(1, 2, 12)
     logits[:, 1] = torch.log(twohot + 1e-12)
     logits = logits.reshape(1, -1)
@@ -713,9 +713,9 @@ def test_symexp_loss_and_mean_use_the_bins_of_the_true_class() -> None:
     assert task.predicted_weight_all(logits, 0)[0, 1].item() == pytest.approx(45.0, rel=1e-5)
 
 
-def test_symexp_mean_of_each_class_stays_in_its_bins() -> None:
+def test_binned_mean_mean_of_each_class_stays_in_its_bins() -> None:
     """With Z = [2, 5] all probability on the last bin gives Z_k times the last bin, on the first the first bin."""
-    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], symexp=True, w_bins=_w_bins())
+    task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], binned_mean=True, w_bins=_w_bins())
     logits = torch.zeros(2, 2, 12)
     logits[0, :, -1] = 100.0
     logits[1, :, 0] = 100.0
@@ -728,34 +728,37 @@ def test_symexp_mean_of_each_class_stays_in_its_bins() -> None:
 @pytest.mark.parametrize(
     ("w_bins", "match"),
     [
-        (None, "symexp requires w_bins"),
+        (None, "binned_mean requires w_bins"),
         ([[0.0, 1.0]], "w_bins needs the bins of each of the 2 classes, got 1"),
         ([[0.0, 1.0], [1.0, 1.0]], "The bins of group 1 must increase"),
     ],
 )
-def test_symexp_bins_validation_raises(w_bins: list[list[float]] | None, match: str) -> None:
+def test_binned_mean_bins_validation_raises(w_bins: list[list[float]] | None, match: str) -> None:
     with pytest.raises(ValueError, match=match):
-        MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, symexp=True, w_bins=w_bins)
+        MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, binned_mean=True, w_bins=w_bins)
 
 
 def test_from_config_parses_the_bins_of_each_class() -> None:
     cfg = {
         "n_classes": 2,
         "standardize_by_z": False,
-        "symexp": True,
+        "binned_mean": True,
         "w_bins": OmegaConf.create([[0.0, 1.0], [0.0, 2.0]]),
     }
     task = MeanWeightRegressionTask.from_config(cfg)
 
-    assert task.symexp_loss is not None
-    assert task.symexp_loss.bins.tolist() == [[0.0, 1.0], [0.0, 2.0]]
+    assert task.twohot_loss is not None
+    assert task.twohot_loss.bins.tolist() == [[0.0, 1.0], [0.0, 2.0]]
 
 
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"symexp": True, "w_bin_spacing": "linear"}, "w_bin_spacing is 'linear', it must be quantile or equidistant"),
-        ({"symexp": False, "w_bin_spacing": "equidistant"}, "w_bin_spacing: equidistant needs symexp"),
+        (
+            {"binned_mean": True, "w_bin_spacing": "linear"},
+            "w_bin_spacing is 'linear', it must be quantile or equidistant",
+        ),
+        ({"binned_mean": False, "w_bin_spacing": "equidistant"}, "w_bin_spacing: equidistant needs binned_mean"),
     ],
 )
 def test_w_bin_spacing_validation_raises(kwargs: dict, match: str) -> None:
@@ -767,7 +770,7 @@ def test_from_config_parses_w_bin_spacing() -> None:
     cfg = {
         "n_classes": 2,
         "standardize_by_z": False,
-        "symexp": True,
+        "binned_mean": True,
         "w_bin_spacing": "equidistant",
         "w_bins": [[0.0, 1.0], [0.0, 2.0]],
     }

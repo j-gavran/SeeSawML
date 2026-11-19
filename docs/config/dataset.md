@@ -635,7 +635,7 @@ The loss does not use the MC weight `w`.
 | Pickle | Triggered by | Used by |
 |--------|--------------|---------|
 | `class_weights/{source}_{hash}.p` | `weights_calc.class: true` | `class_weights: auto` in `tasks_config`, and `source_weights: auto` in `training_config`. |
-| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | Frozen training yields, and the weight-head pre-passes. Stores per-class counts, signed and squared sums, and the quantiles `w_quantiles` of $W$ for the bins of a `symexp` head. |
+| `mc_class_weights/{source}_{hash}.p` | `weights_calc.mc: true` | Frozen training yields, and the weight-head pre-passes. Stores per-class counts, signed and squared sums, and the quantiles `w_quantiles` of $W$ for the bins of a `binned_mean` head. |
 
 Both pickles use the same content hash so they stay consistent. Re-run `seesawml weights` whenever the dataset config or the input files change.
 
@@ -647,9 +647,9 @@ A checkpoint therefore loads without the pickles of the preprocessing.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `class` | `true` | Compute per-source per-class event counts. Required when a task sets `class_weights: auto`, and when `training_config` sets `source_weights: auto`. |
-| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when a weight head uses `standardize_by_z: true` or `symexp: true`. |
+| `mc` | `true` | Compute per-source per-class MC weight statistics. Required when a weight head uses `standardize_by_z: true` or `binned_mean: true`. |
 | `labels` | (required) | Class names in the same order as `tasks_config.classes`. |
-| `n_w_quantile_bins` | `64` | Number of quantiles of $W$ that `mc` stores for each class, from the minimum to the maximum. A `symexp` weight head gets this many bins for each class. |
+| `n_w_quantile_bins` | `64` | Number of quantiles of $W$ that `mc` stores for each class, from the minimum to the maximum. A `binned_mean` weight head gets this many bins for each class. |
 
 !!! note "The command line wins over these two keys"
     `seesawml weights --class` and `seesawml weights --mc` replace `class` and `mc`. With one of the two flags, the command calculates only what the flags name.
