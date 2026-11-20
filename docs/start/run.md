@@ -249,6 +249,9 @@ Run the validation loop only. Requires `backbone_config.checkpoint.load`.
 
 Run the test loop only. Requires `backbone_config.checkpoint.load`.
 
+`validate` and `test` log to a new mlflow run under their own `run_name`. They do not write into the training run of
+the checkpoint, so that run can still be resumed with `continue_training: true`.
+
 ---
 
 ## Checkpoint Combination

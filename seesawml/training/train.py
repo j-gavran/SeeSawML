@@ -146,7 +146,9 @@ def load_checkpoint(
     return model
 
 
-def _build_trainer(config: Configuration, extra_callbacks: list[L.Callback] | None = None) -> L.Trainer:
+def _build_trainer(
+    config: Configuration, extra_callbacks: list[L.Callback] | None = None, resume_logger: bool = True
+) -> L.Trainer:
     exp = config.experiment_config
     training = config.training_config.training
     save_path = config.backbone_config.checkpoint.save_path
@@ -175,7 +177,7 @@ def _build_trainer(config: Configuration, extra_callbacks: list[L.Callback] | No
         save_dir=save_dir,
         comet_api_key=exp.get("comet_api_key", None),
         comet_project_name=exp.get("comet_project_name", None),
-        resume_state_path=(Path(save_path) / "logger_state.json") if save_path else None,
+        resume_state_path=(Path(save_path) / "logger_state.json") if save_path and resume_logger else None,
     )
 
     return get_trainer(
@@ -286,7 +288,8 @@ def _validate_or_test_run(cfg: DictConfig, *, mode: str) -> None:
         run_name=config.experiment_config.get("run_name", None),
     )
     dm = _build_dm(config)
-    trainer = _build_trainer(config)
+
+    trainer = _build_trainer(config, resume_logger=False)
 
     # state_dict is already loaded by load_checkpoint, so don't pass ckpt_path
     if mode == "validate":

@@ -282,17 +282,21 @@ def test_full_cli_pipeline_e2e(
     # ------------------------------------------------------------------
     from seesawml.training.train import _test_run, _validate_run
 
+    # a new run name, as the CLI gives every evaluation its own timestamped one
     cfg_with_ckpt = _full_cfg(
         root_data_dir=root_data_dir,
         scaler_save_path=scaler_save_path,
         max_epochs=1,
-        run_name="e2e",
+        run_name="e2e_eval",
         checkpoint_load=last_ckpt.name,
         checkpoint_save_path=str(ckpt_dir),
     )
 
+    logger_state = (ckpt_dir / "logger_state.json").read_text()
     _validate_run(cfg_with_ckpt, args)
     _test_run(cfg_with_ckpt, args)
+    # validate and test log to their own mlflow run, the training run stays resumable
+    assert (ckpt_dir / "logger_state.json").read_text() == logger_state
 
     # ------------------------------------------------------------------
     # Stage 7: onnx-export. Produces a .onnx file + metadata.json.
