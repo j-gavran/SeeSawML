@@ -320,22 +320,8 @@ class MeanWeightRegressionTask(WeightHead):
         """Return `Z_{source,class}` of each event's source and true class."""
         y = view.y.long().view(-1).to(device)
         if self.z_per_source_class is not None:
-            source_name_indices = getattr(view, "source_name_indices", None)
-            if source_name_indices is None:
-                raise ValueError("Per-source Z requires view.source_name_indices.")
-
-            s = source_name_indices.long().view(-1).to(device)
-            z = self.z_per_source_class.to(dtype=dtype, device=device)
-            valid = self.z_per_source_class_valid.to(device=device)  # type: ignore[union-attr]
-
-            if bool((s < 0).any()) or bool((s >= z.shape[0]).any()):
-                raise ValueError(f"source_name_indices outside per-source Z rows [0,{z.shape[0]}).")
-
-            selected_valid = valid[s, y]
-            if not bool(selected_valid.all()):
-                raise ValueError("A training batch selected an undefined Z_{source,class} element.")
-
-            return z[s, y]
+            s = view.source_name_indices.long().view(-1).to(device)
+            return self.z_per_source_class.to(dtype=dtype, device=device)[s, y]
 
         z = self.z_per_class.to(dtype=dtype, device=device)  # type: ignore[union-attr]
         return z[y]

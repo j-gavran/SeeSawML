@@ -162,18 +162,31 @@ def test_loss_selects_per_source_z_row() -> None:
     assert task.loss(logits, view).item() == pytest.approx(4.0)
 
 
-def test_loss_rejects_missing_per_source_cell_if_selected() -> None:
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="only a CUDA device has syncs to wait for")
+@pytest.mark.parametrize("binned_mean", [False, True])
+def test_per_source_z_loss_and_metrics_do_not_wait_for_the_device(binned_mean: bool) -> None:
     task = MeanWeightRegressionTask(
         n_classes=2,
         standardize_by_z=True,
-        z_per_class=[1.0, 1.0],
-        z_per_source_class=[[2.0, 1.0]],
-        z_per_source_class_valid=[[True, False]],
-        z_source_names=["partial"],
-    )
-    view = _View(y=torch.tensor([1]), w=torch.tensor([3.0]))
-    with pytest.raises(ValueError, match="undefined Z"):
-        task.loss(torch.zeros(1, 2), view)
+        z_per_class=[99.0, 99.0],
+        z_per_source_class=[[2.0, 5.0], [4.0, 10.0]],
+        z_source_names=["srcA", "srcB"],
+        binned_mean=binned_mean,
+        w_bins=[[0.0, 1.0, 2.0, 4.0], [0.0, 1.0, 2.0, 4.0]] if binned_mean else None,
+    ).cuda()
+    logits = torch.zeros(3, task.output_dim, device="cuda")
+    view = _View(y=torch.tensor([0, 1, 1]).cuda(), w=torch.tensor([8.0, 20.0, 5.0]).cuda(), source_name_index=1)
+
+    mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")  # an implicit sync raises
+    try:
+        loss = task.loss(logits, view)
+        metrics = task.metrics(logits, view)
+    finally:
+        torch.cuda.set_sync_debug_mode(mode)
+
+    assert bool(torch.isfinite(loss))
+    assert bool(torch.isfinite(metrics["mae"]))
 
 
 def test_loss_matches_torch_mse_loss_directly() -> None:

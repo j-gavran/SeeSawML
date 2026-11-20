@@ -349,11 +349,12 @@ class UnifiedLightningModule(L.LightningModule):
         name_to_idx = getattr(self.model, "source_name_to_index", {})
 
         for src_name, src_batch in iter_combined_batch(batch):
+            source_name_index = int(name_to_idx.get(src_name, -1))
             view = unpack_source_batch(
                 src_batch,
                 source_name=src_name,
                 source_id=int(name_to_sid.get(src_name, -1)),
-                source_name_index=int(name_to_idx.get(src_name, -1)),
+                source_name_index=source_name_index,
             )
 
             logits_dict = self.forward(
@@ -382,7 +383,7 @@ class UnifiedLightningModule(L.LightningModule):
             bs = view.y.shape[0]
 
             if self.source_loss is not None:
-                src_w = self.source_loss.weights[view.source_name_indices[0]].to(total.dtype)
+                src_w = self.source_loss.weights[source_name_index].to(total.dtype)
                 norm = src_w * bs
             else:
                 norm = total.new_tensor(float(bs))
@@ -561,6 +562,9 @@ class UnifiedLightningModule(L.LightningModule):
         return n_epoch is not None and (self.current_epoch + 1) % n_epoch == 0
 
     def on_before_optimizer_step(self, optimizer: torch.optim.Optimizer) -> None:
+        if not self.trainer._logger_connector.should_update_logs:
+            return None
+
         for name, norm in grad_norms(self.parameters(), self._probe_param_ids, self.device).items():
             self.log(f"train_metrics/{name}", norm, on_step=True, on_epoch=False)
 
