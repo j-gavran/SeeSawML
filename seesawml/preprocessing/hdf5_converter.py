@@ -4,6 +4,7 @@ import glob
 import multiprocessing
 import os
 import re
+import shutil
 from typing import Any
 
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
@@ -19,7 +20,7 @@ from f9columnar.ml.sources import (
 from f9columnar.pipeline.processors import ProcessorsGraph
 from f9columnar.pipeline.readers import get_chunk_reader
 from f9columnar.utils.pile_helpers import get_pile_writer_branches
-from f9columnar.utils.pile_shuffler import PileShuffler
+from f9columnar.utils.pile_shuffler import BUCKETS, PileShuffler
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
@@ -348,7 +349,6 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
     step_size = int(convert_config.get("step_size", 4096))
     multiprocessing_context = convert_config.get("multiprocessing_context", "forkserver")
     step_size_split = bool(convert_config.get("step_size_split", True))
-    shuffle_piles = bool(convert_config.get("shuffle_piles", False))
     shuffle_seed = int(convert_config.get("shuffle_seed", 0))
 
     # `output` is a convert-only source key, taken out before the shared source parser sees it
@@ -382,6 +382,12 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
             existing += glob.glob(os.path.join(source_output, "fold_*", "p*.hdf5"))
             for f in existing:
                 os.remove(f)
+
+            # a mix that stopped leaves its buckets, and the mix of the new piles would gather them
+            for folder in [source_output, *glob.glob(os.path.join(source_output, "fold_*"))]:
+                leftover = os.path.join(folder, BUCKETS)
+                if os.path.isdir(leftover):
+                    shutil.rmtree(leftover)
 
             if existing:
                 logger.warning(f"Removed {len(existing)} existing HDF5 files in {source_output}.")
@@ -447,21 +453,19 @@ def convert_to_hdf5(hdf5_cfg: DictConfig | dict[str, Any], output_root: str) -> 
     for writer in writers:
         writer.close()
 
-    if shuffle_piles:
-        for source_output in source_outputs:
-            # with k-folding the writer puts the piles into one directory per fold
-            pattern = "p*.hdf5"
-            if glob.glob(os.path.join(source_output, "fold_*", "p*.hdf5")):
-                pattern = "fold_*/p*.hdf5"
+    for source_output in source_outputs:
+        # with k-folding the writer puts the piles into one directory per fold, and every fold mixes on its own
+        pattern = "p*.hdf5"
+        if glob.glob(os.path.join(source_output, "fold_*", "p*.hdf5")):
+            pattern = "fold_*/p*.hdf5"
 
-            logger.info(f"Shuffling the piles {pattern} in {source_output} with seed {shuffle_seed}.")
-            PileShuffler(
-                source_output,
-                seed=shuffle_seed,
-                n_workers=_shuffle_workers(num_workers),
-                glob_pattern=pattern,
-                overwrite=True,
-            ).run()
+        logger.info(f"Mixing the piles {pattern} in {source_output} with seed {shuffle_seed}.")
+        PileShuffler(
+            source_output,
+            seed=shuffle_seed,
+            n_workers=_shuffle_workers(num_workers),
+            glob_pattern=pattern,
+        ).run()
 
 
 def _convert_run(cfg: DictConfig, args: argparse.Namespace) -> None:

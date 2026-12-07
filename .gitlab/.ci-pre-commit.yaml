@@ -1,6 +1,9 @@
 pre-commit:
   stage: pre-commit
-  needs: []
+  # after the image build when one runs, so that mypy sees the dependencies of this commit
+  needs:
+    - job: build-image
+      optional: true
   # the project image, the ruff and mypy hooks need the project environment
   image: $SEESAWML_IMAGE
   script:

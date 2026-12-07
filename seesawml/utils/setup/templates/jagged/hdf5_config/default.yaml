@@ -7,7 +7,6 @@ labels: ??? # e.g. [signal, ttbar, Zjets]
 convert_config:
   step_size: 256 # events read per step, a small step mixes the files finer into the piles
   num_workers: 4
-  shuffle_piles: true
 
 # The branches of the `events` modality of the dataset config, and eventNumber, which gives the fold of each event
 flat:

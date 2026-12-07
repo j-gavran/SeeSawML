@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import uproot
+from f9columnar.utils.pile_shuffler import BUCKETS, COMPLETE, PileShuffler
 from omegaconf import OmegaConf
 from seesawml.preprocessing.hdf5_converter import convert_to_hdf5
 
@@ -160,7 +161,6 @@ def _config(
     key: str | None,
     layout: dict[str, Any] | None,
     num_workers: int,
-    shuffle_piles: bool = False,
     chain_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     graph: dict[str, Any] = {
@@ -196,7 +196,6 @@ def _config(
             "use_varlen": True,
             "enforce_varlen_max_length": True,
             "filter_file_name": None,
-            "shuffle_piles": shuffle_piles,
         },
         "labels": LABELS,
         "flat": {"output": ["eventNumber"], "extra_input": ["label"], "extra_output": ["y", "source_id"]},
@@ -309,42 +308,59 @@ def test_second_convert_replaces_the_fold_piles(tmp_path: Path) -> None:
     assert sorted(numbers) == EVENT_NUMBER.tolist()
 
 
-def test_shuffle_piles_permutes_inside_every_pile(tmp_path: Path) -> None:
-    plain = _read_piles(_convert(tmp_path, "parquet", 0))
-    shuffled = _read_piles(_convert(tmp_path / "shuffled", "parquet", 0, shuffle_piles=True))
-
-    assert sorted(shuffled[0]) == EVENT_NUMBER.tolist()
-    assert plain[0] != shuffled[0]
-
-    order = np.argsort(shuffled[0])
-    assert [shuffled[2][i] for i in order] == _jagged(JET_PT)
-
-
-def test_shuffle_piles_permutes_the_piles_of_every_fold(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kfolds", [False, True])
+def test_conversion_mixes_the_piles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kfolds: bool) -> None:
+    """Every pile ends with a share of every pile the writer wrote, and every fold keeps its own events."""
     in_dir = tmp_path / "in"
     in_dir.mkdir()
     _write_parquet(in_dir)
 
-    folds: dict[bool, list[tuple[list[int], list[int], list[list[float]], list[list[float]]]]] = {}
-    for shuffle in (False, True):
-        cfg = _config("parquet", [str(in_dir / "*.parquet")], None, None, 0, shuffle_piles=shuffle)
-        # `deque` fills the piles in a fixed order, so only the shuffle can change it
-        cfg["processors"]["start_graph"]["PileWriterProcessor"].update(
-            {"kfolds_modulo": 2, "kfolds_field": "eventNumber", "pile_assignment": "deque"}
-        )
+    folders = [f"fold_{fold}" for fold in range(2)] if kfolds else ["."]
+    piles: dict[bool, dict[str, list[set[int]]]] = {}
+    for mix in (False, True):
+        cfg = _config("parquet", [str(in_dir / "*.parquet")], None, None, 0)
+        if kfolds:
+            writer = cfg["processors"]["start_graph"]["PileWriterProcessor"]
+            writer.update({"kfolds_modulo": 2, "kfolds_field": "eventNumber"})
 
-        out_dir = tmp_path / f"out_{shuffle}"
+        out_dir = tmp_path / f"out_{mix}"
         out_dir.mkdir()
-        convert_to_hdf5(OmegaConf.create(cfg), output_root=str(out_dir))
-        folds[shuffle] = [_read_piles(out_dir / "src" / f"fold_{fold}") for fold in range(2)]
+        with monkeypatch.context() as patch:
+            if not mix:
+                patch.setattr(PileShuffler, "run", lambda self: None)  # the piles as the writer wrote them
+            convert_to_hdf5(OmegaConf.create(cfg), output_root=str(out_dir))
 
-    for plain, shuffled in zip(folds[False], folds[True]):
-        assert sorted(shuffled[0]) == sorted(plain[0])
-        assert shuffled[0] != plain[0]
+        piles[mix] = {}
+        for folder in folders:
+            piles[mix][folder] = []
+            for path in sorted(glob.glob(str(out_dir / "src" / folder / "p*.hdf5"))):
+                with h5py.File(path, "r") as handle:
+                    piles[mix][folder].append(set(handle["events"]["eventNumber"][:].tolist()))
 
-        # the jets move with their events
-        order, plain_order = np.argsort(shuffled[0]), np.argsort(plain[0])
-        assert [shuffled[2][i] for i in order] == [plain[2][i] for i in plain_order]
+    for folder in folders:
+        written, mixed = piles[False][folder], piles[True][folder]
+        assert set().union(*mixed) == set().union(*written)
+        for pile in mixed:
+            for old in written:
+                assert pile & old
+
+
+def test_conversion_clears_a_stopped_mix(tmp_path: Path) -> None:
+    """A mix stopped in the gather leaves its buckets, which must not be gathered into the new piles."""
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    _write_parquet(in_dir)
+
+    stale = tmp_path / "out" / "src" / BUCKETS
+    stale.mkdir(parents=True)
+    (stale / "p0.hdf5").write_text("a pile of an old conversion")
+    (stale / COMPLETE).touch()
+
+    cfg = _config("parquet", [str(in_dir / "*.parquet")], None, None, 0)
+    convert_to_hdf5(OmegaConf.create(cfg), output_root=str(tmp_path / "out"))
+
+    assert not stale.exists()
+    _assert_piles_match_input(tmp_path / "out" / "src")
 
 
 def test_hdf5_piles_are_not_an_input(tmp_path: Path) -> None:

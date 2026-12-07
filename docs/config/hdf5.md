@@ -22,7 +22,7 @@ The converter reads these keys.
 
 ## `convert_config`
 
-The converter reads these six keys.
+The converter reads these seven keys.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -32,8 +32,7 @@ The converter reads these six keys.
 | `multiprocessing_context` | `forkserver` | Python multiprocessing start method. |
 | `filter_file_name` | `null` | Regex pattern to select a subset of input files. `null` processes all. |
 | `step_size_split` | `true` | Deal chunks of `step_size` events from every file round-robin to the workers instead of giving each worker a contiguous block of files. Keeps every class in every pile when each class lives in its own file. Always on for the non-ROOT readers. |
-| `shuffle_piles` | `false` | Shuffle the events inside every pile after the conversion with `PileShuffler`, see [Shuffling](#shuffling). |
-| `shuffle_seed` | `0` | Seed of the pile shuffle. |
+| `shuffle_seed` | `0` | Seed of the mix of the piles after the conversion, see [Mixing](#mixing). |
 
 The pile layout is not here. `PileWriterProcessor` owns it, and the
 [section below](#pilewriterprocessor) covers it.
@@ -187,7 +186,7 @@ Datasets published with their own train/val/test files keep those splits by decl
 Several sources can write into one pile directory, for example to pretrain on all the open jet
 datasets together. Give each of them the same `output` key and write each dataset with the same
 `flat` and `jagged` branches. The writer appends the sources one after the other, every pile gets
-chunks of every source, and `shuffle_piles: true` mixes them inside the piles at the end.
+chunks of every source, and the [mix](#mixing) at the end spreads every source over all the piles.
 `source_id` tells the datasets apart in the piles, and `ColumnLabelProcessor.offset` gives the
 labels of each dataset their own range.
 
@@ -196,14 +195,22 @@ labels of each dataset their own range.
     Without it a source writes over the piles of the sources before it, and their events are lost.
     The converter refuses such a configuration before it reads a file.
 
-### Shuffling
+### Mixing
 
-The writer sends each block of `default_chunk_shape` events to a pile of the subset of its worker,
-so a pile holds blocks of many files but keeps the sequence inside a block. `shuffle_piles: true`
-runs `PileShuffler` on each output directory after the conversion. The shuffler gives the events of
-one pile a new sequence with the seed `shuffle_seed`. With k-folding it shuffles the piles of every
-`fold_{k}` directory. It does not move an event to another pile, so
-`step_size_split: true` is what puts every class into every pile in the first place.
+Every worker of the conversion writes piles of its own, so a pile holds only the events of the files
+its worker read, and a training that reads its batches from one pile at a time sees a skewed share
+of the classes. After the conversion the converter therefore mixes the piles of every output
+directory with `PileShuffler`, and with k-folding those of every `fold_{k}` directory on their own.
+First every pile is written in a random order into a bucket file. Then every pile is rebuilt from an
+equal slice of every bucket and shuffled, and the buckets are deleted. The seed is `shuffle_seed`.
+Every pile ends up a random sample of its directory.
+
+A worker of the mix holds about two piles in memory, and the buckets take about as much disk as the
+directory being mixed, up to three times as much when it holds many small piles. A mix that stops
+before its buckets are complete leaves the piles as they were, and once they are complete, running
+the mix again rebuilds the piles from them. The command
+`shuffle_piles` of F9Columnar runs the mix on its own, on piles written before, for example
+`shuffle_piles $ANALYSIS_ML_DATA_DIR/<name> --glob "fold_*/p*.hdf5"`.
 
 ## `PileWriterProcessor`
 
