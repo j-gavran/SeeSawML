@@ -20,6 +20,7 @@ import numpy as np
 import torch
 from f9columnar.analysis.analysis_builder import AnalysisBuilder
 from f9columnar.analysis.config.analysis_config import PlotConfig
+from f9columnar.analysis.config.samples import DatasetHandler
 from f9columnar.analysis.dataset_builder import ReaderPhysicsDataset
 from f9columnar.analysis.histograms import Hist1d, HistogramProcessor
 from f9columnar.analysis.merge_hists import MergedHistsBuilder
@@ -136,7 +137,7 @@ class PlotSettings:
         discriminants: dict[str, dict[str, Any]] | None = None,
         processors: dict[str, Any] | None = None,
         regions: dict[str, RawRegion] | None = None,
-        region_histograms: dict[str, dict[str, dict[str, Any]]] | None = None,
+        region_histograms: dict[str, dict[str, dict[str, Any] | None]] | None = None,
         blind_regions: list[str] | None = None,
         combine: bool = False,
         combined_com: float | str | None = None,
@@ -145,7 +146,7 @@ class PlotSettings:
         sample_labels: dict[str, str] | None = None,
         sample_colors: dict[str, str] | None = None,
         plot_signals: list[str] | None = None,
-        histogram_signals: dict[str, list[str]] | None = None,
+        histogram_signals: dict[str, list[str] | None] | None = None,
         per_signal_plots: bool = False,
         plot_sb: bool = False,
         plot_z: bool = False,
@@ -254,6 +255,10 @@ class PlotSettings:
         # the signals of the pages of one histogram, in place of `plot_signals`
         self.histogram_signals: dict[str, list[str]] = {}
         for name, signals in (histogram_signals or {}).items():
+            # an entry set to null is dropped, as in `histograms`
+            if signals is None:
+                continue
+
             if name not in self.histograms:
                 raise ValueError(
                     f"analysis_config.plot.histogram_signals names {name!r}, which is not in "
@@ -289,7 +294,7 @@ class PlotSettings:
 
     @staticmethod
     def _region_histograms(
-        region_histograms: dict[str, dict[str, dict[str, Any]]] | None,
+        region_histograms: dict[str, dict[str, dict[str, Any] | None]] | None,
         histograms: dict[str, PlotConfig],
         regions: dict[str, list[Block]],
     ) -> dict[str, dict[str, PlotConfig]]:
@@ -308,11 +313,15 @@ class PlotSettings:
 
             out[str(region)] = {}
             for name, raw_fields in (overrides or {}).items():
+                # an entry set to null is dropped, as in `histograms`
+                if raw_fields is None:
+                    continue
+
                 where = f"analysis_config.plot.region_histograms.{region}.{name}"
                 if name not in histograms:
                     raise ValueError(f"{where}: {name!r} is not in analysis_config.plot.histograms {list(histograms)}.")
 
-                fields = dict(raw_fields or {})
+                fields = dict(raw_fields)
                 unknown = sorted(set(fields) - known_fields)
                 if unknown:
                     raise ValueError(f"{where}: {unknown} are not PlotConfig fields.")
@@ -1408,8 +1417,21 @@ def store_plotter(store_path: str, settings: PlotSettings) -> tuple[MergedHistsP
     if store_path in _PLOTTERS:
         return _PLOTTERS[store_path]
 
-    # without `sample_datasets` every group is its own entry, F9 would otherwise group by its ATLAS sample names
-    builder = MergedHistsBuilder(store_path, sample_datasets=settings.sample_datasets or {})
+    # without `sample_datasets` every group is its own entry, f9columnar would otherwise group by its ATLAS sample names
+    builder = MergedHistsBuilder(store_path, sample_datasets={})
+
+    # f9columnar drops an entry unless the store holds all its samples, so an entry gets only the samples of the store
+    stored_datasets: dict[str, list[str]] = {}
+    for entry, samples in (settings.sample_datasets or {}).items():
+        stored = []
+        for sample in samples:
+            if sample in builder.merged_hists:
+                stored.append(sample)
+
+        if stored:
+            stored_datasets[entry] = stored
+
+    builder.ds_handler = DatasetHandler(sample_datasets=stored_datasets)
     plotter = MergedHistsPlotter(builder, labels=settings.sample_labels, colors=settings.sample_colors)
 
     # the plots show only the samples that `sample_datasets` groups, `pdf_jobs` checked that the store has one

@@ -454,6 +454,18 @@ def test_sample_datasets_that_list_no_group_raise(piles: Path, results_dir: Path
         _run(_config(plot_config))
 
 
+def test_an_entry_with_a_missing_sample_shows_the_samples_it_has(ntuples: Path, results_dir: Path) -> None:
+    """f9columnar drops an entry unless the store holds all its samples, for example a ttbar sample of only one run."""
+    plot_config = _plot_config(
+        inputs={"toy": _input(_root_data(ntuples))},
+        sample_datasets={"top": ["ttZ", "ttW"], "data": ["data"]},
+    )
+    _run(_config(plot_config))
+
+    table = (results_dir / "plots" / "test" / "all" / "toy" / "all_yields.txt").read_text()
+    assert any(line.startswith("top ") for line in table.splitlines())
+
+
 def test_a_missing_field_names_the_file(ntuples: Path, results_dir: Path) -> None:
     histograms = {"mll": {"hist_bins": 5, "hist_range": [0.0, 1.0]}}
 
@@ -1039,6 +1051,20 @@ def test_a_null_histogram_is_dropped() -> None:
     settings = PlotSettings(histograms={**HISTOGRAMS, "ht": None}, inputs={"toy": None})
 
     assert list(settings.histograms) == ["met", "el_pt"]
+
+
+def test_a_null_entry_drops_the_region_bins_and_the_signals_of_a_histogram() -> None:
+    # a config that replaces a histogram of its defaults sets its other entries to null too
+    settings = PlotSettings(
+        histograms={**HISTOGRAMS, "met": None},
+        inputs={"toy": None},
+        regions=REGIONS,
+        region_histograms={"high_met": {"met": None, "el_pt": {"hist_bins": 4}}},
+        histogram_signals={"met": None, "el_pt": ["signal_500"]},
+    )
+
+    assert list(settings.region_histograms["high_met"]) == ["el_pt"]
+    assert settings.histogram_signals == {"el_pt": ["signal_500"]}
 
 
 def test_per_signal_plots_draw_no_copy_for_one_signal() -> None:

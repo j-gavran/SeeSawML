@@ -217,7 +217,7 @@ class BinaryROCTrackerTask(TrackerTask):
     def update(self, logits: torch.Tensor, view: Any) -> None:
         target = view.y.detach().long()
 
-        self._probs_chunks.append(torch.sigmoid(logits.detach().squeeze(-1)))
+        self._probs_chunks.append(torch.sigmoid(logits.detach().float().squeeze(-1)))
         self._target_chunks.append(target)
         self._weight_chunks.append(_batch_weights(view, target, self.weighted))
 
@@ -524,7 +524,7 @@ class MulticlassAUROCTrackerTask(TrackerTask):
     def update(self, logits: torch.Tensor, view: Any) -> None:
         target = view.y.detach().long()
 
-        self._probs_chunks.append(torch.softmax(logits.detach(), dim=-1))
+        self._probs_chunks.append(torch.softmax(logits.detach().float(), dim=-1))
         self._target_chunks.append(target)
         # the class yields of `remove_priors` need the weights, also when the AUROC counts events
         self._weight_chunks.append(_batch_weights(view, target, self.weighted or self.remove_priors))
@@ -792,7 +792,7 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
         self._plot_cache: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] | None = None
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
         target = view.y.detach().long()
         sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
 
@@ -1152,7 +1152,7 @@ class SignificanceTrackerTask(TrackerTask):
         self._cached: dict[str, Any] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(view.y.detach().long())
@@ -1264,7 +1264,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
         self._cached: dict[str, dict[str, Any]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
 
         self._probs_chunks.append(probs)
         self._target_chunks.append(view.y.detach().long())
@@ -1395,7 +1395,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         self._cached: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
         target = view.y.detach().long()
 
         self._probs_chunks.append(probs)
@@ -1499,7 +1499,7 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
         self._cached: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
 
     def update(self, logits: torch.Tensor, view: Any) -> None:
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
         target = view.y.detach().long()
         sids = view.source_name_indices.detach().to(device=probs.device, dtype=torch.long)
 
@@ -1670,7 +1670,7 @@ class GroupedMulticlassScoresTrackerTask(TrackerTask):
         if not self.plot_enabled:
             return
 
-        probs = torch.softmax(logits.detach(), dim=-1)
+        probs = torch.softmax(logits.detach().float(), dim=-1)
         target = view.y.detach().long()
         self._probs_chunks.append(probs)
         self._target_chunks.append(target)

@@ -123,6 +123,20 @@ def test_binary_roc_lifecycle() -> None:
     tracker.reset()
 
 
+def test_binary_roc_takes_bf16_logits() -> None:
+    # the logits of a bf16-mixed training, numpy has no bfloat16
+    torch.manual_seed(0)
+    tracker = BinaryROCTrackerTask(name="t", plot=False)
+    tracker.reset()
+
+    logits = torch.randn(32, 1).to(torch.bfloat16)
+    view = _View(y=torch.randint(0, 2, (32,), dtype=torch.long))
+    tracker.update(logits, view)
+
+    metrics = tracker.compute()
+    assert torch.isfinite(metrics["auroc"])
+
+
 def test_binary_confusion_matrix_accuracy() -> None:
     tracker = BinaryConfusionMatrixTrackerTask(name="t", plot=False)
     tracker.reset()

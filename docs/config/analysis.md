@@ -232,7 +232,7 @@ region_histograms:
 Each entry takes the `PlotConfig` keys of [Histograms](#histograms) and replaces those keys only. `hist_edges`
 replaces `hist_bins` and `hist_range`, and the reverse. The binning applies when the histograms are filled, so a new
 binning needs a new event loop, not only `--plot-only`. The field of a histogram, `var_name`, is the same in every
-region.
+region. An entry set to `null` is dropped, as in [Histograms](#histograms).
 
 ### Copies for each value
 
@@ -275,9 +275,9 @@ A group with no events gets no entry. A group whose name starts with `data` is d
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `sample_datasets` | `null` | Merge groups into one entry: `{entry: [group, ...]}`. Only the listed groups are drawn. `null` draws each group as its own entry. For piles, keep `null` or list the class names. |
+| `sample_datasets` | `null` | Merge groups into one entry: `{entry: [group, ...]}`. Only the listed groups are drawn. An entry sums the groups of it that an input has, so a group that one input lacks, such as a sample of only one run, does not hide the entry. `null` draws each group as its own entry. For piles, keep `null` or list the class names. |
 | `plot_signals` | `null` | The groups that are drawn as signals, for example `signal_500`. A signal group is drawn on its own and not in its `sample_datasets` entry. |
-| `histogram_signals` | `null` | The signals of the pages of one histogram, in place of `plot_signals`: `{histogram: [signal, ...]}`. Use it when each signal has its own score, for example `classification_corrected_log_ratio_m{mass}: ["signal_{mass}"]` with [Copies for each value](#copies-for-each-value). A page shows no signal of other pages, so a signal is never stacked with the backgrounds. |
+| `histogram_signals` | `null` | The signals of the pages of one histogram, in place of `plot_signals`: `{histogram: [signal, ...]}`. Use it when each signal has its own score, for example `classification_corrected_log_ratio_m{mass}: ["signal_{mass}"]` with [Copies for each value](#copies-for-each-value). A page shows no signal of other pages, so a signal is never stacked with the backgrounds. An entry set to `null` is dropped, as in [Histograms](#histograms). |
 | `sample_labels` | `null` | The legend name of an entry: `{entry: name}`, for the `sample_datasets` entries, the signals and `data`. Matplotlib math text works, for example `"$t\bar{t}$"`. An entry without a name gets the one of F9Columnar `switch_on_label`. |
 | `sample_colors` | `null` | The colour of an entry: `{entry: colour}`, any Matplotlib colour such as `"#56B4E9"`, or a colour name of F9Columnar `get_color`. The names `AtlasCvdVermilion`, `AtlasCvdSkyBlue`, `AtlasCvdOrange`, `AtlasCvdYellow`, `AtlasCvdBluishGreen`, `AtlasCvdReddishPurple` and `AtlasCvdBlue` are the colours that ATLAS recommends so that readers with colour vision deficiency can tell the entries apart (the Okabe-Ito palette). Give vermilion to the signal. `AtlasCvdGray`, `AtlasCvdPurple`, `AtlasCvdRed`, `AtlasCvdBrown` and `AtlasCvdPink` are extra colours for an eighth to a twelfth entry. Colour-blind readers can confuse `AtlasCvdRed` with `AtlasCvdBrown` and with vermilion, so do not put them on neighbouring entries. An entry without a colour gets the one of `switch_on_label`, or a colour of the cycle, which can change from page to page because the stack is sorted by yield. |
 | `per_signal_plots` | `false` | Also draw one PDF for each signal, with only that signal. With one signal there is no such PDF, because it would be a copy of the PDF of the region. |
