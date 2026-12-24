@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import multiprocessing
 import os
 import shutil
 import subprocess
@@ -131,7 +130,7 @@ def load_config(config_dir: str | Path, config_name: str, overrides: list[str] |
         File stem of the entry-point YAML, without the `.yaml` extension.
     overrides : list of str, optional
         Hydra-style `key=value` overrides applied after composition
-        (e.g. `["model_config.training.max_epochs=10"]`). Defaults to
+        (e.g. `["training_config.training.max_epochs=10"]`). Defaults to
         `None`, treated as an empty list.
 
     Returns
@@ -157,22 +156,6 @@ def write_resolved_config(cfg: DictConfig, file_path: str | Path) -> Path:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_text(OmegaConf.to_yaml(cfg, resolve=True))
     return file_path
-
-
-def verify_num_workers(num_workers: int, stage_split_piles: dict[str, int | list[int]]) -> None:
-    if num_workers == -1:
-        num_workers = multiprocessing.cpu_count()
-
-    for key, values in stage_split_piles.items():
-        if isinstance(values, list):
-            value = len(values)
-        else:
-            value = values
-
-        if num_workers > value and value != 0:
-            raise ValueError(
-                f"Number of workers {num_workers} cannot be greater than the number of {key} samples {value}!"
-            )
 
 
 def _copy_with_retry(src: str, dst: str, retries: int = 3, delay: float = 5.0) -> None:

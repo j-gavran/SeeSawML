@@ -152,10 +152,9 @@ class METPairwiseFeatures:
     def pair_channels(self, f_i: torch.Tensor, f_j: torch.Tensor) -> list[torch.Tensor]:
         """Symmetric pair channels `(f_i + f_j, |f_i - f_j|)` per quantity.
 
-        `f_i` / `f_j` are the per-particle MET features broadcast over pairs -
-        either `(T, C)` (pair path) or `(B, N, 1, C)` / `(B, 1, N, C)`
-        (full-matrix path). Returns `2 * C` tensors with the feature dim
-        consumed.
+        `f_i` / `f_j` are the `(T, C)` per-particle MET features of the first
+        and the second particle of each pair. Returns `2 * C` tensors with the
+        feature dim consumed.
         """
         f_sum = f_i + f_j
         f_absdiff = (f_i - f_j).abs()
@@ -206,19 +205,13 @@ class METFeatureEmbedder(nn.Module):
 
         self.embed = nn.Sequential(*layers)
 
-    def forward(self, features: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, features: torch.Tensor) -> torch.Tensor:
         """Embed MET-particle features.
 
         Parameters
         ----------
         features : torch.Tensor
             MET-particle features, shape (B, N, C).
-        mask : torch.Tensor | None
-            Boolean mask where True indicates padded particles, shape (B, N).
-            Kept for backward-compatible API; ignored - the per-token MLP
-            is mask-invariant and padded slots are zeroed downstream by
-            [`ParticleTransformer._inject_met`][] before the injector
-            sees them.
 
         Returns
         -------
@@ -229,20 +222,7 @@ class METFeatureEmbedder(nn.Module):
 
 
 class METInjector(nn.Module):
-    """Inject MET embeddings into particle embeddings.
-
-    **add** mode:
-
-    $$\\tilde{x}_i = x_i + v_i$$
-
-    **gate** mode:
-
-    $$\\tilde{x}_i = x_i + \\alpha_i \\odot v_i, \\quad \\alpha_i = \\sigma(\\mathrm{MLP}([x_i;\\ v_i]))$$
-
-    The gate mode lets the model learn per-dimension, per-particle relevance
-    weighting - suppressing MET info for jets far from MET, amplifying it for
-    leptons near the W transverse-mass edge.
-    """
+    """Inject MET embeddings into particle embeddings."""
 
     def __init__(self, mode: str, embed_dim: int, gate_init_bias: float = 0.0) -> None:
         super().__init__()
@@ -266,12 +246,11 @@ class METInjector(nn.Module):
                 nn.init.constant_(self.gate_mlp[2].bias, gate_init_bias)  # type: ignore[arg-type]
 
     def forward(self, x: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-        """Inject MET embeddings `v` into particle embeddings `x`.
+        """Inject MET embeddings `v` into particle embeddings `x`, both `(T, D)`.
 
-        Padded slots must have their `v` zeroed upstream - the injector itself
-        doesn't gate on a validity mask.
+        The tokens without MET features, such as the side tokens, need a zero `v`: the injector has no mask.
         """
         if self.mode == "add":
             return x + v
-        gate = self.gate_mlp(torch.cat([x, v], dim=-1))  # (B, N, D)
+        gate = self.gate_mlp(torch.cat([x, v], dim=-1))  # (T, D)
         return x + gate * v

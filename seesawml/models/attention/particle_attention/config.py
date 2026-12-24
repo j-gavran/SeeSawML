@@ -12,7 +12,6 @@ from seesawml.models.attention.particle_attention.met import (
     METParticleFeatureCalculator,
     met_pairwise_channel_names,
 )
-from seesawml.models.attention.rank3_attention.rank3_config import Rank3Config, _build_rank3_config
 from seesawml.models.model_config import ModelConfig
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, MOMENTUM_UNITS, OBJECTS_SHORT_NAMES
 from seesawml.utils.logging import logger
@@ -42,7 +41,7 @@ class METConfig:
         Key under `batch` that holds the event-level MET fields (typically
         the one configured on the `events` embedder).
     pt, phi
-        Column names within that modality dict carrying MET magnitude and azimuth.
+        Column names within that modality carrying MET magnitude and azimuth.
     quantities
         MET-particle features computed by `METParticleFeatureCalculator`.
         Each contributes two pairwise channels (`met_<q>_sum`, `met_<q>_absdiff`).
@@ -295,7 +294,6 @@ class ParticleAttentionConfig:
     specs: list[ParticleFeatureSpec]
     met_injection: METInjectionConfig | None = None
     pairwise_embedder: PairwiseEmbedderConfig = field(default_factory=PairwiseEmbedderConfig)
-    rank3_config: Rank3Config | None = None
     log_kind: str = "log1p"
     kinematics_dtype: str = "float32"
     momentum_unit: str = "gev"
@@ -376,17 +374,8 @@ class ParticleAttentionConfig:
         """Number of pairwise channels fed to the shared embedder."""
         return len(self.all_quantities)
 
-    @property
-    def modality_names(self) -> list[str]:
-        """Ordered list of modality names that feed particle attention."""
-        return [spec.object_name for spec in self.specs]
-
     def as_dict(self) -> dict[str, ParticleFeatureSpec]:
         return {spec.object_name: spec for spec in self.specs}
-
-    def is_participating(self, modality_name: str) -> bool:
-        """Check if a modality participates in particle attention."""
-        return modality_name in self.modality_names
 
     def quantity_modality_mask(self, ordered_specs: list[ParticleFeatureSpec]) -> list[list[bool]]:
         """Per-modality, per-channel activation table.
@@ -721,13 +710,11 @@ def build_particle_attention(
 
     met_injection = _build_met_injection_config(pa_cfg)
     pairwise_embedder = _build_pairwise_embedder_config(pa_cfg)
-    rank3_config = _build_rank3_config(pa_cfg)
 
     return ParticleAttentionConfig(
         specs=specs,
         met_injection=met_injection,
         pairwise_embedder=pairwise_embedder,
-        rank3_config=rank3_config,
         log_kind=str(pa_cfg.get("log_kind", "log1p")),
         kinematics_dtype=str(pa_cfg.get("kinematics_dtype", "float32")),
         momentum_unit=momentum_unit,

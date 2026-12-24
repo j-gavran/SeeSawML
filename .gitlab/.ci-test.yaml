@@ -18,18 +18,8 @@ test:
         - tests/attention/test_layers.py
         - tests/attention/test_pooling.py
         - tests/attention/test_residual_mods.py
-        - tests/attention/test_varlen_parity.py
+        - tests/attention/test_varlen_math_backend.py
         - tests/attention/test_varlen_sdpa.py
-        # rank-3 attention tests
-        - tests/attention/rank3_attention/test_candy.py
-        - tests/attention/rank3_attention/test_rank3.py
-        - tests/attention/rank3_attention/test_rank3_attention.py
-        - tests/attention/rank3_attention/test_rank3_block_install.py
-        - tests/attention/rank3_attention/test_rank3_class_attention.py
-        - tests/attention/rank3_attention/test_rank3_matrix.py
-        - tests/attention/rank3_attention/test_rank3_onnx.py
-        - tests/attention/rank3_attention/test_routing.py
-        - tests/attention/rank3_attention/test_triplet_features.py
         # analysis tests
         - tests/analysis/test_cut_scan.py
         - tests/analysis/test_pickle_hists.py
@@ -40,7 +30,6 @@ test:
         - tests/inference/test_inference_config.py
         - tests/inference/test_inference_config_guards.py
         - tests/inference/test_onnx_export.py
-        - tests/inference/test_valid_mask_filter.py
         # model tests
         - tests/models/test_backbone.py
         - tests/models/test_categorical.py
@@ -59,6 +48,7 @@ test:
         - tests/models/test_periodic.py
         - tests/models/test_piecewise.py
         - tests/models/test_scaler.py
+        - tests/models/test_source_fields.py
         - tests/models/test_token_conditioning.py
         - tests/models/test_varlen_ops.py
         - tests/models/test_field_attention_pool.py
@@ -92,6 +82,7 @@ test:
         - tests/dataset/test_tthcc_signal_converter.py
         - tests/dataset/test_weights_preprocessing.py
         - tests/dataset/test_weights_2d.py
+        - tests/dataset/test_quantiles.py
         - tests/dataset/test_convert_readers.py
         - tests/dataset/test_column_label_processor.py
         - tests/dataset/test_event_index_processor.py

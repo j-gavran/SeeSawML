@@ -121,7 +121,7 @@ def suggest_to_config(config: DictConfig, trial: optuna.trial.BaseTrial) -> Dict
             if not targets:
                 raise ValueError(f"Hyperparameter {name!r} has no `targets`.")
 
-            unknown_keys = set(spec_dct) - SUGGEST_KEYS
+            unknown_keys = set(map(str, spec_dct)) - SUGGEST_KEYS
             if unknown_keys:
                 raise ValueError(
                     f"Hyperparameter {name!r} has unknown keys {sorted(unknown_keys)}. "
@@ -190,7 +190,7 @@ def variants_to_config(config: DictConfig, trial: optuna.trial.BaseTrial) -> Dic
                 )
 
             # sorted so the choices of a study keep their order when the YAML is reordered
-            chosen = str(trial.suggest_categorical(str(name), sorted(block)))
+            chosen = str(trial.suggest_categorical(str(name), sorted(map(str, block))))
             overrides = block[chosen]
 
             if not isinstance(overrides, dict) or not overrides:

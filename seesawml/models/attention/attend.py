@@ -11,20 +11,20 @@ from torch.nested import nested_tensor_from_jagged
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from seesawml.models.components.norms import select_norm
+from seesawml.utils.varlen_ops import pad_sequences, varlen_seq_index
 
 _SDPA_VARLEN_BACKENDS: dict[str, SDPBackend] = {
     "flash": SDPBackend.FLASH_ATTENTION,
     "mem_efficient": SDPBackend.EFFICIENT_ATTENTION,
     "cudnn": SDPBackend.CUDNN_ATTENTION,  # hangs on torch 2.12 / RTX 4090, verify before using
-    "math": SDPBackend.MATH,
 }
 
-VARLEN_BACKENDS = ("triton", "kernels", *_SDPA_VARLEN_BACKENDS)
+VARLEN_BACKENDS = ("triton", "kernels", *_SDPA_VARLEN_BACKENDS, "math")
 
 _FLASH_ATTN_KERNEL = None
 
 
-def _flash_attn_kernel(flash_version: int = 2, kernel_version: int = 2) -> ModuleType:
+def _flash_attn_kernel(flash_version: int = 2, kernel_version: int = 4) -> ModuleType:
     """Get Tri Dao's FlashAttention kernel from the Hugging Face Hub."""
     global _FLASH_ATTN_KERNEL
 
@@ -34,6 +34,14 @@ def _flash_attn_kernel(flash_version: int = 2, kernel_version: int = 2) -> Modul
         _FLASH_ATTN_KERNEL = get_kernel(f"kernels-community/flash-attn{flash_version}", version=kernel_version)
 
     return _FLASH_ATTN_KERNEL
+
+
+def _drop_filler(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens_q: torch.Tensor, cu_seqlens_k: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Cut the packs after their last sequence, for the kernels that take no filler rows. It waits for the GPU."""
+    n_q, n_k = int(cu_seqlens_q[-1]), int(cu_seqlens_k[-1])
+    return q[:n_q], k[:n_k], v[:n_k]
 
 
 @torch.compiler.disable
@@ -57,8 +65,11 @@ def kernels_varlen_attention(
     if q.dtype not in (torch.float16, torch.bfloat16):
         raise RuntimeError(f"varlen_backend='kernels' needs fp16/bf16 inputs, got {q.dtype}.")
 
+    t_q = q.shape[0]
+    q, k, v = _drop_filler(q, k, v, cu_seqlens_q, cu_seqlens_k)
+
     fn = _flash_attn_kernel().flash_attn_varlen_func
-    return fn(
+    out = fn(
         q.contiguous(),
         k.contiguous(),
         v.contiguous(),
@@ -68,6 +79,7 @@ def kernels_varlen_attention(
         max_seqlen_k,
         softmax_scale=softmax_scale,
     )
+    return F.pad(out, (0, 0, 0, 0, 0, t_q - out.shape[0]))
 
 
 @torch.compiler.disable
@@ -93,8 +105,9 @@ def sdpa_varlen_attention(
     * `"mem_efficient"` - memory-efficient kernel. Also takes fp32, rejects
       zero-length samples.
     * `"cudnn"` - the cuDNN fused kernel.
-    * `"math"` - reference. Any dtype, any lengths, slow.
     """
+    t_q = q.shape[0]
+    q, k, v = _drop_filler(q, k, v, cu_seqlens_q, cu_seqlens_k)
     q, k, v = q.contiguous(), k.contiguous(), v.contiguous()
 
     off_k = cu_seqlens_k.to(torch.int64)
@@ -108,10 +121,65 @@ def sdpa_varlen_attention(
     with sdpa_kernel(backends=[_SDPA_VARLEN_BACKENDS[backend]]):
         out = F.scaled_dot_product_attention(qn, kn, vn, scale=softmax_scale)
 
-    return out.transpose(1, 2).values()  # (T_q, H, D)
+    out = out.transpose(1, 2).values()  # (T_q, H, D), without the filler
+    return F.pad(out, (0, 0, 0, 0, 0, t_q - out.shape[0]))
 
 
-def bias_free_varlen_attention(
+def math_varlen_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
+    softmax_scale: float,
+    bias: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Packed attention in plain torch: pad each sequence, run SDPA with the `bias`, unpad."""
+    if cu_seqlens_q.shape[0] == 2 and torch.jit.is_tracing():
+        # an exported event is one sequence without filler rows: the pack is already the padded batch
+        if bias is not None:
+            bias = bias[:, :, : q.shape[0], : k.shape[0]]
+            if bias.dtype != q.dtype:
+                bias = bias.to(q.dtype)
+
+        out = F.scaled_dot_product_attention(
+            q.transpose(0, 1).unsqueeze(0),
+            k.transpose(0, 1).unsqueeze(0),
+            v.transpose(0, 1).unsqueeze(0),
+            attn_mask=bias,
+            scale=softmax_scale,
+        )  # (1, H, T_q, D)
+        return out[0].transpose(0, 1)
+
+    q_pad, _ = pad_sequences(q, cu_seqlens_q, max_seqlen_q)
+    k_pad, valid_k = pad_sequences(k, cu_seqlens_k, max_seqlen_k)
+    v_pad, _ = pad_sequences(v, cu_seqlens_k, max_seqlen_k)
+
+    # an empty key sequence keeps its zero padding: attention over zero values gives the zero output of
+    # the triton kernel, with finite gradients where masking every key would softmax to NaN
+    keep = valid_k | ~valid_k.any(dim=1, keepdim=True)  # (B, L_k)
+    mask = keep[:, None, None, :]  # (B, 1, 1, L_k)
+
+    attn_mask = mask
+    if bias is not None:
+        attn_mask = bias[:, :, :max_seqlen_q, :max_seqlen_k].to(q.dtype).masked_fill(~mask, float("-inf"))
+
+    out = F.scaled_dot_product_attention(
+        q_pad.transpose(1, 2),
+        k_pad.transpose(1, 2),
+        v_pad.transpose(1, 2),
+        attn_mask=attn_mask,
+        scale=softmax_scale,
+    )  # (B, H, L_q, D)
+
+    # the filler after the last sequence counts on past its end
+    seq_q, pos_q = varlen_seq_index(cu_seqlens_q, q.shape[0])
+    return out.transpose(1, 2)[seq_q, pos_q.clamp(max=max_seqlen_q - 1)]  # (T_q, H, D)
+
+
+def varlen_attention(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
@@ -121,8 +189,44 @@ def bias_free_varlen_attention(
     max_seqlen_k: int,
     softmax_scale: float,
     backend: str,
+    bias: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """A non-bias packed attention call to the non-triton backend."""
+    """Packed attention through the `backend` kernel, returns `(T_q, H, D)`.
+
+    Off CUDA every backend runs the `math` kernel. Only the `triton` and `math` kernels take the
+    additive `(B, H, L_q, L_k)` attention-logit `bias`.
+    """
+    if backend == "math" or not q.is_cuda:
+        return math_varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            softmax_scale,
+            bias=bias,
+        )
+
+    if backend == "triton":
+        # imported here, a CPU-only torch install has no triton
+        from seesawml.models.attention.flash_bias_triton import flash_bias_varlen_attention
+
+        return flash_bias_varlen_attention(
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            bias=bias,
+            softmax_scale=softmax_scale,
+        )
+
+    if bias is not None:
+        raise RuntimeError(f"varlen_backend={backend!r} has no attention-bias support!")
 
     if backend == "kernels":
         return kernels_varlen_attention(
@@ -149,113 +253,14 @@ def bias_free_varlen_attention(
     )
 
 
-def varlen_attention(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    cu_seqlens_q: torch.Tensor,
-    cu_seqlens_k: torch.Tensor,
-    max_seqlen_q: int,
-    max_seqlen_k: int,
-    softmax_scale: float,
-    backend: str,
-    bias: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Packed attention through the `backend` kernel, returns `(T_q, H, D)`.
-
-    Only the `triton` kernel takes the additive `(B, H, L_q, L_k)` attention-logit `bias`.
-    """
-    if backend != "triton":
-        if bias is not None:
-            raise RuntimeError(f"varlen_backend={backend!r} has no attention-bias support!")
-
-        return bias_free_varlen_attention(
-            q,
-            k,
-            v,
-            cu_seqlens_q,
-            cu_seqlens_k,
-            max_seqlen_q,
-            max_seqlen_k,
-            softmax_scale,
-            backend,
-        )
-
-    # imported here, a CPU-only torch install has no triton
-    from seesawml.models.attention.flash_bias_triton import flash_bias_varlen_attention
-
-    return flash_bias_varlen_attention(
-        q,
-        k,
-        v,
-        cu_seqlens_q,
-        cu_seqlens_k,
-        max_seqlen_q,
-        max_seqlen_k,
-        bias=bias,
-        softmax_scale=softmax_scale,
-    )
-
-
-def build_adjacency_mask(
-    valid_q: torch.Tensor | None,
-    valid_k: torch.Tensor | None,
-    Nq: int,
-) -> torch.Tensor | None:
-    """Build an asymmetric `(B, 1, Nq, Nk)` adjacency mask from validity
-    arrays, where `True` marks positions to MASK OUT.
-
-    Returns `None` if no masking is needed (both valid arrays absent) -
-    this lets SDPA pick its fastest kernel.
-
-    `Nq` is only used to synthesise an all-valid query mask when
-    `valid_q is None` but `valid_k` is given (cross-attention where
-    queries are assumed fully real).
-    """
-    if valid_q is None and valid_k is None:
-        return None
-
-    if valid_q is not None and valid_k is None:
-        valid_k = valid_q
-
-    if valid_k is not None and valid_q is None:
-        B = valid_k.shape[0]
-        device = valid_k.device
-        valid_q = torch.ones(B, Nq, dtype=torch.bool, device=device)
-
-    invalid_q, invalid_k = ~valid_q, ~valid_k  # type: ignore[operator]
-    pair_invalid = invalid_q[:, :, None] | invalid_k[:, None, :]
-
-    return pair_invalid.unsqueeze(1)  # (B, 1, Nq, Nk)
-
-
-def scatter_pairwise_bias(bias: torch.Tensor, scatter_index: torch.Tensor, n_total: int) -> torch.Tensor:
-    """Scatter a `(B, H, K, K)` pairwise-bias block into a `(B, H, N_total, N_total)`
-    tensor at rows / cols given by `scatter_index` (a `(K,)` long tensor of
-    positions in the full dense stream). Off-scatter positions stay at zero.
-    """
-    if torch.onnx.is_in_onnx_export():
-        # the exporter cannot lower an `index_put` with two index tensors, so select with a
-        # one-hot matmul instead: `M[i, p] = 1` iff `scatter_index[i] == p`, which makes
-        # `(M^T @ X @ M)[..., p, q]` equal `X[..., i_p, i_q]` on scattered positions and 0 elsewhere
-        one_hot = F.one_hot(scatter_index, num_classes=n_total).to(bias.dtype)  # (K, N_total)
-        return one_hot.transpose(0, 1) @ bias @ one_hot
-
-    # an index-put is exact in every dtype and keeps `n_total` symbolic under `torch.compile`
-    b, h = bias.shape[:2]
-    out = bias.new_zeros(b, h, n_total, n_total)
-    out[:, :, scatter_index.unsqueeze(1), scatter_index.unsqueeze(0)] = bias
-    return out
-
-
 class Attend(nn.Module):
-    """Batched headwise attention.
+    """Dense headwise attention, for the reads over a `(B, N, D)` tensor: `AttentionPooling` and `FieldAttentionPool`.
 
     Accepts already-projected `(B, H, Nq, D_head)` q and `(B, H, Nk, D_head)` k/v.
-    Returns `(B, H, Nq, D_head)`.
+    Returns `(B, H, Nq, D_head)`. Packed streams go through `VarlenAttend`.
 
-    Masks follow the "True = masked out" convention. The `Attention` wrapper converts
-    `valid` (True = real) to this form before calling.
+    With `talking_heads`, two learned `(H, H)` matrices mix the attention logits and the attention weights of the
+    heads. No SDPA kernel can do that, so it needs the manual path.
 
     **References**
 
@@ -276,28 +281,23 @@ class Attend(nn.Module):
         heads: int,
         dim_head: int,
         dropout_p: float = 0.1,
-        talking_heads: bool = False,
         qk_norm_type: str | None = None,
+        talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
-        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
-        if talking_heads and sdp_backend is not None:
-            raise ValueError("talking_heads requires the manual attention path but sdp_backend was specified!")
-
-        if varlen_backend not in VARLEN_BACKENDS:
-            raise ValueError(f"varlen_backend must be one of {VARLEN_BACKENDS}, got {varlen_backend!r}.")
-
-        self.varlen_backend = varlen_backend  # the kernel of `forward_varlen`
         self.heads = heads
         self.dim_head = dim_head
         self.dropout_p = dropout_p
-        self.talking_heads = talking_heads
         self.qk_norm = qk_norm_type is not None
+        self.talking_heads = talking_heads
 
         self.use_sdp = False
         if sdp_backend is not None:
             self._setup_sdp_attention(sdp_backend)
+
+        if talking_heads and self.use_sdp:
+            raise ValueError("No SDPA kernel runs talking_heads. Set sdp_backend to null.")
 
         if self.dropout_p > 0.0 and not self.use_sdp:
             self.dropout = nn.Dropout(dropout_p)
@@ -309,11 +309,6 @@ class Attend(nn.Module):
         if talking_heads:
             self.talking_pre = nn.Linear(heads, heads, bias=False)
             self.talking_post = nn.Linear(heads, heads, bias=False)
-
-    def _mask_value(self, dtype: torch.dtype) -> float:
-        if self.talking_heads:
-            return torch.finfo(dtype).min / 2.0
-        return float("-inf")
 
     def _setup_sdp_attention(self, sdp_backend: dict[str, bool]) -> None:
         valid_keys = set(self._SDP_BACKENDS.keys())
@@ -344,61 +339,18 @@ class Attend(nn.Module):
         v: torch.Tensor,
         scale: float,
         mask: torch.Tensor | None = None,
-        bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """`q`: `(B, H, Nq, D_head)` and `k`, `v`: `(B, H, Nk, D_head)`.
 
-        `mask`: bool, True = masked out. `bias`: additive float, broadcastable to attention-logit shape.
+        `mask`: bool, True = masked out, broadcastable to the `(B, H, Nq, Nk)` attention logits.
         """
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
 
         if self.use_sdp:
-            return self._sdp_attention(q, k, v, scale, mask, bias)
+            return self._sdp_attention(q, k, v, scale, mask)
 
-        return self._manual_attention(q, k, v, scale, mask, bias)
-
-    def forward_varlen(
-        self,
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        scale: float,
-        cu_seqlens_q: torch.Tensor,
-        cu_seqlens_k: torch.Tensor,
-        max_seqlen_q: int,
-        max_seqlen_k: int,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Packed attention with the qk-norm weights of `forward`, so one module serves both layouts.
-
-        `q`: `(T_q, H, D_head)`, `k`/`v`: `(T_k, H, D_head)`. `bias` is an optional additive
-        `(B, H, L_q, L_k)` attention-logit bias in per-sample local coordinates.
-        """
-        if self.talking_heads:
-            raise RuntimeError("talking_heads has no varlen kernel. Set talking_heads to false for a packed stream.")
-
-        if self.qk_norm:
-            q, k = self.q_norm(q), self.k_norm(k)
-
-        out = varlen_attention(
-            q,
-            k,
-            v,
-            cu_seqlens_q,
-            cu_seqlens_k,
-            max_seqlen_q,
-            max_seqlen_k,
-            scale,
-            self.varlen_backend,
-            bias=bias,
-        )
-
-        # no varlen kernel has attention-matrix dropout, so drop the output like `VarlenAttend`
-        if self.dropout_p > 0.0:
-            out = F.dropout(out, p=self.dropout_p, training=self.training)
-
-        return out
+        return self._manual_attention(q, k, v, scale, mask)
 
     def _manual_attention(
         self,
@@ -407,21 +359,16 @@ class Attend(nn.Module):
         v: torch.Tensor,
         scale: float,
         mask: torch.Tensor | None,
-        bias: torch.Tensor | None,
     ) -> torch.Tensor:
-        dots = torch.einsum("b h i d, b h j d -> b h i j", q, k) * scale
+        # not `einsum`: the `Einsum` of ONNX Runtime crashes on an empty batch, such as an event without jets
+        dots = torch.matmul(q, k.transpose(-2, -1)) * scale  # (B, H, Nq, Nk)
 
-        if bias is not None:
-            dots = dots + bias
-
-        mask_value = self._mask_value(dots.dtype)
-        if mask is not None:
-            dots = dots.masked_fill(mask, mask_value)
-
+        # before the mask: the heads mix within one query and key, so a masked key reaches no other, and no inf mixes
         if self.talking_heads:
-            dots = torch.einsum("b h i j, g h -> b g i j", dots, self.talking_pre.weight)
-            if mask is not None:
-                dots = dots.masked_fill(mask, mask_value)
+            dots = self.talking_pre(dots.transpose(1, -1)).transpose(1, -1)
+
+        if mask is not None:
+            dots = dots.masked_fill(mask, float("-inf"))
 
         # softmax in fp32 to avoid bf16/fp16 underflow on saturated logits
         attn = torch.softmax(dots, dim=-1, dtype=torch.float32).to(dots.dtype)
@@ -431,12 +378,12 @@ class Attend(nn.Module):
             attn = torch.where(all_masked, torch.zeros_like(attn), attn)
 
         if self.talking_heads:
-            attn = torch.einsum("b h i j, g h -> b g i j", attn, self.talking_post.weight)
+            attn = self.talking_post(attn.transpose(1, -1)).transpose(1, -1)
 
         if self.dropout_p > 0.0:
             attn = self.dropout(attn)
 
-        return torch.einsum("b h i j, b h j d -> b h i d", attn, v)
+        return torch.matmul(attn, v)
 
     def _sdp_attention(
         self,
@@ -445,16 +392,12 @@ class Attend(nn.Module):
         v: torch.Tensor,
         scale: float,
         mask: torch.Tensor | None,
-        bias: torch.Tensor | None,
     ) -> torch.Tensor:
         dropout_p = self.dropout_p if self.training else 0.0
 
-        additive: torch.Tensor | None = bias
+        additive: torch.Tensor | None = None
         if mask is not None:
-            if additive is None:
-                additive = torch.zeros_like(mask, dtype=q.dtype)
-
-            additive = additive.masked_fill(mask, self._mask_value(q.dtype))
+            additive = torch.zeros_like(mask, dtype=q.dtype).masked_fill(mask, float("-inf"))
 
         with self.sdp_context_manager():
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=additive, dropout_p=dropout_p, scale=scale)
@@ -467,12 +410,9 @@ class Attend(nn.Module):
 
 
 class VarlenAttend(nn.Module):
-    """Packed varlen attention using a user selected kernel.
+    """Packed self-, cross- and class-attention through a user selected kernel, see `varlen_attention`.
 
-    The SDPA kernels have no bias support - they fit bias-free models
-
-    Dropout is applied on the attention output (no fused kernel has
-    attention-matrix dropout), matching the previous varlen behaviour.
+    Dropout is applied on the attention output, as no fused kernel has attention-matrix dropout.
     """
 
     def __init__(
@@ -481,16 +421,9 @@ class VarlenAttend(nn.Module):
         dim_head: int,
         dropout_p: float = 0.0,
         qk_norm_type: str | None = None,
-        talking_heads: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
         varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
-        if talking_heads:
-            raise ValueError("talking_heads is not supported on the varlen path.")
-
-        del sdp_backend  # dense-path only: the varlen kernel uses `varlen_backend`
-
         if varlen_backend not in VARLEN_BACKENDS:
             raise ValueError(f"varlen_backend must be one of {VARLEN_BACKENDS}, got {varlen_backend!r}.")
 
@@ -499,7 +432,6 @@ class VarlenAttend(nn.Module):
         self.heads = heads
         self.dim_head = dim_head
         self.dropout_p = dropout_p
-        self.qk_norm_type = qk_norm_type
         self.qk_norm = qk_norm_type is not None
 
         if self.qk_norm:
@@ -509,43 +441,7 @@ class VarlenAttend(nn.Module):
         if self.dropout_p > 0.0:
             self.dropout = nn.Dropout(dropout_p)
 
-    def forward_self(
-        self,
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        scale: float,
-        cu_seqlens: torch.Tensor,
-        max_seqlen: int,
-        bias: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Packed self-attention. `q`, `k`, `v`: `(T_total, H, D_head)`.
-
-        `bias` is an optional additive `(B, H, L, L)` attention-logit bias in
-        per-sample local coordinates (`varlen_backend='triton'` only).
-        """
-        if self.qk_norm:
-            q, k = self.q_norm(q), self.k_norm(k)
-
-        out = varlen_attention(
-            q,
-            k,
-            v,
-            cu_seqlens,
-            cu_seqlens,
-            max_seqlen,
-            max_seqlen,
-            scale,
-            self.varlen_backend,
-            bias=bias,
-        )
-
-        if self.dropout_p > 0.0:
-            out = self.dropout(out)
-
-        return out
-
-    def forward_cross(
+    def forward(
         self,
         q: torch.Tensor,
         k: torch.Tensor,
@@ -555,8 +451,13 @@ class VarlenAttend(nn.Module):
         cu_seqlens_k: torch.Tensor,
         max_seqlen_q: int,
         max_seqlen_k: int,
+        bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Packed cross-attention. `q`: `(T_q, H, D_head)`, `k`/`v`: `(T_k, H, D_head)`."""
+        """`q`: `(T_q, H, D_head)` and `k`, `v`: `(T_k, H, D_head)`, equal packs in self-attention.
+
+        `bias` is an optional additive `(B, H, L_q, L_k)` attention-logit bias in per-sample local
+        coordinates (the `triton` and `math` kernels only).
+        """
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
 
@@ -570,6 +471,7 @@ class VarlenAttend(nn.Module):
             max_seqlen_k,
             scale,
             self.varlen_backend,
+            bias=bias,
         )
 
         if self.dropout_p > 0.0:

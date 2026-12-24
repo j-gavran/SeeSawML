@@ -20,21 +20,14 @@ import math
 import pytest
 import torch
 from seesawml.models.tasks.auxiliary import ResonanceRegressionTask
-from seesawml.models.tasks.base import build_task
+from seesawml.models.tasks.base import TasksBuilder
 from seesawml.registry import TASK_REGISTRY
+from seesawml.training.batch import ModalityInputs, ModelInputs
 from seesawml.utils.constants import DEFAULT_HIGGS_MASS_GEV
 
+from tests.views import make_view
+
 _DEFAULT_Z_MASS_GEV = 91.1876  # PDG Z boson
-
-
-class _View:
-    def __init__(self, y, w=None, consistency_field_name=None, consistency_values=None, source_ids=None):
-        self.y = y
-        self.w = torch.ones(y.shape[0]) if w is None else w
-        self.source_ids = torch.zeros_like(y) if source_ids is None else source_ids
-        self.inputs = {}
-        if consistency_field_name is not None and consistency_values is not None:
-            self.inputs["events"] = {consistency_field_name: consistency_values}
 
 
 def _gaussian_pred(mu: torch.Tensor, sigma: float = 1.0) -> torch.Tensor:
@@ -75,7 +68,7 @@ def test_signal_term_zero_when_mu_matches_log_target_and_sigma_one() -> None:
     y = torch.zeros(4, dtype=torch.long)
     mu = torch.full((4,), math.log1p(DEFAULT_HIGGS_MASS_GEV))
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y)
+    view = make_view(y)
 
     loss = task.loss(pred, view)
     assert torch.isclose(loss, torch.tensor(0.0), atol=1e-3)
@@ -89,7 +82,7 @@ def test_signal_term_positive_when_pred_far_from_target_mass() -> None:
     )
     y = torch.zeros(4, dtype=torch.long)
     pred = torch.zeros(4, 2)  # mu=0, rho=0; way off from log1p(125)
-    view = _View(y=y)
+    view = make_view(y)
 
     loss = task.loss(pred, view)
     assert loss.item() > 0.0
@@ -105,7 +98,7 @@ def test_no_signal_in_batch_does_not_raise() -> None:
     )
     y = torch.tensor([1, 2, 3])
     pred = torch.randn(3, 2, requires_grad=True)
-    view = _View(y=y)
+    view = make_view(y)
 
     loss = task.loss(pred, view)
     assert torch.isfinite(loss)
@@ -129,7 +122,7 @@ def test_consistency_term_uses_named_field_for_higgs_cc() -> None:
     mcc = torch.tensor([100.0, 110.0, 120.0, 130.0])
     mu = torch.log1p(mcc)
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y, consistency_field_name="mcc", consistency_values=mcc)
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mcc": mcc})}))
 
     loss = task.loss(pred, view)
     assert torch.isclose(loss, torch.tensor(0.0), atol=1e-3)
@@ -154,7 +147,7 @@ def test_generalizes_to_z_to_ll_with_mll_field() -> None:
     mll = torch.full((3,), _DEFAULT_Z_MASS_GEV)
     mu = torch.log1p(mll)
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y, consistency_field_name="mll", consistency_values=mll)
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mll": mll})}))
 
     loss = task.loss(pred, view)
     assert torch.isclose(loss, torch.tensor(0.0), atol=1e-3)
@@ -175,7 +168,7 @@ def test_consistency_term_skipped_when_field_is_none() -> None:
     mu = torch.full((2,), math.log1p(DEFAULT_HIGGS_MASS_GEV))
     pred = _gaussian_pred(mu, sigma=1.0)
     # mcc present in inputs, but ignored since consistency_field is None.
-    view = _View(y=y, consistency_field_name="mcc", consistency_values=torch.tensor([1.0, 2.0]))
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mcc": torch.tensor([1.0, 2.0])})}))
 
     loss = task.loss(pred, view)
     assert torch.isclose(loss, torch.tensor(0.0), atol=1e-3)
@@ -195,7 +188,7 @@ def test_consistency_term_invalid_targets_contribute_zero() -> None:
     mcc = torch.tensor([float("nan"), -1.0, 0.0, 120.0])  # only the 4th is valid
     mu = torch.full((4,), math.log1p(120.0))
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y, consistency_field_name="mcc", consistency_values=mcc)
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mcc": mcc})}))
 
     loss = task.loss(pred, view)
     # only 1 valid entry, mu matches its log1p -> term ~ 0
@@ -216,7 +209,7 @@ def test_loss_is_compile_clean() -> None:
     y = torch.tensor([0, 0, 1, 2])
     mcc = torch.rand(4) * 200 + 50
     pred = torch.randn(4, 2)
-    view = _View(y=y, consistency_field_name="mcc", consistency_values=mcc)
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mcc": mcc})}))
 
     eager = task.loss(pred, view)
     compiled = torch.compile(task.loss)(pred, view)
@@ -231,7 +224,7 @@ def test_gradient_flows_through_signal_term() -> None:
     )
     y = torch.tensor([0, 0, 0])
     pred = torch.zeros(3, 2, requires_grad=True)
-    view = _View(y=y)
+    view = make_view(y)
 
     loss = task.loss(pred, view)
     loss.backward()
@@ -245,7 +238,7 @@ def test_metrics_invert_log_to_report_physical_mass() -> None:
     y = torch.tensor([0, 0, 1])
     mu = torch.tensor([math.log1p(120.0), math.log1p(130.0), math.log1p(50.0)])
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y)
+    view = make_view(y)
 
     metrics = task.metrics(pred, view)
     assert "pred_mass_mean" in metrics
@@ -257,7 +250,7 @@ def test_metrics_skip_signal_stats_when_no_signal() -> None:
     task = ResonanceRegressionTask(target_mass_gev=DEFAULT_HIGGS_MASS_GEV, signal_class_indices=[0])
     y = torch.tensor([1, 2, 3])
     pred = torch.randn(3, 2)
-    view = _View(y=y)
+    view = make_view(y)
 
     metrics = task.metrics(pred, view)
     assert "pred_mass_mean" in metrics
@@ -306,14 +299,13 @@ def test_from_config_missing_target_mass_raises() -> None:
         ResonanceRegressionTask.from_config({"kind": "resonance_regression"})
 
 
-def test_build_task_via_registry() -> None:
-    task = build_task(
-        {
-            "name": "resonance_regression",
-            "target_mass_gev": DEFAULT_HIGGS_MASS_GEV,
-            "signal_class_indices": [0, 1],
-        }
-    )
+def test_builder_via_registry() -> None:
+    config = {
+        "name": "resonance_regression",
+        "target_mass_gev": DEFAULT_HIGGS_MASS_GEV,
+        "signal_class_indices": [0, 1],
+    }
+    task = TasksBuilder([config]).build()[0]
     assert isinstance(task, ResonanceRegressionTask)
     assert task.signal_class_indices == [0, 1]
 
@@ -332,7 +324,7 @@ def test_combined_signal_plus_consistency_loss() -> None:
     mcc = torch.tensor([DEFAULT_HIGGS_MASS_GEV, 100.0])
     mu = torch.tensor([math.log1p(DEFAULT_HIGGS_MASS_GEV), math.log1p(100.0)])
     pred = _gaussian_pred(mu, sigma=1.0)
-    view = _View(y=y, consistency_field_name="mcc", consistency_values=mcc)
+    view = make_view(y, inputs=ModelInputs({"events": ModalityInputs({"mcc": mcc})}))
 
     loss = task.loss(pred, view)
     assert torch.isclose(loss, torch.tensor(0.0), atol=1e-3)

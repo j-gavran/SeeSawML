@@ -8,6 +8,7 @@ import torch
 from torchmetrics import Metric
 
 from seesawml.registry import TRACKER_REGISTRY, ensure_trackers_registered
+from seesawml.training.batch import SourceBatchView
 
 
 class TrackerTask(Metric):
@@ -95,10 +96,6 @@ class TrackerTask(Metric):
         """Trainer hook: a handle to the backbone, for the trackers that read it."""
         return None
 
-    def bind_modality_names(self, modality_id_to_name: dict[int, str]) -> None:
-        """Trainer hook: the modality id -> name map, for the trackers that label by modality."""
-        return None
-
     def bind_tasks(self, tasks: list[Any]) -> None:
         """Trainer hook: the tasks of the model, for the trackers that read a task head."""
         return None
@@ -109,7 +106,7 @@ class TrackerTask(Metric):
         return f"source_{source_id}"
 
     @abstractmethod
-    def update(self, logits: torch.Tensor, view: Any) -> None:
+    def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
         """Accumulate one batch of predictions into the metric state."""
 
     @abstractmethod
@@ -140,24 +137,6 @@ class TrackerBuilder:
     def __init__(self, config: Mapping[str, Mapping[str, Any]] | None = None) -> None:
         ensure_trackers_registered()
         self._config: dict[str, dict[str, Any]] = {k: dict(v) for k, v in (config or {}).items()}
-        self._registry: dict[str, type[TrackerTask]] = dict(TRACKER_REGISTRY)
-
-    @property
-    def registry(self) -> dict[str, type[TrackerTask]]:
-        return dict(self._registry)
-
-    def add_tracker(self, tracker_cls: type[TrackerTask]) -> TrackerBuilder:
-        if not tracker_cls.kind:
-            raise ValueError(f"{tracker_cls.__name__}: must set `kind` to add to a builder.")
-        self._registry[tracker_cls.kind] = tracker_cls
-
-        return self
-
-    def add_trackers(self, *tracker_classes: type[TrackerTask]) -> TrackerBuilder:
-        for tracker_cls in tracker_classes:
-            self.add_tracker(tracker_cls)
-
-        return self
 
     def build(self) -> list[TrackerTask]:
         out: list[TrackerTask] = []
@@ -171,15 +150,15 @@ class TrackerBuilder:
             if kind is None:
                 raise ValueError(f"Tracker {instance_name!r}: missing `kind`.")
 
-            if kind not in self._registry:
+            if kind not in TRACKER_REGISTRY:
                 raise ValueError(
-                    f"Tracker {instance_name!r}: unknown kind {kind!r} (registered: {sorted(self._registry)})."
+                    f"Tracker {instance_name!r}: unknown kind {kind!r} (registered: {sorted(TRACKER_REGISTRY)})."
                 )
 
-            tracker_cls = self._registry[kind]
+            tracker_cls = TRACKER_REGISTRY[kind]
             if remove_priors and not tracker_cls.supports_remove_priors:
                 supported = []
-                for name, cls in self._registry.items():
+                for name, cls in TRACKER_REGISTRY.items():
                     if cls.supports_remove_priors:
                         supported.append(name)
 
@@ -199,16 +178,3 @@ class TrackerBuilder:
             out.append(tracker)
 
         return out
-
-
-def build_trackers(
-    config: Mapping[str, Mapping[str, Any]] | None,
-    extra_trackers: list[type[TrackerTask]] | None = None,
-) -> list[TrackerTask]:
-    """Convenience wrapper: build trackers from a config block."""
-    builder = TrackerBuilder(config)
-
-    if extra_trackers:
-        builder.add_trackers(*extra_trackers)
-
-    return builder.build()

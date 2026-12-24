@@ -5,216 +5,108 @@ import os
 import re
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, cast
 
 import numpy as np
 import onnxruntime as ort
 import torch
+from f9columnar.ml.sources import SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
 from torch.jit import TracerWarning
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper, find_ml_mass_column_idx
-from seesawml.inference.topk_model_average import CheckpointEnsemble
-from seesawml.inference.wrapper import (
-    InferenceConfig,
-    InferenceJaggedModality,
-    InferenceWrapper,
-)
-from seesawml.models.attention.attend import Attend, VarlenAttend
+from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper
+from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
+from seesawml.models.attention.attend import Attend
+from seesawml.models.embeddings.scaler import select_source_fields
 from seesawml.models.tasks.weight_head import WeightHead
 from seesawml.training.train import load_checkpoint
 from seesawml.utils.helpers import get_commit_hash
 from seesawml.utils.k_folding import KFolding
 from seesawml.utils.logging import logger
 
-_DEFAULT_OPSET: int = 17
+DEFAULT_OPSET: int = 17
+EVENT_INPUT = "event_features"
 
 
-def _jagged_input_name(m: InferenceJaggedModality) -> str:
-    return m.onnx_input if m.onnx_input is not None else f"X_{m.modality}"
+def object_input_name(modality: str) -> str:
+    """Return the name of the graph input of the objects `modality`, for example `jet_features` for `jets`."""
+    return f"{modality.removesuffix('s')}_features"
 
 
-@dataclass
-class ONNXMetadata:
-    """Metadata to write alongside the exported ONNX graph for downstream users."""
+def graph_inputs(cfg: InferenceConfig) -> dict[str, list[str]]:
+    """Return the columns of each graph input, keyed by its name, in the order of the graph."""
+    inputs: dict[str, list[str]] = {}
+    if cfg.flat:
+        inputs[EVENT_INPUT] = []
+        for modality in cfg.flat:
+            inputs[EVENT_INPUT].extend(modality.columns)
 
-    output: Literal["probabilities", "logits", "physical_posterior"]
-    model_type: Literal["jagged"] = "jagged"
-    commit_hash: str | None = None
-    class_labels: dict[str, int] = field(default_factory=dict)
-    feature_names: dict[str, list[str]] = field(default_factory=dict)
-    max_objects: dict[str, int] | None = None
-    training_yields: dict[str, float] | None = None
-    source_name: str | None = None
-    source_id: int | None = None
-    task_name: str | None = None
-    fold: int | None = None
-    n_folds: int | None = None
-    weight_correction: dict[str, Any] | None = None
+    for modality in cfg.jagged:
+        inputs[object_input_name(modality.modality)] = modality.columns
 
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "output": self.output,
-            "model_type": self.model_type,
-            "framework": "SeeSawML",
-            "class_labels": self.class_labels,
-            "feature_names": self.feature_names,
-        }
-
-        if self.commit_hash is not None:
-            out["commit_hash"] = self.commit_hash
-
-        if self.source_name is not None:
-            out["source_name"] = self.source_name
-
-        if self.source_id is not None:
-            out["source_id"] = self.source_id
-
-        if self.task_name is not None:
-            out["task_name"] = self.task_name
-
-        if self.fold is not None:
-            out["fold"] = self.fold
-
-        if self.n_folds is not None:
-            out["n_folds"] = self.n_folds
-
-        if self.max_objects is not None:
-            out["max_objects"] = self.max_objects
-
-        if self.training_yields is not None:
-            out["training_yields"] = self.training_yields
-
-        if self.weight_correction is not None:
-            out["weight_correction"] = self.weight_correction
-
-        return out
-
-
-def _metadata_key(onnx_input_name: str) -> str:
-    """Strip the `X_` prefix so metadata dict keys match what C++ reads."""
-    return onnx_input_name.removeprefix("X_")
+    return inputs
 
 
 def _build_metadata(
     cfg: InferenceConfig,
     max_objects: dict[str, int],
-    class_labels: dict[str, int] | None,
+    class_labels: dict[str, int],
+    source_id: int,
     training_yields: dict[str, float] | None = None,
-    source_id: int | None = None,
     fold: int | None = None,
     n_folds: int | None = None,
-    z_per_class: list[float] | None = None,
-) -> ONNXMetadata:
-    output: Literal["probabilities", "logits", "physical_posterior"]
+    z_per_class: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Return the metadata written next to the graph, without the entries that do not apply to it."""
+    output = "probabilities"
     if cfg.num_classes is None:
         output = "logits"
     elif cfg.weight_task is not None:
         output = "physical_posterior"
-    else:
-        output = "probabilities"
 
-    feature_names: dict[str, list[str]] = {}
+    metadata: dict[str, Any] = {
+        "output": output,
+        "model_type": "jagged",
+        "framework": "SeeSawML",
+        "class_labels": class_labels,
+        "feature_names": graph_inputs(cfg),
+        "source_name": cfg.source_name,
+        "source_id": source_id,
+        "task_name": cfg.task,
+    }
+    optional = {
+        "commit_hash": get_commit_hash(),
+        "max_objects": max_objects or None,
+        "training_yields": training_yields,
+        "z_per_class": z_per_class,
+        "fold": fold,
+        "n_folds": n_folds,
+    }
 
-    if cfg.flat:
-        # the wrapper concatenates all flat modalities into one ONNX input
-        flat_cols: list[str] = []
-        for fm in cfg.flat:
-            flat_cols.extend(fm.columns)
+    for key, value in optional.items():
+        if value is not None:
+            metadata[key] = value
 
-        feature_names[_metadata_key("X_events")] = flat_cols
-
-    for jm in cfg.jagged:
-        cols = list(jm.columns)
-        if jm.valid_type_field is not None:
-            cols.append(jm.valid_type_field)
-        else:
-            cols.append("valid")
-
-        feature_names[_metadata_key(_jagged_input_name(jm))] = cols
-
-    metadata_max_objects = {_metadata_key(k): v for k, v in max_objects.items()} if max_objects else None
-
-    weight_correction: dict[str, Any] | None = None
-    if cfg.weight_task is not None:
-        weight_correction = {
-            "method": "factorized_mean_weight",
-            "classifier_task": cfg.task,
-            "weight_task": cfg.weight_task,
-            "composition_eps": cfg.composition_eps,
-        }
-
-        # the class means of the source, so that a consumer can take them back out of the physical posterior
-        if z_per_class is not None:
-            weight_correction["z_per_class"] = z_per_class
-
-    return ONNXMetadata(
-        output=output,
-        commit_hash=get_commit_hash(),
-        class_labels=dict(class_labels or {}),
-        feature_names=feature_names,
-        max_objects=metadata_max_objects,
-        training_yields=training_yields,
-        source_name=cfg.source_name,
-        source_id=source_id,
-        task_name=cfg.task,
-        fold=fold,
-        n_folds=n_folds,
-        weight_correction=weight_correction,
-    )
+    return metadata
 
 
-def _resolve_max_objects(
-    cfg: InferenceConfig,
-    composer_max_tokens: Mapping[str, int],
-) -> dict[str, int]:
-    """Per-jagged-input padding dim, sourced from `composer.expected_max_tokens`."""
-    if not cfg.jagged:
-        return {}
-
-    out: dict[str, int] = {}
-    for jm in cfg.jagged:
-        if jm.modality not in composer_max_tokens:
-            raise KeyError(f"`composer.expected_max_tokens` has no entry for jagged modality {jm.modality!r}.")
-
-        out[_jagged_input_name(jm)] = int(composer_max_tokens[jm.modality])
-
-    return out
-
-
-def _build_dummy_inputs(
-    cfg: InferenceConfig,
-    max_objects: dict[str, int],
-    batch_size: int,
-    device: torch.device,
+def _event_inputs(
+    inputs: Mapping[str, list[str]],
+    counts: Mapping[str, int],
+    generator: torch.Generator,
 ) -> tuple[torch.Tensor, ...]:
-    """Trace-time dummy inputs matching the wrapper's `forward(X, *Xs)` signature."""
-    inputs: list[torch.Tensor] = []
+    """Return random `inputs` of one event, with `counts[name]` objects in each object input."""
+    tensors: list[torch.Tensor] = []
+    for name, columns in inputs.items():
+        rows = 1 if name == EVENT_INPUT else counts[name]
+        # uniform in [0, 1), where the log and square-root transforms stay finite
+        tensors.append(torch.rand(rows, len(columns), generator=generator))
 
-    if cfg.flat:
-        n_flat = sum(len(fm.columns) for fm in cfg.flat)
-        inputs.append(torch.randn(batch_size, n_flat, device=device))
-
-    for jm in cfg.jagged:
-        n_max = max_objects[_jagged_input_name(jm)]
-        n_feat = len(jm.columns)
-        # last column is the type field (or a boolean valid mask)
-        x = torch.randn(batch_size, n_max, n_feat + 1, device=device)
-        if jm.valid_type_values is not None:
-            # write a value the keep-mask will accept so the dummy trace activates
-            # the same code path as the real inference
-            x[..., -1] = float(jm.valid_type_values[0])
-        else:
-            x[..., -1] = 1.0
-
-        inputs.append(x)
-
-    return tuple(inputs)
+    return tuple(tensors)
 
 
 def _force_math_sdp_backend(model: nn.Module) -> int:
@@ -231,104 +123,31 @@ def _force_math_sdp_backend(model: nn.Module) -> int:
     return swapped
 
 
-def _is_varlen_backbone(backbone: nn.Module) -> bool:
-    """True if the backbone's encoder runs through the packed varlen kernel (`VarlenAttend`)."""
-    if getattr(backbone, "use_varlen", False):
-        return True
-    return any(isinstance(m, VarlenAttend) for m in backbone.modules())
-
-
-def _rebuild_dense_for_export(backbone: nn.Module) -> nn.Module:
-    """Reconstruct `backbone` with `use_varlen=False` and copy the trained weights."""
-    # an ensemble delegates backbone attributes to its first member
-    if isinstance(backbone, CheckpointEnsemble):
-        members = [_rebuild_dense_for_export(member) for member in backbone.models]
-        return CheckpointEnsemble(members, mode=backbone.mode)
-
-    cls = type(backbone)
-    kwargs: dict[str, Any] = {
-        "tasks": list(getattr(backbone, "tasks", [])),
-        "attn_config": getattr(backbone, "attn_config", None),
-        "model_config": getattr(backbone, "model_config", None),
-        "composer": getattr(backbone, "composer", None),
-        "stream_fuser": getattr(backbone, "stream_fuser", None),
-        "use_varlen": False,
-        "source_conditioning_config": getattr(backbone, "source_conditioning_config", None),
-        "moe_config": getattr(backbone, "moe_config", None),
-        "pooling_config": getattr(backbone, "pooling_config", None),
-    }
-
-    if kwargs["attn_config"] is None:
-        kwargs["embedding_dim"] = getattr(backbone, "embedding_dim", None)
-
-    dense = cls(**{k: v for k, v in kwargs.items() if v is not None or k == "use_varlen"})
-
-    missing, unexpected = dense.load_state_dict(backbone.state_dict(), strict=False)
-
-    if missing:
-        raise RuntimeError(f"Dense rebuild missing {len(missing)} weight(s) from the varlen state_dict.")
-
-    if unexpected:
-        logger.info(f"Dense rebuild discarded {len(unexpected)} varlen-only keys: {unexpected}.")
-
-    dense.eval()
-    return dense
-
-
-def dense_backbone(backbone: nn.Module) -> nn.Module:
-    """Return `backbone` on the dense SDP path, which reads padded `(B, N, F)` objects with a valid mask."""
-    if not _is_varlen_backbone(backbone):
-        return backbone
-
-    logger.info("Backbone built on varlen attention, rebuilding with `use_varlen=False` for the dense SDP path.")
-    device = next(backbone.parameters()).device
-    return _rebuild_dense_for_export(backbone).to(device)
-
-
-def swap_varlen_to_dense_sdp(wrapper: InferenceWrapper) -> bool:
-    """Swap a varlen-built backbone to the dense SDP path in-place.
-
-    The varlen path uses `VarlenAttend` (the flash-bias Triton kernel over
-    packed `cu_seqlens` + `combined_perm`). The dense path uses regular
-    `Attend` modules over `(B, N, F)` tensors with a boolean valid mask.
-    The dense rebuild copies all trained weights and shares the same
-    backbone class - only `use_varlen` flips. Returns `True` if a swap
-    happened, `False` if the wrapper was already dense.
-
-    Required for any consumer that feeds the backbone padded `(B, N, F)`
-    tensors (ONNX export, columnar inference via `MLScoreProcessor`, etc.).
-    """
-    if not _is_varlen_backbone(wrapper.backbone):
-        return False
-
-    wrapper.backbone = dense_backbone(wrapper.backbone)
-    return True
-
-
 class ONNXExporter:
-    """Export a `Backbone` as a single-source / single-task ONNX graph.
+    """Export a `Backbone` as the ONNX graph of one source and one task, with the interface of a SALT graph.
+
+    The graph reads one event, as TNAnalysis runs it: `event_features` is `(1, F)` and each object input is `(n, F)`
+    with a dynamic `n >= 0`, named by `object_input_name`. It gives one 0-d output per class, named by the class.
 
     Parameters
     ----------
     backbone : nn.Module
-        Trained `nn.Module` whose `forward(batch, source_ids, source_name)`
-        returns `dict[task_name, Tensor]`.
+        Trained `nn.Module` whose `forward(batch)` returns `dict[task_name, Tensor]`.
     inference_cfg : InferenceConfig
         `InferenceConfig` describing how the wrapper transforms ONNX inputs
-        into the backbone's expected batch dict.
+        into the batch of the backbone.
     output_dir : str or Path
         Directory the `.onnx` and `_metadata.json` files land in.
     composer_max_tokens : Mapping[str, int]
-        Per-modality token budget (`{modality: max_N}`), sourced from
-        `model_conf.composer.expected_max_tokens` so export reuses the
-        same padding dim the model was trained against. The CLI pulls
-        this automatically from the loaded checkpoint.
+        Per-modality object cap (`{modality: max_N}`), sourced from
+        `model_conf.composer.expected_max_tokens` and written into the
+        metadata as `max_objects`: TNAnalysis keeps at most this many
+        objects of each input. The CLI pulls this automatically from the
+        loaded checkpoint.
     class_labels : dict[str, int]
-        Optional `{class_name: index}` map written into the metadata. C++
-        consumers use it to print human-readable class names alongside
-        per-class scores.
-    training_yields : dict[str, dict[str, float]]
-        Optional per-source `{class_name: sum_w}` MC training yields, written
+        The `{class_name: index}` map, written into the metadata. Its names, in index order, name the outputs.
+    training_yields : dict[str, float]
+        Optional `{class_name: sum_w}` MC training yields of the source, written
         into the metadata under `training_yields` when present.
     fold : int
         Optional held-out fold of a cross validation.
@@ -336,13 +155,10 @@ class ONNXExporter:
         Optional number of folds `fold` was one of.
     opset : int
         ONNX opset version to target.
-    dummy_batch_size : int
-        Trace-time batch dimension. The exported graph keeps axis 0 dynamic
-        regardless, so this only affects tracing.
     wrapper : InferenceWrapper or None
-        Exported instead of the default wrapper. Same inputs, one output tensor.
-    output_name : str or None
-        The name of the graph output, `logits` or `probs` by default.
+        Exported instead of the default wrapper. Same inputs, one 0-d tensor per output.
+    output_names : list[str] or None
+        The names of the outputs, instead of the class names.
     extra_metadata : Mapping[str, Any] or None
         Entries written into the metadata on top of the ones of the export.
     """
@@ -357,90 +173,47 @@ class ONNXExporter:
         training_yields: dict[str, float] | None = None,
         fold: int | None = None,
         n_folds: int | None = None,
-        opset: int = _DEFAULT_OPSET,
-        dummy_batch_size: int = 2,
+        opset: int = DEFAULT_OPSET,
         wrapper: InferenceWrapper | None = None,
-        output_name: str | None = None,
+        output_names: list[str] | None = None,
         extra_metadata: Mapping[str, Any] | None = None,
     ) -> None:
-        self.backbone = backbone
         self.inference_cfg = inference_cfg
         self.output_dir = Path(output_dir)
         self.opset = int(opset)
-        self.dummy_batch_size = int(dummy_batch_size)
+        self.inputs = graph_inputs(inference_cfg)
 
-        self.max_objects: dict[str, int] = _resolve_max_objects(inference_cfg, composer_max_tokens)
+        self.max_objects: dict[str, int] = {}
+        for modality in inference_cfg.jagged:
+            if modality.modality not in composer_max_tokens:
+                raise KeyError(f"`composer.expected_max_tokens` has no entry for {modality.modality!r}.")
+
+            self.max_objects[object_input_name(modality.modality)] = int(composer_max_tokens[modality.modality])
+
         self.class_labels = dict(class_labels or {})
         self.training_yields = training_yields
         self.fold = fold
         self.n_folds = n_folds
+        self.extra_metadata = dict(extra_metadata or {})
 
         if inference_cfg.weight_task is not None and inference_cfg.num_classes is None:
             raise ValueError("A composed export needs `num_classes: <K>`.")
 
-        self.wrapper = wrapper if wrapper is not None else InferenceWrapper(backbone=backbone, cfg=inference_cfg)
-        self.output_name = output_name
-        self.extra_metadata = dict(extra_metadata or {})
+        self.output_names = output_names or sorted(self.class_labels, key=lambda name: self.class_labels[name])
+        if not self.output_names:
+            raise ValueError("The export needs the class labels, they name the outputs of the graph.")
 
-        self._ml_mass_idx: int | None = None
+        self.wrapper = wrapper if wrapper is not None else InferenceWrapper(backbone, inference_cfg)
+
+        # the module that is traced
+        self.graph: nn.Module = self.wrapper
         if inference_cfg.ml_mass is not None:
-            self._ml_mass_idx = self._find_ml_mass_idx(inference_cfg)
+            event_columns = self.inputs.get(EVENT_INPUT, [])
+            self.graph = FixedMlMassInferenceWrapper(self.wrapper, event_columns, inference_cfg.ml_mass)
+            logger.info(f"The graph sets its mlmass column to {inference_cfg.ml_mass} GeV.")
 
-    @staticmethod
-    def _find_ml_mass_idx(cfg: InferenceConfig) -> int:
-        """Locate the `mlmass` column in the concatenated flat X (raises on misconfig)."""
-        if not cfg.flat:
-            raise ValueError(
-                "InferenceConfig.ml_mass is set but no flat modalities are configured; the wrapper has no "
-                "flat `X` tensor to override."
-            )
-
-        flat_columns: list[str] = []
-        for fm in cfg.flat:
-            flat_columns.extend(fm.columns)
-
-        idx = find_ml_mass_column_idx(flat_columns)
-        if idx is None:
-            raise ValueError(
-                "InferenceConfig.ml_mass is set but no flat column named `mlmass` (case-insensitive substring) "
-                f"was found among the configured flat columns: {flat_columns}."
-            )
-
-        return idx
-
-    def _input_names(self) -> list[str]:
-        names: list[str] = []
-        if self.inference_cfg.flat:
-            names.append("X_events")
-
-        for jm in self.inference_cfg.jagged:
-            names.append(_jagged_input_name(jm))
-
-        return names
-
-    def _output_name(self) -> str:
-        if self.output_name is not None:
-            return self.output_name
-
-        return "logits" if self.inference_cfg.num_classes is None else "probs"
-
-    def _dynamic_axes(self) -> dict[str, dict[int, str]]:
-        axes: dict[str, dict[int, str]] = {}
-
-        if self.inference_cfg.flat:
-            # flat input has only batch dim 0 dynamic
-            axes["X_events"] = {0: "batch"}
-
-        for jm in self.inference_cfg.jagged:
-            axes[_jagged_input_name(jm)] = {0: "batch", 1: f"max_{jm.modality}"}
-
-        # output dims: batch is always dynamic; class dim is static
-        axes[self._output_name()] = {0: "batch"}
-
-        return axes
-
-    def _source_z_per_class(self) -> list[float] | None:
-        """The `Z_sk = E[W | s, k]` of the exported source, in class order, which the graph multiplies into the head.
+    def _source_z_per_class(self) -> dict[str, float] | None:
+        """The `Z_sk = E[W | s, k]` of each class of the exported source, which the graph multiplies into the head.
 
         `None` without a composition.
         """
@@ -453,15 +226,19 @@ class ONNXExporter:
             raise RuntimeError(f"weight_task={self.inference_cfg.weight_task!r} carries no resolved Z.")
 
         # the row that the graph reads for the pinned source
-        row = WeightHead.lookup_by_source(rows, self.wrapper._source_name_index, manager.head.floor_scale_valid_rows())
+        row = WeightHead.lookup_by_source(rows, self.wrapper._source_index, manager.head.floor_scale_valid_rows())
 
-        return [float(z) for z in row[0].tolist()]
+        z_per_class: dict[str, float] = {}
+        for name, index in self.class_labels.items():
+            z_per_class[name] = float(row[0, index])
+
+        return z_per_class
 
     def export(self, name: str) -> Path:
         """Run torch.onnx.export and write the metadata into `output_dir`.
 
         The files replace those of an earlier export with the same name only once they pass the torch/onnxruntime
-        check.
+        check of `_check_onnx`.
         """
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -472,47 +249,24 @@ class ONNXExporter:
         onnx_tmp = self.output_dir / f".{onnx_path.name}.tmp"
         metadata_tmp = self.output_dir / f".{metadata_path.name}.tmp"
 
-        self.wrapper.eval()
+        # the varlen attention traces through its `math` backend, which runs on the CPU
+        self.graph.eval().cpu()
+        _force_math_sdp_backend(self.graph)
 
-        parameter = next(self.wrapper.parameters(), None)
-        device = torch.device("cpu") if parameter is None else parameter.device
-
-        dummy_inputs = _build_dummy_inputs(
-            self.inference_cfg,
-            self.max_objects,
-            batch_size=self.dummy_batch_size,
-            device=device,
-        )
-
-        swap_varlen_to_dense_sdp(self.wrapper)
-        _force_math_sdp_backend(self.wrapper)
-
-        traced_module: nn.Module = self.wrapper
-        if self._ml_mass_idx is not None:
-            ml_mass = self.inference_cfg.ml_mass
-            if ml_mass is None:
-                raise RuntimeError("`_ml_mass_idx` resolved but `inference_cfg.ml_mass` is None.")
-
-            logger.info(f"Setting mlmass column (idx={self._ml_mass_idx}) to {ml_mass} GeV.")
-            traced_module = FixedMlMassInferenceWrapper(
-                inner=self.wrapper,
-                ml_mass_feature_idx=self._ml_mass_idx,
-                ml_mass=ml_mass,
-            )
-            traced_module.eval()
-
-        input_names = self._input_names()
-        output_name = self._output_name()
-        dynamic_axes = self._dynamic_axes()
+        # one event with every object input at its cap, the number of objects is the only dynamic axis
+        event = _event_inputs(self.inputs, self.max_objects, torch.Generator().manual_seed(0))
+        dynamic_axes: dict[str, dict[int, str]] = {}
+        for modality in self.inference_cfg.jagged:
+            dynamic_axes[object_input_name(modality.modality)] = {0: f"n_{modality.modality}"}
 
         with torch.inference_mode(), warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=TracerWarning)
             torch.onnx.export(
-                traced_module,
-                dummy_inputs,
+                self.graph,
+                event,
                 str(onnx_tmp),
-                input_names=input_names,
-                output_names=[output_name],
+                input_names=list(self.inputs),
+                output_names=self.output_names,
                 dynamic_axes=dynamic_axes,
                 opset_version=self.opset,
                 do_constant_folding=True,
@@ -524,22 +278,16 @@ class ONNXExporter:
             max_objects=self.max_objects,
             class_labels=self.class_labels,
             training_yields=self.training_yields,
-            source_id=int(self.wrapper._source_id_buffer),
+            source_id=self.wrapper.source_id,
             fold=self.fold,
             n_folds=self.n_folds,
             z_per_class=self._source_z_per_class(),
         )
 
         with metadata_tmp.open("w") as f:
-            json.dump(metadata.to_dict() | self.extra_metadata, f, indent=2, sort_keys=True)
+            json.dump(metadata | self.extra_metadata, f, indent=2, sort_keys=True)
 
-        self._verify_onnx_match(
-            onnx_path=onnx_tmp,
-            traced_module=traced_module,
-            dummy_inputs=dummy_inputs,
-            input_names=input_names,
-            output_name=output_name,
-        )
+        self._check_onnx(onnx_tmp)
 
         onnx_tmp.replace(onnx_path)
         metadata_tmp.replace(metadata_path)
@@ -547,38 +295,45 @@ class ONNXExporter:
 
         return onnx_path
 
-    @staticmethod
-    def _verify_onnx_match(
-        onnx_path: Path,
-        traced_module: nn.Module,
-        dummy_inputs: tuple[torch.Tensor, ...],
-        input_names: list[str],
-        output_name: str,
-        atol: float = 1e-4,
-        rtol: float = 1e-3,
-    ) -> None:
-        """Run torch and onnxruntime on the same dummy batch and assert outputs match."""
-        with torch.inference_mode():
-            torch_out = traced_module(*dummy_inputs)
+    def _check_onnx(self, onnx_path: Path) -> None:
+        """Compare torch and onnxruntime on single events, as TNAnalysis feeds them."""
+        session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
 
-        if not isinstance(torch_out, torch.Tensor):
-            raise RuntimeError(f"Expected traced module to return a single Tensor, got {type(torch_out).__name__}.")
+        # the exporter drops an input that no output depends on, but TNAnalysis feeds it all the same
+        read = {graph_input.name for graph_input in session.get_inputs()}
+        ignored = sorted(set(self.inputs) - read)
+        if ignored:
+            raise RuntimeError(f"The outputs of the model do not depend on {', '.join(ignored)}.")
 
-        torch_out_np = torch_out.detach().cpu().numpy()
+        outputs = [graph_output.name for graph_output in session.get_outputs()]
+        if outputs != self.output_names:
+            raise RuntimeError(f"The graph gives the outputs {outputs}, expected {self.output_names}.")
 
-        sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        # no objects, every input full, and each input from 0 to its cap with one object in the others
+        events = [dict.fromkeys(self.max_objects, 0), self.max_objects]
+        for name, cap in self.max_objects.items():
+            for n in range(cap + 1):
+                events.append(dict.fromkeys(self.max_objects, 1) | {name: n})
 
-        ort_inputs = {name: t.detach().cpu().numpy() for name, t in zip(input_names, dummy_inputs, strict=True)}
+        generator = torch.Generator().manual_seed(1)
+        worst = 0.0
+        for counts in events:
+            inputs = _event_inputs(self.inputs, counts, generator)
+            with torch.inference_mode():
+                expected = torch.stack(self.graph(*inputs)).numpy()
 
-        logger.info(f"Running ONNX export check with dummy batch (atol={atol}, rtol={rtol}).")
-        inputs_summary = ", ".join(f"{name}: shape={arr.shape}" for name, arr in ort_inputs.items())
-        logger.info(f"ONNX export checking inputs for {inputs_summary}")
+            feed = {name: tensor.numpy() for name, tensor in zip(self.inputs, inputs, strict=True)}
+            served = np.stack(session.run(self.output_names, feed))
+            if not np.isfinite(served).all():
+                raise RuntimeError(f"The exported graph gives a non-finite output for the object counts {counts}.")
 
-        ort_out = sess.run([output_name], ort_inputs)[0]
+            diff = float(np.abs(served - expected).max())
+            if not np.allclose(served, expected, atol=1e-4, rtol=1e-3):
+                raise RuntimeError(f"Torch and onnxruntime differ by up to {diff:.3e} for the object counts {counts}.")
 
-        np.testing.assert_allclose(torch_out_np, ort_out, atol=atol, rtol=rtol)
-        max_abs = float(np.max(np.abs(torch_out_np - ort_out)))
-        logger.info(f"Torch/ONNX check passed on dummy batch (max abs diff = {max_abs:.3e}).")
+            worst = max(worst, diff)
+
+        logger.info(f"Torch and onnxruntime agree on {len(events)} events (max abs diff {worst:.3e}).")
 
 
 def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
@@ -587,7 +342,7 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
         "--output-dir",
         type=str,
         default=None,
-        help="Directory to write `<name>.onnx` and `<name>_metadata.json` (default: `<checkpoint.save_path>/onnx`).",
+        help="Directory to write `<name>.onnx` and `<name>_metadata.json` (default: `<run directory>/onnx`).",
     )
     parser.add_argument(
         "-n",
@@ -599,7 +354,7 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--opset",
         type=int,
-        default=_DEFAULT_OPSET,
+        default=DEFAULT_OPSET,
         help="ONNX opset version.",
     )
     parser.add_argument(
@@ -619,66 +374,33 @@ def _onnx_export_add_args(parser: argparse.ArgumentParser) -> None:
 
 
 def resolve_class_labels(model_conf: Any, task_name: str) -> dict[str, int]:
-    """Pull the ordered class-name list for `task_name` from `model_conf` and return `{name: idx}`.
+    """Return `{class: index}` of the task `task_name`, empty when the config names no classes.
 
-    Prefers a per-task `classes` block under `model_conf.tasks[*]` (matched by `task_name` or `name`),
-    then falls back to the global `model_conf.classes` that `unified._build_unified_module` already
-    propagates as the builder-level fallback. Returns `{}` when neither is set.
+    The `classes` of the task come before the global `model_conf.classes`, as when the model is built.
     """
-    classes_raw: Any = None
+    classes: Any = None
+    for task in model_conf.get("tasks") or []:
+        if str(task.get("task_name") or task.get("name")) == task_name:
+            classes = task.get("classes")
+            break
 
-    tasks_block = model_conf.get("tasks") if hasattr(model_conf, "get") else None
-    if tasks_block is not None:
-        for entry in tasks_block:
-            if not hasattr(entry, "get"):
-                continue
-            entry_name = entry.get("task_name") or entry.get("name")
-            if entry_name is not None and str(entry_name) == task_name:
-                classes_raw = entry.get("classes")
-                break
+    if classes is None:
+        classes = model_conf.get("classes")
 
-    if classes_raw is None and hasattr(model_conf, "get"):
-        classes_raw = model_conf.get("classes")
-
-    if classes_raw is None:
-        return {}
-
-    if OmegaConf.is_config(classes_raw):
-        classes_raw = OmegaConf.to_container(classes_raw, resolve=True)
-
-    if not isinstance(classes_raw, list):
-        raise RuntimeError(f"`classes` for task {task_name!r} must be a list, got {type(classes_raw).__name__}.")
-
-    return {str(name): idx for idx, name in enumerate(classes_raw)}
-
-
-def resolve_training_yields(backbone: nn.Module, task_name: str) -> dict[str, dict[str, float]] | None:
-    """Pull per-source-class MC training yields off the exported task, if it exposes them.
-
-    Only `ClassificationTask` carries `event_yields` (the per-source `{class: sum_w}`
-    map populated from the MC-weights pickles at training time). Returns `None` when
-    the task is missing, has no yields, or is a different task type.
-    """
-    tasks = getattr(backbone, "tasks", None) or []
-    for task in tasks:
-        if getattr(task, "name", None) != task_name:
-            continue
-
-        yields: Any = getattr(task, "event_yields", None)
-        if not yields:
-            return None
-
-        if OmegaConf.is_config(yields):
-            yields = OmegaConf.to_container(yields, resolve=True)
-
-        return yields
-
-    return None
+    return {str(name): index for index, name in enumerate(classes or [])}
 
 
 def resolve_source_training_yields(backbone: nn.Module, task_name: str, source_name: str) -> dict[str, float] | None:
-    """Resolve the per-class MC training yields for a single `source_name`."""
-    all_yields = resolve_training_yields(backbone, task_name)
+    """Return the MC training yields `{class: sum_w}` of a source, `None` for a task that has none.
+
+    Only a `ClassificationTask` has `event_yields`, from the MC-weights pickles of its training.
+    """
+    all_yields: Any = None
+    for task in getattr(backbone, "tasks", None) or []:
+        if getattr(task, "name", None) == task_name:
+            all_yields = getattr(task, "event_yields", None)
+            break
+
     if not all_yields:
         return None
 
@@ -694,9 +416,7 @@ def resolve_checkpoint_k_folding(hparams: Any) -> KFolding | None:
     if dataset_conf is None:
         return None
 
-    folding = KFolding.from_config(dataset_conf)
-
-    return folding
+    return KFolding.from_config(dataset_conf)
 
 
 def resolve_config_checkpoints(cfg: DictConfig) -> str:
@@ -787,23 +507,14 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     logger.info(found)
 
-    inference_raw = OmegaConf.to_container(cfg.backbone_config.inference, resolve=True)
-    if not isinstance(inference_raw, dict):
-        raise RuntimeError("backbone_config.inference must be a mapping.")
-
-    inference_dct: dict[str, Any] = {str(k): v for k, v in inference_raw.items()}
+    inference = cast(dict[str, Any], OmegaConf.to_container(cfg.backbone_config.inference, resolve=True))
 
     # one graph per source, by label: a list labels each source with its own name
-    source_names = inference_dct.pop("source_names", None)
-    sources: dict[str, str] = {}
-    if isinstance(source_names, list):
-        for source in source_names:
-            sources[str(source)] = str(source)
-    elif isinstance(source_names, dict):
-        for label, source in source_names.items():
-            sources[str(label)] = str(source)
+    sources = inference.pop("source_names", None)
+    if isinstance(sources, list):
+        sources = dict(zip(sources, sources, strict=True))
 
-    if not sources:
+    if not isinstance(sources, dict) or not sources:
         raise ValueError("Set `backbone_config.inference.source_names`.")
 
     base_name = args.name if args.name is not None else str(cfg.experiment_config.experiment_name)
@@ -820,25 +531,11 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         if model_conf is None or "embedders" not in model_conf:
             raise RuntimeError("ONNX export requires `model.hparams.model_conf.embedders`.")
 
-        embedders_raw = OmegaConf.to_container(model_conf.embedders, resolve=True)
-        if not isinstance(embedders_raw, dict):
-            raise RuntimeError("model_conf.embedders must be a mapping.")
+        embedders = cast(dict[str, dict[str, Any]], OmegaConf.to_container(model_conf.embedders, resolve=True))
+        max_tokens = (model_conf.get("composer") or {}).get("expected_max_tokens") or {}
 
-        embedders_cfg: dict[str, dict[str, Any]] = {}
-        for modality, embedder in embedders_raw.items():
-            embedder_cfg: dict[str, Any] = {}
-            if isinstance(embedder, dict):
-                for key, value in embedder.items():
-                    embedder_cfg[str(key)] = value
-
-            embedders_cfg[str(modality)] = embedder_cfg
-
-        composer_max_tokens: dict[str, int] = {}
-        composer_cfg = model_conf.get("composer")
-        if composer_cfg is not None:
-            raw_max = composer_cfg.get("expected_max_tokens")
-            if raw_max is not None:
-                composer_max_tokens = {str(k): int(v) for k, v in raw_max.items()}
+        sources_conf = SourcesConfigBuilder.from_config(model.hparams["sources_conf"]).build()
+        trained_sources = {source.name: source for source in sources_conf.sources}
 
         output_dir = args.output_dir
         if output_dir is None:
@@ -849,12 +546,12 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             logger.info(f"ONNX export: the checkpoint holds {folding.describe()}, writing it into the metadata.")
 
         for label, source in sources.items():
-            inference_cfg = InferenceConfig.from_embedders(embedders_cfg, inference_dct | {"source_name": source})
+            if source not in trained_sources:
+                raise ValueError(f"{ckpt_path} has no source {source!r}, its sources are {list(trained_sources)}.")
 
-            if not composer_max_tokens and inference_cfg.jagged:
-                raise RuntimeError("ONNX export requires `model_conf.composer.expected_max_tokens`.")
-
-            label_task = inference_cfg.task
+            # the graph reads only the fields that the source had in the training
+            source_embedders = select_source_fields(embedders, trained_sources[source])
+            inference_cfg = InferenceConfig.from_embedders(source_embedders, {**inference, "source_name": str(source)})
 
             # <name>.<label>.fold<k>, the task is in the metadata as task_name
             name = f"{base_name}.{label}"
@@ -867,13 +564,6 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
             exported.add(name)
 
-            class_labels = resolve_class_labels(model_conf, label_task)
-            if not class_labels and inference_cfg.num_classes is not None:
-                logger.warning(
-                    f"ONNX export: no `classes` list found for task {label_task!r} in "
-                    "`model_conf.tasks` or `model_conf.classes`. Metadata `class_labels` will be empty."
-                )
-
             training_yields = resolve_source_training_yields(backbone, inference_cfg.task, inference_cfg.source_name)
             if training_yields is not None:
                 logger.info(f"ONNX export: writing MC training yields for source {inference_cfg.source_name!r}.")
@@ -882,13 +572,16 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 backbone=backbone,
                 inference_cfg=inference_cfg,
                 output_dir=output_dir,
-                composer_max_tokens=composer_max_tokens,
-                class_labels=class_labels,
+                composer_max_tokens=max_tokens,
+                class_labels=resolve_class_labels(model_conf, inference_cfg.task),
                 training_yields=training_yields,
                 fold=folding.current_fold if folding is not None else None,
                 n_folds=folding.n_folds if folding is not None else None,
                 opset=args.opset,
-                extra_metadata={"source_label": label},
+                extra_metadata={
+                    "source_label": str(label),
+                    "backbone": str(model_conf.backbone.model),
+                },
             )
             exporter.export(name)
 

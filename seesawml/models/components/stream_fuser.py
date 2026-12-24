@@ -1,18 +1,13 @@
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from typing import Any, overload
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 import torch
 from omegaconf import DictConfig
 from torch import nn
 
-from seesawml.models.attention.blocks import AttentionBlock
-from seesawml.models.embeddings.config import (
-    DenseTokenStream,
-    SideTokens,
-    VarlenTokenStream,
-    register_dataclass_pytree,
-)
+from seesawml.models.attention.blocks import ClassAttentionBlock
+from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream, register_dataclass_pytree
 from seesawml.utils.logging import logger
 from seesawml.utils.varlen_ops import prepend_stream_per_sample, split_prepended_stream
 
@@ -27,10 +22,8 @@ class ClassAttentionConfig:
     ff_block_variant: str = "SwiGLU"
     norm_type: str = "RMSNorm"
     qk_norm_type: str | None = None
-    talking_heads: bool = False
     drop_path_rate: float = 0.0
     layer_scale_init: float | None = None
-    sdp_backend: dict[str, bool] | None = None
     varlen_backend: str = "triton"
 
 
@@ -58,7 +51,7 @@ class FusionContext:
         `(start, stop)` positions every side group occupied in
         `stream.side.slices` BEFORE prepending. After the backbone runs,
         the prepended groups are written back to `stream.side` at these
-        exact slots so downstream readers (e.g. `_logits_from_cls` on
+        exact slots so downstream readers (e.g. `_pool_cls` on
         CLS) continue to index them by name transparently.
     original_side_modality_ids: torch.Tensor | None
         Snapshot of `stream.side.modality_ids` taken before prepending.
@@ -169,7 +162,7 @@ class StreamFuser(nn.Module):
     (event, cls, registers, ...) can be:
 
     * prepended into main - on `pre_backbone`, the group's tokens are
-    concatenated onto the front of `stream.tokens` so the backbone's
+    inserted at the start of every packed sequence so the backbone's
     self-attention sees them at every layer. On `post_backbone`, they are
     split back out and written to `stream.side` at their original slices.
     Use for groups like event-level features that should see and be seen by
@@ -182,11 +175,6 @@ class StreamFuser(nn.Module):
 
     * pass-through - stays in `side`, never touched. Use for register
     tokens (backbone scratchpads that don't need to mix with main).
-
-    Works on both layouts: dense streams prepend along the token axis,
-    varlen streams insert the side tokens at the start of every packed
-    sequence. The class-attention tail runs the same `AttentionBlock`
-    weights through the flash-bias varlen kernel when the stream is packed.
 
     Parameters
     ----------
@@ -208,9 +196,9 @@ class StreamFuser(nn.Module):
         `class_attn_groups`. An `int` broadcasts; a `dict[str, int]` must
         cover every group in `class_attn_groups`.
     class_attention: ClassAttentionConfig | None
-        Shared AttentionBlock knobs (heads, dim_head, dropout, norm, etc.)
-        forwarded to every per-group CaiT tail. Required iff
-        `class_attn_groups` is non-empty; must be `None` otherwise.
+        Shared `ClassAttentionBlock` knobs (heads, dim_head, dropout, norm, etc.)
+        forwarded to every per-group CaiT tail. `None` uses the defaults, and
+        it must be `None` without `class_attn_groups`.
     """
 
     def __init__(
@@ -264,58 +252,44 @@ class StreamFuser(nn.Module):
         else:
             missing = set(self.class_attn_groups) - set(class_attn_depths.keys())
             if missing:
-                raise ValueError(f"class_attn_depths missing entries for groups: {sorted(missing)}")
+                raise ValueError(f"class_attn_depths missing entries for groups: {sorted(missing)}.")
 
             depths = {name: int(class_attn_depths[name]) for name in self.class_attn_groups}
 
         for name, d in depths.items():
             if d < 1:
-                raise ValueError(f"class_attn_depths[{name!r}]={d} must be >= 1")
+                raise ValueError(f"class_attn_depths[{name!r}]={d} must be >= 1.")
 
         self.class_attn_depths = depths
 
         ca = class_attention if class_attention is not None else ClassAttentionConfig()
         self.class_attention = ca
 
-        mlp_dim_val = self.dim * ca.ff_hidden_mult
         self.class_attn_blocks = nn.ModuleDict()
         for name in self.class_attn_groups:
-            common: dict[str, Any] = dict(
-                embedding_dim=self.dim,
-                heads=ca.heads,
-                dim_head=ca.dim_head,
-                mlp_dim=mlp_dim_val,
-                attn_dropout=ca.attn_dropout,
-                ff_dropout=ca.ff_dropout,
-                ff_block_variant=ca.ff_block_variant,
-                class_attention=True,
-                side_group_name=name,
-                residual=True,
-                pre_norm=True,
-                norm_type=ca.norm_type,
-                qk_norm_type=ca.qk_norm_type,
-                talking_heads=ca.talking_heads,
-                drop_path_rate=ca.drop_path_rate,
-                layer_scale_init=ca.layer_scale_init,
-                sdp_backend=ca.sdp_backend,
-                varlen_backend=ca.varlen_backend,
-            )
-            self.class_attn_blocks[name] = nn.ModuleList([AttentionBlock(**common) for _ in range(depths[name])])
+            blocks: list[nn.Module] = []
+            for _ in range(depths[name]):
+                blocks.append(
+                    ClassAttentionBlock(
+                        embedding_dim=self.dim,
+                        heads=ca.heads,
+                        dim_head=ca.dim_head,
+                        mlp_dim=self.dim * ca.ff_hidden_mult,
+                        attn_dropout=ca.attn_dropout,
+                        ff_dropout=ca.ff_dropout,
+                        ff_block_variant=ca.ff_block_variant,
+                        norm_type=ca.norm_type,
+                        qk_norm_type=ca.qk_norm_type,
+                        drop_path_rate=ca.drop_path_rate,
+                        layer_scale_init=ca.layer_scale_init,
+                        varlen_backend=ca.varlen_backend,
+                    )
+                )
 
-    @overload
-    def pre_backbone(self, stream: DenseTokenStream) -> tuple[DenseTokenStream, FusionContext]:
-        pass
+            self.class_attn_blocks[name] = nn.ModuleList(blocks)
 
-    @overload
     def pre_backbone(self, stream: VarlenTokenStream) -> tuple[VarlenTokenStream, FusionContext]:
-        pass
-
-    def pre_backbone(
-        self, stream: DenseTokenStream | VarlenTokenStream
-    ) -> tuple[DenseTokenStream | VarlenTokenStream, FusionContext]:
-        """Prepend `pre_backbone_groups` from `side` onto `main` and return the
-        new stream plus a `FusionContext` that `post_backbone` uses to reverse
-        the prepend."""
+        """Prepend the `pre_backbone_groups` side tokens to the main stream, `post_backbone` reverses it."""
         if stream.side is None or not self.pre_backbone_groups:
             return stream, FusionContext()
 
@@ -338,119 +312,47 @@ class StreamFuser(nn.Module):
 
         pre_tokens = torch.cat(prepend_tokens, dim=1)  # (B, n_pre, D)
         pre_mids = torch.cat(prepend_mids, dim=1)  # (B, n_pre)
-        n_pre = pre_tokens.shape[1]
 
         ctx = FusionContext(
             prepended_names=prepend_names,
             prepended_sizes=group_sizes,
             original_side_slices=dict(stream.side.slices),
             original_side_modality_ids=side_mids,
-            n_pre=n_pre,
+            n_pre=sum(group_sizes.values()),
         )
 
-        new_side = _drop_groups_from_side(stream.side, drop=set(prepend_names))
-        if isinstance(stream, VarlenTokenStream):
-            new_stream: DenseTokenStream | VarlenTokenStream = prepend_stream_per_sample(stream, pre_tokens, pre_mids)
-        else:
-            new_stream = self._prepend(stream, pre_tokens, pre_mids)
-
-        new_stream.side = new_side
+        new_stream = prepend_stream_per_sample(stream, pre_tokens, pre_mids)
+        new_stream.side = _drop_groups_from_side(stream.side, drop=set(prepend_names))
         return new_stream, ctx
 
-    def _prepend(
-        self,
-        stream: DenseTokenStream,
-        pre_tokens: torch.Tensor,
-        pre_mids: torch.Tensor,
-    ) -> DenseTokenStream:
-        B, n_pre, _ = pre_tokens.shape
-        device = stream.tokens.device
-        pre_valid = torch.ones(B, n_pre, dtype=torch.bool, device=device)
-
-        new_valid = torch.cat([pre_valid, stream.valid], dim=1)
-        new_tokens = torch.cat([pre_tokens, stream.tokens], dim=1)
-        new_mids = torch.cat([pre_mids, stream.modality_ids], dim=1)
-
-        new_kin: torch.Tensor | None = None
-        new_has_kin: torch.Tensor | None = None
-        if stream.kinematics is not None:
-            k_dim = stream.kinematics.shape[-1]
-            pre_kin = torch.zeros(B, n_pre, k_dim, device=device, dtype=stream.kinematics.dtype)
-            new_kin = torch.cat([pre_kin, stream.kinematics], dim=1)
-            pre_has_kin = torch.zeros(B, n_pre, dtype=torch.bool, device=device)
-            if stream.has_kin is not None:
-                new_has_kin = torch.cat([pre_has_kin, stream.has_kin], dim=1)
-            else:
-                N = stream.tokens.shape[1]
-                main_has = torch.ones(B, N, dtype=torch.bool, device=device)
-                new_has_kin = torch.cat([pre_has_kin, main_has], dim=1)
-
-        return DenseTokenStream(
-            tokens=new_tokens,
-            valid=new_valid,
-            modality_ids=new_mids,
-            kinematics=new_kin,
-            has_kin=new_has_kin,
-            side=stream.side,  # overwritten by caller
-            known_max_seqlen=stream.known_max_seqlen + n_pre,
-        )
-
-    def post_backbone(
-        self, stream: DenseTokenStream | VarlenTokenStream, ctx: FusionContext
-    ) -> DenseTokenStream | VarlenTokenStream:
-        """Reverse `pre_backbone` (split prepended groups back into side) then
-        run class-attention for `class_attn_groups`."""
+    def post_backbone(self, stream: VarlenTokenStream, ctx: FusionContext) -> VarlenTokenStream:
+        """Move the prepended groups back to the side tokens, then run class attention for `class_attn_groups`."""
         if ctx.n_pre > 0:
-            if isinstance(stream, VarlenTokenStream):
-                pre_tokens, stream = split_prepended_stream(stream, ctx.n_pre)
-                stream.side = _insert_groups_into_side(stream.side, ctx, pre_tokens)
-            else:
-                stream = self._split_prepended(stream, ctx)
+            pre_tokens, stream = split_prepended_stream(stream, ctx.n_pre)
+            stream.side = _insert_groups_into_side(stream.side, ctx, pre_tokens)
 
-        if stream.side is None or self.class_attn_blocks is None:
+        side = stream.side
+        if side is None or self.class_attn_blocks is None:
             return stream
 
         for name in self.class_attn_groups:
-            if name not in stream.side.slices:
+            if name not in side.slices:
                 continue
 
+            start, stop = side.slices[name]
+            tokens = side.tokens[:, start:stop]  # (B, n_cls, D)
             for block in self.class_attn_blocks[name]:  # type: ignore[attr-defined]
-                stream = block(stream)
+                tokens = block(tokens, stream)
 
-        return stream
+            side_tokens = torch.cat([side.tokens[:, :start], tokens, side.tokens[:, stop:]], dim=1)
+            side = replace(side, tokens=side_tokens)
 
-    def _split_prepended(self, stream: DenseTokenStream, ctx: FusionContext) -> DenseTokenStream:
-        n_pre = ctx.n_pre
-        pre_tokens = stream.tokens[:, :n_pre]  # (B, n_pre, D)
-
-        main_tokens = stream.tokens[:, n_pre:]
-        main_valid = stream.valid[:, n_pre:]
-        main_mids = stream.modality_ids[:, n_pre:]
-
-        main_kin = stream.kinematics[:, n_pre:] if stream.kinematics is not None else None
-        main_has_kin = stream.has_kin[:, n_pre:] if stream.has_kin is not None else None
-
-        new_side = _insert_groups_into_side(stream.side, ctx, pre_tokens)
-
-        return DenseTokenStream(
-            tokens=main_tokens,
-            valid=main_valid,
-            modality_ids=main_mids,
-            kinematics=main_kin,
-            has_kin=main_has_kin,
-            side=new_side,
-            # inverse of `_prepend`: strip the prepended count back off the bound
-            known_max_seqlen=stream.known_max_seqlen - n_pre,
-        )
+        return replace(stream, side=side)
 
 
-def _build_class_attention_config(cfg: DictConfig | None) -> ClassAttentionConfig:
-    if cfg is None:
-        return ClassAttentionConfig()
-
-    sdp_backend = cfg.get("sdp_backend", None)
-    if sdp_backend is not None:
-        sdp_backend = dict(sdp_backend)
+def _build_class_attention_config(cfg: DictConfig) -> ClassAttentionConfig:
+    if cfg.get("talking_heads", False):
+        raise ValueError("stream_fuser.class_attention.talking_heads has no varlen kernel. Set it to false.")
 
     return ClassAttentionConfig(
         heads=cfg.get("heads", 8),
@@ -461,10 +363,8 @@ def _build_class_attention_config(cfg: DictConfig | None) -> ClassAttentionConfi
         ff_block_variant=cfg.get("ff_block_variant", "SwiGLU"),
         norm_type=cfg.get("norm_type", "RMSNorm"),
         qk_norm_type=cfg.get("qk_norm_type", None),
-        talking_heads=cfg.get("talking_heads", False),
         drop_path_rate=cfg.get("drop_path_rate", 0.0),
         layer_scale_init=cfg.get("layer_scale_init", None),
-        sdp_backend=sdp_backend,
         varlen_backend=str(cfg.get("varlen_backend", "triton")),
     )
 

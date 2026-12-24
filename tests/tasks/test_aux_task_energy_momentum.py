@@ -6,10 +6,9 @@ are component means ``mu`` and the next ``C`` are pre-softplus widths
 ``rho``. ``C = 4`` by default (E, px, py, pz) and ``C = 3`` when
 ``phi_invariant=True`` (E, |pT|, pz).
 
-The targets are computed from the per-particle inputs via
-``_sum_visible_4momentum`` (vectorised dense path; per-modality varlen
-path) and compressed via ``_signed_log1p`` before the loss compares
-``mu`` to the log-target.
+The targets are computed from the packed per-particle inputs via
+``_sum_visible_4momentum`` and compressed via ``_signed_log1p`` before
+the loss compares ``mu`` to the log-target.
 """
 
 from __future__ import annotations
@@ -21,12 +20,16 @@ import torch
 from seesawml.models.tasks.auxiliary import (
     EnergyMomentumTask,
     ModalityKinematicSpec,
+    _segment_sum,
     _signed_expm1,
     _signed_log1p,
     _sum_visible_4momentum,
 )
-from seesawml.models.tasks.base import build_task
+from seesawml.models.tasks.base import TasksBuilder
 from seesawml.registry import TASK_REGISTRY
+from seesawml.training.batch import ModalityInputs, ModelInputs
+
+from tests.views import make_view
 
 # Reusable specs for the standard ttHcc layout.
 JET_SPEC = ModalityKinematicSpec(modality="jet", pt="jet_pt", eta="jet_eta", phi="jet_phi", energy="jet_e")
@@ -34,29 +37,19 @@ EL_MASSLESS_SPEC = ModalityKinematicSpec(modality="el", pt="el_pt", eta="el_eta"
 EL_SPEC = ModalityKinematicSpec(modality="el", pt="el_pt", eta="el_eta", phi="el_phi", rest_mass=0.000511)
 
 
-class _View:
-    """Minimal stand-in for SourceBatchView - the task only reads ``view.inputs``."""
+def _one_event(objects: dict[str, dict[str, float]]) -> ModelInputs:
+    """One event with one object of each modality in `objects`."""
+    modalities: dict[str, ModalityInputs] = {}
+    for name, fields in objects.items():
+        columns = {field: torch.tensor([value]) for field, value in fields.items()}
+        modalities[name] = ModalityInputs(columns, cu_seqlens=torch.tensor([0, 1], dtype=torch.int32))
 
-    def __init__(self, inputs):
-        self.inputs = inputs
-        first_mod = inputs[next(iter(inputs))]
-        first_field = first_mod[next(iter(first_mod))]
-        self.y = torch.zeros(first_field.shape[0], dtype=torch.long)
-        self.w = torch.ones_like(self.y, dtype=torch.float32)
-        self.source_ids = torch.zeros_like(self.y)
+    return ModelInputs(modalities)
 
 
-def _single_jet_inputs(pt: float, eta: float, phi: float, energy: float) -> dict:
+def _single_jet_inputs(pt: float, eta: float, phi: float, energy: float) -> ModelInputs:
     """One event, one jet - easy to hand-check against the analytical 4-momentum."""
-    return {
-        "jet": {
-            "jet_pt": torch.tensor([[pt]], dtype=torch.float32),
-            "jet_eta": torch.tensor([[eta]], dtype=torch.float32),
-            "jet_phi": torch.tensor([[phi]], dtype=torch.float32),
-            "jet_e": torch.tensor([[energy]], dtype=torch.float32),
-            "valid": torch.tensor([[True]]),
-        }
-    }
+    return _one_event({"jet": {"jet_pt": pt, "jet_eta": eta, "jet_phi": phi, "jet_e": energy}})
 
 
 def _gaussian_pred(mu: torch.Tensor, sigma: float) -> torch.Tensor:
@@ -107,33 +100,10 @@ def test_target_matches_hand_computed_4momentum() -> None:
     assert torch.allclose(target, expected, atol=1e-5)
 
 
-def test_invalid_particles_are_masked_out() -> None:
-    """A jet with valid=False should contribute zero to the sum."""
-    inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([[100.0, 50.0]]),
-            "jet_eta": torch.tensor([[1.0, -0.5]]),
-            "jet_phi": torch.tensor([[0.0, math.pi]]),
-            "jet_e": torch.tensor([[150.0, 60.0]]),
-            "valid": torch.tensor([[True, False]]),  # second jet masked
-        }
-    }
-    target = _sum_visible_4momentum(inputs, [JET_SPEC])
-    expected = torch.tensor([[150.0, 100.0, 0.0, 100.0 * math.sinh(1.0)]])
-    assert torch.allclose(target, expected, atol=1e-4)
-
-
 def test_massless_lepton_uses_pt_cosh_eta_for_energy() -> None:
     """When a modality has no `energy` field and no rest mass, energy is pt*cosh(eta)."""
     pt, eta, phi = 30.0, 0.7, 1.0
-    inputs = {
-        "el": {
-            "el_pt": torch.tensor([[pt]]),
-            "el_eta": torch.tensor([[eta]]),
-            "el_phi": torch.tensor([[phi]]),
-            "valid": torch.tensor([[True]]),
-        }
-    }
+    inputs = _one_event({"el": {"el_pt": pt, "el_eta": eta, "el_phi": phi}})
     target = _sum_visible_4momentum(inputs, [EL_MASSLESS_SPEC])
     expected_e = pt * math.cosh(eta)
     assert torch.isclose(target[0, 0], torch.tensor(expected_e), atol=1e-4)
@@ -144,7 +114,7 @@ def test_loss_is_log_sigma_when_mu_matches_target() -> None:
     the loss collapses to log(sigma) = 0 (per-component; the mean over
     components is still 0)."""
     inputs = _single_jet_inputs(100.0, 1.2, 0.5, 200.0)
-    view = _View(inputs)
+    view = make_view(torch.zeros(1), inputs=inputs)
 
     task = EnergyMomentumTask(modalities=[JET_SPEC])
     target = _sum_visible_4momentum(inputs, [JET_SPEC])
@@ -157,7 +127,7 @@ def test_loss_is_log_sigma_when_mu_matches_target() -> None:
 
 def test_loss_is_positive_when_pred_differs() -> None:
     inputs = _single_jet_inputs(100.0, 1.2, 0.5, 200.0)
-    view = _View(inputs)
+    view = make_view(torch.zeros(1), inputs=inputs)
     task = EnergyMomentumTask(modalities=[JET_SPEC])
 
     bad_pred = torch.zeros(1, 8)  # mu=0 (wrong), rho=0 -> sigma~softplus(0)+eps
@@ -167,7 +137,7 @@ def test_loss_is_positive_when_pred_differs() -> None:
 
 def test_gradient_flows_through_head() -> None:
     inputs = _single_jet_inputs(100.0, 1.2, 0.5, 200.0)
-    view = _View(inputs)
+    view = make_view(torch.zeros(1), inputs=inputs)
 
     task = EnergyMomentumTask(modalities=[JET_SPEC])
     head = task.build_head(embedding_dim=8)
@@ -182,7 +152,7 @@ def test_gradient_flows_through_head() -> None:
 
 def test_metrics_reports_per_component_mae() -> None:
     inputs = _single_jet_inputs(100.0, 1.2, 0.5, 200.0)
-    view = _View(inputs)
+    view = make_view(torch.zeros(1), inputs=inputs)
     task = EnergyMomentumTask(modalities=[JET_SPEC])
 
     pred = torch.zeros(1, 8)
@@ -289,67 +259,14 @@ def test_default_modalities_include_jets_and_leptons() -> None:
 def test_modality_kinematic_spec_uses_custom_field_names() -> None:
     """Field names are taken verbatim - no `f"{short}_pt"` inference."""
     spec = ModalityKinematicSpec(modality="myobj", pt="my_pT", eta="my_ETA", phi="my_PHI", energy="my_E")
-    inputs = {
-        "myobj": {
-            "my_pT": torch.tensor([[50.0]]),
-            "my_ETA": torch.tensor([[0.0]]),
-            "my_PHI": torch.tensor([[0.0]]),
-            "my_E": torch.tensor([[60.0]]),
-            "valid": torch.tensor([[True]]),
-        }
-    }
+    inputs = _one_event({"myobj": {"my_pT": 50.0, "my_ETA": 0.0, "my_PHI": 0.0, "my_E": 60.0}})
     target = _sum_visible_4momentum(inputs, [spec])
     assert target[0, 0].item() == pytest.approx(60.0)
     assert target[0, 1].item() == pytest.approx(50.0)
 
 
-def test_modality_kinematic_spec_custom_valid_field() -> None:
-    """``spec.valid`` lets callers point at a non-default mask field."""
-    spec = ModalityKinematicSpec(
-        modality="jet",
-        pt="jet_pt",
-        eta="jet_eta",
-        phi="jet_phi",
-        energy="jet_e",
-        valid="jet_mask",
-    )
-    inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([[10.0, 20.0]]),
-            "jet_eta": torch.tensor([[0.0, 0.0]]),
-            "jet_phi": torch.tensor([[0.0, 0.0]]),
-            "jet_e": torch.tensor([[10.0, 20.0]]),
-            "jet_mask": torch.tensor([[True, False]]),
-        }
-    }
-    target = _sum_visible_4momentum(inputs, [spec])
-    assert target[0, 0].item() == pytest.approx(10.0)
-
-
-def test_modality_kinematic_spec_valid_none_treats_all_as_valid() -> None:
-    """``valid=None`` skips the mask lookup; every particle counts."""
-    spec = ModalityKinematicSpec(
-        modality="jet",
-        pt="jet_pt",
-        eta="jet_eta",
-        phi="jet_phi",
-        energy="jet_e",
-        valid=None,
-    )
-    inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([[10.0, 20.0]]),
-            "jet_eta": torch.tensor([[0.0, 0.0]]),
-            "jet_phi": torch.tensor([[0.0, 0.0]]),
-            "jet_e": torch.tensor([[10.0, 20.0]]),
-        }
-    }
-    target = _sum_visible_4momentum(inputs, [spec])
-    assert target[0, 0].item() == pytest.approx(30.0)
-
-
-def test_build_task_via_registry() -> None:
-    task = build_task({"name": "energy_momentum"})
+def test_builder_via_registry() -> None:
+    task = TasksBuilder([{"name": "energy_momentum"}]).build()[0]
     assert isinstance(task, EnergyMomentumTask)
 
 
@@ -363,7 +280,7 @@ def test_metrics_report_zero_mae_when_mu_matches_log_target() -> None:
     """Metrics MAE on each physical component is zero when ``mu == signed_log1p(target)``
     (regardless of rho)."""
     inputs = _single_jet_inputs(100.0, 1.2, 0.5, 200.0)
-    view = _View(inputs)
+    view = make_view(torch.zeros(1), inputs=inputs)
     task = EnergyMomentumTask(modalities=[JET_SPEC])
 
     target = _sum_visible_4momentum(inputs, [JET_SPEC])
@@ -377,21 +294,12 @@ def test_metrics_report_zero_mae_when_mu_matches_log_target() -> None:
 
 def test_multiple_modalities_summed_correctly() -> None:
     """Jets + leptons sum independently, then add."""
-    inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([[100.0]]),
-            "jet_eta": torch.tensor([[0.0]]),
-            "jet_phi": torch.tensor([[0.0]]),
-            "jet_e": torch.tensor([[100.0]]),
-            "valid": torch.tensor([[True]]),
-        },
-        "el": {
-            "el_pt": torch.tensor([[30.0]]),
-            "el_eta": torch.tensor([[0.0]]),
-            "el_phi": torch.tensor([[math.pi]]),
-            "valid": torch.tensor([[True]]),
-        },
-    }
+    inputs = _one_event(
+        {
+            "jet": {"jet_pt": 100.0, "jet_eta": 0.0, "jet_phi": 0.0, "jet_e": 100.0},
+            "el": {"el_pt": 30.0, "el_eta": 0.0, "el_phi": math.pi},
+        }
+    )
     target = _sum_visible_4momentum(inputs, [JET_SPEC, EL_SPEC])
     # E = 100 + sqrt(30^2 + 0.000511^2) ~= 130
     # px = 100 - 30 = 70 (electron at phi=pi has px=-30, jet at phi=0 has px=100)
@@ -403,95 +311,75 @@ def test_multiple_modalities_summed_correctly() -> None:
     assert target[0, 3].item() == pytest.approx(0.0, abs=1e-4)
 
 
-def test_sum_visible_4momentum_varlen_matches_dense() -> None:
-    """Varlen-packed (1D + cu_seqlens) and dense (B, N) inputs must
-    produce identical per-event 4-momentum sums.
-    """
-    pt_dense = torch.tensor([[100.0, 50.0], [80.0, 0.0]])
-    eta_dense = torch.tensor([[0.0, 1.0], [-0.5, 0.0]])
-    phi_dense = torch.tensor([[0.0, math.pi / 2], [math.pi, 0.0]])
-    e_dense = torch.tensor([[120.0, 80.0], [95.0, 0.0]])
-    valid_dense = torch.tensor([[True, True], [True, False]])
-
-    dense_inputs = {
-        "jet": {
-            "jet_pt": pt_dense,
-            "jet_eta": eta_dense,
-            "jet_phi": phi_dense,
-            "jet_e": e_dense,
-            "valid": valid_dense,
-        }
+def test_sum_visible_4momentum_missing_cu_seqlens_raises() -> None:
+    """Inputs without cu_seqlens cannot be reduced per event - must raise."""
+    columns = {
+        "jet_pt": torch.tensor([100.0, 50.0]),
+        "jet_eta": torch.tensor([0.0, 1.0]),
+        "jet_phi": torch.tensor([0.0, math.pi / 2]),
+        "jet_e": torch.tensor([120.0, 80.0]),
     }
-    dense_target = _sum_visible_4momentum(dense_inputs, [JET_SPEC])
-
-    varlen_inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([100.0, 50.0, 80.0]),
-            "jet_eta": torch.tensor([0.0, 1.0, -0.5]),
-            "jet_phi": torch.tensor([0.0, math.pi / 2, math.pi]),
-            "jet_e": torch.tensor([120.0, 80.0, 95.0]),
-            "cu_seqlens": torch.tensor([0, 2, 3], dtype=torch.long),
-        }
-    }
-    varlen_target = _sum_visible_4momentum(varlen_inputs, [JET_SPEC])
-
-    assert torch.allclose(varlen_target, dense_target, atol=1e-5), (
-        f"Varlen path disagrees with dense path:\n  dense  = {dense_target}\n  varlen = {varlen_target}"
-    )
-
-
-def test_sum_visible_4momentum_varlen_missing_cu_seqlens_raises() -> None:
-    """1D inputs without cu_seqlens cannot be reduced per event - must raise."""
-    inputs = {
-        "jet": {
-            "jet_pt": torch.tensor([100.0, 50.0]),
-            "jet_eta": torch.tensor([0.0, 1.0]),
-            "jet_phi": torch.tensor([0.0, math.pi / 2]),
-            "jet_e": torch.tensor([120.0, 80.0]),
-        }
-    }
+    inputs = ModelInputs({"jet": ModalityInputs(columns)})
     with pytest.raises(RuntimeError, match="cu_seqlens"):
         _sum_visible_4momentum(inputs, [JET_SPEC])
 
 
-def test_dense_path_vectorisation_matches_per_modality_reference() -> None:
-    """The vectorised dense path (cat across modalities, then trig+reduce once)
-    must match a hand-rolled per-modality reference exactly."""
+def test_the_target_is_the_sum_over_the_objects_of_each_event() -> None:
+    """Against a loop over the objects, with events that have no jets, no electrons, or neither."""
     torch.manual_seed(0)
-    B = 4
-    inputs = {
-        "jet": {
-            "jet_pt": torch.rand(B, 5) * 100 + 10,
-            "jet_eta": torch.randn(B, 5),
-            "jet_phi": torch.rand(B, 5) * 6.28 - 3.14,
-            "jet_e": torch.rand(B, 5) * 200 + 20,
-            "valid": torch.ones(B, 5, dtype=torch.bool),
-        },
-        "el": {
-            "el_pt": torch.rand(B, 2) * 50 + 5,
-            "el_eta": torch.randn(B, 2),
-            "el_phi": torch.rand(B, 2) * 6.28 - 3.14,
-            "valid": torch.ones(B, 2, dtype=torch.bool),
-        },
-    }
-    specs = [JET_SPEC, EL_SPEC]
-    out = _sum_visible_4momentum(inputs, specs)
+    lengths = {"jet": [2, 0, 3, 0], "el": [1, 2, 0, 0]}
+    modalities: dict[str, ModalityInputs] = {}
+    for name, counts in lengths.items():
+        n = sum(counts)
+        columns = {
+            f"{name}_pt": torch.rand(n) * 100 + 10,
+            f"{name}_eta": torch.randn(n),
+            f"{name}_phi": torch.rand(n) * 6.28 - 3.14,
+        }
+        modalities[name] = ModalityInputs(columns, torch.tensor([0, *counts], dtype=torch.int32).cumsum(0))
 
-    parts = []
-    for spec in specs:
-        mod = inputs[spec.modality]
-        pt, eta, phi = mod[spec.pt], mod[spec.eta], mod[spec.phi]
-        if spec.energy is not None and spec.energy in mod:
-            energy = mod[spec.energy]
-        else:
-            p = pt * torch.cosh(eta)
-            energy = torch.sqrt(p * p + (spec.rest_mass or 0.0) ** 2)
-        v = mod["valid"].to(pt.dtype)
-        px = pt * torch.cos(phi) * v
-        py = pt * torch.sin(phi) * v
-        pz = pt * torch.sinh(eta) * v
-        e = energy * v
-        parts.append(torch.stack([e.sum(1), px.sum(1), py.sum(1), pz.sum(1)], dim=-1))
-    ref = torch.stack(parts, 0).sum(0)
+    modalities["jet"].columns["jet_e"] = torch.rand(5) * 200 + 20
 
-    torch.testing.assert_close(out, ref)
+    expected = torch.zeros(4, 4, dtype=torch.float64)
+    for name, spec in (("jet", JET_SPEC), ("el", EL_SPEC)):
+        columns = modalities[name].columns
+        culens = modalities[name].cu_seqlens
+        assert culens is not None
+        cu = culens.tolist()
+        for event in range(4):
+            for i in range(cu[event], cu[event + 1]):
+                pt, eta, phi = (float(columns[field][i]) for field in (spec.pt, spec.eta, spec.phi))
+                if spec.energy is not None:
+                    energy = float(columns[spec.energy][i])
+                else:
+                    energy = math.hypot(pt * math.cosh(eta), spec.rest_mass or 0.0)
+
+                momentum = [energy, pt * math.cos(phi), pt * math.sin(phi), pt * math.sinh(eta)]
+                expected[event] += torch.tensor(momentum, dtype=torch.float64)
+
+    target = _sum_visible_4momentum(ModelInputs(modalities), [JET_SPEC, EL_SPEC])
+    torch.testing.assert_close(target, expected.float())
+
+
+def test_segment_sum_gives_each_event_the_sum_of_its_values() -> None:
+    """The second event has no values, so its sum is 0. The last row is filler, which no event gets."""
+    cu_seqlens = torch.tensor([0, 2, 2, 4], dtype=torch.int32)
+
+    out = _segment_sum(torch.tensor([[1.0, 10.0], [2.0, 20.0], [3.0, 30.0], [4.0, 40.0], [5.0, 50.0]]), cu_seqlens)
+
+    torch.testing.assert_close(out, torch.tensor([[3.0, 30.0], [0.0, 0.0], [7.0, 70.0]]))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_segment_sum_does_not_sync_the_host() -> None:
+    """The target is built on every training step, where a host sync stalls the GPU."""
+    values = torch.arange(4.0, device="cuda").unsqueeze(1)
+    cu_seqlens = torch.tensor([0, 2, 2, 4], dtype=torch.int32, device="cuda")
+
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        out = _segment_sum(values, cu_seqlens)
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+
+    torch.testing.assert_close(out.cpu(), torch.tensor([[1.0], [0.0], [5.0]]))

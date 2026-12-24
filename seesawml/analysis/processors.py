@@ -381,20 +381,20 @@ class ServedFakeFactor(torch.nn.Module):
         self.backbone = backbone
 
     def forward(self, modalities: ModalitiesDict, source_name: str) -> torch.Tensor:
-        inputs, _ = model_inputs(modalities)
+        inputs = model_inputs(modalities, source_name)
         fake_factor = cast(Callable[..., torch.Tensor], self.backbone.fake_factor)
 
         # the server autocasts to the precision of the classifier, nnsf trains the fake factors in float32
         with torch.autocast(device_type="cuda", enabled=False):
-            return fake_factor(inputs, source_name=source_name)
+            return fake_factor(inputs)
 
 
 class NominalFakeFactorModel:
     """The nominal fit of a neural fake factor of nnsf, which the inference server of the graph runs.
 
-    The model is a SeeSawML checkpoint whose backbone has `fake_factor(batch, source_name)`. The method gives `F` of
-    each object, `[channels, objects]`, with the nominal fit in channel 0 and the bootstrap resamples in the other
-    channels. This class gives channel 0.
+    The model is a SeeSawML checkpoint whose backbone has `fake_factor(batch)`. The method gives `F` of each object,
+    `[channels, objects]`, with the nominal fit in channel 0 and the bootstrap resamples in the other channels. This
+    class gives channel 0.
 
     A model of objects reads the objects of an event as the arrays hold them. Select the objects before this processor
     as the training did, for example with `RemoveInvalidParticlesProcessor`.
@@ -504,7 +504,7 @@ class NominalFakeFactorModel:
                 f"now {self.probe!r}."
             )
 
-        # the batches of the training, without its augmentations and metadata: the model reads no `source_id`
+        # the batches of the training, without its augmentations and its metadata, which the model does not read
         collate_config = SourcesConfigBuilder.build_collate_config(training_sources[self.source]["collate"])
         if collate_config is None:
             raise ValueError(f"{self.path}: the source {self.source!r} has no collate.")
@@ -515,7 +515,7 @@ class NominalFakeFactorModel:
 
     @staticmethod
     def _load_checkpoint(path: str) -> Any:
-        """The checkpoint of a fake-factor model. Its backbone must have `fake_factor(batch, source_name)`."""
+        """The checkpoint of a fake-factor model. Its backbone must have `fake_factor(batch)`."""
         # deferred: keeps the processors registry, which the data commands load, free of the training stack
         from seesawml.training.train import load_checkpoint
 

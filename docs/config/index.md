@@ -24,7 +24,6 @@ Each backbone pairs its architecture notes with the config keys that expose it:
 | DNN | [Architecture](../models/dnn.md) | [Configuration](dnn.md) |
 | Deep Sets | [Architecture](../models/deep_sets.md) | [Configuration](deep_sets.md) |
 | Particle Transformer | [Architecture](../models/particle_transformer.md) | [Configuration](particle_transformer.md) |
-| Rank-3 Attention (CANDY) | [Architecture](../models/rank3_attention.md) | [Configuration](candy.md) |
 
 ## Evaluation and Deployment
 

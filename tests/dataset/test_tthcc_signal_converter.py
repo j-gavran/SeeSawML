@@ -5,15 +5,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+import awkward as ak
 import h5py
 import numpy as np
 import pytest
-from conftest import ttHcc2L
+import uproot
 from omegaconf import OmegaConf
 from seesawml.preprocessing.hdf5_converter import convert_to_hdf5
 
-# Test labels: full superset of dataset names in the ttHcc2L test fixture so
-# LabelProcessor (other_label=False) deterministically maps every file.
+# there is one input file per label, because `LabelProcessor` takes the label from the file name
 TEST_LABELS: list[str] = [
     "data",
     "EWK",
@@ -34,6 +34,7 @@ TEST_LABELS: list[str] = [
 ]
 
 KEY = "NOSYS/physics"
+N_EVENTS = 40  # per file
 N_PILES = 4
 CHUNK_SHAPE = 8
 
@@ -157,13 +158,51 @@ def _build_hdf5_cfg(root_data_dir: Path, source_name: str = "test_2L") -> dict[s
     }
 
 
+@pytest.fixture(scope="module")
+def root_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Write a small ROOT file of dummy events for every label, with the branches that the converter reads."""
+    root_data_dir = tmp_path_factory.mktemp("root")
+    cfg = _build_hdf5_cfg(root_data_dir)
+    rng = np.random.default_rng(0)
+
+    for index, label in enumerate(TEST_LABELS):
+        # the weight of an event is the index of its label, so that a test can compare the two
+        branches: dict[str, Any] = {"eventWeight": np.full(N_EVENTS, index, dtype=np.float32)}
+        for field in cfg["flat"]["output"]:
+            branches[field] = rng.integers(0, 5, N_EVENTS).astype(np.float32)
+
+        for objects in cfg["jagged"].values():
+            counts = rng.integers(0, 5, N_EVENTS)
+            for field in objects["output"]:
+                dtype = np.int32 if field == "jet_ftag_quantile" else np.float32
+                branches[field] = ak.unflatten(rng.uniform(0, 1e5, counts.sum()).astype(dtype), counts)
+
+            # an object of the type 2 is valid, one of the type 1 is not
+            branches[objects["type_field"]] = ak.unflatten(rng.integers(1, 3, counts.sum()), counts)
+
+        with uproot.recreate(root_data_dir / f"{label}.Nominal.root") as file:
+            file.mktree(KEY, branches)  # a `TTree` as in the ntuples, a plain assignment writes an `RNTuple`
+
+    return root_data_dir
+
+
+def _read_piles(source_dir: Path, name: str) -> np.ndarray:
+    """Return the rows of the dataset `name` from all piles."""
+    rows: list[np.ndarray] = []
+    for path in sorted(source_dir.glob("p*.hdf5")):
+        with h5py.File(path, "r") as f:
+            rows.append(f[name][:])
+
+    return np.concatenate(rows)
+
+
 class TestConvertToHdf5Integration:
-    def test_convert_and_metadata(self, tthcc_2l: ttHcc2L, tmp_path: Path) -> None:
+    def test_convert_and_metadata(self, root_data_dir: Path, tmp_path: Path) -> None:
         source_name = "test_2L"
         output_root = tmp_path / "hdf5_output"
         output_root.mkdir()
 
-        cfg_dct = _build_hdf5_cfg(tthcc_2l.root_data_dir, source_name=source_name)
+        cfg_dct = _build_hdf5_cfg(root_data_dir, source_name=source_name)
         cfg = OmegaConf.create(cfg_dct)
 
         convert_to_hdf5(cfg, output_root=str(output_root))
@@ -176,7 +215,6 @@ class TestConvertToHdf5Integration:
         assert len(pile_files) == N_PILES, f"Expected {N_PILES} piles in {source_dir}, got {len(pile_files)}"
 
         flat_output = cfg_dct["flat"]["output"] + cfg_dct["flat"]["extra_output"]
-        jagged_objects = {name: int(obj["max_length"]) for name, obj in cfg_dct["jagged"].items()}
         enforce_types = cfg_dct["enforce_types"]
 
         with h5py.File(pile_files[0], "r") as f:
@@ -208,21 +246,26 @@ class TestConvertToHdf5Integration:
             for col, dtype in enforce_types.items():
                 assert events.dtype[col] == np.dtype(dtype), f"{col} dtype mismatch"
 
-            for obj_name, _max_length in jagged_objects.items():
-                assert obj_name in f, f"Jagged object {obj_name!r} missing"
-                # Varlen layout packs all per-event particles into a flat row dim.
-                # Just ensure the dataset is non-empty; per-event grouping is the
-                # writer's contract, not what this test exercises.
-                assert f[obj_name].shape[0] >= 0
+        # every event is in the piles once, with the label and the weight of its file
+        events = _read_piles(source_dir, "events")
+        assert np.bincount(events["y"]).tolist() == [N_EVENTS] * len(TEST_LABELS)
+        assert np.array_equal(events["w"], events["y"])
 
-        total_events = sum(h5py.File(pf, "r")["events"].shape[0] for pf in pile_files)
-        assert total_events > 0, "No events written across all piles"
+        # the piles hold the first `max_length` valid objects of every event, with the scale applied
+        inputs = uproot.concatenate({str(root_data_dir / "*.root"): KEY})
+        for name, objects in cfg_dct["jagged"].items():
+            rows = _read_piles(source_dir, name)
+            valid = inputs[objects["type_field"]] == 2
+            for field in objects["output"]:
+                expected = ak.flatten(inputs[field][valid][:, : objects["max_length"]])
+                expected = expected.to_numpy() * cfg_dct["scale"].get(field, 1.0)
+                assert np.sort(rows[field]) == pytest.approx(np.sort(expected)), field
 
-    def test_multi_source_creates_separate_dirs(self, tthcc_2l: ttHcc2L, tmp_path: Path) -> None:
+    def test_multi_source_creates_separate_dirs(self, root_data_dir: Path, tmp_path: Path) -> None:
         output_root = tmp_path / "hdf5_output"
         output_root.mkdir()
 
-        cfg_dct = _build_hdf5_cfg(tthcc_2l.root_data_dir, source_name="A")
+        cfg_dct = _build_hdf5_cfg(root_data_dir, source_name="A")
         # add a second source pointing at the same files but with id=1
         cfg_dct["sources"].append(
             {
@@ -230,7 +273,7 @@ class TestConvertToHdf5Integration:
                 "id": 1,
                 "data": {
                     "reader": "root",
-                    "paths": [str(tthcc_2l.root_data_dir / "*.Nominal.root")],
+                    "paths": [str(root_data_dir / "*.Nominal.root")],
                     "key": KEY,
                     "num_workers": 0,
                     "step_size": 4096,
@@ -256,11 +299,11 @@ class TestConvertToHdf5Integration:
                     f"Source {name!r}: expected source_id == {expected_id}, got {unique_ids.tolist()}"
                 )
 
-    def test_rejects_user_declared_source_id_processor(self, tthcc_2l: ttHcc2L, tmp_path: Path) -> None:
+    def test_rejects_user_declared_source_id_processor(self, root_data_dir: Path, tmp_path: Path) -> None:
         output_root = tmp_path / "hdf5_output"
         output_root.mkdir()
 
-        cfg_dct = _build_hdf5_cfg(tthcc_2l.root_data_dir, source_name="test_2L")
+        cfg_dct = _build_hdf5_cfg(root_data_dir, source_name="test_2L")
         # User illegally declares SourceIdProcessor in the chain
         chain = cfg_dct["sources"][0]["processors"]["start_graph"]["chain"]
         chain.insert(-1, "SourceIdProcessor")

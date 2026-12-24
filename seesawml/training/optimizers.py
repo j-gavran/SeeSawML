@@ -1,4 +1,5 @@
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from typing import Any
 
 import torch
@@ -27,13 +28,59 @@ def _load_bnb_optimizer(optimizer_name: str) -> type[torch.optim.Optimizer] | No
     return getattr(bnb.optim, bnb_class_name)
 
 
+PADDING_FLOP = 4.0e8
+
+
+def _step_flop(rows: int, columns: int) -> float:
+    """Flop of the three matrix products in a Newton-Schulz step of a wide matrix."""
+    return 2.0 * (2 * rows * rows * columns + rows**3)
+
+
+@lru_cache
+def _plan_stacks(shapes: tuple[torch.Size, ...]) -> list[tuple[tuple[int, int], list[int]]]:
+    """Put matrices of the `shapes` into few stacks. Returns the rows and columns of each stack and its matrices.
+
+    The matrices in a stack are wide, tall ones are transposed, and padded with zeros to the largest of them.
+    """
+    by_shape: dict[tuple[int, int], list[int]] = {}
+    for index, shape in enumerate(shapes):
+        by_shape.setdefault((min(shape), max(shape)), []).append(index)
+
+    stacks: dict[tuple[int, int], list[int]] = {}
+    # the widest shapes first, so that every later one finds all stacks that it fits in
+    for (rows, columns), indices in sorted(by_shape.items(), key=lambda item: item[0][::-1], reverse=True):
+        larger = [stack for stack in stacks if stack[0] >= rows and stack[1] >= columns]
+        best = min(larger, key=lambda stack: _step_flop(*stack), default=(rows, columns))
+        if len(indices) * (_step_flop(*best) - _step_flop(rows, columns)) > PADDING_FLOP:
+            best = (rows, columns)
+
+        stacks.setdefault(best, []).extend(indices)
+
+    return list(stacks.items())
+
+
+@lru_cache
+def _places_in_stack(shapes: tuple[torch.Size, ...], rows: int, columns: int, device: torch.device) -> torch.Tensor:
+    """Where the elements of the matrices, one matrix after the other, are in their flattened stack."""
+    numbers = torch.arange(len(shapes) * rows * columns).view(-1, rows, columns)
+    places: list[torch.Tensor] = []
+    for matrix, (n_rows, n_columns) in zip(numbers, shapes, strict=True):
+        if n_rows <= n_columns:
+            places.append(matrix[:n_rows, :n_columns].flatten())
+        else:
+            places.append(matrix[:n_columns, :n_rows].mT.flatten())
+
+    return torch.cat(places).to(device)
+
+
 class BatchedMuon(torch.optim.Muon):
-    """`torch.optim.Muon` with one Newton-Schulz pass per matrix shape instead of one per matrix.
+    """`torch.optim.Muon` with few Newton-Schulz passes for all matrices instead of one per matrix.
 
     `torch.optim.Muon` loops over the matrices in Python, about 25 small kernels each, so a model with many
-    small matrices spends its optimizer step on kernel launches. The matrices of one shape are stacked here
-    and orthogonalised together with batched matrix products. The update is the one of `torch.optim.Muon`
-    up to bf16 rounding, and the state is the same, so the checkpoints of the two load into each other.
+    small matrices spends its optimizer step on kernel launches. The matrices are stacked here and orthogonalised
+    together with batched matrix products. Small matrices of different shapes share a stack, padded with zeros,
+    which stay zeros in every step. The update is the one of `torch.optim.Muon` up to bf16 rounding, and the state
+    is the same, so the checkpoints of the two load into each other.
     """
 
     @torch.no_grad()
@@ -61,41 +108,37 @@ class BatchedMuon(torch.optim.Muon):
             else:
                 updates = momentum_buffers
 
-            # torch.stack needs the same shape, dtype and device
-            batches: dict[tuple[torch.Size, torch.dtype, torch.device], list[int]] = {}
-            for index, param in enumerate(params):
-                batches.setdefault((param.shape, param.dtype, param.device), []).append(index)
+            torch._foreach_mul_(params, 1.0 - lr * float(group["weight_decay"]))
 
-            for (shape, dtype, _), indices in batches.items():
-                batch_params = [params[i] for i in indices]
-                orthogonal = self._orthogonalize(torch.stack([updates[i] for i in indices]), group)
+            for (rows, columns), indices in _plan_stacks(tuple(param.shape for param in params)):
+                stack_params = [params[i] for i in indices]
+                shapes = tuple(param.shape for param in stack_params)
+                places = _places_in_stack(shapes, rows, columns, params[0].device)
 
-                torch._foreach_mul_(batch_params, 1.0 - lr * float(group["weight_decay"]))
-                adjusted_lr = _adjust_lr(lr, group["adjust_lr_fn"], shape)
-                torch._foreach_add_(batch_params, list(orthogonal.to(dtype).unbind(0)), alpha=-adjusted_lr)
+                elements = torch.cat([updates[i].flatten() for i in indices])
+                stack = elements.new_zeros(len(indices) * rows * columns)
+                stack[places] = elements
+                orthogonal = self._orthogonalize(stack.view(-1, rows, columns), group).flatten()[places]
+
+                steps = orthogonal.to(elements.dtype).split([shape.numel() for shape in shapes])
+                steps = [step.view(shape) for step, shape in zip(steps, shapes, strict=True)]
+                torch._foreach_mul_(steps, [-_adjust_lr(lr, group["adjust_lr_fn"], shape) for shape in shapes])
+                torch._foreach_add_(stack_params, steps)
 
         return loss
 
     @staticmethod
     def _orthogonalize(batch: torch.Tensor, group: dict[str, Any]) -> torch.Tensor:
-        """`torch.optim._muon._zeropower_via_newtonschulz` on a stack of matrices, `[n, rows, cols]` in and out."""
+        """`torch.optim._muon._zeropower_via_newtonschulz` on a stack of wide matrices, `[n, rows, cols]` in and out."""
         a, b, c = group["ns_coefficients"]
 
         orthogonal = batch.bfloat16()
-        # the iteration runs on the wide side, as in torch
-        tall = batch.shape[-2] > batch.shape[-1]
-        if tall:
-            orthogonal = orthogonal.mT
-
         # a norm of at most 1 for every matrix bounds its spectral norm by 1
         orthogonal = orthogonal / orthogonal.norm(dim=(-2, -1), keepdim=True).clamp(min=group["eps"])
         for _ in range(int(group["ns_steps"])):
             gram = orthogonal @ orthogonal.mT
             gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
             orthogonal = torch.baddbmm(orthogonal, gram_update, orthogonal, beta=a)
-
-        if tall:
-            orthogonal = orthogonal.mT
 
         return orthogonal
 

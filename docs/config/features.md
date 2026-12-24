@@ -27,8 +27,8 @@ Read the figure from the bottom to the top:
 
 1. **One field embedder for each field.** Each field goes through its [transform](#transforms) and then through its own encoder. The scalers of the fitted transforms sit here. Every field comes out at the shared width `E`.
 2. **The field fuse.** The per-field results become one token for each object. `sum` adds them, `cat` concatenates them and projects the result back to `E`. The [`fuse_norm_type`](#per-embedder-fields) norm and the optional [`field_fuser`](#the-field-fuser-net) net follow.
-3. **One modality embedder for each modality.** A [`particle`](#embedder-kinds) embedder gives `B x P x E` tokens, one for each object of the modality. An [`event`](#embedder-kinds) embedder gives `B x E`, and `n_tokens` expands it to `B x K x E`.
-4. **The composer.** It projects every modality to the shared `dim`, stamps the modality tag on each token, and concatenates all the modalities into the `B x T x E` stream of the backbone.
+3. **One modality embedder for each modality.** A [`particle`](#embedder-kinds) embedder gives `P x E` tokens, one for each of the `P` objects of the modality in the batch. An [`event`](#embedder-kinds) embedder gives `B x E`, and `n_tokens` expands it to `B x K x E`.
+4. **The composer.** It projects every modality to the shared `dim`, stamps the modality tag on each token, and packs the objects of all the modalities, event by event, into the `T x E` stream of the backbone.
 
 ## `embedders`
 
@@ -41,7 +41,6 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
 | `kind` | (required) | Embedder type. `particle` for jagged sequences (jets, electrons, muons), `event` for flat event-level features (MET bundle). See [Embedder kinds](#embedder-kinds). |
 | `fields` | (required) | Ordered list of [field definitions](#fields). At least one entry. |
 | `n_tokens` | `1` | **Event only.** Number of side tokens to emit per event. `1` is `(B, 1, dim)`. Higher values use a learned linear expansion `(B, dim) -> (B, n_tokens * dim)` reshaped to `(B, n_tokens, dim)`. |
-| `zero_pad_tokens` | `true` | **Particle only.** Multiply per-token outputs by the `valid` mask so padded slots emit exact zeros instead of garbage. Keep `true` for any padded layout. |
 | `per_field_norm` | `false` | RMSNorm each field's embedding before summing. Gives every field a unit-magnitude voice so a single high-variance field cannot dominate. |
 | `per_field_weight` | `false` | Multiply each field's embedding by a learnable scalar (initialized to `1.0`) before summing. Lets the model learn explicit per-field importance weights. |
 | `fuse_norm_type` | `null` | Norm applied to the summed embedding. `RMSNorm`, `LayerNorm`, or `null`. `null` applies no norm after the sum. |
@@ -52,7 +51,7 @@ Each key under `embedders` is a modality name. Each entry declares one of two em
     An embedder reused from a pretrained checkpoint through [`backbone_config.pretrained.embedder_map`](backbone.md#pretrained) takes the pretrained `per_field_norm`, `per_field_weight`, `fuse_norm_type`, `field_fuser` and `skip_embedder` before the model is built, because those decide the fuser tensors it copies. Its `fields` are never inferred: `seesawml prepare` reads them to fit the scalers, so declare them like the pretrained ones.
 
 !!! note "Why two embedder kinds"
-    `particle` produces `(B, N, dim)` (dense padded) or `(T, dim)` (varlen) tokens that join the main self-attention sequence. `event` always produces `(B, n_tokens, dim)` side tokens that bypass the varlen pack and feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
+    `particle` produces one token for each object, `(T, dim)` for the `T` objects in the batch, and these tokens join the main self-attention sequence. `event` produces `(B, n_tokens, dim)` side tokens that feed the backbone through the [`stream_fuser`](#stream_fuser). Use `event` for any modality with a single token per event (MET, global counters, scalar properties).
 
 #### The Field Fuser Net
 
@@ -116,8 +115,8 @@ By default every field is encoded into `dim` on its own and the results are summ
 
 | `kind` | Output shape | Token role |
 |---|---|---|
-| `particle` | `(B, N, dim)` dense or `(T, dim)` varlen | Main stream - concatenated and attended over jointly. |
-| `event` | `(B, n_tokens, dim)` dense | Side stream - routed by the stream fuser. |
+| `particle` | `(T, dim)`, one token per object in the batch | Main stream - packed event by event and attended over jointly. |
+| `event` | `(B, n_tokens, dim)` | Side stream - routed by the stream fuser. |
 
 ### Fields
 
@@ -136,7 +135,7 @@ Each entry in `fields` defines one input feature.
 
 - `continuous` - one float for each token. The field goes through its [transform](#transforms), then through one encoder. The plain transforms (`none`, `log`, `log1p`, `tanh`, `standard`, `minmax`, `logit`, `standard_logit`, and `periodic`) use one linear layer. The piecewise and the learnable-periodic transforms bring their own learned encoder.
 - `vector` - a row of floats of a fixed length for each token, for example a 4-momentum. Set `dim` to the length of the row. One linear layer embeds the row. A transform does not apply to this kind.
-- `categorical` - one integer category ID for each token. With `transform: none` the field goes through a learned table, and each source gets its own table. With [`transform: onehot`](#transforms) the field gets one column for each category, plus one column for the invalid slot.
+- `categorical` - one integer category ID for each token. With `transform: none` the field goes through a learned table that all sources share. The table has one row for each category that `seesawml scale` found in any source, so a category has the same row in all sources. A field must therefore mean the same in all sources. Give a field with another meaning its own name. With [`transform: onehot`](#transforms) the field gets one column for each category, plus one column for the invalid slot.
 
 ### Transforms
 
@@ -194,8 +193,7 @@ The composer owns the shared token dim, joins per-modality streams, and handles 
 | `dim` | (required) | Shared token embedding dim. Typically `${backbone_config.embedding_dim}` so the composer and backbone agree. |
 | `add_cls` | `true` | Prepend a learned CLS side token. Required when the backbone uses `pooling.kind: class`. Set `false` when using `pooling.kind: cross`. |
 | `n_registers` | `0` | Number of learned register tokens added to the side stream (Darcet et al., "Vision Transformers Need Registers"). Useful as backbone scratchpads. |
-| `needs_kinematics` | `false` | Propagate `(E, px, py, pz)` 4-vectors through the stream. Required by backbones that consume pairwise kinematics (e.g. ParticleTransformer's interaction matrix). Leave `false` for DeepSets / vanilla attention. |
-| `expected_max_tokens` | `null` | Per-modality runtime cap on token count. Triggers a `RuntimeError` if a dense modality exceeds its budget, so a misconfigured dataloader fails loudly instead of silently truncating. Map of modality name to maximum token count. |
+| `expected_max_tokens` | `null` | Map of modality name to the most objects of it in one event that the model sees in training, the [`max_length`](hdf5.md) of the piles. The model does not apply it. The [ONNX export](onnx.md) writes it as `max_objects`, and TNAnalysis feeds at most that many objects. |
 | `field_attention_pool` | `null` | Optional cross-attention block replacing the per-modality sum-over-fields. See [Field attention pool](#field-attention-pool). |
 
 !!! note "CLS, registers, and pooling"
@@ -205,7 +203,7 @@ The composer owns the shared token dim, joins per-modality streams, and handles 
 
 By default each modality's per-field embeddings are summed. The optional `field_attention_pool` block replaces the sum with a per-modality cross-attention read - the model learns "for this kind of object, how should the fields blend together" rather than treating every field with equal weight at every event row.
 
-The last five keys work as the keys of the same name in [`backbone.attention`](backbone.md#backboneattention). Their defaults here are not the defaults there, so read the table.
+The last four keys work as the keys of the same name in [`backbone.attention`](backbone.md#backboneattention). Their defaults here are not the defaults there, so read the table.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -217,8 +215,8 @@ The last five keys work as the keys of the same name in [`backbone.attention`](b
 | `ff_mult` | `4.0` | Hidden-dim multiplier for `ff_block`. Ignored when `ff_block: null`. The backbone spells this key `ff_hidden_mult`. |
 | `norm_type` | `RMSNorm` | Pre-norm and final-norm type. |
 | `qk_norm_type` | `null` | Q/K normalization inside the attention. |
-| `talking_heads` | `false` | Talking-heads attention. |
-| `sdp_backend` | `null` | SDPA backend selection for the dense layout. |
+| `talking_heads` | `false` | Mix the attention scores across the heads. This key needs `sdp_backend: null`. |
+| `sdp_backend` | `null` | The SDPA kernels that PyTorch may use, with the keys of [`backbone.attention.sdp_backend`](backbone.md#backboneattentionsdp_backend). |
 
 !!! tip "Per-modality query, shared QKV"
     The pool keeps one learnable query vector per modality (so jets and electrons can learn independent "what matters" patterns) but shares the QKV / output / FFN projections across modalities. This keeps the parameter count modest while letting each modality pick its own pooling voice.
@@ -237,17 +235,17 @@ The last five keys work as the keys of the same name in [`backbone.attention`](b
 Routes side-token groups around the backbone encoder. Each named group (event-level tokens, CLS, registers, additional event embeddings) can take one of three paths:
 
 - Prepend: Concatenated onto the front of the main token stream before the backbone runs and split back into `side` afterwards. Use for groups that should see and be seen by every object token at every self-attention layer (typical for event-level features).
-- Class-attention tail: Kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier. The tail runs on the padded and the varlen layout with the same weights.
+- Class-attention tail: Kept in `side` throughout the backbone. After the backbone returns, a CaiT-style class-attention block lets the group's tokens query the main stream. Use for pooled-readout tokens (CLS) that should only collect information at the end without perturbing per-token representations earlier.
 - Pass-through: Stays in `side`, untouched. Use for register tokens.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `dim` | (required) | Shared token dim. Typically `${backbone_config.backbone_dim}` (which may differ from `composer.dim` when the backbone projects up). |
 | `pre_backbone_groups` | `[event]` | Side-token group names to prepend onto the main stream. |
-| `class_attn_groups` | `[cls]` | Side-token group names that get the class-attention tail. `[]` or `null` disables the tail. |
+| `class_attn_groups` | `[cls]` | Side-token group names that get the class-attention tail. `[]` disables the tail. |
 | `pass_through_groups` | `[registers]` | Side-token group names that stay in `side` untouched. Purely documentary - groups in neither of the first two lists are treated as pass-through automatically. |
 | `class_attn_depths` | `1` | Number of class-attention layers per group. An integer broadcasts to every group in `class_attn_groups`. A `{group: depth}` map specifies per group and must cover every group listed. |
-| `class_attention` | `null` | Shared class-attention block configuration. See [Class attention block](#class-attention-block). Required when `class_attn_groups` is non-empty, must be `null` otherwise. |
+| `class_attention` | `null` | Shared class-attention block configuration. See [Class attention block](#class-attention-block). `null` uses the defaults of that table. It must be `null` without `class_attn_groups`. |
 
 !!! warning "A group can take only one path"
     A name in both `pre_backbone_groups` and `class_attn_groups` raises at startup. Pick one path per group.
@@ -268,13 +266,11 @@ Every key works as the key of the same name in [`backbone.attention`](backbone.m
 | `ff_block_variant` | `SwiGLU` |
 | `norm_type` | `RMSNorm` |
 | `qk_norm_type` | `null` |
-| `talking_heads` | `false` |
 | `drop_path_rate` | `0.0` |
 | `layer_scale_init` | `null` |
-| `sdp_backend` | `null` |
 | `varlen_backend` | `triton` |
 
-The tail picks its attention kernel by layout: `sdp_backend` on the padded layout, `varlen_backend` on the varlen layout. Set `varlen_backend` to the value of `backbone.attention.varlen_backend` so the tail and the encoder use the same kernel.
+Set `varlen_backend` to the value of `backbone.attention.varlen_backend`, so that the tail and the encoder use the same attention kernel.
 
 ## Putting It Together
 
@@ -321,7 +317,6 @@ The tail picks its attention kernel by layout: `sdp_backend` on the padded layou
       dim: ${backbone_config.embedding_dim}
       add_cls: true
       n_registers: 4
-      needs_kinematics: false
       expected_max_tokens:
         jet: 15
         el: 1

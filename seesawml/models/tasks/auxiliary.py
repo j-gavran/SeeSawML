@@ -8,8 +8,10 @@ import torch.nn.functional as F
 
 from seesawml.models.tasks.base import HeadConfig, Task, build_head_config
 from seesawml.registry import register_task
+from seesawml.training.batch import ModelInputs, SourceBatchView
 from seesawml.utils.constants import DEFAULT_PARTICLE_MASSES, EPS, MOMENTUM_UNITS, OBJECTS_SHORT_NAMES
 from seesawml.utils.logging import logger
+from seesawml.utils.varlen_ops import real_rows, varlen_seq_index
 
 
 def _signed_log1p(x: torch.Tensor) -> torch.Tensor:
@@ -43,7 +45,6 @@ class ModalityKinematicSpec:
     phi: str
     energy: str | None = None
     rest_mass: float | None = None
-    valid: str | None = "valid"
 
 
 def _parse_rest_mass(value: Any, *, modality: str, mass_scale: float = 1.0) -> float | None:
@@ -79,7 +80,7 @@ def _parse_modality_spec(entry: Any, mass_scale: float = 1.0) -> ModalityKinemat
         raise ValueError(
             "ModalityKinematicSpec entries must be mappings with at least "
             "`modality`, `pt`, `eta`, `phi` keys (and optional `energy`, "
-            "`rest_mass`, `valid`)."
+            "`rest_mass`)."
         )
 
     required = ("modality", "pt", "eta", "phi")
@@ -88,7 +89,6 @@ def _parse_modality_spec(entry: Any, mass_scale: float = 1.0) -> ModalityKinemat
         raise ValueError(f"ModalityKinematicSpec missing required keys {missing}. Got: {dict(entry)}.")
 
     modality = str(entry["modality"])
-    valid = entry.get("valid", "valid")
 
     return ModalityKinematicSpec(
         modality=modality,
@@ -97,20 +97,17 @@ def _parse_modality_spec(entry: Any, mass_scale: float = 1.0) -> ModalityKinemat
         phi=str(entry["phi"]),
         energy=None if entry.get("energy", None) is None else str(entry["energy"]),
         rest_mass=_parse_rest_mass(entry.get("rest_mass", None), modality=modality, mass_scale=mass_scale),
-        valid=None if valid is None else str(valid),
     )
 
 
-def _modality_4vec_components(
-    mod: Mapping[str, torch.Tensor], spec: ModalityKinematicSpec
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return per-particle `(E, px, py, pz, valid)` for a dense modality."""
-    pt = mod[spec.pt]
-    eta = mod[spec.eta]
-    phi = mod[spec.phi]
+def _four_momenta(columns: Mapping[str, torch.Tensor], spec: ModalityKinematicSpec) -> torch.Tensor:
+    """Return the four-momentum `(E, px, py, pz)` of each object of a packed modality: shape `(T, 4)`."""
+    pt = columns[spec.pt]
+    eta = columns[spec.eta]
+    phi = columns[spec.phi]
 
-    if spec.energy is not None and spec.energy in mod:
-        energy = mod[spec.energy]
+    if spec.energy is not None and spec.energy in columns:
+        energy = columns[spec.energy]
     elif spec.rest_mass is not None and spec.rest_mass > 0.0:
         # E = sqrt((pT cosh eta)^2 + m^2)
         p_mag = pt * torch.cosh(eta)
@@ -118,70 +115,29 @@ def _modality_4vec_components(
     else:
         energy = pt * torch.cosh(eta)
 
-    valid = mod.get(spec.valid, None) if spec.valid is not None else None
-    if valid is None:
-        valid_f = torch.ones_like(pt)
-    else:
-        valid_f = valid.to(pt.dtype)
-
-    px = pt * torch.cos(phi) * valid_f
-    py = pt * torch.sin(phi) * valid_f
-    pz = pt * torch.sinh(eta) * valid_f
-    e = energy * valid_f
-
-    return e, px, py, pz, valid_f
+    return torch.stack([energy, pt * torch.cos(phi), pt * torch.sin(phi), pt * torch.sinh(eta)], dim=-1)
 
 
 def _segment_sum(values: torch.Tensor, cu_seqlens: torch.Tensor) -> torch.Tensor:
-    """Per-event sum of a 1D varlen-packed tensor."""
-    batch_size = cu_seqlens.shape[0] - 1
-    counts = cu_seqlens[1:] - cu_seqlens[:-1]
-    event_id = torch.repeat_interleave(torch.arange(batch_size, device=values.device), counts)
-    out = torch.zeros(batch_size, dtype=values.dtype, device=values.device)
-    return out.index_add_(0, event_id, values)
+    """Sum packed `(T, C)` values over the objects of each event: shape `(B, C)`."""
+    values = values.masked_fill(~real_rows(cu_seqlens, values.shape[0]).unsqueeze(-1), 0.0)
+    event_id, _ = varlen_seq_index(cu_seqlens, values.shape[0])  # (T,)
+    out = values.new_zeros(cu_seqlens.shape[0] - 1, values.shape[1])
+    return out.scatter_add_(0, event_id.unsqueeze(-1).expand_as(values), values)
 
 
-def _sum_visible_4momentum(
-    inputs: Mapping[str, Mapping[str, torch.Tensor]],
-    specs: list[ModalityKinematicSpec],
-) -> torch.Tensor:
-    """Sum visible (E, px, py, pz) per event across listed modality specs.
-
-    Handles both dense `(B, N)` modalities and varlen `(T,)` packed
-    modalities (detected by the presence of `cu_seqlens`).
-    """
+def _sum_visible_4momentum(inputs: ModelInputs, specs: list[ModalityKinematicSpec]) -> torch.Tensor:
+    """Sum visible (E, px, py, pz) per event across listed modality specs."""
     parts: list[torch.Tensor] = []
     for spec in specs:
-        if spec.modality not in inputs:
+        if spec.modality not in inputs.modalities:
             continue
 
-        mod = inputs[spec.modality]
-        e, px, py, pz, _ = _modality_4vec_components(mod, spec)
+        modality = inputs.modalities[spec.modality]
+        if modality.cu_seqlens is None:
+            raise RuntimeError(f"EnergyMomentumTask: modality {spec.modality!r} has no `cu_seqlens`, it is not packed.")
 
-        if e.dim() == 1:
-            cu_seqlens = mod.get("cu_seqlens", None)
-            if cu_seqlens is None:
-                raise RuntimeError(
-                    f"EnergyMomentumTask: modality {spec.modality!r} is 1-D (varlen) "
-                    "but `cu_seqlens` is missing - cannot reduce per event."
-                )
-            comp = torch.stack(
-                [
-                    _segment_sum(e, cu_seqlens),
-                    _segment_sum(px, cu_seqlens),
-                    _segment_sum(py, cu_seqlens),
-                    _segment_sum(pz, cu_seqlens),
-                ],
-                dim=-1,
-            )
-        else:
-            # dense (B, N): sum over the particle axis
-            comp = torch.stack(
-                [e.sum(dim=1), px.sum(dim=1), py.sum(dim=1), pz.sum(dim=1)],
-                dim=-1,
-            )
-
-        parts.append(comp)
+        parts.append(_segment_sum(_four_momenta(modality.columns, spec), modality.cu_seqlens))
 
     if not parts:
         raise RuntimeError("EnergyMomentumTask: no modalities found in `view.inputs`.")
@@ -272,7 +228,7 @@ class EnergyMomentumTask(Task):
     def output_dim(self) -> int:
         return 2 * self._n_components
 
-    def _build_target(self, view: Any, dtype: torch.dtype) -> torch.Tensor:
+    def _build_target(self, view: SourceBatchView, dtype: torch.dtype) -> torch.Tensor:
         target = _sum_visible_4momentum(view.inputs, self.modalities).to(dtype)
         if not self.phi_invariant:
             return target
@@ -289,14 +245,14 @@ class EnergyMomentumTask(Task):
         sigma = F.softplus(rho) + self.sigma_min
         return mu, sigma
 
-    def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
+    def loss(self, logits: torch.Tensor, view: SourceBatchView, stage: str | None = None) -> torch.Tensor:
         target = self._build_target(view, logits.dtype)
         target_log = _signed_log1p(target)
         mu, sigma = self._split(logits)
         nll = 0.5 * ((target_log - mu) / sigma).pow(2) + torch.log(sigma)
         return nll.mean()
 
-    def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
+    def metrics(self, logits: torch.Tensor, view: SourceBatchView) -> dict[str, torch.Tensor]:
         target = self._build_target(view, logits.dtype)
         mu, sigma = self._split(logits)
         pred_phys = _signed_expm1(mu)
@@ -449,7 +405,7 @@ class ResonanceRegressionTask(Task):
     def _gaussian_nll(target: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
         return 0.5 * ((target - mu) / sigma).pow(2) + torch.log(sigma)
 
-    def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
+    def loss(self, logits: torch.Tensor, view: SourceBatchView, stage: str | None = None) -> torch.Tensor:
         """Two-branch Gaussian NLL in log1p-mass space, signal-only.
 
         Per event the head emits (mu, sigma) with
@@ -479,8 +435,8 @@ class ResonanceRegressionTask(Task):
 
         # consistency with the precomputed event-level mass field, on signal events only
         if self.consistency_field is not None and self.consistency_weight > 0.0:
-            mod = view.inputs[self.consistency_modality]
-            target = mod[self.consistency_field].to(dtype)
+            columns = view.inputs.modalities[self.consistency_modality].columns
+            target = columns[self.consistency_field].to(dtype)
             valid_mask = torch.isfinite(target) & (target > 0.0) & sig_mask.bool()
 
             target_safe = torch.where(valid_mask, target, torch.zeros_like(target))
@@ -494,7 +450,7 @@ class ResonanceRegressionTask(Task):
 
         return total
 
-    def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
+    def metrics(self, logits: torch.Tensor, view: SourceBatchView) -> dict[str, torch.Tensor]:
         mu, sigma = self._split(logits)
         # the inverse `expm1` may go negative if the head emits a negative mu
         pred_phys = torch.expm1(mu)

@@ -1,9 +1,7 @@
 """Token counting and the tokens-per-second column of the training progress bar.
 
 Batches per second hides what actually varies in this data: a jet of 12 constituents and one of 128
-are one batch each. Tokens per second is the number that stays comparable, which only works if the
-count is of *real* tokens - never the padding a dense layout carries, and never the width of a
-tensor that is mostly empty.
+are one batch each. Tokens per second is the number that stays comparable.
 """
 
 from __future__ import annotations
@@ -28,8 +26,8 @@ from seesawml.utils.logging.columns import (
 from seesawml.utils.logging.progress_bar import CustomRichProgressBar
 
 
-def _count(batch: dict | tuple) -> int:
-    return int(CustomRichProgressBar.count_real_tokens(batch))
+def _count(batch: dict) -> int:
+    return int(CustomRichProgressBar.count_tokens(batch))
 
 
 def _varlen_modality(lengths: list[int]) -> tuple[dict, dict, dict]:
@@ -38,14 +36,6 @@ def _varlen_modality(lengths: list[int]) -> tuple[dict, dict, dict]:
     cu[1:] = torch.tensor(lengths, dtype=torch.int32).cumsum(0)
     total = int(cu[-1])
     return ({"part_pt": torch.randn(total)}, {"cu_seqlens": cu, "max_seqlen": max(lengths)}, {})
-
-
-def _dense_modality(lengths: list[int], width: int) -> tuple[dict, dict, dict]:
-    """One padded modality: columns are `(B, width)` and most of the tail is padding."""
-    valid = torch.zeros(len(lengths), width, dtype=torch.bool)
-    for row, length in enumerate(lengths):
-        valid[row, :length] = True
-    return ({"part_pt": torch.randn(len(lengths), width)}, {"valid": valid}, {})
 
 
 def _batch(modalities: dict, source: str = "jetclass") -> dict:
@@ -59,30 +49,12 @@ def test_a_packed_batch_counts_what_cu_seqlens_holds() -> None:
     assert _count(batch) == sum(lengths)
 
 
-def test_a_padded_batch_counts_the_mask_not_the_tensor() -> None:
-    """The whole point: a `(B, 128)` tensor of mostly-empty rows is not 128 tokens per row."""
-    lengths = [12, 128, 37, 4]
-    batch = _batch({"part": _dense_modality(lengths, width=128)})
-
-    assert _count(batch) == sum(lengths)
-    assert _count(batch) < len(lengths) * 128
-
-
-def test_the_two_layouts_of_the_same_data_agree() -> None:
-    """A packed run and a padded run of the same jets must report the same throughput."""
-    lengths = [9, 64, 1, 40]
-    packed = _batch({"part": _varlen_modality(lengths)})
-    padded = _batch({"part": _dense_modality(lengths, width=64)})
-
-    assert _count(packed) == _count(padded) == sum(lengths)
-
-
 def test_metadata_and_event_level_modalities_are_not_tokens() -> None:
     """`metadata` carries labels and weights, and an event modality has no token axis at all."""
     lengths = [5, 7]
     modalities = {
         "part": _varlen_modality(lengths),
-        # one row per event, no `valid` and no `cu_seqlens`: the side tokens built from it are a
+        # one row per event and no `cu_seqlens`: the side tokens built from it are a
         # fixed count per event rather than data whose size varies
         "events": ({"jet_pt": torch.randn(len(lengths))}, {}, {}),
         "metadata": ({}, {"y": torch.zeros(len(lengths)), "w": torch.ones(len(lengths))}, {}),
@@ -92,17 +64,12 @@ def test_metadata_and_event_level_modalities_are_not_tokens() -> None:
 
 
 def test_several_modalities_and_several_sources_add_up() -> None:
-    first = {"part": _varlen_modality([10, 20]), "tracks": _dense_modality([3, 4], width=8)}
+    first = {"part": _varlen_modality([10, 20]), "tracks": _varlen_modality([3, 4])}
     second = {"part": _varlen_modality([6])}
-    batch: dict[str, Any] = {"a": (first, {}), "b": (second, {})}
+    # a source without a batch in the step comes as `None`
+    batch: dict[str, Any] = {"a": (first, {}), "b": (second, {}), "c": None}
 
     assert _count(batch) == (10 + 20) + (3 + 4) + 6
-
-
-def test_a_bare_single_source_payload_is_accepted() -> None:
-    """Lightning hands a 2-tuple through when there is no CombinedLoader map."""
-    lengths = [11, 13]
-    assert _count(({"part": _varlen_modality(lengths)}, {})) == sum(lengths)
 
 
 def test_an_empty_sample_contributes_nothing() -> None:
@@ -157,8 +124,8 @@ def test_the_rate_is_formatted_with_an_si_suffix(value: float, expected: str) ->
 
 
 def test_the_count_is_a_tensor_so_the_caller_chooses_when_to_synchronise() -> None:
-    """Reading a device scalar drains the queued kernels, so `count_real_tokens` must not do it."""
-    counted = CustomRichProgressBar.count_real_tokens(_batch({"part": _varlen_modality([3, 4])}))
+    """Reading a device scalar drains the queued kernels, so `count_tokens` must not do it."""
+    counted = CustomRichProgressBar.count_tokens(_batch({"part": _varlen_modality([3, 4])}))
 
     assert isinstance(counted, torch.Tensor)
     assert counted.ndim == 0
@@ -231,7 +198,7 @@ def test_objects_are_counted_once_per_sample_not_once_per_modality() -> None:
     lengths = [12, 128, 37, 4]
     modalities = {
         "part": _varlen_modality(lengths),
-        "tracks": _dense_modality(lengths, width=64),
+        "tracks": _varlen_modality(lengths),
         "events": ({"jet_pt": torch.randn(len(lengths))}, {}, {}),
         "metadata": ({}, {"y": torch.zeros(len(lengths))}, {}),
     }
@@ -242,7 +209,7 @@ def test_objects_are_counted_once_per_sample_not_once_per_modality() -> None:
 def test_objects_add_up_across_sources() -> None:
     batch: dict[str, Any] = {
         "a": ({"part": _varlen_modality([1, 2, 3])}, {}),
-        "b": ({"part": _dense_modality([4, 5], width=8)}, {}),
+        "b": ({"part": _varlen_modality([4, 5])}, {}),
     }
 
     assert CustomRichProgressBar.count_objects(batch) == 5

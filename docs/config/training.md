@@ -4,12 +4,11 @@
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `steps_per_epoch` | (required) | Optimizer steps in one epoch. With a streamed dataset there is no natural epoch length, so this defines it: it is the window between validations, and it is also what `experiment_config.limit_train_batches` is set from. |
-| `epochs` | (required) | Total training epochs. `null` means the run has no fixed length. |
-| `max_epochs` | (required) | Maximum number of training epochs. `null` is unbounded, see [Unbounded runs](#unbounded-runs). Normally interpolated from `epochs`. |
+| `epochs` | `null` | The value that `max_epochs` interpolates. `seesawml tune` sets it to the epochs of a trial. |
+| `max_epochs` | `null` | Maximum number of training epochs. An epoch is one pass over the training events. `null` is unbounded, see [Unbounded runs](#unbounded-runs). Normally interpolated from `epochs`. |
 | `max_steps` | `-1` | Absolute global-step budget. `-1` is unbounded. Global steps are restored on resume, so a run that continues from step $N$ needs `max_steps` counted from 0, not from $N$. |
 | `max_time` | `null` | Wall-clock budget as `"DD:HH:MM:SS"`. The run stops and writes a checkpoint instead of being killed mid-write when the job runs out of time. |
-| `early_stop_patience` | (required) | Stop training if `monitor` does not improve for this many validations. `null` disables early stopping entirely, which is what an unbounded run wants. The key itself must be present. |
+| `early_stop_patience` | `null` | Stop training if `monitor` does not improve for this many validations. `null` disables early stopping entirely, which is what an unbounded run wants. |
 | `lr_plateau` | `null` | Watch the monitored metric and lower the learning rate when it stalls. See [`training.lr_plateau`](#traininglr_plateau). |
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
@@ -30,15 +29,14 @@
 
 This kind of run does not know its own length. It trains until the loss stops improving
 or until the job runs out of wall clock, and only then is the learning rate annealed.
-Set `epochs: null` for that. Three things follow from it:
+Set `epochs: null` for that. Two things follow from it:
 
 - `max_epochs: null` becomes Lightning's `-1` (no limit).
-- `early_stop_patience: null` removes the `EarlyStopping` callback. Leaving it on with
-  an unbounded run would stop training at the first validation.
-- `steps_per_epoch` stops meaning "one pass over the data" and becomes purely the
-  validation and checkpoint window. Pick it for how often you want to see a metric, for
-  example 20k steps. The stream is reshuffled every epoch, so short epochs still cover
-  the dataset over time, but no single epoch is a full pass.
+- `early_stop_patience: null` removes the `EarlyStopping` callback, which can stop the
+  run before the learning rate is annealed.
+
+The run still validates at the end of each epoch. To validate and to write the checkpoints more often, set
+[`experiment_config.val_check_interval`](../start/config_yaml.md#experiment_config-reference) to a number of steps.
 
 Bound the run with `max_steps`, with `max_time`, or by stopping it yourself. With
 [`lr_plateau`](#traininglr_plateau) in `cooldown` mode the run also stops by itself, at the first validation
@@ -48,7 +46,6 @@ after the cooldown. Keep
 
 ```yaml
 training:
-  steps_per_epoch: 20000
   epochs: null
   max_epochs: ${training_config.training.epochs}
   early_stop_patience: null

@@ -23,7 +23,7 @@ sources:
       modalities:
         events: [ptl1, etal1, phil1, met, metphi, njets]
       modalities_metadata:
-        events: [eventWeight, eventNumber, y, w, source_id]
+        events: [eventWeight, eventNumber, y, w]
 
     # Each class reads the same number of chunks, so every batch holds all the classes in proportion to their events
     partitioned:

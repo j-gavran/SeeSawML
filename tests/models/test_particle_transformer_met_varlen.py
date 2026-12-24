@@ -1,22 +1,19 @@
-"""Unit test: MET pairwise channels work on the varlen path.
+"""Unit test: MET pairwise channels work on packed batches.
 
 MET contributes static symmetric channels to the shared pairwise
 embedder (declared per-modality via ``ParticleFeatureSpec.met``).
-Construction with ``use_varlen=True`` and configured MET blocks must
-succeed; the channel computation runs against the dense intermediate
-produced by the varlen->dense conversion in
-``ParticleTransformer.forward`` and is gated per-pair, per-channel by
-the quantity-modality mask.
+Construction with configured MET blocks must succeed. The channel
+computation runs on the `(B, N)` layout of the packed particles that
+``ParticleTransformer._extract_kinematics`` builds.
 """
 
 from __future__ import annotations
 
-import math
+from dataclasses import replace
 from typing import Any
 
-import pytest
 import torch
-from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
+from lightning.fabric.utilities import move_data_to_device
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     METConfig,
@@ -25,12 +22,16 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleTransformerConfig,
 )
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.training.batch import ModalityInputs
 
-CAPS = {"jets": 5, "electrons": 2, "muons": 2}
+from tests.models.test_pairwise_features import all_pairs, pair_matrix
+from tests.models.test_particle_transformer_varlen import _make_varlen_batch
+
 FIELDS_PER_OBJ = {"jets": "jet", "electrons": "el", "muons": "mu"}
 
 
@@ -102,7 +103,6 @@ def _make_specs(
 
 def _make_model(
     *,
-    use_varlen: bool,
     with_met: bool,
     only_modalities: list[str] | None = None,
     dim: int = 16,
@@ -115,14 +115,7 @@ def _make_model(
     }
     embedders["events"] = _make_events_embedder(dim)
 
-    composer = Composer(
-        embedders=embedders,
-        dim=dim,
-        expected_max_tokens=dict(CAPS),
-        add_cls=True,
-        n_registers=0,
-        needs_kinematics=False,
-    )
+    composer = Composer(embedders=embedders, dim=dim, add_cls=False)
 
     particle_attention = _make_specs(with_met=with_met, only_modalities=only_modalities, **attention)
     model_config = ParticleTransformerConfig(particle_attention=particle_attention)
@@ -137,8 +130,6 @@ def _make_model(
         ff_block_variant="SwiGLU",
         norm_type="RMSNorm",
         qk_norm_type="RMSNorm",
-        talking_heads=False,
-        sdp_backend={"enable_math": True},
     )
     attn_config = AttentionEncoderConfig(block=attn_block, depth=1)
 
@@ -149,87 +140,10 @@ def _make_model(
         tasks=[task],
         model_config=model_config,
         composer=composer,
-        stream_fuser=None,
-        use_varlen=use_varlen,
+        pooling_config=PoolingConfig(kind="cross"),  # its logits read the particles
     )
     model.eval()
     return model
-
-
-# ---------------------------------------------------------------------------
-# Synthetic varlen batch
-# ---------------------------------------------------------------------------
-
-
-def _lengths_to_culens(lengths: list[int]) -> torch.Tensor:
-    out = torch.zeros(len(lengths) + 1, dtype=torch.int32)
-    out[1:] = torch.tensor(lengths, dtype=torch.int32).cumsum(0)
-    return out
-
-
-def _make_varlen_batch_with_met(
-    jet_lens: list[int],
-    el_lens: list[int],
-    mu_lens: list[int],
-    seed: int = 0,
-) -> dict[str, dict[str, torch.Tensor]]:
-    torch.manual_seed(seed)
-    B = len(jet_lens)
-    assert len(el_lens) == B and len(mu_lens) == B
-
-    culens = {
-        "jets": _lengths_to_culens(jet_lens),
-        "electrons": _lengths_to_culens(el_lens),
-        "muons": _lengths_to_culens(mu_lens),
-    }
-    lens = {"jets": jet_lens, "electrons": el_lens, "muons": mu_lens}
-
-    batch: dict[str, dict[str, torch.Tensor]] = {}
-    for name, short in FIELDS_PER_OBJ.items():
-        T = int(culens[name][-1].item())
-        pt = torch.rand(T) * 100.0 + 1.0
-        eta = torch.randn(T) * 2.0
-        phi = torch.rand(T) * 2.0 * math.pi - math.pi
-        energy = pt * torch.cosh(eta)
-
-        batch[name] = {
-            f"{short}_pt": pt,
-            f"{short}_eta": eta,
-            f"{short}_phi": phi,
-            f"{short}_e": energy,
-            "cu_seqlens": culens[name],
-            "max_seqlen": torch.tensor(max(lens[name]) if lens[name] else 0, dtype=torch.int32),
-        }
-
-    perm, combined_culens = torch_compute_varlen_reorder_perm([culens["jets"], culens["electrons"], culens["muons"]])
-    combined_lens = combined_culens[1:] - combined_culens[:-1]
-    combined_max_seqlen = int(combined_lens.max().item()) if combined_lens.numel() > 0 else 0
-    combined_num_pairs = int((combined_lens * (combined_lens + 1) // 2).sum().item())
-
-    # Mirror what `ak_collate_fn._apply_combine_varlen_objects` now
-    # emits: per-position modality id (in combined-perm order) plus
-    # the modality-name lookup for that index space.
-    modality_names = ["jets", "electrons", "muons"]
-    sizes_t = torch.tensor([int(culens[name][-1].item()) for name in modality_names], dtype=torch.int64)
-    src_modality = torch.repeat_interleave(torch.arange(len(modality_names), dtype=torch.int32), sizes_t)
-    combined_modality_ids = src_modality[perm]
-
-    batch["metadata"] = {
-        "combined_perm": perm,
-        "combined_cu_seqlens": combined_culens,
-        "combined_max_seqlen": torch.tensor(combined_max_seqlen, dtype=torch.int32),
-        "combined_num_pairs": combined_num_pairs,  # type: ignore[dict-item]  # int, not Tensor
-        "combined_modality_ids": combined_modality_ids,
-        "combined_modality_names": modality_names,  # type: ignore[dict-item]  # list[str], not Tensor
-    }
-
-    # Event-level MET (one (met, metphi) per event).
-    batch["events"] = {
-        "met": torch.rand(B) * 100.0,
-        "metphi": torch.rand(B) * 2.0 * math.pi - math.pi,
-    }
-
-    return batch
 
 
 # ---------------------------------------------------------------------------
@@ -238,39 +152,34 @@ def _make_varlen_batch_with_met(
 
 
 def test_met_varlen_constructs_without_raising() -> None:
-    """Construction with both ``use_varlen=True`` and MET blocks is allowed.
+    """Construction with MET blocks is allowed.
 
     The backbone builds the per-particle MET calculator and wires the
-    static MET channels into the shared pairwise calculator regardless
-    of ``use_varlen``.
+    static MET channels into the shared pairwise calculator.
     """
-    model = _make_model(use_varlen=True, with_met=True)
-    assert model._has_met is True
+    model = _make_model(with_met=True)
     assert hasattr(model, "met_calculator")
     assert model.pairwise_calculator.met is not None
 
 
-@pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="the varlen forward runs the flash-bias Triton kernel, which is GPU-only.",
-)
 def test_met_varlen_forward_runs_and_is_finite() -> None:
     """End-to-end varlen forward with MET produces finite logits.
 
     Drives a 4-event batch through the full packed pipeline: composer ->
-    kinematics + varlen MET injection -> flash-bias encoder -> pool -> head.
+    kinematics + varlen MET injection -> encoder with the pair bias -> pool -> head.
     The injection gathers each packed token's MET embedding from the
     per-batch ``max_combined``-wide local layout.
     """
-    device = torch.device("cuda")
-    model = _make_model(use_varlen=True, with_met=True).to(device)
-    batch = _make_varlen_batch_with_met(
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = _make_model(with_met=True).to(device)
+    batch = _make_varlen_batch(
         jet_lens=[3, 4, 1, 5],
         el_lens=[1, 2, 0, 1],
         mu_lens=[0, 1, 2, 1],
         seed=42,
+        with_events=True,
     )
-    batch = _batch_to_device(batch, device)
+    batch = move_data_to_device(batch, device)
 
     with torch.no_grad():
         out = model(batch)
@@ -287,25 +196,23 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
     Drives the methods that compute the MET contribution without going
     through the JIT-compiled varlen attention kernel:
 
-      1. ``_extract_kinematics_varlen`` densifies packed varlen input.
+      1. ``_extract_kinematics`` lays the packed particles out per event.
       2. ``_compute_met_features`` reads `events['met']/['metphi']`
          and combines with kinematic ``(pt, phi)``.
       3. ``pairwise_calculator`` appends the static MET pair channels
          after the kinematic ones.
-      4. ``_quantity_modality_gate`` flags the channels each pair's
-         modalities enable, and the rest are zeroed.
     """
-    model = _make_model(use_varlen=True, with_met=True)
-    batch = _make_varlen_batch_with_met(
+    model = _make_model(with_met=True)
+    batch = _make_varlen_batch(
         jet_lens=[3, 4, 1, 5],
         el_lens=[1, 2, 0, 1],
         mu_lens=[0, 1, 2, 1],
         seed=42,
+        with_events=True,
     )
 
-    kin = model._extract_kinematics_varlen(batch)
-    pt, eta, phi, energy, invalid, modality_ids, _flavor = kin
-    B, N = pt.shape
+    kin = model._extract_kinematics(batch)
+    B, N = kin.pt.shape
     assert B == 4
     assert N >= 1
 
@@ -315,37 +222,38 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
     assert met_features.shape == (B, N, model.met_calculator.feature_dim)
     assert torch.isfinite(met_features).all()
 
-    pair_features, pair_mask = model.pairwise_calculator(pt, eta, phi, energy, invalid, met_features=met_features)
+    pairs = all_pairs(B, N)
+    pair_features, pair_mask = model.pairwise_calculator(
+        kin.pt, kin.eta, kin.phi, kin.energy, kin.invalid, *pairs, met_features=met_features
+    )
     # 4 kinematic channels + 2 channels per MET quantity
-    assert pair_features.shape == (B, N, N, 4 + 2 * model.met_calculator.feature_dim)
+    assert pair_features.shape == (B * N * (N + 1) // 2, 4 + 2 * model.met_calculator.feature_dim)
     assert torch.isfinite(pair_features).all()
     # masked pairs contribute zero MET channels
     assert (pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0) == pair_features).all()
 
-    gate = model._quantity_modality_gate(modality_ids)
-    assert gate.shape == pair_features.shape and gate.dtype == torch.bool
-    assert torch.isfinite(pair_features * gate.to(pair_features.dtype)).all()
-
 
 def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:
     """A GeV MET with `met_unit: GeV` next to MeV momenta gives the MET features of the same MET in MeV."""
-    batch = _make_varlen_batch_with_met(jet_lens=[3, 4, 1], el_lens=[1, 0, 2], mu_lens=[0, 2, 1], seed=7)
-    batch_mev = {**batch, "events": {**batch["events"], "met": batch["events"]["met"] * 1.0e3}}
+    batch = _make_varlen_batch(jet_lens=[3, 4, 1], el_lens=[1, 0, 2], mu_lens=[0, 2, 1], seed=7, with_events=True)
+    events = batch.modalities["events"].columns
+    events_mev = ModalityInputs({**events, "met": events["met"] * 1.0e3})
+    batch_mev = replace(batch, modalities={**batch.modalities, "events": events_mev})
 
-    in_mev = _make_model(use_varlen=True, with_met=True, momentum_unit="mev")
-    in_gev = _make_model(use_varlen=True, with_met=True, momentum_unit="mev", met_unit="gev")
+    in_mev = _make_model(with_met=True, momentum_unit="mev")
+    in_gev = _make_model(with_met=True, momentum_unit="mev", met_unit="gev")
 
     features = []
     for model, model_batch in ((in_mev, batch_mev), (in_gev, batch)):
         pa = model.particle_attention
         assert pa is not None and pa.met_config is not None
-        kin = model._extract_kinematics_varlen(model_batch)
+        kin = model._extract_kinematics(model_batch)
         features.append(model._compute_met_features(model_batch, kin, pa.met_config, model.met_calculator))
 
     torch.testing.assert_close(features[1], features[0])
 
     # without `met_unit` the GeV column would give a smaller m_T, by sqrt(1000)
-    kin = in_mev._extract_kinematics_varlen(batch)
+    kin = in_mev._extract_kinematics(batch)
     assert in_mev.particle_attention is not None and in_mev.particle_attention.met_config is not None
     unscaled = in_mev._compute_met_features(batch, kin, in_mev.particle_attention.met_config, in_mev.met_calculator)
     assert not torch.allclose(unscaled[..., -1], features[0][..., -1])
@@ -353,12 +261,12 @@ def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:
 
 def test_met_calculator_takes_log_kind_and_kinematics_dtype() -> None:
     """The MET features follow `log_kind` and `kinematics_dtype` of the particle attention, and stay float32."""
-    model = _make_model(use_varlen=True, with_met=True, log_kind="log", kinematics_dtype="float64")
+    model = _make_model(with_met=True, log_kind="log", kinematics_dtype="float64")
     assert model.met_calculator.log_kind == "log"
     assert model.met_calculator.kinematics_dtype == torch.float64
 
-    batch = _make_varlen_batch_with_met(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=3)
-    kin = model._extract_kinematics_varlen(batch)
+    batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=3, with_events=True)
+    kin = model._extract_kinematics(batch)
     assert model.particle_attention is not None and model.particle_attention.met_config is not None
     features = model._compute_met_features(batch, kin, model.particle_attention.met_config, model.met_calculator)
     assert features.dtype == torch.float32
@@ -366,23 +274,20 @@ def test_met_calculator_takes_log_kind_and_kinematics_dtype() -> None:
 
 
 def test_partial_participation_varlen_constructs() -> None:
-    """``use_varlen=True`` + partial participation no longer raises.
+    """Partial participation constructs.
 
-    Previously rejected at construction time. Now supported via the
-    dataloader's `combined_modality_ids` / `combined_modality_names`
-    metadata - the kinematics extractor iterates *all* combined
-    modalities, zero-fills non-participating positions, and marks
-    them invalid so they contribute zero to the pairwise bias and
-    receive no MET injection.
+    The kinematics extractor iterates *all* modalities of the combined
+    layout, zero-fills non-participating positions,
+    and marks them invalid so they contribute zero to the pairwise bias
+    and receive no MET injection.
     """
-    model = _make_model(use_varlen=True, with_met=False, only_modalities=["jets"])
-    assert model._partial_participation is True
+    model = _make_model(with_met=False, only_modalities=["jets"])
     assert [s.object_name for s in model._particle_attention_specs] == ["jets"]
 
 
 def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> None:
     """Non-participating modalities (no spec) get zero kinematics + invalid=True
-    everywhere they appear in the dense layout. Participating modalities
+    everywhere they appear in the `(B, N)` layout. Participating modalities
     keep their real kinematics.
 
     This is what zeroes the pairwise bias (the calculator's `pair_mask`
@@ -392,16 +297,17 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
     upstream from the composer - so they still participate in attention,
     just not in particle-specific bias / MET pathways.
     """
-    model = _make_model(use_varlen=True, with_met=False, only_modalities=["jets"])
-    batch = _make_varlen_batch_with_met(
+    model = _make_model(with_met=False, only_modalities=["jets"])
+    batch = _make_varlen_batch(
         jet_lens=[3, 4, 1, 5],
         el_lens=[1, 2, 0, 1],
         mu_lens=[0, 1, 2, 1],
         seed=99,
+        with_events=True,
     )
 
-    pt, _eta, _phi, _energy, invalid, modality_ids, _flavor = model._extract_kinematics_varlen(batch)
-    B, _N = pt.shape
+    kin = model._extract_kinematics(batch)
+    B, _N = kin.pt.shape
     assert B == 4
 
     # Participating modality (jets) has index 0 in `_modality_index`;
@@ -411,8 +317,8 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
 
     # Every non-invalid position must correspond to a jet - partial
     # participation should only have jet kinematics show up.
-    valid_mask = ~invalid
-    valid_modalities = modality_ids[valid_mask]
+    valid_mask = ~kin.invalid
+    valid_modalities = kin.modality_ids[valid_mask]
     assert (valid_modalities == jet_idx).all(), "non-jet positions leaked into the kinematics with valid=True"
 
     # And every event has at least one valid jet position (matching
@@ -430,17 +336,17 @@ def test_partial_participation_varlen_pair_bias_zero_for_non_participating() -> 
     by the extractor and asserts the per-pair mask zeroes mixed and
     non-participating-only pairs.
     """
-    model = _make_model(use_varlen=True, with_met=False, only_modalities=["jets"])
-    batch = _make_varlen_batch_with_met(
+    model = _make_model(with_met=False, only_modalities=["jets"])
+    batch = _make_varlen_batch(
         jet_lens=[2, 3],
         el_lens=[1, 0],
         mu_lens=[0, 2],
         seed=7,
+        with_events=True,
     )
-    kin = model._extract_kinematics_varlen(batch)
-    pt, eta, phi, energy, invalid, _, _ = kin
+    kin = model._extract_kinematics(batch)
 
-    pair_features, pair_mask = model.pairwise_calculator(pt, eta, phi, energy, invalid)
+    pair_features, pair_mask = pair_matrix(model.pairwise_calculator, kin.pt, kin.eta, kin.phi, kin.energy, kin.invalid)
 
     # pair_mask is True where either token in the pair is invalid -
     # those pairs must produce zero pair features.
@@ -452,32 +358,3 @@ def test_partial_participation_varlen_pair_bias_zero_for_non_participating() -> 
     # Sanity: at least one pair is masked (we have non-participating
     # particles in the batch); otherwise this test would be vacuous.
     assert pair_mask.any().item()
-
-
-def _batch_to_device(batch: dict, device: torch.device) -> dict:
-    out: dict = {}
-    for k, v in batch.items():
-        if isinstance(v, dict):
-            out[k] = {ik: (iv.to(device) if isinstance(iv, torch.Tensor) else iv) for ik, iv in v.items()}
-        elif isinstance(v, torch.Tensor):
-            out[k] = v.to(device)
-        else:
-            out[k] = v
-    return out
-
-
-def test_met_varlen_matches_dense_in_construction() -> None:
-    """Dense-with-MET and varlen-with-MET both construct successfully and
-    register the same MET wiring (calculator + shared pairwise channels).
-    """
-    dense_model = _make_model(use_varlen=False, with_met=True)
-    varlen_model = _make_model(use_varlen=True, with_met=True)
-
-    for model in (dense_model, varlen_model):
-        assert hasattr(model, "met_calculator")
-        assert model.pairwise_calculator.met is not None
-
-    # Static dense scatter buffer exists on the dense path; on varlen
-    # the index is computed dynamically per batch and isn't registered.
-    assert hasattr(dense_model, "_scatter_index")
-    assert not hasattr(varlen_model, "_scatter_index") or varlen_model._scatter_index is None

@@ -24,10 +24,9 @@ sources:
         jet: [jet_e, jet_pt, jet_eta, jet_phi]
         events: [met, metphi]
       modalities_metadata:
-        events: [eventWeight, eventNumber, y, w, source_id]
+        events: [eventWeight, eventNumber, y, w]
       sort_by_variable:
         jet: jet_pt
-      layout: varlen
 
     # Each class reads the same number of chunks, so every batch holds all the classes in proportion to their events
     partitioned:

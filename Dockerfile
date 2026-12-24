@@ -39,7 +39,7 @@ COPY uv.lock .
 # Install the exact versions of uv.lock into the system Python instead of a venv
 RUN UV_PROJECT_ENVIRONMENT=$(python -c "import sys; print(sys.prefix)") \
     uv sync --frozen --no-install-project --no-cache \
-    --extra torch-cu130 --extra f9columnar --extra jupyter --group dev --group docs
+    --extra torch-cu132 --extra f9columnar --extra jupyter --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

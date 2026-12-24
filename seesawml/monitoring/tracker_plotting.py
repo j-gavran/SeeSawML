@@ -42,25 +42,6 @@ def atlas_label(
     )
 
 
-def multiclass_discriminant(X: np.ndarray, epsilon: float = 1e-12, clip: bool = False) -> list[np.ndarray]:
-    ds = []
-
-    for i in range(X.shape[1]):
-        numerator = X[:, i]
-        denominator = np.sum(X, axis=1) - X[:, i] + epsilon
-        ratio = numerator / denominator
-
-        if clip:
-            ratio = np.clip(ratio, epsilon, None)
-        else:
-            ratio = ratio + epsilon
-
-        d = np.log(ratio)
-        ds.append(d)
-
-    return ds
-
-
 def multiclass_group_discriminant(
     X: np.ndarray, index_groups: list[list[int]], epsilon: float = 1e-12, clip: bool = False
 ) -> list[np.ndarray]:
@@ -202,23 +183,6 @@ def plot_binary_bkg_rej_vs_sig_eff(
 
 
 @handle_plot_exception
-def plot_binary_precision_recall(
-    precision: np.ndarray, recall: np.ndarray, au_prc: float, save_path: str, save_postfix: str
-) -> None:
-    fig, ax = plt.subplots(figsize=(7.0, 6.25))
-
-    ax.plot(recall, precision, color="C0", lw=2.5)
-    ax.set_xlim((0.0, 1.0))
-    ax.set_ylim((0.0, 1.05))
-    ax.set_xlabel("Recall", fontsize=16)
-    ax.set_ylabel("Precision", fontsize=16)
-    ax.set_title(f"AUPRC={au_prc:.6e}", fontsize=16, loc="right")
-
-    atlas_label(ax, loc=1, fontsize=16)
-    save_plot(fig, f"{save_path}/precision_recall_curve_{save_postfix}.pdf", use_format="pdf")
-
-
-@handle_plot_exception
 def plot_binary_confusion_matrix(
     bcm: np.ndarray, sig_label: int, bkg_label: int, save_path: str, save_postfix: str
 ) -> None:
@@ -265,76 +229,6 @@ def plot_binary_confusion_matrix(
             save_plot(fig, f"{save_path}/confusion_matrix_{save_postfix}_perc.pdf", use_format="pdf")
         else:
             save_plot(fig, f"{save_path}/confusion_matrix_{save_postfix}.pdf", use_format="pdf")
-
-
-@handle_plot_exception
-def plot_binary_model_score(
-    score: np.ndarray,
-    labels: np.ndarray,
-    sig_label: int,
-    bkg_label: int,
-    n_bins: int,
-    save_path: str,
-    save_postfix: str,
-    density: bool = False,
-    mc_weights: np.ndarray | None = None,
-) -> None:
-    fig, ax = plt.subplots(figsize=(7.0, 6.25))
-
-    sig_weights = None if mc_weights is None else mc_weights[labels == sig_label]
-    bkg_weights = None if mc_weights is None else mc_weights[labels == bkg_label]
-
-    score_sig = score[labels == sig_label]
-    score_bkg = score[labels == bkg_label]
-
-    if "sigmoid" not in save_postfix:
-        x_min = min(np.min(score_sig), np.min(score_bkg))
-        x_max = max(np.max(score_sig), np.max(score_bkg))
-    else:
-        x_min, x_max = 0.0, 1.0
-
-    bins = list(np.linspace(x_min, x_max, n_bins))
-
-    ax.hist(
-        score_sig,
-        bins=bins,
-        histtype="step",
-        color="C0",
-        label="Signal",
-        lw=2,
-        density=density,
-        weights=sig_weights,
-    )
-    ax.hist(
-        score_bkg,
-        bins=bins,
-        histtype="step",
-        color="C1",
-        label="Background",
-        lw=2,
-        density=density,
-        weights=bkg_weights,
-    )
-
-    # ax.set_ylim(bottom=1.0)
-    ax.set_yscale("log")
-
-    ax.set_xlabel("Model Score", fontsize=16)
-
-    ylabel = ""
-    if mc_weights is not None:
-        ylabel += "MC Weighted "
-
-    if density:
-        ylabel += "Normalised "
-
-    ylabel += "Events"
-
-    ax.set_ylabel(ylabel, fontsize=16)
-    ax.legend(loc="upper right")
-
-    atlas_label(ax, loc=1, fontsize=16)
-    save_plot(fig, f"{save_path}/model_score_{save_postfix}.pdf", use_format="pdf")
 
 
 @handle_plot_exception
@@ -501,48 +395,6 @@ def plot_multiclass_one_vs_rest_roc(
 
 
 @handle_plot_exception
-def plot_multiclass_discriminant(
-    y_pred: np.ndarray, class_labels: dict[str, int], save_path: str, save_postfix: str, nbins: int = 60
-) -> None:
-    ds = multiclass_discriminant(y_pred)
-
-    labels = list(class_labels.keys())
-    colors = sequence_colors(len(labels) - 1)
-
-    fig, ax = plt.subplots(figsize=(7.0, 6.25))
-
-    for i, label in enumerate(labels):
-        label = get_label(label).latex_name
-
-        c: str | tuple[float, float, float]
-        if i == 0:
-            c = "r"
-        else:
-            c = colors[i - 1]
-
-        bins = list(np.linspace(min(ds[i]), max(ds[i]), nbins))
-
-        ax.hist(
-            ds[i],
-            bins=bins,
-            histtype="step",
-            label=label,
-            lw=2,
-            alpha=0.7,
-            color=c,
-            zorder=len(labels) - i,
-        )
-
-    ax.set_xlabel("Discriminant Score", fontsize=16)
-    ax.set_ylabel("Events", fontsize=16)
-    ax.set_yscale("log")
-
-    ax.legend(loc="upper right", fontsize=12)
-    atlas_label(ax, loc=1, fontsize=14)
-    save_plot(fig, f"{save_path}/multiclass_log_discriminant_{save_postfix}.pdf", use_format="pdf")
-
-
-@handle_plot_exception
 def plot_multiclass_one_vs_rest_score(
     y_pred: np.ndarray,
     y_true: np.ndarray,
@@ -607,79 +459,6 @@ def plot_multiclass_one_vs_rest_score(
         plt.close(fig)
 
     with PdfPages(f"{save_path}/one_vs_rest_score_{save_postfix}.pdf") as pdf:
-        for fig in figs:
-            pdf.savefig(fig, bbox_inches="tight")
-
-
-@handle_plot_exception
-def plot_multiclass_discriminant_one_vs_rest(
-    y_pred: np.ndarray,
-    y_true: np.ndarray,
-    class_labels: dict[str, int],
-    save_path: str,
-    save_postfix: str,
-    nbins: int = 100,
-) -> None:
-    ds = multiclass_discriminant(y_pred)
-
-    inverse_class_labels = {v: k for k, v in class_labels.items()}
-    labels = [get_label(inverse_class_labels[i]).latex_name for i in range(len(class_labels))]
-
-    figs = []
-    for i, label in enumerate(labels):
-        signal_label = label
-
-        class_scores = ds[i]
-
-        signal_mask = y_true == i
-        signal_scores = class_scores[signal_mask]
-
-        background_mask = y_true != i
-        background_scores = class_scores[background_mask]
-
-        if len(signal_scores) == 0 or len(background_scores) == 0:
-            continue
-
-        fig, ax = plt.subplots(figsize=(7.0, 6.25))
-
-        signal_min_max = (min(signal_scores), max(signal_scores))
-        background_min_max = (min(background_scores), max(background_scores))
-
-        bins = list(
-            np.linspace(
-                min(signal_min_max[0], background_min_max[0]),
-                max(signal_min_max[1], background_min_max[1]),
-                nbins,
-            )
-        )
-
-        ax.hist(
-            signal_scores,
-            bins=bins,
-            histtype="step",
-            label=f"Signal: {signal_label} (One-vs-Rest)",
-            lw=2.0,
-            color="C0",
-        )
-        ax.hist(
-            background_scores,
-            bins=bins,
-            histtype="step",
-            label="Background: rest",
-            lw=2.0,
-            color="C1",
-        )
-
-        ax.set_xlabel(f"Discriminant Score for {signal_label}", fontsize=16)
-        ax.set_ylabel("Events", fontsize=16)
-        ax.set_yscale("log")
-        ax.legend(loc="upper right", fontsize=12)
-        atlas_label(ax, loc=1, fontsize=14)
-
-        figs.append(fig)
-        plt.close(fig)
-
-    with PdfPages(f"{save_path}/one_vs_rest_discriminant_{save_postfix}.pdf") as pdf:
         for fig in figs:
             pdf.savefig(fig, bbox_inches="tight")
 
@@ -1012,110 +791,3 @@ def plot_significance_summary(
             fig.tight_layout()
             pdf.savefig(fig)
             plt.close(fig)
-
-
-def _moe_expert_panel(
-    pdf: PdfPages, values: np.ndarray, expected: float, color: str, panel_title: str, suptitle: str
-) -> None:
-    """Draw the token fraction of each expert as one bar chart on a new page of `pdf`."""
-    expert_idx = np.arange(len(values))
-
-    fig, ax = plt.subplots(1, 1, figsize=(5.5, 4.5))
-    ax.bar(expert_idx, values, color=color, edgecolor="black")
-    ax.axhline(expected, color="red", ls="--", lw=1.5, label=f"uniform={expected:.3f}")
-    ax.set_title(panel_title, fontsize=15, loc="left")
-    ax.set_ylabel("Token fraction", fontsize=14)
-    ax.set_xlabel("# Expert", fontsize=14)
-    ax.set_xticks(expert_idx)
-    ax.set_xlim(-0.5, len(values) - 0.5)
-    ax.tick_params(axis="both", which="major", labelsize=12)
-    ax.legend(loc="upper right", fontsize=11)
-    fig.suptitle(suptitle, fontsize=15)
-    fig.tight_layout()
-    pdf.savefig(fig, bbox_inches="tight")
-    plt.close(fig)
-
-
-@handle_plot_exception
-def plot_moe_expert_token_fraction_histogram(
-    layers: list[dict[str, Any]],
-    save_path: str,
-    save_postfix: str,
-) -> None:
-    """Multi-page PDF of per-expert token-fraction histograms.
-
-    `layers` is a list of dicts, one per MoE layer:
-        {
-            "layer_index": int,
-            "util_global": np.ndarray of shape (n_experts,),
-            "util_per_source_per_modality":
-                np.ndarray of shape (n_sources, n_modalities, n_experts),
-            "sm_token_counts":
-                np.ndarray of shape (n_sources, n_modalities),
-            "expected": float,                    # uniform-routing reference
-            "source_keys": list[str] | None,
-            "modality_keys": list[str] | None,
-        }
-    """
-    if not layers:
-        return None
-
-    with PdfPages(f"{save_path}/moe_expert_histograms_{save_postfix}.pdf") as pdf:
-        for layer in layers:
-            layer_index: int = int(layer["layer_index"])
-            util_global: np.ndarray = layer["util_global"]
-            util_per_sm: np.ndarray = layer["util_per_source_per_modality"]
-            sm_counts: np.ndarray = layer["sm_token_counts"]
-            expected: float = float(layer["expected"])
-            source_keys: list[str] | None = layer.get("source_keys")
-            modality_keys: list[str] | None = layer.get("modality_keys")
-
-            n_experts = util_global.shape[0]
-
-            n_sources, n_modalities, _ = util_per_sm.shape
-
-            # global panel: per-expert utilization across all sources x modalities
-            # (and CLS / register tokens), straight from `_expert_util_buffer`.
-            _moe_expert_panel(
-                pdf,
-                util_global,
-                expected,
-                color="C0",
-                panel_title="Global (all sources, all modalities)",
-                suptitle=f"MoE layer {layer_index} - global",
-            )
-
-            for m in range(n_modalities):
-                modality_label = (
-                    modality_keys[m] if (modality_keys is not None and m < len(modality_keys)) else f"modality_{m}"
-                )
-
-                # token-weighted modality-global: weighted average of source rows by per-(s, m) token counts
-                weights = sm_counts[:, m].astype(np.float64)  # (n_sources,)
-                weight_sum = float(weights.sum())
-                if weight_sum > 0.0:
-                    modality_global = (weights[:, None] * util_per_sm[:, m, :]).sum(axis=0) / weight_sum
-                else:
-                    modality_global = np.zeros(n_experts, dtype=util_per_sm.dtype)
-
-                _moe_expert_panel(
-                    pdf,
-                    modality_global,
-                    expected,
-                    color="C0",
-                    panel_title=f"Modality {modality_label} (all sources)",
-                    suptitle=f"MoE layer {layer_index} - modality {modality_label}",
-                )
-
-                # skip sources that never emitted this modality (their row is identically zero)
-                source_indices = [s for s in range(n_sources) if weights[s] > 0.0]
-                for panel_i, s in enumerate(source_indices):
-                    src_label = source_keys[s] if (source_keys is not None and s < len(source_keys)) else f"source_{s}"
-                    _moe_expert_panel(
-                        pdf,
-                        util_per_sm[s, m],
-                        expected,
-                        color=f"C{(panel_i + 1) % 10}",
-                        panel_title=rf"Source {src_label} $\times$ modality {modality_label}",
-                        suptitle=f"MoE layer {layer_index} - modality {modality_label} - source {src_label}",
-                    )

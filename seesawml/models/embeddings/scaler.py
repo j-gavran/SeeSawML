@@ -1,6 +1,7 @@
 import hashlib
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -15,11 +16,12 @@ from f9columnar.ml.nn_scalers import (
     NNStandardScaler,
 )
 from f9columnar.ml.scalers import CategoricalFeatureScaler, NumericalFeatureScaler
-from f9columnar.ml.sources import SourceConfig, SourcesConfig
+from f9columnar.ml.sources import FeatureScalingConfig, SourceConfig, SourcesConfig
 from f9columnar.utils.helpers import load_pickle
 from omegaconf import DictConfig
 
 from seesawml.models.embeddings.config import NN_SCALER_TRANSFORMS
+from seesawml.training.batch import ModalityInputs, ModelInputs
 from seesawml.utils.helpers import get_hash_key
 from seesawml.utils.logging import logger
 
@@ -64,12 +66,12 @@ class PerFieldFeatureScaler(nn.Module):
             self._fields_by_type[mod_name] = buckets
 
     @torch.no_grad()
-    def forward(self, batch: dict[str, dict[str, torch.Tensor]]) -> dict[str, dict[str, torch.Tensor]]:
-        out: dict[str, dict[str, torch.Tensor]] = {}
+    def forward(self, batch: ModelInputs) -> ModelInputs:
+        """Return the batch with scaled columns, the given batch stays as it is."""
+        modalities: dict[str, ModalityInputs] = {}
 
-        for mod_name, modality in batch.items():
-            new_mod = dict(modality)
-            scaled_numer_fields: set[str] = set()
+        for mod_name, modality in batch.modalities.items():
+            columns = dict(modality.columns)
 
             for scaler_type, fields in self._fields_by_type.get(mod_name, {}).items():
                 key = numer_key(mod_name, scaler_type)
@@ -77,25 +79,69 @@ class PerFieldFeatureScaler(nn.Module):
                     continue
 
                 numer = self.numer_scalers[key]
-                field_set = set(fields)
-                sub = {k: v for k, v in new_mod.items() if k in field_set}
-                new_mod.update(numer.forward_batch(sub))  # type: ignore[operator]
-                scaled_numer_fields.update(field_set)
+                sub = {k: v for k, v in columns.items() if k in fields}
+                columns.update(numer.forward_batch(sub))  # type: ignore[operator]
 
             if mod_name in self.categ_scalers:
                 categ = self.categ_scalers[mod_name]
-                new_mod = categ.forward_batch(new_mod)  # type: ignore[operator]
+                columns = categ.forward_batch(columns)  # type: ignore[operator]
 
-            # re-zero invalid positions to keep the dataloader's pad-is-zero contract
-            valid = new_mod.get("valid", None)
-            if valid is not None:
-                invalid = ~valid
-                for field_name in scaled_numer_fields:
-                    new_mod[field_name] = new_mod[field_name].masked_fill(invalid, 0.0)
+            modalities[mod_name] = replace(modality, columns=columns)
 
-            out[mod_name] = new_mod
+        return replace(batch, modalities=modalities)
 
-        return out
+
+def select_source_fields(embedders_cfg: Mapping[str, Any], source: SourceConfig) -> dict[str, Any]:
+    """Return the embedders with only the fields that `source` has, which its `collate.modalities` lists."""
+    if source.collate_config is None:
+        return dict(embedders_cfg)
+
+    selected: dict[str, Any] = {}
+    for mod_name, emb_cfg in embedders_cfg.items():
+        columns = source.collate_config.modalities.get(mod_name, [])
+        fields = [f for f in emb_cfg.get("fields", []) if f["name"] in columns]
+        if fields:
+            selected[mod_name] = {**emb_cfg, "fields": fields}
+
+    return selected
+
+
+def _field_names(embedders_cfg: Mapping[str, Any]) -> set[str]:
+    names: set[str] = set()
+    for mod_name, emb_cfg in embedders_cfg.items():
+        names.update(f"{mod_name}.{f['name']}" for f in emb_cfg.get("fields", []))
+
+    return names
+
+
+def check_source_fields(embedders_cfg: Mapping[str, Any], sources_conf: SourcesConfig) -> None:
+    """Raise if the embedders and the `collate.modalities` of the sources do not fit together.
+
+    A source may lack fields or whole modalities, the log names them. A field that no source has is a mistake, and so
+    is a modality without an embedder.
+    """
+    all_fields = _field_names(embedders_cfg)
+    used_fields: set[str] = set()
+
+    for source in sources_conf.sources:
+        if source.collate_config is not None:
+            unknown = set(source.collate_config.modalities) - set(embedders_cfg)
+            if unknown:
+                raise ValueError(
+                    f"Source {source.name!r}: `collate.modalities` declares {sorted(unknown)} which are not embedder "
+                    f"modalities (known: {sorted(embedders_cfg)})."
+                )
+
+        source_fields = _field_names(select_source_fields(embedders_cfg, source))
+        used_fields |= source_fields
+
+        missing = all_fields - source_fields
+        if missing:
+            logger.warning(f"Source {source.name!r} has no {', '.join(sorted(missing))}, the model leaves them out.")
+
+    unused = all_fields - used_fields
+    if unused:
+        raise ValueError(f"The embedders read {sorted(unused)}, but no source lists them in its `collate.modalities`.")
 
 
 def collect_field_scaler_types(embedders_cfg: Mapping[str, Any]) -> dict[str, dict[str, str]]:
@@ -162,6 +208,14 @@ def _modality_postfix(source_name: str, modality: str) -> str:
     return f"{source_name}_{modality}"
 
 
+def _scalers_path(feature_scaling: FeatureScalingConfig) -> str:
+    """Return the folder with the fits of a source."""
+    if feature_scaling.save_path is not None:
+        return feature_scaling.save_path
+
+    return os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
+
+
 def _load_numer_scaler(
     scaler_type: str,
     column_names: list[str],
@@ -200,58 +254,88 @@ def _load_categ_scaler(
     return loaded_util
 
 
+def load_categories(
+    sources_conf: SourcesConfig,
+    dataset_conf: DictConfig,
+    embedders_cfg: Mapping[str, Any],
+) -> dict[str, dict[str, list[float]]]:
+    """Return `{modality: {field: categories}}` with the categories that the fits of all sources found, sorted.
+
+    The position in the list is the row in the embedding table of the field, which all sources share. A fit alone
+    cannot give the row, because it only knows the categories of its own source: if all its events have at least two
+    jets, the first category of `njets` is 2, otherwise 0.
+    """
+    extra_hash = get_hash_key(dataset_conf)
+
+    found: dict[str, dict[str, set[float]]] = {}
+    for source in sources_conf.sources:
+        feature_scaling = source.feature_scaling
+        if feature_scaling is None or feature_scaling.categ_scaler_type is None:
+            continue
+
+        save_path = _scalers_path(feature_scaling)
+        for mod_name, cols in collect_categorical_columns(select_source_fields(embedders_cfg, source)).items():
+            postfix = _modality_postfix(source.name, mod_name)
+            scaler = _load_categ_scaler(feature_scaling.categ_scaler_type, cols, save_path, postfix, extra_hash)
+            for col, categories in zip(cols, scaler.categories, strict=True):
+                found.setdefault(mod_name, {}).setdefault(col, set()).update(categories)
+
+    out: dict[str, dict[str, list[float]]] = {}
+    for mod_name, fields in found.items():
+        out[mod_name] = {field: sorted(fields[field]) for field in sorted(fields)}
+
+    if out:
+        lines = ["Loaded the categories of all sources:"]
+        for mod_name, categories_per_field in out.items():
+            counts = ", ".join(f"{field}={len(categories)}" for field, categories in categories_per_field.items())
+            lines.append(f"  {mod_name}: {counts}")
+        logger.info("\n".join(lines))
+
+    return out
+
+
+def _build_categ_scaler(categories_per_field: Mapping[str, list[float]]) -> NNCategoricalScaler:
+    """Return the scaler that turns the categories of a modality into their rows, see `load_categories`."""
+    scaler = CategoricalFeatureScaler("categorical")
+    for categories in categories_per_field.values():
+        scaler.categories.append({category: row for row, category in enumerate(categories)})
+
+    scaler.is_fitted = True
+    return NNCategoricalScaler(scaler, column_names=list(categories_per_field))
+
+
 def _build_source_per_field_scaler(
     source: SourceConfig,
+    feature_scaling: FeatureScalingConfig,
     embedders_cfg: Mapping[str, Any],
+    categories: Mapping[str, Mapping[str, list[float]]],
     extra_hash: str,
-) -> PerFieldFeatureScaler | None:
-    feature_scaling = source.feature_scaling
-    if feature_scaling is None:
-        return None
+) -> PerFieldFeatureScaler:
+    save_path = _scalers_path(feature_scaling)
+    source_cfg = select_source_fields(embedders_cfg, source)
 
-    save_path = feature_scaling.save_path
-    if save_path is None:
-        save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
-
-    categ_scaler_type = feature_scaling.categ_scaler_type
-
-    field_transforms = collect_field_scaler_types(embedders_cfg)
-    categ_columns_per_modality = collect_categorical_columns(embedders_cfg)
-    modality_numer_cols = collect_modality_numer_columns(embedders_cfg)
+    field_transforms = collect_field_scaler_types(source_cfg)
+    modality_numer_cols = collect_modality_numer_columns(source_cfg)
 
     needed_types: set[str] = {t for ft in field_transforms.values() for t in ft.values()}
 
     numer_modules: dict[str, NNFeatureScaler] = {}
     for scaler_type in sorted(needed_types):
         for mod_name, ft in field_transforms.items():
-            emb_cols = sorted([f for f, t in ft.items() if t == scaler_type])
-            if not emb_cols:
+            if scaler_type not in ft.values():
                 continue
 
-            load_cols = modality_numer_cols.get(mod_name, emb_cols)
-            missing = [c for c in emb_cols if c not in load_cols]
-            if missing:
-                raise RuntimeError(
-                    f"Modality {mod_name!r}: embedder requests NN scaling for {missing} "
-                    f"but those fields are not in the modality's continuous-field set "
-                    f"{load_cols}. Mark them as `kind: continuous` in the embedder config."
-                )
-
+            # the fit of a modality has all its continuous fields
+            cols = modality_numer_cols[mod_name]
             postfix = _modality_postfix(source.name, mod_name)
-            numer_scaler = _load_numer_scaler(scaler_type, load_cols, save_path, postfix, extra_hash)
+            numer_scaler = _load_numer_scaler(scaler_type, cols, save_path, postfix, extra_hash)
             nn_cls = _select_nn_scaler_cls(scaler_type)
-            numer_modules[numer_key(mod_name, scaler_type)] = nn_cls(numer_scaler, column_names=load_cols)
+            numer_modules[numer_key(mod_name, scaler_type)] = nn_cls(numer_scaler, column_names=cols)
 
-    # categorical: one CategoricalFeatureScaler per modality
     categ_modules: dict[str, NNFeatureScaler] = {}
-    if categ_scaler_type is not None:
-        for mod_name, cols in categ_columns_per_modality.items():
-            postfix = _modality_postfix(source.name, mod_name)
-            categ_scaler = _load_categ_scaler(categ_scaler_type, cols, save_path, postfix, extra_hash)
-            categ_modules[mod_name] = NNCategoricalScaler(categ_scaler, column_names=cols)
-
-    if not numer_modules and not categ_modules:
-        return None
+    if feature_scaling.categ_scaler_type is not None:
+        for mod_name, categories_per_field in categories.items():
+            categ_modules[mod_name] = _build_categ_scaler(categories_per_field)
 
     return PerFieldFeatureScaler(
         numer_scalers=numer_modules,
@@ -264,69 +348,42 @@ def build_per_source_field_feature_scalers(
     sources_conf: SourcesConfig,
     dataset_conf: DictConfig,
     embedders_cfg: Mapping[str, Any],
+    categories: Mapping[str, Mapping[str, list[float]]],
 ) -> dict[str, PerFieldFeatureScaler]:
-    """Load fitted per-source NN scalers and wrap each in a `PerFieldFeatureScaler`."""
+    """Load the fitted numerical scalers of every source and wrap them with the `categories` of all sources.
+
+    The dict is empty if no source needs a scaler.
+    """
     extra_hash = get_hash_key(dataset_conf)
 
     out: dict[str, PerFieldFeatureScaler] = {}
     for source in sources_conf.sources:
-        scaler = _build_source_per_field_scaler(source, embedders_cfg, extra_hash)
-        if scaler is None:
-            continue
-        out[source.name] = scaler
+        if source.feature_scaling is not None:
+            out[source.name] = _build_source_per_field_scaler(
+                source, source.feature_scaling, embedders_cfg, categories, extra_hash
+            )
 
-    if out:
-        logger.info(f"Loaded per-source PerFieldFeatureScaler for {sorted(out)}.")
+    if not any(len(scaler.numer_scalers) + len(scaler.categ_scalers) for scaler in out.values()):
+        return {}
 
+    logger.info(f"Loaded per-source PerFieldFeatureScaler for {sorted(out)}.")
     return out
 
 
-def build_per_source_cardinalities(
+def get_per_source_cardinalities(
     sources_conf: SourcesConfig,
-    dataset_conf: DictConfig,
     embedders_cfg: Mapping[str, Any],
+    categories: Mapping[str, Mapping[str, list[float]]],
 ) -> dict[str, dict[str, dict[str, int]]]:
-    """Return `{source_name: {modality: {field: cardinality}}}` from fitted categorical scalers."""
-    extra_hash = get_hash_key(dataset_conf)
-    categ_per_modality = collect_categorical_columns(embedders_cfg)
-
+    """Return `{source_name: {modality: {field: cardinality}}}` for the categorical fields that each source has."""
     out: dict[str, dict[str, dict[str, int]]] = {}
     for source in sources_conf.sources:
-        feature_scaling = source.feature_scaling
-        if feature_scaling is None:
+        if source.feature_scaling is None or source.feature_scaling.categ_scaler_type is None:
             continue
 
-        if feature_scaling.categ_scaler_type is None:
-            continue
-
-        save_path = feature_scaling.save_path
-        if save_path is None:
-            save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
-
-        categ_scaler_type = feature_scaling.categ_scaler_type
-
-        per_modality: dict[str, dict[str, int]] = {}
-        for mod_name, cols in categ_per_modality.items():
-            postfix = _modality_postfix(source.name, mod_name)
-            try:
-                scaler = _load_categ_scaler(categ_scaler_type, cols, save_path, postfix, extra_hash)
-            except RuntimeError as exc:
-                logger.warning(f"Source {source.name}: cardinalities unavailable for modality {mod_name}: {exc}")
-                continue
-            uniq = scaler.get_unique_categories()
-            per_modality[mod_name] = {col: len(uniq[i]) for i, col in enumerate(cols) if i in uniq}
-
-        if per_modality:
-            out[source.name] = per_modality
-
-    if out:
-        lines = [f"Loaded per-source cardinalities for {sorted(out)}:"]
-        for source_name in sorted(out):
-            for mod_name in sorted(out[source_name]):
-                fields = out[source_name][mod_name]
-                pairs = ", ".join(f"{f}={c}" for f, c in sorted(fields.items()))
-                lines.append(f"  {source_name}.{mod_name}: {pairs}")
-        logger.info("\n".join(lines))
+        for mod_name, cols in collect_categorical_columns(select_source_fields(embedders_cfg, source)).items():
+            cardinalities = {col: len(categories[mod_name][col]) for col in cols}
+            out.setdefault(source.name, {})[mod_name] = cardinalities
 
     return out
 
@@ -375,10 +432,7 @@ def build_per_source_quantile_bins(
         if feature_scaling.quantile_bins is None:
             continue
 
-        save_path = feature_scaling.save_path
-        if save_path is None:
-            save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
-
+        save_path = _scalers_path(feature_scaling)
         path = get_quantile_bins_path(save_path, source.name, extra_hash, int(feature_scaling.quantile_bins))
         if not os.path.exists(path):
             raise RuntimeError(

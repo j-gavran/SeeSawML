@@ -3,19 +3,16 @@
 `test_deep_sets.py` already exercises a full Composer through a model forward,
 so the focus here is on Composer-specific behavior:
 
-  * dense vs. varlen auto-detection from batch shape
+  * packing of the objects event by event, and errors for a batch it cannot pack
   * cls / register / side token wiring (shapes, modality IDs, slices)
-  * `expected_max_tokens` runtime guard
-  * `needs_kinematics` propagation and concat
   * `nn_scalers` per-source dispatch + error paths
   * flat-only path (no main embedders)
-  * modality ID stamping
-  * concat order matches `main_names` (yaml order)
   * `is_flat_only` property
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 
 import pytest
@@ -24,12 +21,11 @@ import torch.nn as nn
 from seesawml.models.attention.layers import CrossAttention
 from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.embeddings.composer import Composer, ComposerAux, _build_composer
-from seesawml.models.embeddings.config import (
-    DenseTokenStream,
-    FieldSpec,
-    VarlenTokenStream,
-)
+from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
+from seesawml.training.batch import ModalityInputs, ModelInputs
+
+from tests.models.test_particle_transformer_varlen import _lengths_to_culens, combined_layout
 
 # -----------------------------------------------------------------------------
 # helpers
@@ -50,9 +46,7 @@ def _make_composer(
     dim: int = 8,
     add_cls: bool = True,
     n_registers: int = 0,
-    needs_kinematics: bool = False,
     with_event: bool = False,
-    expected_max_tokens: dict[str, int] | None = None,
     nn_scalers: dict[str, nn.Module] | None = None,
 ) -> Composer:
     embedders: dict[str, nn.Module] = {
@@ -65,36 +59,34 @@ def _make_composer(
     return Composer(
         embedders=embedders,
         dim=dim,
-        expected_max_tokens=expected_max_tokens,
         add_cls=add_cls,
         n_registers=n_registers,
-        needs_kinematics=needs_kinematics,
         nn_scalers=nn_scalers,
     )
 
 
-def _dense_modality(B: int, N: int, short: str) -> dict[str, torch.Tensor]:
-    return {
-        f"{short}_pt": torch.rand(B, N),
-        f"{short}_eta": torch.randn(B, N),
-        f"{short}_phi": torch.rand(B, N) * 6 - 3,
-        f"{short}_mass": torch.rand(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
+def _modality(lens: list[int], short: str) -> ModalityInputs:
+    """Return random objects of one modality, `lens[b]` of them in event `b`."""
+    t = sum(lens)
+    columns = {
+        f"{short}_pt": torch.rand(t),
+        f"{short}_eta": torch.randn(t),
+        f"{short}_phi": torch.rand(t) * 6 - 3,
+        f"{short}_mass": torch.rand(t),
     }
+    return ModalityInputs(columns, _lengths_to_culens(lens))
 
 
-def _varlen_modality(lens: list[int], short: str) -> dict[str, torch.Tensor]:
-    T = sum(lens)
-    cu = torch.zeros(len(lens) + 1, dtype=torch.int32)
-    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
-    return {
-        f"{short}_pt": torch.rand(T),
-        f"{short}_eta": torch.randn(T),
-        f"{short}_phi": torch.rand(T) * 6 - 3,
-        f"{short}_mass": torch.rand(T),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(max(lens) if lens else 0, dtype=torch.int32),
-    }
+def _batch(jets: list[int], electrons: list[int] | None = None, **events: list[float]) -> ModelInputs:
+    """Return a batch as the varlen collate packs it, from the number of objects per event and the event columns."""
+    modalities = {"jets": _modality(jets, "jet")}
+    if electrons is not None:
+        modalities["electrons"] = _modality(electrons, "el")
+
+    if events:
+        modalities["events"] = ModalityInputs({name: torch.tensor(values) for name, values in events.items()})
+
+    return ModelInputs(modalities, combined_layout(modalities))
 
 
 # -----------------------------------------------------------------------------
@@ -155,144 +147,79 @@ def test_composer_too_many_modalities_raises() -> None:
 
 
 # -----------------------------------------------------------------------------
-# layout detection
+# forward - main stream
 # -----------------------------------------------------------------------------
 
 
-def test_detect_layout_dense() -> None:
-    c = _make_composer()
-    batch = {
-        "jets": _dense_modality(2, 3, "jet"),
-        "electrons": _dense_modality(2, 2, "el"),
-    }
-    assert c._detect_layout(batch) == "dense"
+@pytest.mark.parametrize("order", [["jets", "electrons"], ["electrons", "jets"]])
+def test_main_stream_packs_the_objects_event_by_event(order: list[str]) -> None:
+    """Each event holds the objects of the first modality of the batch, then those of the second."""
+    c = _make_composer(add_cls=False).eval()
+    lens = {"jets": [2, 0, 1, 3], "electrons": [1, 0, 0, 2]}
+    shorts = {"jets": "jet", "electrons": "el"}
+    modalities = {name: _modality(lens[name], shorts[name]) for name in order}
+
+    out = c(ModelInputs(modalities, combined_layout(modalities)))
+
+    tokens: list[torch.Tensor] = []
+    ids: list[int] = []
+    for b in range(4):
+        for name in order:
+            culens = modalities[name].cu_seqlens
+            assert culens is not None
+            embedded = c.embedders[name](modalities[name].columns)
+            start, stop = culens[b : b + 2].tolist()
+            tokens.append(embedded[start:stop])
+            ids.extend([c.modality_registry[name]] * (stop - start))
+
+    torch.testing.assert_close(out.tokens, torch.cat(tokens))
+    assert out.modality_ids.tolist() == ids
+    assert out.cu_seqlens.tolist() == [0, 3, 3, 4, 9]
+    assert out.max_seqlen == 5
+    assert out.batch_size == 4
 
 
-def test_detect_layout_varlen() -> None:
-    c = _make_composer()
-    batch = {"jets": _varlen_modality([2, 1], "jet")}
-    assert c._detect_layout(batch) == "varlen"
+def test_batch_without_objects_gives_an_empty_stream() -> None:
+    c = _make_composer(add_cls=True).eval()
+    out = c(_batch(jets=[0, 0], electrons=[0, 0]))
+    assert out.tokens.shape == (0, 8)
+    assert out.cu_seqlens.tolist() == [0, 0, 0]
+    assert out.side.tokens.shape == (2, 1, 8)
 
 
-def test_detect_layout_flat_only_returns_dense() -> None:
-    """A composer with no main embedders auto-resolves to the dense path."""
-    side_only = Composer(
-        embedders={"events": EventEmbedder(fields=[FieldSpec(name="njets", kind="continuous")], dim=4)},
-        dim=4,
-    )
-    assert side_only._detect_layout({"events": {"njets": torch.tensor([1.0])}}) == "dense"
+def test_empty_batch() -> None:
+    out = _make_composer(add_cls=False).eval()(_batch(jets=[], electrons=[]))
+    assert out.tokens.shape == (0, 8)
+    assert out.batch_size == 0
 
 
-def test_detect_layout_no_main_modality_in_batch_raises() -> None:
-    c = _make_composer()
+@pytest.mark.parametrize("unpacked", [["jets", "electrons"], ["electrons"]])
+def test_objects_that_are_not_packed_raise(unpacked: list[str]) -> None:
+    batch = _batch(jets=[2, 1], electrons=[1, 0])
+    for name in unpacked:
+        batch.modalities[name].cu_seqlens = None
+
+    with pytest.raises(RuntimeError, match=f"modality '{unpacked[0]}' is not packed, set `layout: varlen`"):
+        _make_composer(add_cls=False)(batch)
+
+
+def test_batch_without_an_object_modality_raises() -> None:
     with pytest.raises(RuntimeError, match="no main-stream modalities"):
-        c._detect_layout({"unknown": {"x": torch.rand(2, 3)}})
+        _make_composer()(ModelInputs({"unknown": _modality([1, 1], "x")}))
 
 
-# -----------------------------------------------------------------------------
-# forward - dense main stream
-# -----------------------------------------------------------------------------
+def test_main_stream_requires_the_combined_layout() -> None:
+    batch = replace(_batch(jets=[2, 1], electrons=[1, 0]), combined=None)
+    with pytest.raises(RuntimeError, match="no combined layout, set `combine_varlen_objects: true`"):
+        _make_composer(add_cls=False)(batch)
 
 
-def test_dense_main_concat_order_matches_main_names() -> None:
-    """Concat order = `main_names` order (yaml order), not batch dict order."""
-    c = _make_composer(add_cls=False)
-    c.eval()
-
-    B = 2
-    batch = {
-        "electrons": _dense_modality(B, 2, "el"),  # in different order than main_names
-        "jets": _dense_modality(B, 3, "jet"),
-    }
-
-    with torch.no_grad():
-        out: DenseTokenStream = c(batch)
-
-    # main: jets (3) + electrons (2) -> 5 tokens
-    assert out.tokens.shape == (B, 5, 8)
-    assert out.modality_ids.shape == (B, 5)
-    # first 3 tokens are jets (mid=0), next 2 are electrons (mid=1)
-    assert (out.modality_ids[:, :3] == 0).all()
-    assert (out.modality_ids[:, 3:] == 1).all()
-
-
-def test_dense_main_modality_ids_stamped() -> None:
-    c = _make_composer(add_cls=False)
-    c.eval()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")}
-    out = c(batch)
-    # all jets positions have mid=0
-    assert (out.modality_ids[:, :3] == 0).all()
-    # all electron positions have mid=1
-    assert (out.modality_ids[:, 3:] == 1).all()
-
-
-def _bare_particle_fields() -> list[FieldSpec]:
-    """When kinematics emission is on, ParticleEmbedder hardcodes the field
-    names `pt / eta / phi / mass` (no user prefix)."""
-    return [
-        FieldSpec(name="pt", kind="continuous"),
-        FieldSpec(name="eta", kind="continuous"),
-        FieldSpec(name="phi", kind="continuous"),
-        FieldSpec(name="mass", kind="continuous"),
-    ]
-
-
-def _bare_dense_modality(B: int, N: int) -> dict[str, torch.Tensor]:
-    return {
-        "pt": torch.rand(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-
-
-def test_dense_main_kinematics_enabled() -> None:
-    """With `needs_kinematics=True`, kinematics-providing embedders must use
-    the hardcoded `pt/eta/phi/mass` field names."""
-    embedders = {
-        "jets": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
-        "electrons": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
-    }
-    c = Composer(
-        embedders=embedders,  # type: ignore[arg-type]
-        dim=8,
-        add_cls=False,
-        needs_kinematics=True,
-    )
-    c.eval()
-    batch = {"jets": _bare_dense_modality(2, 3), "electrons": _bare_dense_modality(2, 2)}
-    out = c(batch)
-    assert out.kinematics is not None
-    assert out.kinematics.shape == (2, 5, 4)
-    assert out.has_kin is not None
-    assert out.has_kin.shape == (2, 5)
-
-
-def test_dense_main_kinematics_disabled_means_none() -> None:
-    c = _make_composer(needs_kinematics=False)
-    c.eval()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")}
-    out = c(batch)
-    assert out.kinematics is None
-    assert out.has_kin is None
-
-
-def test_dense_main_expected_max_tokens_guard_raises() -> None:
-    """If the dense token count exceeds the configured cap, raise."""
-    c = _make_composer(expected_max_tokens={"jets": 2}, add_cls=False)
-    batch = {"jets": _dense_modality(1, 5, "jet"), "electrons": _dense_modality(1, 1, "el")}
-    with pytest.raises(RuntimeError, match="exceeds budget"):
-        c(batch)
-
-
-def test_dense_main_expected_max_tokens_within_budget_works() -> None:
-    c = _make_composer(expected_max_tokens={"jets": 6}, add_cls=False)
-    c.eval()
-    batch = {"jets": _dense_modality(1, 3, "jet"), "electrons": _dense_modality(1, 1, "el")}
-    out = c(batch)
-    assert out.tokens.shape == (1, 4, 8)
+def test_combined_perm_of_other_modalities_raises() -> None:
+    """The permutation must cover the tokens of exactly the modalities that the composer embeds."""
+    batch = _batch(jets=[2, 1], electrons=[1, 0])
+    del batch.modalities["electrons"]
+    with pytest.raises(RuntimeError, match="does not match concatenated token count"):
+        _make_composer(add_cls=False)(batch)
 
 
 # -----------------------------------------------------------------------------
@@ -303,7 +230,7 @@ def test_dense_main_expected_max_tokens_within_budget_works() -> None:
 def test_side_cls_present_when_add_cls() -> None:
     c = _make_composer(add_cls=True, n_registers=0)
     c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")})
+    out = c(_batch(jets=[3, 2], electrons=[1, 0]))
     assert out.side is not None
     assert "cls" in out.side.slices
     # CLS row is 1 wide, modality_id == 255 (CLS_ID)
@@ -316,7 +243,7 @@ def test_side_registers_and_cls_order() -> None:
     """Registers come BEFORE cls in the side stream slicing."""
     c = _make_composer(add_cls=True, n_registers=2)
     c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")})
+    out = c(_batch(jets=[3, 2], electrons=[1, 0]))
     assert out.side is not None
     reg_s, reg_e = out.side.slices["registers"]
     cls_s, _cls_e = out.side.slices["cls"]
@@ -328,12 +255,7 @@ def test_side_registers_and_cls_order() -> None:
 def test_side_event_embedder_appended_after_cls() -> None:
     c = _make_composer(add_cls=True, n_registers=1, with_event=True)
     c.eval()
-    batch = {
-        "jets": _dense_modality(2, 3, "jet"),
-        "electrons": _dense_modality(2, 1, "el"),
-        "events": {"njets": torch.tensor([3.0, 5.0])},
-    }
-    out = c(batch)
+    out = c(_batch(jets=[3, 2], electrons=[1, 0], njets=[3.0, 5.0]))
     assert out.side is not None
     # slices: registers (0:1), cls (1:2), events (2:3)
     assert out.side.slices["registers"] == (0, 1)
@@ -348,58 +270,8 @@ def test_side_event_embedder_appended_after_cls() -> None:
 def test_side_is_none_when_no_side_anything() -> None:
     c = _make_composer(add_cls=False, n_registers=0)
     c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")})
+    out = c(_batch(jets=[3, 2], electrons=[1, 0]))
     assert out.side is None
-
-
-# -----------------------------------------------------------------------------
-# forward - varlen
-# -----------------------------------------------------------------------------
-
-
-def test_varlen_main_requires_metadata() -> None:
-    c = _make_composer(add_cls=False)
-    batch = {"jets": _varlen_modality([2, 1], "jet")}
-    with pytest.raises(RuntimeError, match="metadata"):
-        c(batch)
-
-
-def test_varlen_main_concat_uses_combined_perm() -> None:
-    """The dataloader stashes a precomputed permutation; the composer uses it
-    to reorder the concatenated tokens."""
-    from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
-
-    c = _make_composer(add_cls=False)
-    c.eval()
-
-    jet_lens = [2, 1, 3]
-    el_lens = [1, 0, 1]
-    jets_mod = _varlen_modality(jet_lens, "jet")
-    el_mod = _varlen_modality(el_lens, "el")
-    perm, combined_cu = torch_compute_varlen_reorder_perm([jets_mod["cu_seqlens"], el_mod["cu_seqlens"]])
-    combined_lens = combined_cu[1:] - combined_cu[:-1]
-    combined_max = int(combined_lens.max().item())
-
-    batch = {
-        "jets": jets_mod,
-        "electrons": el_mod,
-        "metadata": {
-            "combined_perm": perm,
-            "combined_cu_seqlens": combined_cu,
-            "combined_max_seqlen": torch.tensor(combined_max, dtype=torch.int32),
-        },
-    }
-    out = c(batch)
-    assert isinstance(out, VarlenTokenStream)
-    T = sum(jet_lens) + sum(el_lens)
-    assert out.tokens.shape == (T, 8)
-    torch.testing.assert_close(out.cu_seqlens, combined_cu)
-
-
-def test_varlen_no_main_modalities_raises() -> None:
-    c = _make_composer(add_cls=False)
-    with pytest.raises(RuntimeError, match="no main-stream varlen modalities"):
-        c._forward_main_varlen({"unknown": _varlen_modality([1, 1], "x")})
 
 
 # -----------------------------------------------------------------------------
@@ -415,7 +287,7 @@ class _IdentityScaler(nn.Module):
         self.name = name
         self.log = log
 
-    def forward(self, batch: dict) -> dict:
+    def forward(self, batch: ModelInputs) -> ModelInputs:
         self.log.append(self.name)
         return batch
 
@@ -424,17 +296,14 @@ def test_nn_scalers_require_source_name() -> None:
     log: list[str] = []
     c = _make_composer(nn_scalers={"ttH": _IdentityScaler("ttH", log)})
     with pytest.raises(ValueError, match="per-source nn_scalers"):
-        c({"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 1, "el")})
+        c(_batch(jets=[2], electrons=[1]))
 
 
 def test_nn_scalers_unknown_source_raises_with_known_list() -> None:
     log: list[str] = []
     c = _make_composer(nn_scalers={"ttH": _IdentityScaler("ttH", log), "tt": _IdentityScaler("tt", log)})
     with pytest.raises(KeyError, match="ttH"):
-        c(
-            {"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 1, "el")},
-            source_name="not_a_source",
-        )
+        c(replace(_batch(jets=[2], electrons=[1]), source_name="not_a_source"))
 
 
 def test_nn_scalers_only_active_source_runs() -> None:
@@ -442,17 +311,17 @@ def test_nn_scalers_only_active_source_runs() -> None:
     log: list[str] = []
     c = _make_composer(nn_scalers={"ttH": _IdentityScaler("ttH", log), "tt": _IdentityScaler("tt", log)})
     c.eval()
-    batch = {"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 1, "el")}
-    _ = c(batch, source_name="ttH")
+    batch = _batch(jets=[2], electrons=[1])
+    _ = c(replace(batch, source_name="ttH"))
     assert log == ["ttH"]
-    _ = c(batch, source_name="tt")
+    _ = c(replace(batch, source_name="tt"))
     assert log == ["ttH", "tt"]
 
 
 def test_no_nn_scalers_means_source_name_optional() -> None:
     c = _make_composer(nn_scalers=None)
     c.eval()
-    _ = c({"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 1, "el")})
+    _ = c(_batch(jets=[2], electrons=[1]))
 
 
 # -----------------------------------------------------------------------------
@@ -461,17 +330,18 @@ def test_no_nn_scalers_means_source_name_optional() -> None:
 
 
 def test_flat_only_path_empty_main_stream() -> None:
-    """A composer with only side embedders emits an empty `(B, 0, D)` main and
-    routes the side tokens normally."""
+    """A composer with only side embedders emits a main stream of `B` events without
+    tokens and routes the side tokens normally."""
     side_only = Composer(
         embedders={"events": EventEmbedder(fields=[FieldSpec(name="njets", kind="continuous")], dim=4)},
         dim=4,
         add_cls=True,
     )
     side_only.eval()
-    out = side_only({"events": {"njets": torch.tensor([1.0, 2.0, 3.0])}})
-    assert out.tokens.shape == (3, 0, 4)
-    assert out.valid.shape == (3, 0)
+    out = side_only(ModelInputs({"events": ModalityInputs({"njets": torch.tensor([1.0, 2.0, 3.0])})}))
+    assert out.tokens.shape == (0, 4)
+    assert out.cu_seqlens.tolist() == [0, 0, 0, 0]
+    assert out.max_seqlen == 0
     assert out.side is not None
     # side has 1 cls + 1 event token
     assert out.side.tokens.shape == (3, 2, 4)
@@ -485,7 +355,7 @@ def test_flat_only_empty_batch_raises() -> None:
         dim=4,
     )
     with pytest.raises(RuntimeError, match="no side modalities"):
-        side_only({})
+        side_only(ModelInputs({}))
 
 
 # -----------------------------------------------------------------------------
@@ -504,10 +374,8 @@ def test_projection_linear_when_dims_mismatch() -> None:
     """When an embedder's out_dim != composer dim, a Linear is inserted."""
 
     class _OddDimEmb(nn.Module):
-        provides_kinematics = False
         is_side_tokens = False
         out_dim = 5
-        emit_kinematics = False
 
         def __init__(self) -> None:
             super().__init__()
@@ -544,16 +412,16 @@ def test_composer_aux_round_trip_carries_state() -> None:
 
 
 # -----------------------------------------------------------------------------
-# end-to-end dense forward shape + cls broadcast
+# side token values and order
 # -----------------------------------------------------------------------------
 
 
-def test_e2e_dense_cls_broadcasts_to_batch() -> None:
+def test_cls_broadcasts_to_batch() -> None:
     """The cls parameter is `(1, 1, D)` and should broadcast to `(B, 1, D)` in side."""
     c = _make_composer(add_cls=True, n_registers=0)
     c.eval()
     B = 5
-    out = c({"jets": _dense_modality(B, 3, "jet"), "electrons": _dense_modality(B, 1, "el")})
+    out = c(_batch(jets=[3] * B, electrons=[1] * B))
     assert out.side is not None
     cls_s, cls_e = out.side.slices["cls"]
     # each event sees the same cls vector
@@ -562,144 +430,18 @@ def test_e2e_dense_cls_broadcasts_to_batch() -> None:
         torch.testing.assert_close(cls_per_event[b], cls_per_event[0])
 
 
-def test_dense_kinematics_zero_filled_for_non_kinematic_embedder() -> None:
-    """`needs_kinematics=True` + an embedder that doesn't `provides_kinematics`
-    (e.g. EventEmbedder side-tokens) results in zero-filled `kinematics` and
-    `has_kin=False`. The main-stream contract is that every token in the
-    concatenated kin array has the same `(T,4)` shape, even if some came from
-    kinematics-less sources.
-
-    Setup: one bare ParticleEmbedder (kinematic) + a side EventEmbedder so the
-    main stream is just jets but the kinematics propagation still has to work.
-    """
-    embedders = {
-        "jets": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, add_cls=False, needs_kinematics=True)  # type: ignore[arg-type]
-    c.eval()
-    out = c({"jets": _bare_dense_modality(2, 3)})
-    assert out.kinematics is not None
-    assert out.kinematics.shape == (2, 3, 4)
-    # has_kin should be all-True since the only modality provides kinematics
-    assert out.has_kin is not None
-    assert out.has_kin.all()
-
-
-# -----------------------------------------------------------------------------
-# Edge cases: single embedder, layout type preservation, source_name passthrough
-# -----------------------------------------------------------------------------
-
-
-def test_composer_single_main_embedder_no_concat_path() -> None:
-    """A composer with exactly one main embedder still routes through the
-    `_concat_dense` path, which must handle a single-element list correctly.
-    """
-    c = Composer(
-        embedders={
-            "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        },
-        dim=8,
-        add_cls=False,
-    )
-    c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet")})
-    assert isinstance(out, DenseTokenStream)
-    assert out.tokens.shape == (2, 3, 8)
-
-
-def test_composer_dense_forward_returns_dense_stream() -> None:
-    """Type preservation: dense input -> DenseTokenStream output."""
-    c = _make_composer(add_cls=False)
-    c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")})
-    assert isinstance(out, DenseTokenStream)
-    assert out.layout == "dense"
-
-
-def test_composer_varlen_forward_returns_varlen_stream() -> None:
-    """Type preservation: varlen input -> VarlenTokenStream output."""
-    from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
-
-    c = _make_composer(add_cls=False)
-    c.eval()
-    jets_mod = _varlen_modality([2, 1], "jet")
-    el_mod = _varlen_modality([1, 0], "el")
-    perm, combined_cu = torch_compute_varlen_reorder_perm([jets_mod["cu_seqlens"], el_mod["cu_seqlens"]])
-    combined_lens = combined_cu[1:] - combined_cu[:-1]
-    combined_max = int(combined_lens.max().item()) if combined_lens.numel() > 0 else 0
-
-    out = c(
-        {
-            "jets": jets_mod,
-            "electrons": el_mod,
-            "metadata": {
-                "combined_perm": perm,
-                "combined_cu_seqlens": combined_cu,
-                "combined_max_seqlen": torch.tensor(combined_max, dtype=torch.int32),
-            },
-        }
-    )
-    assert isinstance(out, VarlenTokenStream)
-    assert out.layout == "varlen"
-
-
-def test_composer_no_nn_scalers_source_name_argument_is_inert() -> None:
-    """When `nn_scalers=None`, passing `source_name` to forward should NOT
+def test_composer_no_nn_scalers_source_name_is_inert() -> None:
+    """When `nn_scalers=None`, a batch with a `source_name` should NOT
     crash - it's simply ignored at the top, but it MAY still be propagated to
     per-source embedders (categorical, quantile_piecewise). Verify the
     no-scalers, no-per-source-field case is a true no-op.
     """
     c = _make_composer(nn_scalers=None, add_cls=False)
     c.eval()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")}
+    batch = _batch(jets=[3, 2], electrons=[1, 0])
     out_no_name = c(batch)
-    out_with_name = c(batch, source_name="anything")
+    out_with_name = c(replace(batch, source_name="anything"))
     torch.testing.assert_close(out_no_name.tokens, out_with_name.tokens)
-
-
-def test_composer_empty_batch_dense() -> None:
-    """B=0 batch produces (0, sum_N, D) main stream."""
-    c = _make_composer(add_cls=False)
-    c.eval()
-    batch = {
-        "jets": {
-            "jet_pt": torch.zeros(0, 3),
-            "jet_eta": torch.zeros(0, 3),
-            "jet_phi": torch.zeros(0, 3),
-            "jet_mass": torch.zeros(0, 3),
-            "valid": torch.zeros(0, 3, dtype=torch.bool),
-        },
-        "electrons": {
-            "el_pt": torch.zeros(0, 2),
-            "el_eta": torch.zeros(0, 2),
-            "el_phi": torch.zeros(0, 2),
-            "el_mass": torch.zeros(0, 2),
-            "valid": torch.zeros(0, 2, dtype=torch.bool),
-        },
-    }
-    out = c(batch)
-    assert out.tokens.shape == (0, 5, 8)
-    assert out.batch_size == 0
-
-
-def test_composer_dense_kinematics_concat_aligns_with_tokens() -> None:
-    """When `needs_kinematics=True` the kinematics tensor and tokens tensor
-    must have the same `(B, sum_N)` shape after concat across all modalities.
-    """
-    embedders = {
-        "jets": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
-        "electrons": ParticleEmbedder(fields=_bare_particle_fields(), dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, add_cls=False, needs_kinematics=True)  # type: ignore[arg-type]
-    c.eval()
-    batch = {
-        "jets": _bare_dense_modality(2, 3),
-        "electrons": _bare_dense_modality(2, 2),
-    }
-    out = c(batch)
-    assert out.tokens.shape[0] == out.kinematics.shape[0]
-    assert out.tokens.shape[1] == out.kinematics.shape[1]  # 5 == 5
-    assert out.kinematics.shape[-1] == 4
 
 
 def test_composer_modality_id_matches_yaml_order_for_side_too() -> None:
@@ -708,12 +450,7 @@ def test_composer_modality_id_matches_yaml_order_for_side_too() -> None:
     """
     c = _make_composer(add_cls=False, with_event=True)
     c.eval()
-    batch = {
-        "jets": _dense_modality(2, 1, "jet"),
-        "electrons": _dense_modality(2, 1, "el"),
-        "events": {"njets": torch.tensor([1.0, 2.0])},
-    }
-    out = c(batch)
+    out = c(_batch(jets=[1, 1], electrons=[1, 1], njets=[1.0, 2.0]))
     assert out.side is not None
     es, ee = out.side.slices["events"]
     assert (out.side.modality_ids[:, es:ee] == 2).all()
@@ -724,13 +461,7 @@ def test_composer_with_cls_and_events_in_correct_side_order() -> None:
     Each gets the right slot in `slices` and the right modality_id."""
     c = _make_composer(add_cls=True, n_registers=2, with_event=True)
     c.eval()
-    out = c(
-        {
-            "jets": _dense_modality(1, 1, "jet"),
-            "electrons": _dense_modality(1, 1, "el"),
-            "events": {"njets": torch.tensor([3.0])},
-        }
-    )
+    out = c(_batch(jets=[1], electrons=[1], njets=[3.0]))
     # 2 registers + 1 cls + 1 event token = 4 side tokens
     assert out.side is not None
     assert out.side.tokens.shape == (1, 4, 8)
@@ -762,37 +493,16 @@ def test_composer_aux_persisted_state_reused() -> None:
 
 
 def test_composer_does_not_mutate_input_batch_top_level() -> None:
-    """The composer should NOT mutate the caller's batch dict at the top level
+    """The composer should NOT mutate the modalities of the caller's batch
     (modalities can be transformed in-place under the hood, but the top-level
     dict should remain stable so callers can introspect later)."""
     c = _make_composer(add_cls=False)
     c.eval()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 1, "el")}
-    keys_before = set(batch.keys())
+    batch = _batch(jets=[3, 2], electrons=[1, 0])
+    keys_before = set(batch.modalities)
     _ = c(batch)
-    keys_after = set(batch.keys())
+    keys_after = set(batch.modalities)
     assert keys_before == keys_after
-
-
-def test_composer_expected_max_tokens_uses_per_modality_keys() -> None:
-    """A cap on jets shouldn't affect the electrons-only count."""
-    c = _make_composer(expected_max_tokens={"jets": 3, "electrons": 2}, add_cls=False)
-    c.eval()
-    batch = {"jets": _dense_modality(1, 2, "jet"), "electrons": _dense_modality(1, 2, "el")}
-    out = c(batch)
-    assert out.tokens.shape == (1, 4, 8)
-
-
-def test_composer_concat_dense_propagates_modality_ids_across_concat() -> None:
-    """In the concatenated stream the modality_ids tensor must reflect the
-    per-modality ID stamping done by `_tag_dense`.
-    """
-    c = _make_composer(add_cls=False)
-    c.eval()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")}
-    out = c(batch)
-    expected_mids = torch.tensor([[0, 0, 0, 1, 1]] * 2)
-    torch.testing.assert_close(out.modality_ids, expected_mids)
 
 
 # -----------------------------------------------------------------------------
@@ -847,7 +557,7 @@ def test_composer_field_attention_pool_missing_modality_query_raises() -> None:
         Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
 
 
-def test_composer_with_field_attention_pool_dense_forward_shape() -> None:
+def test_composer_with_field_attention_pool_forward_shape() -> None:
     """Token count per modality is unchanged: F collapses inside the pool."""
     pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
     embedders: dict[str, nn.Module] = {
@@ -856,45 +566,14 @@ def test_composer_with_field_attention_pool_dense_forward_shape() -> None:
     }
     c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
     c.eval()
-    out = c({"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")})
-    assert out.tokens.shape == (2, 5, 8)
-    assert (out.modality_ids[:, :3] == 0).all()
-    assert (out.modality_ids[:, 3:] == 1).all()
 
+    out = c(_batch(jets=[2, 1, 3], electrons=[1, 0, 1]))
+    assert out.tokens.shape == (8, 8)
+    assert out.modality_ids.tolist() == [0, 0, 1, 0, 0, 0, 0, 1]
 
-def test_composer_with_field_attention_pool_varlen_forward_shape() -> None:
-    from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
-
-    pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-    c.eval()
-
-    jet_lens = [2, 1, 3]
-    el_lens = [1, 0, 1]
-    jets_mod = _varlen_modality(jet_lens, "jet")
-    el_mod = _varlen_modality(el_lens, "el")
-    perm, combined_cu = torch_compute_varlen_reorder_perm([jets_mod["cu_seqlens"], el_mod["cu_seqlens"]])
-    combined_lens = combined_cu[1:] - combined_cu[:-1]
-    combined_max = int(combined_lens.max().item())
-
-    batch = {
-        "jets": jets_mod,
-        "electrons": el_mod,
-        "metadata": {
-            "combined_perm": perm,
-            "combined_cu_seqlens": combined_cu,
-            "combined_max_seqlen": torch.tensor(combined_max, dtype=torch.int32),
-        },
-    }
-    out = c(batch)
-    assert isinstance(out, VarlenTokenStream)
-    T = sum(jet_lens) + sum(el_lens)
-    assert out.tokens.shape == (T, 8)
-    torch.testing.assert_close(out.cu_seqlens, combined_cu)
+    # no electron in the whole batch
+    out = c(_batch(jets=[2, 1, 3], electrons=[0, 0, 0]))
+    assert out.tokens.shape == (6, 8)
 
 
 def test_composer_with_field_attention_pool_event_side_routes() -> None:
@@ -916,12 +595,7 @@ def test_composer_with_field_attention_pool_event_side_routes() -> None:
     c.eval()
     assert "events" in c._pool_routed
 
-    out = c(
-        {
-            "jets": _dense_modality(2, 3, "jet"),
-            "events": {"njets": torch.tensor([3.0, 5.0]), "met": torch.tensor([100.0, 50.0])},
-        }
-    )
+    out = c(_batch(jets=[3, 2], njets=[3.0, 5.0], met=[100.0, 50.0]))
     assert out.side is not None
     es, ee = out.side.slices["events"]
     assert ee - es == 1
@@ -947,7 +621,7 @@ def test_composer_field_attention_pool_changes_main_token_values() -> None:
     c_with_pool = Composer(embedders=embedders_with_pool, dim=8, field_attention_pool=pool, add_cls=False)
     c_with_pool.eval()
 
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")}
+    batch = _batch(jets=[3, 2], electrons=[2, 2])
     out_no = c_no_pool(batch)
     out_pool = c_with_pool(batch)
     assert out_no.tokens.shape == out_pool.tokens.shape
@@ -964,7 +638,7 @@ def test_composer_with_field_attention_pool_gradient_flow() -> None:
     }
     c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
     c.train()
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")}
+    batch = _batch(jets=[3, 2], electrons=[2, 2])
     out = c(batch)
     out.tokens.sum().backward()
 
@@ -994,7 +668,7 @@ def test_composer_field_attention_pool_null_matches_legacy_path() -> None:
     c_explicit_none = Composer(embedders=embedders, dim=8, field_attention_pool=None, add_cls=False)
     c_explicit_none.eval()
 
-    batch = {"jets": _dense_modality(2, 3, "jet"), "electrons": _dense_modality(2, 2, "el")}
+    batch = _batch(jets=[3, 2], electrons=[2, 2])
     out_default = c_default(batch)
     out_explicit = c_explicit_none(batch)
     torch.testing.assert_close(out_default.tokens, out_explicit.tokens)
@@ -1039,12 +713,14 @@ def test_build_composer_parses_field_attention_pool_yaml() -> None:
             "ff_block": "SwiGLU",
             "ff_mult": 2.0,
             "norm_type": "RMSNorm",
+            "talking_heads": True,
         },
     }
     composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
     assert composer.field_attention_pool is not None
     assert composer.field_attention_pool.dim == 8
     assert composer.field_attention_pool.ffs is not None
+    assert any("talking_pre" in name for name, _ in composer.field_attention_pool.named_parameters())
     # jets has 4 fields -> gets routed through the pool
     assert "jets" in composer._pool_routed
     # row query exists for jets

@@ -10,6 +10,7 @@ from torch import nn
 from seesawml.models.tasks.base import Task
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.monitoring.trackers import TrackerTask
+from seesawml.training.batch import SourceBatchView
 from seesawml.utils.logging import logger
 
 
@@ -194,19 +195,13 @@ class TrackerRunner:
             )
 
     def bind_model(self, model: nn.Module) -> None:
-        """Give the trackers the backbone, the tasks and the names of the sources and modalities.
+        """Give the trackers the backbone, the tasks and the names of the sources.
 
         Parameters
         ----------
         model : nn.Module
             The backbone that the trackers read the names from.
         """
-        composer = getattr(model, "composer", None)
-        modality_registry: dict[str, int] = (
-            dict(composer.modality_registry) if composer is not None and hasattr(composer, "modality_registry") else {}
-        )
-        modality_id_to_name: dict[int, str] = {idx: name for name, idx in modality_registry.items()}
-
         # per-name index -> source name
         source_index_to_name = {idx: name for name, idx in getattr(model, "source_name_to_index", {}).items()}
 
@@ -214,7 +209,6 @@ class TrackerRunner:
             tracker.bind_model(model)
             tracker.bind_tasks(self.tasks)
             tracker.bind_source_names(source_index_to_name)
-            tracker.bind_modality_names(modality_id_to_name)
 
     def task_name_of(self, tracker: Any) -> str:
         """Return the name of the task whose logits a tracker reads.
@@ -274,15 +268,15 @@ class TrackerRunner:
 
         return active
 
-    def update(self, logits: dict[str, torch.Tensor], view: Any) -> None:
+    def update(self, logits: dict[str, torch.Tensor], view: SourceBatchView) -> None:
         """Hand the logits of one source batch to the trackers of this evaluation.
 
         Parameters
         ----------
         logits : dict[str, torch.Tensor]
             The logits of every task of the model.
-        view : Any
-            The `SourceBatchView` of the batch.
+        view : SourceBatchView
+            The batch that the logits belong to.
         """
         # the composed logits `(B, K)` of each classifier, their softmax is the physical posterior
         composed: dict[str, torch.Tensor] = {}
@@ -295,7 +289,7 @@ class TrackerRunner:
                     if manager.log_class_weight.device != logits[task_name].device:
                         manager.to(logits[task_name].device)
 
-                    composed[task_name] = manager(logits, view.source_name_indices.long().view(-1)).detach()
+                    composed[task_name] = manager(logits, view.source_index).detach()
 
                 task_logits = composed[task_name]
                 # a `Binary*` tracker reads one logit, the log-odds of class 1 against class 0
@@ -311,7 +305,7 @@ class TrackerRunner:
 
             tracker.update(task_logits, view)
 
-    def _remove_class_weights(self, task_name: str, task_logits: torch.Tensor, view: Any) -> torch.Tensor:
+    def _remove_class_weights(self, task_name: str, task_logits: torch.Tensor, view: SourceBatchView) -> torch.Tensor:
         """Return the classifier logits without the class weights of its loss.
 
         Parameters
@@ -320,8 +314,8 @@ class TrackerRunner:
             Name of the classifier task.
         task_logits : torch.Tensor
             The logits of the classifier, `(B, K)`.
-        view : Any
-            The `SourceBatchView` of the batch.
+        view : SourceBatchView
+            The batch that the logits belong to.
 
         Returns
         -------
@@ -335,7 +329,7 @@ class TrackerRunner:
         per_source = getattr(classifier, "per_source_class_weight", None)
         manual = getattr(classifier, "manual_class_weight", None)
         if per_source is not None:
-            class_weight = per_source[view.source_name_indices.long().view(-1)]
+            class_weight = per_source[view.source_index]
         elif manual is not None:
             class_weight = manual.to(task_logits.device).expand_as(task_logits)
         else:

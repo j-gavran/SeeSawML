@@ -442,8 +442,8 @@ def _flash_attn_varlen_forward(
     seqlen_q_rounded = math.ceil(max(max_seqlen_q, 1) / 128) * 128
     # zeros, not empty: the kernel only writes the real query rows and a custom op must return deterministic outputs
     lse = torch.zeros((batch * nheads, seqlen_q_rounded), device=q.device, dtype=torch.float32)
-    # custom-op outputs must have the layout the fake kernel predicts: always contiguous
-    out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
+    # also zeros, for the filler rows after the last sequence, and always contiguous, as the fake kernel predicts
+    out = torch.zeros(q.shape, dtype=q.dtype, device=q.device)
 
     has_bias = bias is not None
     bias_strides = (

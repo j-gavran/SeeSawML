@@ -3,7 +3,7 @@
 Covers:
   - derive_energy_from_mass (known values, massless limit, high-eta)
   - ParticleFeatureCalculator helper methods (_log_clamp, _signed_log1p, _wrap_delta_phi)
-  - PairwiseFeaturesCalculator (shapes, individual quantities, masking, ONNX compat)
+  - PairwiseFeaturesCalculator (shapes, individual quantities, masking)
   - PairwiseFeaturesEmbedder (shapes, pipelines)
 """
 
@@ -14,18 +14,17 @@ from typing import Any
 
 import pytest
 import torch
-from seesawml.models.attention.attend import Attend
+import torch.nn.functional as F
+from seesawml.models.attention.attend import VarlenAttend
 from seesawml.models.attention.particle_attention.ftag import FTagPairwiseFeatures
 from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
 from seesawml.models.attention.particle_attention.pairwise_features import (
     PairwiseFeaturesCalculator,
     PairwiseFeaturesEmbedder,
     ParticleFeatureCalculator,
-    _tril_pair_indices_traced,
-    count_valid_pairs,
+    _tril_row_col,
     derive_energy_from_mass,
-    enumerate_valid_pairs,
-    tril_pair_indices,
+    enumerate_pairs,
 )
 from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
 from torch import nn
@@ -52,6 +51,60 @@ def _make_kinematics(
     mask = torch.zeros(B, N, dtype=torch.bool)
     mask[:, -1] = True
     return pt, eta, phi, energy, mask
+
+
+def all_pairs(
+    batch_size: int, num_tokens: int, device: torch.device | None = None
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the batch, row and column index of every lower-triangle pair of `num_tokens` tokens, diagonal included."""
+    row, col = torch.tril_indices(num_tokens, num_tokens, device=device)
+    batch_idx = torch.arange(batch_size, device=device).repeat_interleave(len(row))
+    return batch_idx, row.repeat(batch_size), col.repeat(batch_size)
+
+
+def pair_matrix(
+    calc: PairwiseFeaturesCalculator,
+    pt: torch.Tensor,
+    eta: torch.Tensor,
+    phi: torch.Tensor,
+    energy: torch.Tensor,
+    mask: torch.Tensor,
+    **inputs: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the `(B, N, N, C)` features of every pair and the `(B, N, N)` mask of the pairs with a masked token.
+
+    The calculator gives the rows of the lower triangle, mirrored here into the upper one.
+    """
+    b, n = mask.shape
+    batch_idx, row_idx, col_idx = all_pairs(b, n, mask.device)
+    rows, row_mask = calc(pt, eta, phi, energy, mask, batch_idx, row_idx, col_idx, **inputs)
+
+    features = rows.new_zeros(b, n, n, rows.shape[-1])
+    pair_mask = row_mask.new_zeros(b, n, n)
+    for i, j in ((row_idx, col_idx), (col_idx, row_idx)):
+        features[batch_idx, i, j] = rows
+        pair_mask[batch_idx, i, j] = row_mask
+
+    return features, pair_mask
+
+
+def matrix_bias(
+    embedder: PairwiseFeaturesEmbedder, features: torch.Tensor, channel_gate: torch.Tensor | None = None
+) -> list[torch.Tensor]:
+    """Return the `(B, H, N, N)` bias of each layer with every entry of the `(B, N, N, C)` matrix embedded alone.
+
+    A reference for `PairwiseFeaturesEmbedder.forward`, which embeds the lower triangle of the real pairs and
+    mirrors it. Here no pair is masked. The embedder must be in eval mode, where its input norm applies the
+    running statistics to each entry, and `channel_gate` keeps the gated entries at zero.
+    """
+    b, n, _, c = features.shape
+    rows = features.reshape(-1, c)
+    if embedder.input_norm is not None:
+        keep = torch.ones_like(rows, dtype=torch.bool) if channel_gate is None else channel_gate.reshape(-1, c)
+        rows = embedder.input_norm(rows, keep)
+
+    h = embedder.shared_lin(rows)
+    return [projected.reshape(b, n, n, -1).permute(0, 3, 1, 2) for projected in embedder._layer_projections(h)]
 
 
 # ===================================================================
@@ -195,23 +248,8 @@ def test_feature_count(quantities: list[str] | None, expected_count: int) -> Non
     torch.manual_seed(42)
     calc = PairwiseFeaturesCalculator(quantities=quantities)
     pt, eta, phi, energy, mask = _make_kinematics(B=2, N=4)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     assert features.shape[-1] == expected_count, f"Expected {expected_count} features, got {features.shape[-1]}"
-
-
-# ===================================================================
-# PairwiseFeaturesCalculator.forward - output shapes
-# ===================================================================
-def test_output_shapes() -> None:
-    """features: (B,N,N,C), pair_mask: (B,N,N)."""
-    torch.manual_seed(42)
-    calc = PairwiseFeaturesCalculator(quantities=["delta_r", "kt", "z", "m2"])
-    pt, eta, phi, energy, mask = _make_kinematics()
-    features, pair_mask = calc(pt, eta, phi, energy, mask)
-
-    assert features.shape == (B, N, N, 4)
-    assert pair_mask.shape == (B, N, N)
-    assert pair_mask.dtype == torch.bool
 
 
 # ===================================================================
@@ -230,7 +268,7 @@ def test_delta_r_known_geometry() -> None:
     mask = torch.zeros(1, 2, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["delta_r"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     # features: (1, 2, 2, 1)
     # Off-diagonal [0,1] and [1,0] should both be ~0.5
     delta_r_01 = features[0, 0, 1, 0]
@@ -259,12 +297,12 @@ def test_kt_known_values() -> None:
 
     # Get delta_r first
     calc_dr = PairwiseFeaturesCalculator(quantities=["delta_r"], use_log=False, epsilon=1e-10)
-    dr_feat, _ = calc_dr(pt, eta, phi, energy, mask)
+    dr_feat, _ = pair_matrix(calc_dr, pt, eta, phi, energy, mask)
     delta_r = dr_feat[0, 0, 1, 0].item()
 
     # kt with use_log=False
     calc_kt = PairwiseFeaturesCalculator(quantities=["kt"], use_log=False, epsilon=1e-10)
-    kt_feat, _ = calc_kt(pt, eta, phi, energy, mask)
+    kt_feat, _ = pair_matrix(calc_kt, pt, eta, phi, energy, mask)
     kt_01 = kt_feat[0, 0, 1, 0].item()
 
     expected_kt = min(30.0, 50.0) * delta_r
@@ -285,7 +323,7 @@ def test_z_known_values() -> None:
 
     eps = 1e-10
     calc = PairwiseFeaturesCalculator(quantities=["z"], use_log=False, epsilon=eps)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     z_01 = features[0, 0, 1, 0].item()
 
     expected_z = 30.0 / (30.0 + 50.0 + eps)
@@ -311,7 +349,7 @@ def test_m2_back_to_back() -> None:
     mask = torch.zeros(1, 2, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     m2_01 = features[0, 0, 1, 0].item()
 
     # sum_E = 100, sum_px = 50 + (-50) = 0, sum_py = 0, sum_pz = 0
@@ -337,7 +375,7 @@ def test_m2_spacelike_and_log() -> None:
 
     # use_log=False: raw m^2
     calc_raw = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, epsilon=1e-10)
-    feat_raw, _ = calc_raw(pt, eta, phi, energy, mask)
+    feat_raw, _ = pair_matrix(calc_raw, pt, eta, phi, energy, mask)
     m2_raw = feat_raw[0, 0, 1, 0].item()
     # For nearly collinear massless particles, m^2 should be small positive
     # (2*pt_i*pt_j*(1-cos(dphi)) for eta=0, same pt)
@@ -345,18 +383,16 @@ def test_m2_spacelike_and_log() -> None:
 
     # use_log=True: log1p(clamp(m^2, eps))
     calc_log = PairwiseFeaturesCalculator(quantities=["m2"], use_log=True, epsilon=1e-10)
-    feat_log, _ = calc_log(pt, eta, phi, energy, mask)
+    feat_log, _ = pair_matrix(calc_log, pt, eta, phi, energy, mask)
     m2_log = feat_log[0, 0, 1, 0].item()
     assert m2_log > 0.0, "log1p of clamped positive m^2 should be > 0"
 
 
-@pytest.mark.parametrize("onnx_path", [False, True])
-def test_m2_of_a_light_particle_with_itself_in_float64(onnx_path: bool) -> None:
+def test_m2_of_a_light_particle_with_itself_in_float64() -> None:
     """An electron of tens of GeV in MeV: its pair with itself has m^2 = 4 m_e^2 ~ 1 MeV^2.
 
     That is far below the float32 rounding of E^2 ~ 1e10 MeV^2, so in float32 the channel is rounding noise. In
-    float64, with the energy derived from the rest mass in float64, the pair path and the full matrix of the ONNX
-    export both give 4 m^2.
+    float64, with the energy derived from the rest mass in float64, the pair gives 4 m^2.
     """
     mass = 0.51099895
     pt = torch.tensor([[50000.0, 80000.0]])  # float32, as a batch holds them
@@ -366,8 +402,7 @@ def test_m2_of_a_light_particle_with_itself_in_float64(onnx_path: bool) -> None:
     energy = derive_energy_from_mass(pt.double(), eta.double(), mass)
 
     calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, kinematics_dtype=torch.float64)
-    calc._force_is_in_onnx_export = onnx_path
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
 
     assert features.dtype == torch.float32
     for index in range(2):
@@ -391,7 +426,7 @@ def test_m_t_of_a_pair_aligned_in_phi_in_float64() -> None:
     mask = torch.zeros(1, 2, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["m_t"], use_log=False, kinematics_dtype=torch.float64)
-    m_t_sq = calc(pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
+    m_t_sq = pair_matrix(calc, pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
 
     # the phi of the batch is float32, so the exact value is of the float32 angles
     dphi = phi[0, 0].item() - phi[0, 1].item()
@@ -399,8 +434,7 @@ def test_m_t_of_a_pair_aligned_in_phi_in_float64() -> None:
     assert m_t_sq == pytest.approx(exact, rel=1e-4)
 
 
-@pytest.mark.parametrize("onnx_path", [False, True])
-def test_m2_of_a_light_pair_aligned_in_phi_in_float64(onnx_path: bool) -> None:
+def test_m2_of_a_light_pair_aligned_in_phi_in_float64() -> None:
     """Two electrons 0.001 apart in phi: a float32 cos(dphi) is a few roundings of cos near 1, 2 sin^2(dphi/2) is not."""
     mass = 0.51099895
     pt = torch.tensor([[50000.0, 40000.0]])
@@ -410,8 +444,7 @@ def test_m2_of_a_light_pair_aligned_in_phi_in_float64(onnx_path: bool) -> None:
     energy = derive_energy_from_mass(pt.double(), eta.double(), mass)
 
     calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, kinematics_dtype=torch.float64)
-    calc._force_is_in_onnx_export = onnx_path
-    m2 = calc(pt, eta, phi, energy, mask)[0][0, 1, 0, 0].item()
+    m2 = pair_matrix(calc, pt, eta, phi, energy, mask)[0][0, 1, 0, 0].item()
 
     # the invariant mass of the sum in float64, of the float32 angles of the batch
     e = energy[0]
@@ -444,7 +477,7 @@ def test_transverse_mass(dphi_val: float, description: str) -> None:
     mask = torch.zeros(1, 2, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["m_t"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     m_t_sq = features[0, 0, 1, 0].item()
 
     expected = 2 * pt_i * pt_j * (1 - math.cos(dphi_val))
@@ -458,41 +491,38 @@ def test_transverse_mass(dphi_val: float, description: str) -> None:
 
 
 # ===================================================================
-# Fox-Wolfram moments - signed_log1p produces +/- values
+# Fox-Wolfram kernels
 # ===================================================================
-def test_fox_wolfram_signed() -> None:
-    """FW moments use _signed_log1p -> output has both positive and negative values."""
-    torch.manual_seed(42)
-    # Place particles at various angles to get diverse cos(theta) values
-    N_part = 6
-    pt = torch.ones(1, N_part, dtype=torch.float64) * 50.0
-    eta = torch.linspace(-2.0, 2.0, N_part, dtype=torch.float64).unsqueeze(0)
-    phi = torch.linspace(-PI, PI, N_part, dtype=torch.float64).unsqueeze(0)
-    energy = pt * torch.cosh(eta)
-    mask = torch.zeros(1, N_part, dtype=torch.bool)
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
+def test_fox_wolfram_values(order: int) -> None:
+    """`fw_l<order>` is `f = |p_i| |p_j| P_l(cos theta_ij)` of the momenta, stored as `sign(f) log(1 + |f|)`."""
+    pt, eta, phi, energy, _ = _make_kinematics(B=2, N=5, dtype=torch.float64)
+    calc = PairwiseFeaturesCalculator(quantities=[f"fw_l{order}"])
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, torch.zeros(2, 5, dtype=torch.bool))
+    stored = features[..., 0].double()
 
-    for q in ["fw_l1", "fw_l2", "fw_l3"]:
-        calc = PairwiseFeaturesCalculator(quantities=[q], use_log=True, epsilon=1e-10)
-        features, _ = calc(pt, eta, phi, energy, mask)
-        vals = features[0, :, :, 0]  # (N, N) matrix
-        # Exclude diagonal (self-interaction: cos_theta=1, always positive)
-        off_diag_mask = ~torch.eye(N_part, dtype=torch.bool)
-        off_diag = vals[off_diag_mask]
-        has_positive = (off_diag > 0).any()
-        has_negative = (off_diag < 0).any()
-        # FW l=2,3 have Legendre polynomials that can be negative for certain angles
-        # l=1 (P1 = x) should have negative values for back-to-back particles
-        assert has_positive, f"{q}: expected some positive off-diagonal values"
-        # For l=1, particles at opposite hemispheres have cos < 0
-        if q == "fw_l1":
-            assert has_negative, f"{q}: expected some negative off-diagonal values for back-to-back particles"
+    p = torch.stack([pt * torch.cos(phi), pt * torch.sin(phi), pt * torch.sinh(eta)], dim=-1)  # (B, N, 3)
+    norm = p.norm(dim=-1)
+    scale = norm.unsqueeze(2) * norm.unsqueeze(1)  # (B, N, N)
+    legendre = torch.special.legendre_polynomial_p(p @ p.transpose(1, 2) / scale, order)
+
+    torch.testing.assert_close(stored.sign() * torch.expm1(stored.abs()) / scale, legendre, atol=1e-5, rtol=0.0)
 
 
 # ===================================================================
 # PairwiseFeaturesEmbedder.forward - full pipeline output shape
 # ===================================================================
+def _random_bias(embedder: PairwiseFeaturesEmbedder, input_dim: int, b: int, n: int) -> torch.Tensor:
+    """Return a one-layer embedder's bias for random `input_dim` features on every pair of `b` events of `n` tokens."""
+    pairs = all_pairs(b, n)
+    rows = torch.randn(len(pairs[0]), input_dim)
+    bias = embedder(rows, torch.zeros(len(rows), dtype=torch.bool), *pairs, b, n)
+    assert isinstance(bias, torch.Tensor)
+    return bias
+
+
 def test_85_embedder_full_pipeline_shape() -> None:
-    """Input (B, N, N, C) -> output (B, num_heads, N, N)."""
+    """`(T, C)` rows of the pairs of `B` events of `N` tokens -> `(B, num_heads, N, N)`."""
     torch.manual_seed(42)
     input_dim = 4
     hidden_dim = 32
@@ -500,9 +530,7 @@ def test_85_embedder_full_pipeline_shape() -> None:
     embedder = PairwiseFeaturesEmbedder(input_dim, hidden_dim, num_heads)
     embedder.eval()
 
-    pairwise_features = torch.randn(B, N, N, input_dim)
-
-    out = embedder(pairwise_features)
+    out = _random_bias(embedder, input_dim, B, N)
     assert out.shape == (B, num_heads, N, N)
     assert embedder.output_dim == num_heads
 
@@ -524,7 +552,7 @@ def test_embedder_ff_block_family(activation: str) -> None:
         input_norm=True,
     ).eval()
 
-    out = embedder(torch.randn(B, N, N, 5))
+    out = _random_bias(embedder, 5, B, N)
     assert out.shape == (B, 4, N, N)
     assert torch.isfinite(out).all()
 
@@ -595,34 +623,6 @@ def test_pairwise_embedder_config_per_layer_affine() -> None:
 
 
 # ===================================================================
-# ONNX compatible mode - same output as normal mode
-# ===================================================================
-def test_onnx_compatible_matches_triangular() -> None:
-    """_forward_full_matrix ~= _forward_triangular within tolerance."""
-    torch.manual_seed(42)
-    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=6, dtype=torch.float64)
-
-    for quantities in [
-        None,
-        ["delta_r", "kt", "z"],
-        ["m2", "m_t"],
-        ["fw_l1", "fw_l2"],
-    ]:
-        calc_tri = PairwiseFeaturesCalculator(quantities=quantities, use_log=True, epsilon=1e-10)
-        calc_full = PairwiseFeaturesCalculator(quantities=quantities, use_log=True, epsilon=1e-10)
-
-        calc_full._force_is_in_onnx_export = True
-
-        feat_tri, mask_tri = calc_tri(pt, eta, phi, energy, mask)
-        feat_full, mask_full = calc_full(pt, eta, phi, energy, mask)
-
-        # Both calculators run in float32; the triangular vs full computation paths
-        # differ in op order, so per-element drift up to ~1e-6 is normal.
-        torch.testing.assert_close(feat_tri, feat_full, atol=1e-5, rtol=1e-5)
-        torch.testing.assert_close(mask_tri, mask_full)
-
-
-# ===================================================================
 # Masked particles - embeddings at masked positions are zero
 # ===================================================================
 def test_masked_particles_zero() -> None:
@@ -634,7 +634,7 @@ def test_masked_particles_zero() -> None:
     mask[0, 4] = True
 
     calc = PairwiseFeaturesCalculator(quantities=["delta_r", "kt", "z", "m2"])
-    features, pair_mask = calc(pt, eta, phi, energy, mask)
+    features, pair_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
 
     # Where pair_mask is True (either particle is padded), features should be 0
     masked_features = features[pair_mask]
@@ -685,19 +685,6 @@ def test_invalid_quantity_raises() -> None:
         PairwiseFeaturesCalculator(quantities=["not_a_feature"])
 
 
-def test_onnx_compatible_shapes() -> None:
-    """Same shape test but with onnx_compatible=True."""
-    torch.manual_seed(42)
-    calc = PairwiseFeaturesCalculator(quantities=["delta_r", "kt", "z", "m2"])
-    calc._force_is_in_onnx_export = True
-
-    pt, eta, phi, energy, mask = _make_kinematics()
-    features, pair_mask = calc(pt, eta, phi, energy, mask)
-
-    assert features.shape == (B, N, N, 4)
-    assert pair_mask.shape == (B, N, N)
-
-
 def test_m2_diagonal_self_interaction() -> None:
     """Diagonal m^2 = (2E)^2 - (2px)^2 - (2py)^2 - (2pz)^2 = 4m^2 for massive, ~0 for massless."""
     torch.manual_seed(42)
@@ -710,44 +697,9 @@ def test_m2_diagonal_self_interaction() -> None:
     mask = torch.zeros(1, 1, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["m2"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     m2_diag = features[0, 0, 0, 0].item()
     assert abs(m2_diag) < 1e-6, f"Massless self-interaction m^2 should be ~0, got {m2_diag}"
-
-
-@pytest.mark.parametrize(("num_layers", "per_layer_affine"), [(1, False), (3, True)])
-def test_onnx_embedder_matches_triangular(num_layers: int, per_layer_affine: bool) -> None:
-    """PairwiseFeaturesEmbedder: onnx_compatible matches triangular mode."""
-    torch.manual_seed(42)
-    input_dim = 4
-    hidden_dim = 32
-    num_heads = 8
-
-    # Use shared weights
-    embedder_tri = PairwiseFeaturesEmbedder(
-        input_dim, hidden_dim, num_heads, num_layers=num_layers, per_layer_affine=per_layer_affine
-    )
-    embedder_onnx = PairwiseFeaturesEmbedder(
-        input_dim, hidden_dim, num_heads, num_layers=num_layers, per_layer_affine=per_layer_affine
-    )
-    embedder_onnx._force_is_in_onnx_export = True
-    # move the scalars off their identity start, so both paths must actually apply them
-    for parameter in [*embedder_tri.layer_scales, *embedder_tri.layer_shifts]:
-        nn.init.normal_(parameter, std=0.3)
-    # Copy weights from tri to onnx
-    embedder_onnx.load_state_dict(embedder_tri.state_dict())
-    embedder_tri.eval()
-    embedder_onnx.eval()
-
-    # Use symmetric input features (as produced by PairwiseFeaturesCalculator)
-    pairwise_features = torch.randn(B, N, N, input_dim)
-    # Make symmetric: (B, N, N, C)
-    pairwise_features = (pairwise_features + pairwise_features.transpose(1, 2)) / 2
-
-    out_tri = embedder_tri(pairwise_features)
-    out_onnx = embedder_onnx(pairwise_features)
-
-    torch.testing.assert_close(out_tri, out_onnx, atol=1e-5, rtol=1e-5)
 
 
 def test_delta_r_symmetry() -> None:
@@ -757,7 +709,7 @@ def test_delta_r_symmetry() -> None:
     mask[:] = False  # no masking for this test
 
     calc = PairwiseFeaturesCalculator(quantities=["delta_r"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     dr_matrix = features[:, :, :, 0]  # (B, N, N)
 
     torch.testing.assert_close(dr_matrix, dr_matrix.transpose(1, 2), atol=1e-12, rtol=0.0)
@@ -773,32 +725,32 @@ def test_transverse_mass_collinear_zero() -> None:
     mask = torch.zeros(1, 2, dtype=torch.bool)
 
     calc = PairwiseFeaturesCalculator(quantities=["m_t"], use_log=False, epsilon=1e-10)
-    features, _ = calc(pt, eta, phi, energy, mask)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask)
     m_t_sq = features[0, 0, 1, 0].item()
 
     assert abs(m_t_sq) < 1e-10, f"Collinear m_T^2 should be ~0, got {m_t_sq}"
 
 
 # ===================================================================
-# Compact pair-row path: calculator
+# Pair rows: calculator
 # ===================================================================
 def _pair_calculator(quantities: list[str] | None = None) -> PairwiseFeaturesCalculator:
     return PairwiseFeaturesCalculator(quantities=quantities or ["delta_r", "kt", "z", "m2", "m_t"])
 
 
 def _pairs(mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Enumerate the real pairs of a `(B, N)` padding mask."""
-    valid = ~mask
-    return enumerate_valid_pairs(valid, count_valid_pairs(valid))
+    """Enumerate the real pairs of a `(B, N)` mask that pads each event at its end."""
+    lens = (~mask).sum(dim=1)
+    return enumerate_pairs(lens, int((lens * (lens + 1) // 2).sum()))
 
 
-def test_pair_forward_shapes() -> None:
-    """pair_forward returns (T, C) rows and a (T,) mask, T = sum n_b (n_b + 1) / 2 over the real tokens."""
+def test_pair_rows_shapes() -> None:
+    """The calculator returns (T, C) rows and a (T,) mask, T = sum n_b (n_b + 1) / 2 over the real tokens."""
     torch.manual_seed(42)
     pt, eta, phi, energy, mask = _make_kinematics(B=3, N=6)  # the last of 6 tokens is padded: 5 real per event
     calc = _pair_calculator()
 
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *_pairs(mask))
+    pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *_pairs(mask))
 
     num_pairs = 3 * (5 * 6 // 2)
     assert pair_features.shape == (num_pairs, 5)
@@ -807,51 +759,8 @@ def test_pair_forward_shapes() -> None:
     assert not pair_mask.any()
 
 
-@pytest.mark.parametrize("channels", ["kinematic", "met", "ftag"])
-def test_pair_forward_mirrors_to_forward(channels: str) -> None:
-    """Mirroring the pair rows reproduces forward's dense matrix exactly.
-
-    Covers the whole channel stack, since MET and ftag pairs are appended after
-    the kinematic ones and carry their own per-pair construction.
-    """
-    torch.manual_seed(42)
-    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=6)
-    mask[0, 4] = True
-
-    met = METPairwiseFeatures(quantities=["cos_dphi", "ln_m_t"]) if channels == "met" else None
-    ftag = (
-        FTagPairwiseFeatures(quantities=["ftag_min", "ftag_prod", "ftag_mass_window"], prior_weights={2: 0.85})
-        if channels == "ftag"
-        else None
-    )
-    calc = PairwiseFeaturesCalculator(quantities=["delta_r", "kt", "z", "m2", "m_t"], met=met, ftag=ftag)
-
-    extra: dict[str, torch.Tensor] = {}
-    if met is not None:
-        extra["met_features"] = torch.randn(3, 6, len(met.quantities))
-    if ftag is not None:
-        extra["flavor"] = torch.randint(-1, 7, (3, 6)).float()
-
-    dense, dense_mask = calc(pt, eta, phi, energy, mask, **extra)
-    batch_idx, row_idx, col_idx = _pairs(mask)
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, batch_idx, row_idx, col_idx, **extra)
-
-    assert pair_features.shape[-1] == len(calc.active_quantities)
-    assert not pair_mask.any()
-
-    torch.testing.assert_close(dense[batch_idx, row_idx, col_idx], pair_features, atol=0.0, rtol=0.0)
-    torch.testing.assert_close(dense[batch_idx, col_idx, row_idx], pair_features, atol=0.0, rtol=0.0)
-
-    # the rows cover every real pair, both triangles, and the padded pairs are zero
-    covered = torch.zeros_like(dense_mask)
-    covered[batch_idx, row_idx, col_idx] = True
-    covered[batch_idx, col_idx, row_idx] = True
-    assert torch.equal(covered, ~dense_mask)
-    assert torch.all(dense[dense_mask] == 0.0)
-
-
-def test_pair_forward_requires_met_and_ftag_inputs() -> None:
-    """pair_forward enforces the same channel-input guards as forward."""
+def test_pair_rows_require_met_and_ftag_inputs() -> None:
+    """The MET and the ftag channels need their per-token inputs."""
     torch.manual_seed(42)
     pt, eta, phi, energy, mask = _make_kinematics(B=2, N=4)
 
@@ -859,15 +768,15 @@ def test_pair_forward_requires_met_and_ftag_inputs() -> None:
 
     calc_met = PairwiseFeaturesCalculator(quantities=["delta_r"], met=METPairwiseFeatures(quantities=["cos_dphi"]))
     with pytest.raises(RuntimeError, match="met_features"):
-        calc_met.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        calc_met(pt, eta, phi, energy, mask, *pairs)
 
     calc_ftag = PairwiseFeaturesCalculator(quantities=["delta_r"], ftag=FTagPairwiseFeatures(quantities=["ftag_prod"]))
     with pytest.raises(RuntimeError, match="flavor"):
-        calc_ftag.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        calc_ftag(pt, eta, phi, energy, mask, *pairs)
 
 
 # ===================================================================
-# Compact pair-row path: embedder
+# Pair rows: embedder
 # ===================================================================
 def _pair_embedder(
     input_dim: int, num_heads: int = 4, num_layers: int = 1, per_layer_affine: bool = False
@@ -892,7 +801,7 @@ def _biases(out: torch.Tensor | list[torch.Tensor]) -> list[torch.Tensor]:
     return out if isinstance(out, list) else [out]
 
 
-def _compact_bias(
+def _pair_bias(
     embedder: PairwiseFeaturesEmbedder,
     calc: PairwiseFeaturesCalculator,
     pt: torch.Tensor,
@@ -901,15 +810,15 @@ def _compact_bias(
     energy: torch.Tensor,
     mask: torch.Tensor,
 ) -> torch.Tensor | list[torch.Tensor]:
-    """The compact path end to end: enumerate the real pairs, featurize them, embed them."""
+    """Build the pair bias as the model does: enumerate the real pairs, featurize them, embed them."""
     pairs = _pairs(mask)
-    pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
-    return embedder.pair_forward(pair_features, pair_mask, *pairs, mask.shape[0], mask.shape[1])
+    pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
+    return embedder(pair_features, pair_mask, *pairs, mask.shape[0], mask.shape[1])
 
 
 @pytest.mark.parametrize(("num_layers", "per_layer_affine"), [(1, False), (3, False), (3, True)])
-def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int, per_layer_affine: bool) -> None:
-    """pair_forward equals the dense path on every pair of two real particles."""
+def test_embedder_matches_the_matrix_on_real_pairs(num_layers: int, per_layer_affine: bool) -> None:
+    """The bias of each pair of two real particles is that of its features embedded on their own (`matrix_bias`)."""
     torch.manual_seed(42)
     n = 6
     pt, eta, phi, energy, mask = _make_kinematics(B=3, N=n)
@@ -919,28 +828,28 @@ def test_embedder_pair_forward_matches_dense_on_valid_pairs(num_layers: int, per
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers, per_layer_affine=per_layer_affine)
 
-    dense, dense_mask = calc(pt, eta, phi, energy, mask)
+    dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
 
     with torch.no_grad():
-        expected = _biases(embedder(dense))
-        got = _biases(_compact_bias(embedder, calc, pt, eta, phi, energy, mask))
+        expected = matrix_bias(embedder, dense)
+        got = _biases(_pair_bias(embedder, calc, pt, eta, phi, energy, mask))
 
     assert len(got) == num_layers
     valid = (~dense_mask).unsqueeze(1)  # (B, 1, N, N)
 
     for reference, bias in zip(expected, got):
         assert bias.shape == (3, embedder.output_dim, n, n)
-        # Both paths push identical rows through the same feed-forward stack,
-        # but a different number of them, so the GEMM reduction order can move
-        # the last bit. Agreement is to float32 precision, not bit-exact.
+        # Both push identical rows through the same feed-forward stack, but a
+        # different number of them, so the GEMM reduction order can move the
+        # last bit. Agreement is to float32 precision, not bit-exact.
         torch.testing.assert_close(bias * valid, reference * valid, atol=1e-6, rtol=1e-5)
-        # Padded pairs are never embedded, so they stay at zero. The dense path
-        # instead leaves the stack's bias applied to zeroed features.
+        # Padded pairs are never embedded, so they stay at zero. Embedded, they
+        # would carry the stack's bias applied to zeroed features.
         assert torch.all(bias.masked_select(~valid.expand_as(bias)) == 0.0)
         assert reference.masked_select(~valid.expand_as(reference)).abs().max() > 0.0
 
 
-def test_embedder_pair_forward_is_symmetric() -> None:
+def test_embedder_bias_is_symmetric() -> None:
     """The bias built from the lower triangle is mirrored, diagonal included."""
     torch.manual_seed(42)
     n = 7
@@ -951,7 +860,7 @@ def test_embedder_pair_forward_is_symmetric() -> None:
     embedder = _pair_embedder(len(calc.active_quantities))
 
     with torch.no_grad():
-        bias = _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
+        bias = _pair_bias(embedder, calc, pt, eta, phi, energy, mask)
 
     assert isinstance(bias, torch.Tensor)
     torch.testing.assert_close(bias, bias.transpose(-1, -2), atol=0.0, rtol=0.0)
@@ -960,8 +869,8 @@ def test_embedder_pair_forward_is_symmetric() -> None:
 
 
 @pytest.mark.parametrize("per_layer_affine", [False, True])
-def test_embedder_pair_forward_gradients_match_dense(per_layer_affine: bool) -> None:
-    """Parameter gradients agree with the dense path under a valid-pair-only loss.
+def test_embedder_gradients_match_the_matrix(per_layer_affine: bool) -> None:
+    """Parameter gradients agree with `matrix_bias` under a valid-pair-only loss.
 
     Guards the diagonal in particular: the self-interaction rows are written
     into both triangles, and folding those two writes into one scatter would
@@ -973,19 +882,17 @@ def test_embedder_pair_forward_gradients_match_dense(per_layer_affine: bool) -> 
     mask[0, 4:] = True
 
     calc = _pair_calculator()
-    dense, dense_mask = calc(pt, eta, phi, energy, mask)
+    dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
     weight = (~dense_mask).unsqueeze(1).float()
 
     embedder = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
     reference = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
     reference.load_state_dict(embedder.state_dict())
 
-    # One backward per path: the per-layer biases share the feed-forward stack,
+    # One backward each: the per-layer biases share the feed-forward stack,
     # so their graph can only be walked once.
-    sum((bias * weight).square().sum() for bias in _biases(reference(dense))).backward()
-    sum(
-        (bias * weight).square().sum() for bias in _biases(_compact_bias(embedder, calc, pt, eta, phi, energy, mask))
-    ).backward()
+    for biases in (matrix_bias(reference, dense), _biases(_pair_bias(embedder, calc, pt, eta, phi, energy, mask))):
+        torch.stack([(bias * weight).square().sum() for bias in biases]).sum().backward()
 
     for (name, expected), (_, got) in zip(reference.named_parameters(), embedder.named_parameters()):
         assert expected.grad is not None and got.grad is not None
@@ -1007,8 +914,8 @@ def test_per_layer_affine_rescales_one_shared_head() -> None:
     shared.load_state_dict(affine.state_dict(), strict=False)
 
     with torch.no_grad():
-        head_bias = _compact_bias(shared, calc, pt, eta, phi, energy, mask)
-        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+        head_bias = _pair_bias(shared, calc, pt, eta, phi, energy, mask)
+        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
 
     assert isinstance(head_bias, torch.Tensor)
     assert len(affine.head_projs) == 1
@@ -1037,8 +944,8 @@ def test_per_layer_affine_starts_as_the_shared_bias() -> None:
     assert affine_count - shared_count == 128
 
     with torch.no_grad():
-        expected = _compact_bias(shared, calc, pt, eta, phi, energy, mask)
-        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+        expected = _pair_bias(shared, calc, pt, eta, phi, energy, mask)
+        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
 
     assert len(biases) == 8
     for bias in biases:
@@ -1053,7 +960,7 @@ def test_per_layer_affine_keeps_the_autocast_dtype() -> None:
     affine = _pair_embedder(len(calc.active_quantities), num_layers=3, per_layer_affine=True)
 
     with torch.autocast("cpu", dtype=torch.bfloat16):
-        biases = _biases(_compact_bias(affine, calc, pt, eta, phi, energy, mask))
+        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
 
     for bias in biases:
         assert bias.dtype == torch.bfloat16
@@ -1086,7 +993,7 @@ def test_per_layer_affine_scalars_skip_weight_decay() -> None:
         (3, 5, "one real particle per event"),
     ],
 )
-def test_embedder_pair_forward_edge_cases(b: int, n: int, describe: str) -> None:
+def test_embedder_edge_cases(b: int, n: int, describe: str) -> None:
     """Degenerate multiplicities still produce a finite, symmetric, masked bias."""
     torch.manual_seed(42)
     pt, eta, phi, energy, mask = _make_kinematics(B=b, N=n)
@@ -1101,7 +1008,7 @@ def test_embedder_pair_forward_edge_cases(b: int, n: int, describe: str) -> None
     embedder = _pair_embedder(len(calc.active_quantities))
 
     with torch.no_grad():
-        bias = _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
+        bias = _pair_bias(embedder, calc, pt, eta, phi, energy, mask)
 
     assert isinstance(bias, torch.Tensor)
     assert bias.shape == (b, embedder.output_dim, n, n)
@@ -1112,68 +1019,74 @@ def test_embedder_pair_forward_edge_cases(b: int, n: int, describe: str) -> None
         assert torch.all(bias[0] == 0.0)
 
 
-@pytest.mark.parametrize(
-    "valid",
-    [
-        [[True, True, True, False, False], [True, False, False, False, False], [True] * 5],  # padding at the end
-        [[True, False, True, False, True], [False, True, True, False, False], [False] * 5],  # holes, an empty event
-        [[False] * 5, [False] * 5],  # nothing real at all
-    ],
-    ids=["prefix", "scattered", "empty"],
-)
-def test_enumerate_valid_pairs_matches_nonzero(valid: list[list[bool]]) -> None:
-    """Static enumeration yields exactly the lower-triangle pairs of real tokens, in `nonzero` order."""
-    valid_t = torch.tensor(valid)
-    n = valid_t.shape[1]
+def test_embedder_of_an_event_without_tokens() -> None:
+    """An event without tokens, as the one-event export sees it, gives an empty `(1, H, 0, 0)` bias."""
+    calc = _pair_calculator()
+    embedder = _pair_embedder(len(calc.active_quantities)).eval()
+    empty = torch.zeros(1, 0)
 
-    batch_idx, row_idx, col_idx = enumerate_valid_pairs(valid_t, count_valid_pairs(valid_t))
+    with torch.no_grad():
+        bias = _pair_bias(embedder, calc, empty, empty, empty, empty, torch.zeros(1, 0, dtype=torch.bool))
 
-    pair_valid = valid_t.unsqueeze(2) & valid_t.unsqueeze(1) & torch.ones(n, n, dtype=torch.bool).tril()
+    assert isinstance(bias, torch.Tensor)
+    assert bias.shape == (1, embedder.output_dim, 0, 0)
+
+
+@pytest.mark.parametrize("lens", [[3, 1, 5], [0, 2, 0, 4], [0, 0]], ids=["full", "empty-events", "nothing"])
+def test_enumerate_pairs_matches_nonzero(lens: list[int]) -> None:
+    """The enumeration yields exactly the lower-triangle pairs of each event's tokens, in `nonzero` order."""
+    lens_t = torch.tensor(lens)
+    n = max(lens)
+    valid = torch.arange(n) < lens_t.unsqueeze(1)  # (B, n), each event's tokens first
+
+    pair_valid = valid.unsqueeze(2) & valid.unsqueeze(1) & torch.ones(n, n, dtype=torch.bool).tril()
     expected = torch.nonzero(pair_valid)  # (T, 3) rows of (batch, row, col), row-major
+
+    batch_idx, row_idx, col_idx = enumerate_pairs(lens_t, len(expected))
 
     assert torch.equal(torch.stack([batch_idx, row_idx, col_idx], dim=1), expected)
 
 
-def test_enumerate_valid_pairs_compiles_once_for_any_batch() -> None:
-    """Under `dynamic=True` the batch size, token count and pair count stay symbolic: no recompile."""
+def test_enumerate_pairs_compiles_once_for_any_batch() -> None:
+    """Under `dynamic=True` the batch size and the pair count stay symbolic: no recompile."""
 
-    def pairs(valid: torch.Tensor, num_pairs: int) -> torch.Tensor:
-        return torch.stack(enumerate_valid_pairs(valid, num_pairs), dim=1)
+    def pairs(lens: torch.Tensor, num_pairs: int) -> torch.Tensor:
+        return torch.stack(enumerate_pairs(lens, num_pairs), dim=1)
 
     torch._dynamo.reset()
     compiled = torch.compile(pairs, dynamic=True, fullgraph=True, backend="eager")
     # all sizes distinct on the first call: dynamo gives equal sizes one shared symbol
     with torch._dynamo.config.patch(error_on_recompile=True):
         for b, n in ((3, 7), (4, 5), (2, 9)):
-            valid = torch.arange(n).unsqueeze(0) < torch.randint(1, n + 1, (b, 1))
-            num_pairs = count_valid_pairs(valid)
-            assert torch.equal(compiled(valid, num_pairs), pairs(valid, num_pairs))
+            lens = torch.randint(1, n + 1, (b,))
+            num_pairs = int((lens * (lens + 1) // 2).sum())
+            assert torch.equal(compiled(lens, num_pairs), pairs(lens, num_pairs))
 
     torch._dynamo.reset()
 
 
-def test_embedder_pair_forward_under_torch_compile() -> None:
+def test_embedder_under_torch_compile() -> None:
     """The compiled embedder matches eager across changing token and pair counts."""
     torch.manual_seed(42)
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities))
-    compiled = torch.compile(embedder.pair_forward, dynamic=True)
+    compiled = torch.compile(embedder.forward, dynamic=True)
 
     for n in (5, 7):
         pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
         mask[0, n - 1] = True
         pairs = _pairs(mask)
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
 
         with torch.no_grad():
-            expected = embedder.pair_forward(pair_features, pair_mask, *pairs, 2, n)
+            expected = embedder(pair_features, pair_mask, *pairs, 2, n)
             got = compiled(pair_features, pair_mask, *pairs, 2, n)
 
         torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
 
 
 def test_padded_pair_bias_does_not_reach_attention() -> None:
-    """Zeroing padded pairs is inert: attention masks those entries anyway.
+    """Zeroing padded pairs is inert: the kernels read only the pairs of each event.
 
     This is what makes skipping them safe, so it is pinned rather than assumed.
     """
@@ -1186,32 +1099,30 @@ def test_padded_pair_bias_does_not_reach_attention() -> None:
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities), num_heads=heads)
 
-    dense, dense_mask = calc(pt, eta, phi, energy, mask)
+    dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
 
     with torch.no_grad():
-        dense_bias = embedder(dense)
+        dense_bias = matrix_bias(embedder, dense)[0]
 
-    assert isinstance(dense_bias, torch.Tensor)
-
-    # Zero the padded pairs the way `pair_forward` leaves them, changing nothing
-    # else, so the comparison isolates those entries from float32 drift between
-    # the two feed-forward paths.
+    # Zero the padded pairs the way `forward` leaves them, changing nothing
+    # else, so the comparison isolates those entries.
     padded = dense_mask.unsqueeze(1).expand_as(dense_bias)
     pair_bias = dense_bias.masked_fill(padded, 0.0)
     assert not torch.equal(dense_bias, pair_bias), "the two biases must differ at padded pairs"
 
-    attend = Attend(heads=heads, dim_head=dim_head, dropout_p=0.0).eval()
-    q, k, v = (torch.randn(b, heads, n, dim_head) for _ in range(3))
-    attn_mask = dense_mask.unsqueeze(1)  # (B, 1, N, N), True = masked out
+    # the packed tokens of the two events, off CUDA the kernel is `math`
+    attend = VarlenAttend(heads=heads, dim_head=dim_head).eval()
+    q, k, v = torch.randn(3, 9, heads, dim_head)
+    cu_seqlens = torch.tensor([0, 4, 9], dtype=torch.int32)
 
     with torch.no_grad():
-        from_dense = attend(q, k, v, scale=dim_head**-0.5, mask=attn_mask, bias=dense_bias)
-        from_pairs = attend(q, k, v, scale=dim_head**-0.5, mask=attn_mask, bias=pair_bias)
+        from_dense = attend(q, k, v, dim_head**-0.5, cu_seqlens, cu_seqlens, 5, 5, bias=dense_bias)
+        from_pairs = attend(q, k, v, dim_head**-0.5, cu_seqlens, cu_seqlens, 5, 5, bias=pair_bias)
 
     torch.testing.assert_close(from_pairs, from_dense, atol=0.0, rtol=0.0)
 
 
-def test_pair_forward_does_not_recompile_per_token_count() -> None:
+def test_embedder_does_not_recompile_per_token_count() -> None:
     """The compiled graph count stays flat as the batch-max token count varies.
 
     The pair index comes from `arange` and integer math, so the token and pair
@@ -1232,14 +1143,14 @@ def test_pair_forward_does_not_recompile_per_token_count() -> None:
         return gm.forward
 
     torch._dynamo.reset()
-    compiled = torch.compile(embedder.pair_forward, dynamic=True, backend=counting_backend)
+    compiled = torch.compile(embedder.forward, dynamic=True, backend=counting_backend)
 
     token_counts = [6, 9, 5, 11, 7, 12, 8, 10]
     warmed_up = 0
     for seen, n in enumerate(token_counts, 1):
         pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
         pairs = _pairs(mask)
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
         with torch.no_grad():
             compiled(pair_features, pair_mask, *pairs, 2, n)
 
@@ -1267,8 +1178,8 @@ def test_log_kind_log_is_log_clamp_of_raw(kinematics: list[str]) -> None:
     ln_calc = PairwiseFeaturesCalculator(quantities=kinematics, log_kind="log", epsilon=eps)
 
     pairs = _pairs(mask)
-    raw, _ = raw_calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
-    ln_features, pair_mask = ln_calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
+    raw, _ = raw_calc(pt, eta, phi, energy, mask, *pairs)
+    ln_features, pair_mask = ln_calc(pt, eta, phi, energy, mask, *pairs)
 
     expected = torch.log(torch.clamp(raw, min=eps)).masked_fill(pair_mask.unsqueeze(-1), 0.0)
     torch.testing.assert_close(ln_features, expected, atol=0.0, rtol=0.0)
@@ -1285,8 +1196,8 @@ def test_log_kind_log_stretches_collinear_pairs() -> None:
     ln_calc = PairwiseFeaturesCalculator(quantities=["delta_r"], log_kind="log")
     log1p_calc = PairwiseFeaturesCalculator(quantities=["delta_r"])
 
-    ln_dr = ln_calc(pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
-    log1p_dr = log1p_calc(pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
+    ln_dr = pair_matrix(ln_calc, pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
+    log1p_dr = pair_matrix(log1p_calc, pt, eta, phi, energy, mask)[0][0, 0, 1, 0].item()
 
     assert ln_dr < -6.0, f"log(delta_r ~ 1e-3) should be ~ -6.9, got {ln_dr}"
     assert 0.0 < log1p_dr < 0.01, f"log1p leaves the collinear region ~linear, got {log1p_dr}"
@@ -1300,8 +1211,8 @@ def test_log_kind_does_not_touch_fox_wolfram() -> None:
     ln_calc = PairwiseFeaturesCalculator(quantities=["fw_l1", "fw_l2"], log_kind="log")
     log1p_calc = PairwiseFeaturesCalculator(quantities=["fw_l1", "fw_l2"])
 
-    ln_fw, _ = ln_calc(pt, eta, phi, energy, mask)
-    log1p_fw, _ = log1p_calc(pt, eta, phi, energy, mask)
+    ln_fw, _ = pair_matrix(ln_calc, pt, eta, phi, energy, mask)
+    log1p_fw, _ = pair_matrix(log1p_calc, pt, eta, phi, energy, mask)
 
     torch.testing.assert_close(ln_fw, log1p_fw, atol=0.0, rtol=0.0)
 
@@ -1471,34 +1382,17 @@ def test_met_calculator_rejects_an_unknown_log_kind() -> None:
 
 
 # ===================================================================
-# tril_pair_indices - closed form under torch.compile
+# _tril_row_col - the closed form of the lower-triangle pairs
 # ===================================================================
 @pytest.mark.parametrize("n", [0, 1, 2, 3, 7, 64, 129])
-def test_tril_pair_indices_traced_matches_torch(n: int) -> None:
-    """The closed form used under `torch.compile` reproduces `torch.tril_indices` exactly."""
-    i, j = _tril_pair_indices_traced(n, torch.device("cpu"))
+def test_tril_row_col_matches_torch(n: int) -> None:
+    """The closed form behind `enumerate_pairs` reproduces `torch.tril_indices` exactly."""
+    i, j = _tril_row_col(torch.arange(n * (n + 1) // 2))
     expected = torch.tril_indices(n, n, offset=0)
 
     assert i.dtype == expected.dtype
     assert torch.equal(i, expected[0])
     assert torch.equal(j, expected[1])
-
-
-def test_tril_pair_indices_compiles_once_for_any_token_count() -> None:
-    """Under `dynamic=True` the token count stays symbolic: no recompile when `N` changes."""
-
-    def gather_pairs(x: torch.Tensor) -> torch.Tensor:
-        i, j = tril_pair_indices(x.shape[1], x.device)
-        return x[:, i] + x[:, j]
-
-    torch._dynamo.reset()
-    compiled = torch.compile(gather_pairs, dynamic=True, fullgraph=True, backend="eager")
-    with torch._dynamo.config.patch(error_on_recompile=True):
-        for n in (16, 9, 5):
-            x = torch.randn(3, n)
-            torch.testing.assert_close(compiled(x), gather_pairs(x))
-
-    torch._dynamo.reset()
 
 
 # ===================================================================
@@ -1526,8 +1420,10 @@ def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
     rows[~gate] = 0.0
 
     embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=True).train()
+    norm = embedder.input_norm
+    assert norm is not None
     keep = ~pair_mask.unsqueeze(-1) & gate
-    out = embedder._normalise(rows, keep)
+    out = norm(rows, keep)
 
     for c in range(5):
         live = out[keep[:, c], c]
@@ -1536,8 +1432,6 @@ def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
         expected = (rows[keep[:, c], c] - rows[keep[:, c], c].mean()) / rows[keep[:, c], c].std(unbiased=False)
         torch.testing.assert_close(live, expected, atol=1e-3, rtol=1e-3)
     assert torch.equal(out[~keep], torch.zeros(int((~keep).sum())))
-    norm = embedder.input_norm
-    assert norm is not None and norm.num_batches_tracked is not None
     assert int(norm.num_batches_tracked) == 1
 
     # the bias at init is O(1) instead of O(3) with the raw MeV logs
@@ -1549,6 +1443,22 @@ def test_input_norm_standardises_the_valid_pairs_per_channel() -> None:
     assert normed.pow(2).mean().sqrt() < raw.pow(2).mean().sqrt() / 2
 
 
+def test_input_norm_evaluates_as_a_batch_norm() -> None:
+    """In evaluation the kept entries get the batch norm of PyTorch, and the dropped ones give 0."""
+    torch.manual_seed(0)
+    norm = MaskedBatchNorm1d(3).eval()
+    with torch.no_grad():
+        norm.weight.copy_(torch.tensor([0.5, 2.0, 3.0]))
+        norm.bias.copy_(torch.tensor([-1.0, 0.5, 2.0]))
+        norm.running_mean.copy_(torch.tensor([0.3, -0.2, 1.0]))
+        norm.running_var.copy_(torch.tensor([1e-5, 0.5, 4.0]))  # the first is as small as `eps`
+
+    rows = torch.randn(50, 3)
+    keep = torch.rand(50, 3) > 0.3
+    plain = F.batch_norm(rows, norm.running_mean, norm.running_var, norm.weight, norm.bias, eps=norm.eps)
+    torch.testing.assert_close(norm(rows, keep), plain.masked_fill(~keep, 0.0))
+
+
 def test_input_norm_trains_with_the_running_statistics() -> None:
     """Every training batch moves the running statistics (a cumulative average) and is then normalised
     with them, so a training and an evaluation forward of the same batch give the same output."""
@@ -1557,12 +1467,10 @@ def test_input_norm_trains_with_the_running_statistics() -> None:
     second = 5.0 + 2.0 * _mev_pair_rows(n, seed=2)
     keep = torch.ones(n, 5, dtype=torch.bool)
 
-    embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=2, input_norm=True).train()
-    embedder._normalise(first, keep)
-    trained = embedder._normalise(second, keep)
+    norm = MaskedBatchNorm1d(5).train()
+    norm(first, keep)
+    trained = norm(second, keep)
 
-    norm = embedder.input_norm
-    assert norm is not None and norm.num_batches_tracked is not None
     assert int(norm.num_batches_tracked) == 2
     torch.testing.assert_close(norm.running_mean, (first.mean(0) + second.mean(0)) / 2, atol=1e-4, rtol=1e-4)
     expected_var = (first.var(0, unbiased=False) + second.var(0, unbiased=False)) / 2
@@ -1571,73 +1479,30 @@ def test_input_norm_trains_with_the_running_statistics() -> None:
     # the second batch is not z-scored by its own statistics
     assert trained.mean(0).abs().min() > 0.3
 
-    embedder.eval()
-    with torch.no_grad():
-        evaluated = embedder._normalise(second, keep)
-    torch.testing.assert_close(trained, evaluated)
+    torch.testing.assert_close(trained, norm.eval()(second, keep))
 
 
-@pytest.mark.parametrize("masked", [True, False])
-def test_masked_batch_norm_with_running_statistics_trains_as_it_evaluates(masked: bool) -> None:
-    """`train_with_running_stats` gives the eval output in training, with and without a mask. The
-    default keeps the batch statistics in training, as the rank-3 attention norms expect."""
-    torch.manual_seed(0)
-    batches = [torch.randn(4, 3, 50) * 2.0 + 1.0, torch.randn(4, 3, 50) * 0.5 - 2.0]
-    mask = torch.ones(4, 1, 50) if masked else None
-
-    norm = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
-    for batch in batches:
-        trained = norm(batch, mask)
-    norm.eval()
-    torch.testing.assert_close(trained, norm(batches[-1], mask))
-
-    batch_norm = MaskedBatchNorm1d(3).train()
-    standardised = batch_norm(batches[-1], mask)
-    torch.testing.assert_close(standardised.mean((0, 2)), torch.zeros(3), atol=1e-5, rtol=0)
-
-
-@pytest.mark.parametrize("train_with_running_stats", [True, False])
-def test_masked_batch_norm_keeps_the_statistics_of_a_channel_without_entries(train_with_running_stats: bool) -> None:
+def test_input_norm_keeps_the_statistics_of_a_channel_without_entries() -> None:
     """A batch in which every entry of a channel is masked has no statistics for it. The channel keeps its
     running statistics instead of moving them towards a mean and a variance of 0."""
     torch.manual_seed(1)
-    batch = torch.randn(1, 2, 200) * 3.0 + 5.0
-    norm = MaskedBatchNorm1d(2, momentum=None, train_with_running_stats=train_with_running_stats).train()
-    norm(batch, torch.ones(1, 2, 200))
-    assert norm.running_mean is not None and norm.running_var is not None
+    keep = torch.ones(200, 2, dtype=torch.bool)
+    norm = MaskedBatchNorm1d(2).train()
+    norm(torch.randn(200, 2) * 3.0 + 5.0, keep)
     running_mean, running_var = norm.running_mean.clone(), norm.running_var.clone()
 
     # channel 1 has no entry in the second batch
-    second = torch.randn(1, 2, 200) * 3.0 + 5.0
-    mask = torch.ones(1, 2, 200)
-    mask[:, 1] = 0.0
-    norm(second, mask)
+    keep[:, 1] = False
+    norm(torch.randn(200, 2) * 3.0 + 5.0, keep)
 
-    torch.testing.assert_close(norm.running_mean[1], running_mean[1])
-    torch.testing.assert_close(norm.running_var[1], running_var[1])
+    assert torch.equal(norm.running_mean[1], running_mean[1])
+    assert torch.equal(norm.running_var[1], running_var[1])
     assert not torch.equal(norm.running_mean[0], running_mean[0])
 
 
-def test_masked_batch_norm_without_a_mask_keeps_the_statistics_of_a_full_mask() -> None:
-    """With `train_with_running_stats`, a batch without a mask moves the running statistics as a mask that
-    keeps every entry, so the two kinds of call accumulate the same variance."""
-    torch.manual_seed(2)
-    batches = [torch.randn(4, 3, 20) * 2.0 + 1.0, torch.randn(4, 3, 20) * 0.5 - 2.0]
-
-    unmasked = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
-    masked = MaskedBatchNorm1d(3, momentum=None, train_with_running_stats=True).train()
-    for batch in batches:
-        unmasked(batch)
-        masked(batch, torch.ones(4, 1, 20))
-
-    torch.testing.assert_close(unmasked.running_mean, masked.running_mean)
-    torch.testing.assert_close(unmasked.running_var, masked.running_var)
-
-
-def test_input_norm_eval_paths_agree_with_running_statistics() -> None:
-    """After training forwards the eval norm applies the running statistics, and the pair-row
-    path, the triangular path and the full-matrix (ONNX) path give the same bias on every
-    real pair, gated channels included."""
+def test_input_norm_evaluates_with_the_running_statistics() -> None:
+    """After training forwards the eval norm applies the running statistics: the bias of every
+    real pair is that of its features embedded on their own (`matrix_bias`), gated channels included."""
     torch.manual_seed(7)
     n = 6
     pt, eta, phi, energy, mask = _make_kinematics(B=3, N=n)
@@ -1654,66 +1519,30 @@ def test_input_norm_eval_paths_agree_with_running_statistics() -> None:
     pairs = _pairs(mask)
     gate_rows = per_token[pairs[0], pairs[1]] | per_token[pairs[0], pairs[2]]
     for _ in range(20):
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
-        embedder.pair_forward(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
+        embedder(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
     norm = embedder.input_norm
-    assert norm is not None and norm.num_batches_tracked is not None and norm.running_mean is not None
+    assert norm is not None
     assert int(norm.num_batches_tracked) == 20
     assert norm.running_mean.abs().max() > 0.5  # the statistics moved off their init
 
     embedder.eval()
-    dense, dense_mask = calc(pt, eta, phi, energy, mask)
+    dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
     dense = dense * gate_dense
     with torch.no_grad():
-        pair_features, pair_mask = calc.pair_forward(pt, eta, phi, energy, mask, *pairs)
-        rows = embedder.pair_forward(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
-        triangular = embedder(dense, channel_gate=gate_dense)
-        embedder._force_is_in_onnx_export = True
-        full = embedder(dense, channel_gate=gate_dense)
-        embedder._force_is_in_onnx_export = False
+        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
+        rows = embedder(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+        (expected,) = matrix_bias(embedder, dense, channel_gate=gate_dense)
     assert int(norm.num_batches_tracked) == 20  # eval does not touch the statistics
 
     valid = (~dense_mask).unsqueeze(1)
-    torch.testing.assert_close(rows * valid, triangular * valid, atol=1e-6, rtol=1e-5)
-    torch.testing.assert_close(rows * valid, full * valid, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(rows * valid, expected * valid, atol=1e-6, rtol=1e-5)
 
 
-def test_input_norm_survives_the_ema_callback() -> None:
-    """The running statistics are buffers: `AveragedModel(use_buffers=False)` copies them from
-    the live model at every update, so the checkpointed average carries the current ones, and
-    the callback's parameter-only validation swap leaves the live model's statistics in place."""
-    from seesawml.training.ema import EMACallback
-    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+def test_input_norm_stays_with_sync_batchnorm() -> None:
+    """`experiment_config.sync_batchnorm` replaces every batch norm of PyTorch by one that takes no mask."""
+    model = torch.nn.Sequential(MaskedBatchNorm1d(3), torch.nn.BatchNorm1d(3))
+    model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
 
-    torch.manual_seed(3)
-    pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
-    calc = _pair_calculator()
-    embedder = _pair_embedder(len(calc.active_quantities)).train()
-    callback = EMACallback(window_steps=10)
-    callback._average_model = AveragedModel(embedder, use_buffers=False, multi_avg_fn=get_ema_multi_avg_fn(0.9))
-    norm = embedder.input_norm
-    assert norm is not None
-    head = embedder.head_projs[0].weight
-    assert isinstance(head, torch.Tensor)
-
-    for _ in range(3):
-        _compact_bias(embedder, calc, pt, eta, phi, energy, mask)
-        with torch.no_grad():
-            head.add_(0.1)  # a fake optimizer step so the average differs from the live weights
-        callback._average_model.update_parameters(embedder)
-
-    averaged_norm = callback._average_model.module.input_norm
-    assert isinstance(averaged_norm, MaskedBatchNorm1d)
-    torch.testing.assert_close(averaged_norm.running_mean, norm.running_mean)
-    torch.testing.assert_close(averaged_norm.running_var, norm.running_var)
-    assert averaged_norm.num_batches_tracked is not None and norm.num_batches_tracked is not None
-    assert int(averaged_norm.num_batches_tracked) == int(norm.num_batches_tracked) == 3
-
-    assert norm.running_mean is not None and norm.running_var is not None
-    live_mean, live_var, live_head = norm.running_mean.clone(), norm.running_var.clone(), head.clone()
-    callback._swap_models(embedder)  # validation with the averaged parameters
-    assert not torch.equal(head, live_head)
-    torch.testing.assert_close(norm.running_mean, live_mean)
-    torch.testing.assert_close(norm.running_var, live_var)
-    callback._swap_models(embedder)  # and back
-    torch.testing.assert_close(head, live_head)
+    assert isinstance(model[0], MaskedBatchNorm1d)
+    assert isinstance(model[1], torch.nn.SyncBatchNorm)

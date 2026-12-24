@@ -10,8 +10,8 @@ encoding:
 so for x in [b_k, b_{k+1}], the ramp vector is
 ``[1, ..., 1, frac, 0, ..., 0]`` with ``k`` leading ones.
 
-A final "garbage" slot (last dim) flags NaN/+-inf/manually-invalid inputs;
-invalid positions are encoded unambiguously as ``[0, ..., 0, 1]``.
+A final "garbage" slot (last dim) flags NaN and +-inf inputs, which are
+encoded unambiguously as ``[0, ..., 0, 1]``.
 
 These tests pin down those contracts and catch regressions in:
   * the ramp arithmetic and clamping
@@ -211,31 +211,6 @@ def test_quantile_layer_nan_inf_produce_garbage_encoding() -> None:
     torch.testing.assert_close(out[3], torch.tensor([1.0, 0.5, 0.0, 0.0]))
 
 
-def test_quantile_layer_invalid_mask_produces_garbage_encoding() -> None:
-    layer = QuantilePiecewiseEncodingLayer(field_name="x", quantile_bins=[0.0, 1.0, 2.0, 3.0])
-    x = torch.tensor([0.5, 1.5, 2.5])
-    invalid = torch.tensor([False, True, False])
-    out = layer(x, invalid=invalid)
-
-    garbage = torch.tensor([0.0, 0.0, 0.0, 1.0])
-    torch.testing.assert_close(out[1], garbage)
-    # untouched rows have garbage=0
-    assert out[0, -1].item() == 0.0
-    assert out[2, -1].item() == 0.0
-
-
-def test_quantile_layer_invalid_mask_combines_with_nonfinite() -> None:
-    """`bad = ~isfinite(x) | invalid` - either trigger is sufficient."""
-    layer = QuantilePiecewiseEncodingLayer(field_name="x", quantile_bins=[0.0, 1.0, 2.0])
-    x = torch.tensor([float("nan"), 0.5, 1.5])
-    invalid = torch.tensor([False, True, False])
-    out = layer(x, invalid=invalid)
-    # idx 0 invalid via NaN, idx 1 invalid via mask, idx 2 valid
-    assert out[0, -1] == 1.0
-    assert out[1, -1] == 1.0
-    assert out[2, -1] == 0.0
-
-
 def test_quantile_layer_shape_agnostic_forward() -> None:
     """`(...,)` -> `(..., n_bins)`."""
     layer = QuantilePiecewiseEncodingLayer(field_name="x", quantile_bins=[0.0, 1.0, 2.0, 3.0])
@@ -387,14 +362,12 @@ def test_per_source_shape_consistent_across_sources() -> None:
     assert out_A.shape == out_B.shape == (2, 3, 4)
 
 
-def test_per_source_invalid_mask_propagated() -> None:
+def test_per_source_nan_produces_garbage_encoding() -> None:
     layer = PerSourceQuantilePiecewiseEncodingLayer(
         field_name="x",
         bins_per_source={"A": [0.0, 1.0, 2.0]},
     )
-    x = torch.tensor([0.5, 1.5])
-    invalid = torch.tensor([True, False])
-    out = layer(x, invalid=invalid, source_name="A")
+    out = layer(torch.tensor([float("nan"), 1.5]), source_name="A")
     torch.testing.assert_close(out[0], torch.tensor([0.0, 0.0, 1.0]))
     assert out[1, -1] == 0.0
 
@@ -447,15 +420,6 @@ def test_learnable_layer_nan_inf_produce_garbage_encoding() -> None:
     torch.testing.assert_close(out[0], garbage)
     torch.testing.assert_close(out[1], garbage)
     assert out[2, -1] == 0.0
-
-
-def test_learnable_layer_invalid_mask_produces_garbage_encoding() -> None:
-    layer = LearnablePiecewiseEncodingLayer(n_bins=3, learn_bins=False)
-    x = torch.tensor([0.5, 0.5])
-    invalid = torch.tensor([True, False])
-    out = layer(x, invalid=invalid)
-    torch.testing.assert_close(out[0], torch.tensor([0.0, 0.0, 0.0, 1.0]))
-    assert out[1, -1] == 0.0
 
 
 def test_learnable_layer_sorts_bins_at_forward() -> None:

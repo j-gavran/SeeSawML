@@ -2,8 +2,8 @@
 
 Set by `model: DeepSets` in `backbone_config`.
 
-!!! note "DeepSets runs on the dense layout"
-    DeepSets makes a dense batch before the phi encoder. A source with `collate.layout: varlen` also runs, but the model adds the padding again. The varlen layout gives no increase in speed for this model, and `varlen_backend` in `backbone.attention` has no effect.
+!!! note "DeepSets pads the events itself"
+    The dataloader packs the objects for every model. DeepSets pads the events of a batch to the longest one before the phi encoder, so the packing makes it no faster, and `varlen_backend` in `backbone.attention` has no effect.
 
 ## `backbone`
 
@@ -14,7 +14,7 @@ These keys are read only by DeepSets.
 | `model` | (required) | `DeepSets` |
 | `embedding_dim` | (required) | Per-token width fed to the phi encoder. |
 | `ff_block_variant` | `SwiGLU` | FFN activation for phi and rho blocks. One of `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
-| `norm_type` | `LayerNorm` | Normalization inside phi blocks and the final pre-pool norm. One of `LayerNorm`, `RMSNorm`, `SetNorm`. |
+| `norm_type` | `LayerNorm` | Normalization inside phi blocks and the final pre-pool norm. One of `LayerNorm`, `RMSNorm`, `SetNorm`. `SetNorm` needs `set_pooling: max` or `attention`. |
 | `use_residual` | `true` | Residual connection around each phi FFN block. `false` for strict classical Deep Sets. |
 | `layer_scale_init` | `null` | CaiT-style LayerScale initial value on each phi block. `null` disables. |
 | `set_pooling` | `mean` | How to collapse per-token features to one per-event vector. One of `mean`, `sum`, `max`, `attention`. |

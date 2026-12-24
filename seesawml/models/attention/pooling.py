@@ -5,11 +5,10 @@ from typing import Any
 import torch
 from torch import nn
 
-from seesawml.models.attention.attend import build_adjacency_mask
 from seesawml.models.attention.layers import CrossAttention, VarlenCrossAttention
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
-from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
+from seesawml.models.embeddings.config import VarlenTokenStream
 
 
 @dataclass(frozen=True)
@@ -26,8 +25,8 @@ class PoolingConfig:
         class-attention tail, or with `group` any group the StreamFuser
         prepended onto the main stream, which then travelled through
         every encoder layer as a global token.
-      - `"cross"` - cross-attention pool (`AttentionPooling` /
-        `VarlenAttentionPooling`) over the post-backbone stream.
+      - `"cross"` - cross-attention pool (`VarlenAttentionPooling`, or
+        `AttentionPooling` in DeepSets) over the post-backbone stream.
 
     `group`:
 
@@ -149,7 +148,7 @@ class PoolingConfig:
 
 
 class AttentionPooling(nn.Module):
-    """Dense attention pooling: `num_queries` learned tokens cross-attend to `stream.tokens`.
+    """Dense attention pooling: `num_queries` learned tokens cross-attend to the padded tokens of each sample.
 
     Returns `(B, num_queries, D)`. For scalar pooling use `num_queries=1`
     and squeeze at the call site.
@@ -174,7 +173,6 @@ class AttentionPooling(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
-        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
@@ -191,11 +189,10 @@ class AttentionPooling(nn.Module):
             sdp_backend=sdp_backend,
         )
 
-    def forward(self, stream: DenseTokenStream) -> torch.Tensor:
-        B = stream.tokens.shape[0]
-        q = self.queries.unsqueeze(0).expand(B, -1, -1)  # (B, num_queries, D)
-        mask = build_adjacency_mask(None, stream.valid, self.num_queries)
-        return self.attn(q, stream.tokens, mask=mask)
+    def forward(self, tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        """`tokens`: `(B, N, D)`. `valid`: `(B, N)` bool, True = real token."""
+        q = self.queries.unsqueeze(0).expand(tokens.shape[0], -1, -1)  # (B, num_queries, D)
+        return self.attn(q, tokens, mask=~valid[:, None, None, :])
 
 
 class VarlenAttentionPooling(nn.Module):
@@ -215,8 +212,6 @@ class VarlenAttentionPooling(nn.Module):
         pre_norm: bool = True,
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
-        talking_heads: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
         varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
@@ -230,8 +225,6 @@ class VarlenAttentionPooling(nn.Module):
             pre_norm=pre_norm,
             norm_type=norm_type,
             qk_norm_type=qk_norm_type,
-            talking_heads=talking_heads,
-            sdp_backend=sdp_backend,
             varlen_backend=varlen_backend,
         )
 
@@ -354,7 +347,7 @@ class FieldAttentionPool(nn.Module):
 
     Replaces the `sum_f h_f` reduction in `FieldEmbedder.encode` with a
     cross-attention read: each modality's learned row query attends over
-    its `(..., F, dim)` stack and returns `(..., dim)`. Each modality
+    its `(n, F, dim)` stack and returns `(n, dim)`. Each modality
     keeps its own row query so jet- and electron-like modalities can
     learn independent "what matters" patterns. The cross-attention QKV /
     output projections (and optional FFN) are shared across modalities
@@ -370,11 +363,7 @@ class FieldAttentionPool(nn.Module):
     convention so the residual stream does not drift in scale through
     the downstream composer projection.
 
-    Inputs come in three layouts depending on caller context:
-
-    - dense particle: `(B, N, F, dim)`
-    - varlen particle: `(T, F, dim)`
-    - event scalar: `(B, F, dim)`
+    Inputs are `(n, F, dim)`, with one row per object or per event.
     """
 
     def __init__(
@@ -391,7 +380,6 @@ class FieldAttentionPool(nn.Module):
         qk_norm_type: str | None = None,
         talking_heads: bool = False,
         sdp_backend: dict[str, bool] | None = None,
-        varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         if not modality_names:
@@ -440,37 +428,8 @@ class FieldAttentionPool(nn.Module):
 
         self.final_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
 
-    def forward(
-        self,
-        stacked: torch.Tensor,
-        modality_name: str,
-        field_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Pool `(..., F, dim)` over the F axis using `modality_name`'s query.
-
-        Parameters
-        ----------
-        stacked : torch.Tensor
-            Per-field embeddings of shape `(..., F, dim)`.
-        modality_name : str
-            Name of the modality whose row query to use. Must have been
-            registered at construction time.
-        field_mask : torch.Tensor or None, optional
-            Optional boolean mask of shape `(..., F)` where `True` marks
-            valid fields and `False` marks padded / missing fields. When
-            given, padded fields are excluded from the softmax denominator
-            (no per-cell weight leak). Rows that would mask every field
-            are silently un-masked to avoid the NaN-from-all-masked
-            softmax trap - those rows produce a finite but meaningless
-            pooled vector that downstream `zero_pad_tokens` is expected
-            to zero out. When `None` (default), no F-axis mask is used.
-
-        Returns
-        -------
-        torch.Tensor
-            Pooled output of shape `(..., dim)`. All leading dims of
-            `stacked` are passed through unchanged.
-        """
+    def forward(self, stacked: torch.Tensor, modality_name: str) -> torch.Tensor:
+        """Pool the `(n, F, dim)` field embeddings to `(n, dim)` with the row query of `modality_name`."""
         if modality_name not in self.row_query:
             raise KeyError(
                 f"FieldAttentionPool: no row query for modality '{modality_name}'. "
@@ -480,43 +439,17 @@ class FieldAttentionPool(nn.Module):
         if stacked.shape[-1] != self.dim:
             raise ValueError(f"FieldAttentionPool: last dim {stacked.shape[-1]} != configured dim {self.dim}.")
 
-        if field_mask is not None and field_mask.shape != stacked.shape[:-1]:
-            raise ValueError(
-                f"FieldAttentionPool: field_mask shape {tuple(field_mask.shape)} "
-                f"does not match stacked.shape[:-1] {tuple(stacked.shape[:-1])}."
-            )
+        n = stacked.shape[0]
 
-        leading_shape = stacked.shape[:-2]
-        F_axis, E = stacked.shape[-2], stacked.shape[-1]
+        # an empty batch should not call into the attention kernel (some SDPA backends choke on it)
+        if n == 0:
+            return stacked.new_zeros(0, self.dim)
 
-        flat_n = 1
-        for s in leading_shape:
-            flat_n *= s
-
-        # empty leading-dim shortcut: an empty batch should not call into the
-        # attention kernel (some SDPA backends choke on B=0)
-        if flat_n == 0:
-            return stacked.new_zeros(*leading_shape, E)
-
-        kv = stacked.reshape(flat_n, F_axis, E)
-        q_row = self.row_query[modality_name]
-        q = q_row.view(1, 1, E).expand(flat_n, 1, E).contiguous()
-
-        # build a `(flat_n, 1, 1, F)` adjacency mask (True = masked-out)
-        # if the caller supplied per-cell validity
-        attn_mask: torch.Tensor | None = None
-        if field_mask is not None:
-            valid_k = field_mask.reshape(flat_n, F_axis).clone()
-            all_invalid = ~valid_k.any(dim=-1, keepdim=True)
-            valid_k = valid_k | all_invalid
-            valid_q = torch.ones(flat_n, 1, dtype=torch.bool, device=valid_k.device)
-            attn_mask = build_adjacency_mask(valid_q, valid_k, Nq=1)
+        q = self.row_query[modality_name].view(1, 1, self.dim).expand(n, 1, self.dim).contiguous()
 
         for i, attn in enumerate(self.attns):
-            attn_out = attn(q, kv, mask=attn_mask)  # (flat_n, 1, E)
-            q = q + attn_out
+            q = q + attn(q, stacked)  # (n, 1, dim)
             if self.ffs is not None:
                 q = q + self.ffs[i](q)
 
-        q = self.final_norm(q)
-        return q.squeeze(1).reshape(*leading_shape, E)
+        return self.final_norm(q)[:, 0]

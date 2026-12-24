@@ -17,6 +17,7 @@ from seesawml.models.embeddings.embedders import EventEmbedder, FieldEmbedder, S
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.base import Task
 from seesawml.registry import register_backbone
+from seesawml.training.batch import ModelInputs
 
 
 @dataclass
@@ -133,7 +134,6 @@ class DNN(Backbone):
         attn_config: AttentionEncoderConfig | None = None,
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
-        use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         pooling_config: PoolingConfig | None = None,
@@ -197,28 +197,25 @@ class DNN(Backbone):
             residual=model_config.residual,
         )
 
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
+        source_name = batch.source_name
+
         if self.nn_scalers is not None:
             if source_name is None:
-                raise RuntimeError("DNN was built with per-source nn_scalers, pass `source_name=...` to forward().")
+                raise RuntimeError("DNN was built with per-source nn_scalers, set `source_name` in the batch.")
 
             if source_name not in self.nn_scalers:
                 raise RuntimeError(f"No nn_scaler for source_name={source_name!r}.")
 
             batch = self.nn_scalers[source_name](batch)
 
-        fields = batch[self.modality]
+        columns = batch.modalities[self.modality].columns
 
         if self.field_pool is None:
-            x = self.embedder.encode(fields, source_name=source_name)
+            x = self.embedder.encode(columns, source_name=source_name)
         else:
-            x = self.field_pool(self.embedder.encode_stacked(fields, source_name=source_name), self.modality)
+            x = self.field_pool(self.embedder.encode_stacked(columns, source_name=source_name), self.modality)
 
         x = self.body(x)
 

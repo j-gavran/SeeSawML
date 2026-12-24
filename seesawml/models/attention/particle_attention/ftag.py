@@ -112,10 +112,9 @@ class FTagPairwiseFeatures(nn.Module):
     ) -> list[torch.Tensor]:
         """Selected symmetric per-pair quantities, one tensor per channel.
 
-        `w_i` / `w_j` are the per-jet weights broadcast over pairs - either
-        `(T,)` (pair path) or `(B, N, 1)` / `(B, 1, N)` (full-matrix path).
-        `ftag_mass_window` additionally needs the linear pair mass `m` with
-        the matching pair shape.
+        `w_i` / `w_j` are the `(T,)` per-jet weights of the first and the
+        second jet of each pair. `ftag_mass_window` additionally needs the
+        linear pair mass `m` of each pair.
         """
         prod = w_i * w_j
 

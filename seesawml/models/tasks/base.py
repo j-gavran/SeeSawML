@@ -13,6 +13,7 @@ from seesawml.models.components.activations import get_activation
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
 from seesawml.registry import TASK_REGISTRY, ensure_tasks_registered
+from seesawml.training.batch import SourceBatchView
 
 
 @dataclass(frozen=True)
@@ -212,9 +213,8 @@ class EmbeddingResidualHead(nn.Module):
 class WeightedLossBuffer(nn.Module):
     """Per-name weights buffer.
 
-    Holds a `[n_source_names]` weight vector. The trainer reads it in
-    `_multitask_loss` and multiplies the per-source scalar loss `term` by
-    `weights[source_name_indices[0]]` AFTER the task's per-event weighted mean.
+    Holds a `[n_source_names]` weight vector. The trainer multiplies the scalar
+    loss of a source by its entry AFTER the per-event weighted mean of the tasks.
     """
 
     weights: torch.Tensor
@@ -284,7 +284,7 @@ class Task(ABC, nn.Module):
         pass
 
     @abstractmethod
-    def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
+    def loss(self, logits: torch.Tensor, view: SourceBatchView, stage: str | None = None) -> torch.Tensor:
         pass
 
     def build_head(self, embedding_dim: int, head_config: HeadConfig | None = None) -> nn.Module:
@@ -328,7 +328,7 @@ class Task(ABC, nn.Module):
 
         return head
 
-    def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
+    def metrics(self, logits: torch.Tensor, view: SourceBatchView) -> dict[str, torch.Tensor]:
         return {}
 
     @classmethod
@@ -381,7 +381,6 @@ class TasksBuilder:
     def __init__(self, configs: list[Mapping[str, Any]] | None = None) -> None:
         ensure_tasks_registered()
         self._configs: list[dict[str, Any]] = [dict(c) for c in (configs or [])]
-        self._registry: dict[str, type[Task]] = dict(TASK_REGISTRY)
 
     @classmethod
     def from_model_conf(cls, model_conf: Any) -> TasksBuilder:
@@ -396,21 +395,6 @@ class TasksBuilder:
 
         return cls([{}])
 
-    @property
-    def registry(self) -> dict[str, type[Task]]:
-        return dict(self._registry)
-
-    def add_task(self, task_cls: type[Task]) -> TasksBuilder:
-        if not task_cls.name:
-            raise ValueError(f"{task_cls.__name__}: must set `name` to add to a builder.")
-        self._registry[task_cls.name] = task_cls
-        return self
-
-    def add_tasks(self, *task_classes: type[Task]) -> TasksBuilder:
-        for cls in task_classes:
-            self.add_task(cls)
-        return self
-
     def build(self, **shared: Any) -> list[Task]:
         """Resolve every config block via the registry.
 
@@ -421,13 +405,13 @@ class TasksBuilder:
         out: list[Task] = []
         for raw in self._configs:
             kind = str(raw.get("kind") or raw.get("name") or "classification")
-            if kind not in self._registry:
-                raise ValueError(f"Unknown task kind {kind!r}! registered: {sorted(self._registry)}.")
+            if kind not in TASK_REGISTRY:
+                raise ValueError(f"Unknown task kind {kind!r}! registered: {sorted(TASK_REGISTRY)}.")
 
             # `compile` / `compile_kwargs` are builder-owned: strip them before
             # dispatch so strict `from_config` unknown-key checks never see them.
             raw_for_task = {k: v for k, v in raw.items() if k not in ("compile", "compile_kwargs")}
-            task = self._registry[kind].from_config(raw_for_task, **shared)
+            task = TASK_REGISTRY[kind].from_config(raw_for_task, **shared)
 
             if bool(raw.get("compile", False)):
                 compile_kwargs: dict[str, Any] = dict(raw.get("compile_kwargs") or {})
@@ -435,28 +419,3 @@ class TasksBuilder:
 
             out.append(task)
         return out
-
-
-def build_task(cfg: Mapping[str, Any] | None) -> Task:
-    """Instantiate a `Task` from a config block `{name, **kwargs}`."""
-    if cfg is None:
-        raise ValueError("build_task: config is None - provide a `task` block.")
-
-    task_name = str(cfg.get("name", "")) or "classification"
-    ensure_tasks_registered()
-    if task_name not in TASK_REGISTRY:
-        raise ValueError(f"Unknown task {task_name!r}; registered: {sorted(TASK_REGISTRY)}.")
-
-    kwargs = {k: v for k, v in cfg.items() if k != "name"}
-    return TASK_REGISTRY[task_name](**kwargs)
-
-
-def build_tasks(cfgs: list[Mapping[str, Any]] | Mapping[str, Any] | None) -> list[Task]:
-    """Build a list of tasks from one config block or a list of blocks."""
-    if cfgs is None:
-        return []
-
-    if isinstance(cfgs, Mapping):
-        return [build_task(cfgs)]
-
-    return [build_task(c) for c in cfgs]

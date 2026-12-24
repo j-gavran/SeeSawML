@@ -675,16 +675,12 @@ class BatchModel(torch.nn.Module):
             logger.enable("seesawml.models.model_builder")
             self._compiled = True
 
-        inputs, metadata = model_inputs(modalities)
-        if "source_id" not in metadata:
-            raise RuntimeError("The batch has no `source_id`, declare it in the collate `modalities_metadata`.")
-
-        per_task_logits = self.backbone(inputs, source_ids=metadata["source_id"].long(), source_name=source_name)
+        per_task_logits = self.backbone(model_inputs(modalities, source_name))
 
         outputs = {self.task: per_task_logits[self.task]}
         if self.composition is not None:
-            source_name_index = self.backbone.source_name_to_index[source_name]
-            outputs[f"{self.task}_corrected"] = self.composition(per_task_logits, source_name_index)
+            source_index = self.backbone.source_name_to_index[source_name]
+            outputs[f"{self.task}_corrected"] = self.composition(per_task_logits, source_index)
 
         return outputs
 
@@ -752,6 +748,8 @@ class Checkpoint:
         self.compile_kwargs: dict[str, Any] | None = None
         if settings.compile:
             self.compile_kwargs = dict(backbone_conf.get("compile_kwargs", None) or {})
+            # a CUDA graph has a fixed number of events, and the requests to the server have any
+            self.compile_kwargs.pop("mode", None)
 
         self.recompile_limit = int(backbone_conf.get("recompile_limit", 8))
 
@@ -914,7 +912,7 @@ class TrainedModel:
     def input_source(self, plot_input: PlotInput) -> dict[str, Any]:
         """The source of an input: the training source of the checkpoints, with the input's `data` and `processors`.
 
-        The collate and the id are those of the training, so the model reads its training inputs, varlen or padding.
+        The collate and the id are those of the training, so the model reads its inputs as in the training.
         """
         if plot_input.collate is not None:
             raise ValueError(
@@ -949,13 +947,8 @@ class TrainedModel:
         if source.collate_config is None:
             raise ValueError(f"Source {source.name!r} has no collate block.")
 
-        # the model reads no metadata but `source_id`, so the requests to the server stay small
-        metadata: dict[str, list[str] | None] = {}
-        for modality, fields in (source.collate_config.modalities_metadata or {}).items():
-            if fields and "source_id" in fields:
-                metadata[modality] = ["source_id"]
-
-        collate = dataclasses.replace(source.collate_config, modalities_metadata=metadata)
+        # the model reads no metadata, so the requests to the server stay small
+        collate = dataclasses.replace(source.collate_config, modalities_metadata=None)
 
         outputs = [self.task]
 

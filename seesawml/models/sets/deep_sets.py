@@ -15,10 +15,10 @@ from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.norms import select_norm
 from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
-from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
 from seesawml.models.model_config import ModelConfig
 from seesawml.registry import register_backbone
+from seesawml.training.batch import ModelInputs
 from seesawml.utils.varlen_ops import pad_stream_to_dense
 
 if TYPE_CHECKING:
@@ -275,11 +275,11 @@ class DeepSets(Backbone):
 
     Pipeline:
 
-    1. `Composer` -> token stream (dense or varlen).
-    2. `TokenConditioning` adds modality + optional per-source embeddings.
-    3. Varlen -> dense padding: `DeepSets` runs internally in dense layout
-       so it can interoperate with `StreamFuser.pre_backbone` (prepending
-       event/register side tokens) and modality dropout.
+    1. `Composer` -> packed token stream.
+    2. `TokenConditioning` adds modality + optional per-source embeddings,
+       and `StreamFuser.pre_backbone` prepends event/register side tokens.
+    3. Padding to `(B, N, D)`: the encoder, the norm and the pool run on
+       padded tokens and their valid mask.
     4. Phi encoder: stack of `DeepSetsBlock` (pre-norm SwiGLU/GeGLU/GELU
        residual MLPs) applied per token. No cross-token mixing - set
        equivariance preserved.
@@ -305,7 +305,6 @@ class DeepSets(Backbone):
         attn_config: AttentionEncoderConfig | None = None,
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
-        use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         pooling_config: PoolingConfig | None = None,
@@ -322,6 +321,13 @@ class DeepSets(Backbone):
         if ds_config.set_pooling == "attention" and attn_config is None:
             raise ValueError("DeepSets(set_pooling='attention') requires an `attn_config` for AttentionPooling.")
 
+        # the final norm would subtract the mean of each event, the very value that these pools read
+        if ds_config.norm_type.lower() == "setnorm" and ds_config.set_pooling in ("mean", "sum"):
+            raise ValueError(
+                f"With SetNorm, set_pooling={ds_config.set_pooling!r} gives every event the same logits. "
+                "Use 'max' or 'attention'."
+            )
+
         super().__init__(
             tasks=tasks,
             attn_config=None,
@@ -329,7 +335,6 @@ class DeepSets(Backbone):
             model_config=model_config,
             composer=composer,
             stream_fuser=stream_fuser,
-            use_varlen=use_varlen,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
             pooling_config=pooling_config,
@@ -351,6 +356,7 @@ class DeepSets(Backbone):
             dim=token_dim,
             n_sources=self.source_conditioning_config.n_sources,
             mode=self.source_conditioning_config.mode,
+            source_ids=self.source_name_to_source_id,
         )
 
         self.set_pooling: str = ds_config.set_pooling
@@ -417,66 +423,48 @@ class DeepSets(Backbone):
                 query_dropout=self.pooling_config.query_dropout,
             )
 
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         if self.composer is None:
             raise RuntimeError("DeepSets.forward(batch) requires a composer!")
 
         # 1. Composer
-        any_stream = self.composer(batch, source_name=source_name)
+        stream = self.composer(batch)
 
-        # 2. Attach source ids so TokenConditioning can broadcast them
-        if source_ids is not None:
-            any_stream.source_ids = source_ids
-
-        # 3. Project composer output up/down to encoder dim
+        # 2. Project composer output up/down to encoder dim
         if self._project_to_backbone:
-            any_stream.tokens = self.composer_projection(any_stream.tokens)
-            if any_stream.side is not None:
-                any_stream.side.tokens = self.composer_projection(any_stream.side.tokens)
+            stream.tokens = self.composer_projection(stream.tokens)
+            if stream.side is not None:
+                stream.side.tokens = self.composer_projection(stream.side.tokens)
 
-        # 4. Token conditioning (modality + optional per-source embeddings)
-        any_stream = self.token_conditioning(any_stream)
+        # 3. Token conditioning (modality + optional per-source embeddings)
+        stream = self.token_conditioning(stream, batch.source_name)
 
-        # 5. Varlen -> dense, DeepSets runs the encoder + pool in dense layout
-        if isinstance(any_stream, VarlenTokenStream):
-            dense_stream = pad_stream_to_dense(any_stream)
-        else:
-            dense_stream = any_stream
-
-        # 6. StreamFuser pre_backbone (e.g. prepend `event` into main so the
+        # 4. StreamFuser pre_backbone (e.g. prepend `event` into main so the
         # encoder + pool see event context alongside particle tokens)
         if self.stream_fuser is not None:
-            dense_stream, _ = self.stream_fuser.pre_backbone(dense_stream)
+            stream, _ = self.stream_fuser.pre_backbone(stream)
 
-        # 6a. Save the masked-mean embedding pool for heads
-        self._save_embedding_pool(dense_stream)
+        # 4a. Save the mean embedding pool for heads
+        self._save_embedding_pool(stream)
 
-        # 7. phi encoder
-        tokens = dense_stream.tokens
-        valid = dense_stream.valid
+        # 5. Pad: the encoder, the norm and the pool run on (B, N, D) tokens and their mask
+        tokens, valid = pad_stream_to_dense(stream)
 
+        # 6. phi encoder
         tokens = self.phi(tokens, mask=valid)
 
-        # 8. Final pre-pool norm
-        norm_mask = valid if self.final_norm_needs_mask else None
-        tokens = self.final_norm(tokens, mask=norm_mask)
+        # 7. Final pre-pool norm
+        tokens = self.final_norm(tokens, mask=valid if self.final_norm_needs_mask else None)
 
-        dense_stream.tokens = tokens
+        # 8. Pool
+        pooled = self._pool(tokens, valid)
 
-        # 9. Pool
-        pooled = self._pool(dense_stream)
-
-        # 10. rho decoder. Per-task and multi_query attention pooling produce a
+        # 9. rho decoder. Per-task and multi_query attention pooling produce a
         # `(B, n_tasks, D)` stack (one vector per task) and rho broadcasts over
         # the task axis. Every other pooling produces a single `(B, D)` vector.
         decoded = self.rho(pooled)
 
-        # 11. Per-task heads
+        # 10. Per-task heads
         per_task_logits: dict[str, torch.Tensor] = {}
 
         per_task_pool = self.set_pooling == "attention" and self.pooling_config.mode in ("per_task", "multi_query")
@@ -491,21 +479,21 @@ class DeepSets(Backbone):
 
         return per_task_logits
 
-    def _pool(self, stream: DenseTokenStream) -> torch.Tensor:
+    def _pool(self, tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
         if self.set_pooling == "mean":
-            return self._mean_pool(stream)
+            return self._mean_pool(tokens, valid)
 
         if self.set_pooling == "sum":
-            return self._sum_pool(stream)
+            return self._sum_pool(tokens, valid)
 
         if self.set_pooling == "max":
-            return self._max_pool(stream)
+            return self._max_pool(tokens, valid)
 
         if self.set_pooling == "attention":
             if self.pool is None:
                 raise RuntimeError("set_pooling='attention' but no AttentionPooling was built!")
 
-            pooled = self.pool(stream)  # (B, num_queries, D)
+            pooled = self.pool(tokens, valid)  # (B, num_queries, D)
             if self.pooling_config.mode == "per_task":
                 return pooled
 
@@ -521,21 +509,19 @@ class DeepSets(Backbone):
         raise ValueError(f"DeepSets: unknown set_pooling {self.set_pooling!r}.")
 
     @staticmethod
-    def _mean_pool(stream: DenseTokenStream) -> torch.Tensor:
-        valid = stream.valid.unsqueeze(-1).to(stream.tokens.dtype)
-        s = (stream.tokens * valid).sum(dim=1)
-        n = valid.sum(dim=1).clamp(min=1.0)
-        return s / n
+    def _mean_pool(tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        weight = valid.unsqueeze(-1).to(tokens.dtype)
+        return (tokens * weight).sum(dim=1) / weight.sum(dim=1).clamp(min=1.0)
 
     @staticmethod
-    def _sum_pool(stream: DenseTokenStream) -> torch.Tensor:
-        valid = stream.valid.unsqueeze(-1).to(stream.tokens.dtype)
-        return (stream.tokens * valid).sum(dim=1)
+    def _sum_pool(tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        return (tokens * valid.unsqueeze(-1).to(tokens.dtype)).sum(dim=1)
 
     @staticmethod
-    def _max_pool(stream: DenseTokenStream) -> torch.Tensor:
-        invalid = ~stream.valid
-        x = stream.tokens.masked_fill(invalid.unsqueeze(-1), float("-inf"))
+    def _max_pool(tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+        x = tokens.masked_fill(~valid.unsqueeze(-1), float("-inf"))
+        # one more `-inf` slot, as the token axis of a batch of events without objects is empty
+        x = nn.functional.pad(x, (0, 0, 0, 1), value=float("-inf"))  # (B, N + 1, D)
         out = x.amax(dim=1)
         # samples with all-invalid tokens become -inf - replace with 0
         return out.masked_fill(out == float("-inf"), 0.0)

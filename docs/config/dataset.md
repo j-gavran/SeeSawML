@@ -2,7 +2,7 @@
 
 This block says where the events come from and how they reach the model. [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) does that work. It is the columnar analysis backend of SeeSawML. It reads the ROOT and the HDF5 files, runs the processor graph on the raw events, collates the events into tensors, and mixes the sources into one batch stream. SeeSawML gives F9Columnar this block and gets a dataloader back.
 
-F9Columnar reads almost every key on this page. `weights_calc`, `preprocessing_overrides`, and `merge_source_ids` are the three blocks that SeeSawML reads itself.
+F9Columnar reads almost every key on this page. SeeSawML reads `weights_calc`, `weights_2d`, `preprocessing_overrides`, `k_folding`, and `merge_source_ids` itself.
 
 <figure markdown="span">
   [![The place of F9Columnar in the analysis flow](../images/f9columnar_flow.svg){ width="900" }](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar)
@@ -40,7 +40,6 @@ F9Columnar reads almost every key on this page. `weights_calc`, `preprocessing_o
           paths: [...]
         collate:
           modalities: {...}
-          layout: varlen
         partitioned:
           partitions: {...}       # ROOT only
         processors:
@@ -74,7 +73,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `name` | (required) | Source name. Referenced by `backbone_config.inference.source_name` and tracker configs. |
+| `name` | (required) | Source name. Referenced by `backbone_config.inference.source_names` and tracker configs. |
 | `id` | (required) | Integer source ID. Sources sharing the same `id` are treated as the same physics process for source conditioning. |
 | `data.paths` | (required) | List of glob patterns pointing to the input files (ROOT files, HDF5 piles, or the raw formats listed under `data.reader`). Give either this or `data.stage_paths`. |
 | `data.stage_paths` | (required) | The files of every stage, `{train: [...], val: [...], test: [...]}`, one glob list per stage, for a dataset whose splits live in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Replaces `data.paths` and makes the `StageSplitProcessor` unnecessary, see [Stage splitting](#stage-splitting). |
@@ -97,6 +96,9 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `sampling.weight` | `1.0` | Relative sampling weight when `mixing.weight_strategy: user_specified`. |
 | `sampling.batch_size` | (required) | Per-source batch size. |
 
+!!! tip "How many workers"
+    One CPU thread launches the GPU work of the training, and busy workers slow it down when they share its last-level cache. An AMD Ryzen 9 or EPYC has several of these caches. If the cores outside the first cache are enough for the workers of all sources together, the workers run there and leave the first cache to the training. On a 16-core Ryzen 9 with two caches these are up to 8 workers. With more workers, the log shows a warning with the recommended number.
+
 !!! warning "Rules that stop the run or drop a block"
     Two source names must not be the same. A `root` or `hdfstore` source must set `data.key`, and a `hdf5`, `hdfstore` or `npz` source must set `data.layout`. A `partitioned` block on a `piles` source is ignored, because the piles are already shuffled, and an `imbalanced_sampler` block on a partitioned source is ignored, because partitions balance the classes themselves. Both cases write a warning to the log.
 
@@ -107,12 +109,28 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `modalities` | (required) | Dict mapping modality name to list of branch names to load. |
 | `modalities_metadata` | `null` | Dict mapping modality name to list of metadata branches (type flags, event-level fields). |
 | `sort_by_variable` | `null` | Per-modality branch name to sort particles by descending, e.g. `jet_pt`. |
-| `layout` | `varlen` | Token layout. `padding` pads all sequences to `max_lengths`, `varlen` keeps variable-length packing. |
-| `max_lengths` | (required for padding) | Per-modality maximum number of particles to keep. |
-| `pad_values` | `0.0` | Value used for padding. |
-| `combine_varlen_objects` | `true` | Merge all varlen modalities into a single concatenated sequence before passing to the model. |
+| `layout` | `varlen` | `varlen` packs the objects of a modality event after event, see [Variable-length attention](../models/particle_transformer.md#variable-length-attention). The models read no other layout, so leave this key out. |
+| `combine_varlen_objects` | `true` | Also compute the order that puts the objects of all the modalities together event by event. `ParticleTransformer` and `DeepSets` need it. |
+| `fill` | `true` | Add [filler rows](backbone.md#filler-rows) after the last event, so all batches of the source have the same sizes. The training always sets this key, so leave it out. |
 | `augmentations` | `null` | Per-modality input augmentations applied in the collate step. The keys are modality names. Each entry names the augmentations of that modality, for example `constituent_dropout`, `phi_rotation`, `flip_sign`, `beam_flip`, `pt_smearing`, `scale_smearing`, `angular_smearing`, `vector_smearing`, and `bin_migration`. |
 | `augmentation_strength` | `1.0` | One scale applied to every augmentation. |
+
+### Sources With Different Content
+
+A source has the fields that its `collate.modalities` lists, and the sources of one training can differ. For example, only one of two channels has muons, or only one of two datasets has the flavour tag of its jets.
+
+`seesawml scale` and `seesawml quantiles` fit only the fields that a source has. The model leaves the others out for this source, and the exported graph of the source has no input for them. The log names the fields that each source lacks. A field that no source lists stops the run with an error, because it is probably a typing mistake.
+
+Every source still has to fit the rest of the config:
+
+- Its `processors` must not use branches that it does not have.
+- A modality with [`fuse: cat`](features.md#the-field-fuser-net), with `skip_embedder: true` or with the [field attention pool](features.md#field-attention-pool) needs all its fields in every source that lists the modality.
+- The [pairwise features](particle_transformer.md#backboneparticle_attention) need the 4-momentum of every object that a source lists, and the MET and the flavour tag when they use them.
+- A task that reads a field, such as the `consistency_field` of [`resonance_regression`](tasks.md#resonance_regression), needs it in every source.
+- A [weight head](tasks.md#weight-regression-heads) that corrects the classifier needs events of every class in every source, because a class without events has no mean weight.
+- Sources that `merge_source_ids` pools need the same fields.
+
+On several GPUs, set [`find_unused_parameters: true`](../start/config_yaml.md#experiment_config-reference). The last steps of an epoch can lack a source, and then the parameters that only this source uses have no gradient.
 
 ### Partitioned Loader
 
@@ -359,6 +377,8 @@ Reads the per-event weight branch and makes it available as `w` in the batch. Op
 | `weights_field` | `eventWeight` | Branch name holding the event weight. |
 | `drop_source` | `true` | Remove the raw weight branch from the feature dict after reading. |
 
+Training gives every event the weight one when a source has no `w`. The `seesawml weights` command still needs `w`.
+
 ##### `Weights2DProcessor`
 
 Applies a weight map fitted by `seesawml weights-2d` to each event, into the branch `w_2d`. The MC weight `w` stays as it is. Put it in the chain after the label and the two axis branches exist. See [2D weights](#2d-weights) for the fit and the full workflow.
@@ -448,7 +468,7 @@ Computes one common set of jet and constituent branches, the `JetFeaturesLayout`
 |-----|---------|-------------|
 | `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null`. `null` scales no continuous feature. |
 | `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
-| `quantile_bins` | `null` | Number of quantile bins for `piecewise` and `quantile_piecewise` transforms. `seesawml quantiles` stops with an error when this key is not set. |
+| `quantile_bins` | `null` | Number of quantile bins of the `quantile_piecewise` transform. `seesawml quantiles` stops with an error when this key is not set. |
 | `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
 | `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
 | `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |

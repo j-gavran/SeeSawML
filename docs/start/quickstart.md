@@ -42,7 +42,7 @@ Fits per-source feature scalers from the source files and writes pickles to `ANA
 seesawml quantiles
 ```
 
-Required only when any field uses a `quantile` or `quantile_piecewise` transform. Writes per-source quantile bins alongside the scalers.
+Required only when a field uses the `quantile_piecewise` transform. Writes per-source quantile bins alongside the scalers.
 
 ### 4. Compute Class and MC Weights (Optional)
 
@@ -73,7 +73,7 @@ Runs the full training loop via PyTorch Lightning. Checkpoints are saved to `ANA
 seesawml onnx-export --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/<run_name>"
 ```
 
-Loads the best checkpoint of the run, swaps the varlen attention to a dense-compatible backend, traces the model, and writes a `.onnx` file plus a metadata json file (class labels, feature names) to `<run directory>/onnx`. See the [command reference](run.md#seesawml-onnx-export) for all the folds of a k-fold training.
+Loads the best checkpoint of the run, traces the model on one event, checks the graph against torch, and writes a `.onnx` file plus a metadata json file (class labels, feature names) to `<run directory>/onnx`. The graph has the inputs and outputs of a SALT graph, see [Exporting to ONNX](../config/onnx.md). See the [command reference](run.md#seesawml-onnx-export) for all the folds of a k-fold training.
 
 ### 7. Plots
 
@@ -97,7 +97,7 @@ seesawml train --config-name 1L_plus_2L_config
 Append `key=value` pairs after the subcommand to override any field without editing the YAML:
 
 ```shell
-seesawml train model_config.training.max_epochs=50
+seesawml train training_config.training.max_epochs=50
 seesawml train +experiment_config.run_name=my_run
 seesawml train ~experiment_config.comet_api_key
 ```

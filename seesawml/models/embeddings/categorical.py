@@ -55,10 +55,9 @@ class PerSourceCategoricalEmbedding(PerSourceCategorical):
     sources for this field. The `+1` row is the reserved invalid /
     unseen slot (`INVALID_CATEG_TOKEN`, negatives, or values >= observed).
 
-    For fields where the integer category carries the same physical
-    meaning across sources (e.g. `jet_ftag_quantile`, source-invariant by
-    construction), sharing the table lets every source's gradients reinforce
-    the same representation.
+    A category has the same row in all sources, because their scalers have
+    the same categories (see `load_categories`). So every source trains the
+    same vector of a category.
     """
 
     def __init__(

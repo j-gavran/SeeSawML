@@ -12,6 +12,7 @@ from seesawml.models.tasks.base import (
     build_head_config,
 )
 from seesawml.registry import register_task
+from seesawml.training.batch import SourceBatchView
 from seesawml.training.losses import select_nn_loss
 
 
@@ -25,7 +26,7 @@ class ClassificationTask(Task):
     * `use_2d_weights` (the per-event weight `w_2d` of `Weights2DProcessor`)
 
     `source_weights` (per-name gradient balance) is owned by the trainer
-    and applied at the cross-source aggregation in `_run_sources`.
+    and applied at the cross-source aggregation.
     """
 
     name = "classification"
@@ -107,7 +108,7 @@ class ClassificationTask(Task):
         """Return the per-source-class event yields used for MC weighting, if available."""
         return self._per_source_mc_weight_yields
 
-    def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
+    def loss(self, logits: torch.Tensor, view: SourceBatchView, stage: str | None = None) -> torch.Tensor:
         dtype = logits.dtype
 
         if self.is_multiclass:
@@ -120,10 +121,7 @@ class ClassificationTask(Task):
         weight_for_norm: torch.Tensor | None = None
 
         if self.per_source_class_weight is not None:
-            src_name_idx = view.source_name_indices.long().view(-1)
-            target_cls = target.long().view(-1) if self.is_multiclass else view.y.long().view(-1)
-
-            class_weights = self.per_source_class_weight.to(dtype=loss.dtype)[src_name_idx, target_cls]
+            class_weights = self.per_source_class_weight.to(dtype=loss.dtype)[view.source_index, view.y]
             loss = loss * class_weights
             weight_for_norm = class_weights
 
@@ -140,7 +138,7 @@ class ClassificationTask(Task):
 
         return loss.sum() / weight_for_norm.sum().clamp_min(torch.finfo(loss.dtype).eps)
 
-    def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
+    def metrics(self, logits: torch.Tensor, view: SourceBatchView) -> dict[str, torch.Tensor]:
         if self.is_multiclass:
             preds = logits.argmax(dim=-1)
         else:

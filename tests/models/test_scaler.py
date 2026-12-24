@@ -11,7 +11,6 @@ focus on the deterministic helpers + `PerFieldFeatureScaler` with a fake
   * `PerFieldFeatureScaler` forward semantics:
     - applies the right scaler to the right fields per modality
     - leaves non-scaled fields alone
-    - re-zeros invalid positions for scaled numerical fields
     - handles missing-modality and missing-scaler gracefully
 """
 
@@ -34,6 +33,7 @@ from seesawml.models.embeddings.scaler import (
     numer_key,
     transpose_per_source_to_per_field,
 )
+from seesawml.training.batch import CombinedLayout, ModalityInputs, ModelInputs
 
 # -----------------------------------------------------------------------------
 # trivial helpers
@@ -276,7 +276,15 @@ class _FakeCategScaler(nn.Module):
         # only categorical columns (here we mark them by appending 1000 just to
         # be observable).
         self.calls.append(sorted(batch.keys()))
-        return {k: (v + 1000 if k != "valid" else v) for k, v in batch.items()}
+        return {k: v + 1000 for k, v in batch.items()}
+
+
+def _scale(
+    scaler: PerFieldFeatureScaler, batch: dict[str, dict[str, torch.Tensor]]
+) -> dict[str, dict[str, torch.Tensor]]:
+    """Scale the columns of each modality."""
+    inputs = ModelInputs({name: ModalityInputs(columns) for name, columns in batch.items()})
+    return {name: modality.columns for name, modality in scaler(inputs).modalities.items()}
 
 
 def test_per_field_scaler_applies_numer_to_correct_fields() -> None:
@@ -296,22 +304,21 @@ def test_per_field_scaler_applies_numer_to_correct_fields() -> None:
 
     batch = {
         "jets": {
-            "jet_pt": torch.tensor([[1.0, 2.0]]),
-            "jet_eta": torch.tensor([[3.0, 4.0]]),
-            "jet_btag": torch.tensor([[5.0, 6.0]]),
-            "valid": torch.tensor([[True, True]]),
+            "jet_pt": torch.tensor([1.0, 2.0]),
+            "jet_eta": torch.tensor([3.0, 4.0]),
+            "jet_btag": torch.tensor([5.0, 6.0]),
         }
     }
-    out = scaler(batch)
+    out = _scale(scaler, batch)
 
     # standard scaler hit pt + eta only
     assert standard.calls[0] == ["jet_eta", "jet_pt"]
     # minmax scaler hit btag only
     assert minmax.calls[0] == ["jet_btag"]
 
-    torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([[7.0, 7.0]]))
-    torch.testing.assert_close(out["jets"]["jet_eta"], torch.tensor([[7.0, 7.0]]))
-    torch.testing.assert_close(out["jets"]["jet_btag"], torch.tensor([[-3.0, -3.0]]))
+    torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([7.0, 7.0]))
+    torch.testing.assert_close(out["jets"]["jet_eta"], torch.tensor([7.0, 7.0]))
+    torch.testing.assert_close(out["jets"]["jet_btag"], torch.tensor([-3.0, -3.0]))
 
 
 def test_per_field_scaler_leaves_unconfigured_fields_untouched() -> None:
@@ -324,13 +331,13 @@ def test_per_field_scaler_leaves_unconfigured_fields_untouched() -> None:
     )
 
     batch = {"jets": {"jet_pt": torch.tensor([1.0]), "jet_extra": torch.tensor([2.0])}}
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([101.0]))
     torch.testing.assert_close(out["jets"]["jet_extra"], torch.tensor([2.0]))
 
 
 def test_per_field_scaler_categorical_path_applied_after_numer() -> None:
-    """Categorical scaler runs on the same modality dict (no field selection)."""
+    """Categorical scaler runs on all columns of the modality (no field selection)."""
     standard = _FakeNumerScaler(lambda x: x * 0 + 7.0)
     cat = _FakeCategScaler()
     scaler = PerFieldFeatureScaler(
@@ -339,55 +346,22 @@ def test_per_field_scaler_categorical_path_applied_after_numer() -> None:
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
 
-    batch = {
-        "jets": {
-            "jet_pt": torch.tensor([[1.0]]),
-            "jet_flavor": torch.tensor([[2]]),
-            "valid": torch.tensor([[True]]),
-        }
-    }
-    out = scaler(batch)
+    out = _scale(scaler, {"jets": {"jet_pt": torch.tensor([1.0]), "jet_flavor": torch.tensor([2])}})
     # categ ran on flavor; numer already replaced jet_pt with 7.0,
     # the categ stage then offsets jet_pt and jet_flavor both by +1000
-    torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([[1007.0]]))
-    torch.testing.assert_close(out["jets"]["jet_flavor"], torch.tensor([[1002]]))
+    torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([1007.0]))
+    torch.testing.assert_close(out["jets"]["jet_flavor"], torch.tensor([1002]))
 
 
-def test_per_field_scaler_invalid_positions_re_zeroed_for_numer() -> None:
-    """Scaling shifts NaN-replaced 0s to non-zero (e.g. `mean / scale`). After
-    scaling, the layer must re-zero invalid positions to keep the dataloader's
-    pad-is-zero invariant.
-    """
-    standard = _FakeNumerScaler(lambda x: x * 0 + 7.0)  # any constant != 0
-    scaler = PerFieldFeatureScaler(
-        numer_scalers={numer_key("jets", "standard"): standard},  # type: ignore[dict-item]
-        categ_scalers={},
-        field_transforms={"jets": {"jet_pt": "standard"}},
-    )
-    valid = torch.tensor([[True, False, True]])
-    batch = {"jets": {"jet_pt": torch.tensor([[1.0, 0.0, 3.0]]), "valid": valid}}
-    out = scaler(batch)
-
-    # invalid positions zeroed AFTER scaling (otherwise we'd see 7.0)
-    torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([[7.0, 0.0, 7.0]]))
-
-
-def test_per_field_scaler_no_re_zero_for_categorical_fields() -> None:
-    """The re-zero pass only targets *numerical scaled* fields. Categorical
-    columns pass through the categ scaler and are NOT re-zeroed (they're long
-    integer ids; 0 is a valid index, not 'invalid').
-    """
-    cat = _FakeCategScaler()
+def test_per_field_scaler_categorical_path_alone() -> None:
+    """A modality without scaled numerical fields still gets its categorical scaler."""
     scaler = PerFieldFeatureScaler(
         numer_scalers={},
-        categ_scalers={"jets": cat},  # type: ignore[dict-item]
-        field_transforms={},  # no numer fields
+        categ_scalers={"jets": _FakeCategScaler()},  # type: ignore[dict-item]
+        field_transforms={},
     )
-    valid = torch.tensor([[True, False]])
-    batch = {"jets": {"jet_flavor": torch.tensor([[2, 5]]), "valid": valid}}
-    out = scaler(batch)
-    # categ scaler offsets by +1000; invalid mask must NOT have zeroed them
-    torch.testing.assert_close(out["jets"]["jet_flavor"], torch.tensor([[1002, 1005]]))
+    out = _scale(scaler, {"jets": {"jet_flavor": torch.tensor([2, 5])}})
+    torch.testing.assert_close(out["jets"]["jet_flavor"], torch.tensor([1002, 1005]))
 
 
 def test_per_field_scaler_missing_scaler_skipped_gracefully() -> None:
@@ -401,13 +375,11 @@ def test_per_field_scaler_missing_scaler_skipped_gracefully() -> None:
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
     batch = {"jets": {"jet_pt": torch.tensor([1.0, 2.0])}}
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([1.0, 2.0]))
 
 
-def test_per_field_scaler_no_valid_key_means_no_re_zero() -> None:
-    """If a modality dict has no `valid` key (e.g. event scalars), the post-scale
-    re-zero pass is skipped."""
+def test_per_field_scaler_scales_event_scalars() -> None:
     standard = _FakeNumerScaler(lambda x: x * 0 + 9.0)
     scaler = PerFieldFeatureScaler(
         numer_scalers={numer_key("events", "standard"): standard},  # type: ignore[dict-item]
@@ -415,25 +387,29 @@ def test_per_field_scaler_no_valid_key_means_no_re_zero() -> None:
         field_transforms={"events": {"njets": "standard"}},
     )
     batch = {"events": {"njets": torch.tensor([1.0, 2.0, 3.0])}}
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["events"]["njets"], torch.tensor([9.0, 9.0, 9.0]))
 
 
-def test_per_field_scaler_returns_new_dict_does_not_mutate() -> None:
-    """Top-level dict must be new; modality sub-dicts must be new (so callers
-    can keep the pre-scaled batch around safely)."""
+def test_per_field_scaler_leaves_the_given_batch_as_it_is() -> None:
+    """The scaled batch is a new one with the same layout, so callers can keep the raw batch."""
     standard = _FakeNumerScaler(lambda x: x * 0 + 9.0)
     scaler = PerFieldFeatureScaler(
         numer_scalers={numer_key("jets", "standard"): standard},  # type: ignore[dict-item]
         categ_scalers={},
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
-    batch = {"jets": {"jet_pt": torch.tensor([1.0, 2.0])}}
+    cu_seqlens = torch.tensor([0, 1, 2], dtype=torch.int32)
+    combined = CombinedLayout(torch.arange(2), cu_seqlens, max_seqlen=1, num_pairs=2)
+    batch = ModelInputs({"jets": ModalityInputs({"jet_pt": torch.tensor([1.0, 2.0])}, cu_seqlens)}, combined)
+
     out = scaler(batch)
-    assert out is not batch
-    assert out["jets"] is not batch["jets"]
+    torch.testing.assert_close(out.modalities["jets"].columns["jet_pt"], torch.tensor([9.0, 9.0]))
+    assert out.modalities["jets"].cu_seqlens is cu_seqlens
+    assert out.combined is combined
+
     # original batch unaffected
-    torch.testing.assert_close(batch["jets"]["jet_pt"], torch.tensor([1.0, 2.0]))
+    torch.testing.assert_close(batch.modalities["jets"].columns["jet_pt"], torch.tensor([1.0, 2.0]))
 
 
 def test_per_field_scaler_forward_is_no_grad() -> None:
@@ -446,7 +422,7 @@ def test_per_field_scaler_forward_is_no_grad() -> None:
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
     x = torch.tensor([1.0, 2.0], requires_grad=True)
-    out = scaler({"jets": {"jet_pt": x}})
+    out = _scale(scaler, {"jets": {"jet_pt": x}})
     assert not out["jets"]["jet_pt"].requires_grad
 
 
@@ -470,7 +446,7 @@ def test_per_field_scaler_per_modality_isolation() -> None:
         "jets": {"pt": torch.tensor([1.0])},
         "electrons": {"pt": torch.tensor([1.0])},
     }
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["jets"]["pt"], torch.tensor([101.0]))
     torch.testing.assert_close(out["electrons"]["pt"], torch.tensor([201.0]))
 
@@ -481,14 +457,14 @@ def test_per_field_scaler_per_modality_isolation() -> None:
 
 
 def test_per_field_scaler_empty_batch() -> None:
-    """A top-level empty batch dict passes through as an empty dict (no crashes)."""
+    """A batch without modalities passes through (no crashes)."""
     standard = _FakeNumerScaler()
     scaler = PerFieldFeatureScaler(
         numer_scalers={numer_key("jets", "standard"): standard},  # type: ignore[dict-item]
         categ_scalers={},
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
-    out = scaler({})
+    out = _scale(scaler, {})
     assert out == {}
 
 
@@ -505,7 +481,7 @@ def test_per_field_scaler_modality_in_batch_but_not_in_field_transforms() -> Non
         "jets": {"jet_pt": torch.tensor([1.0])},
         "stranger_modality": {"x": torch.tensor([5.0])},
     }
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["stranger_modality"]["x"], torch.tensor([5.0]))
     # the configured modality still got scaled
     torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([101.0]))
@@ -527,7 +503,7 @@ def test_per_field_scaler_modality_in_field_transforms_but_not_in_batch() -> Non
         },
     )
     batch = {"jets": {"jet_pt": torch.tensor([1.0])}}  # no electrons
-    out = scaler(batch)
+    out = _scale(scaler, batch)
     torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([101.0]))
     assert "electrons" not in out
 
@@ -588,7 +564,7 @@ def test_per_field_scaler_call_order_numer_then_categ() -> None:
         field_transforms={"jets": {"jet_pt": "standard"}},
     )
     batch = {"jets": {"jet_pt": torch.tensor([1.0]), "flavor": torch.tensor([0])}}
-    scaler(batch)
+    _scale(scaler, batch)
     assert order == ["numer", "categ"]
 
 

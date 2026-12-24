@@ -91,6 +91,9 @@ class FinetuneSchedule:
     def prefix_of(self, param_name: str) -> str:
         """The longest block prefix matching `param_name`, empty when none does.
 
+        The blocks are named within the backbone. The Lightning module holds the backbone as `model`, so a
+        leading `model.` of its parameter names is dropped.
+
         Examples
         --------
         A schedule with `freeze: [main_encoder]` and `lr_scales: {main_encoder.layers.0: 1.0}`
@@ -101,6 +104,8 @@ class FinetuneSchedule:
         - `prefix_of("main_encoder.layers.1.attn.to_q.weight")` is `"main_encoder"`
         - `prefix_of("heads.classification.fc_out.weight")` is `""`, no block matches
         """
+        param_name = param_name.removeprefix("model.")
+
         best = ""
         for prefix in self.prefixes:
             if self._matches(param_name, prefix) and len(prefix) > len(best):

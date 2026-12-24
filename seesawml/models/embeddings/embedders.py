@@ -12,7 +12,6 @@ from seesawml.models.embeddings.config import (
     NN_SCALER_TRANSFORMS,
     PERIODIC_TRANSFORMS,
     PIECEWISE_TRANSFORMS,
-    DenseTokenStream,
     FieldSpec,
     VarlenTokenStream,
 )
@@ -76,8 +75,7 @@ class FieldEmbedder(nn.Module):
     """Per-field encoders summed and layer-normed into [..., dim].
 
     Shape-agnostic and works on:
-        - `[B, N]` (dense jagged)
-        - `[T]` (varlen jagged)
+        - `[T]` (objects)
         - `[B]` (event scalars)
 
     Three opt-in settings control how per-field embeddings combine:
@@ -262,42 +260,31 @@ class FieldEmbedder(nn.Module):
                     nn.init.zeros_(m.bias)
 
     @torch.no_grad()
-    def _apply_transform(self, x: torch.Tensor, f: FieldSpec, invalid: torch.Tensor | None = None) -> torch.Tensor:
+    def _apply_transform(self, x: torch.Tensor, f: FieldSpec) -> torch.Tensor:
         if f.transform in NN_SCALER_TRANSFORMS:
-            out = x.unsqueeze(-1)  # nan-cleanup applied upstream by NNDenseScaler in Composer
+            return x.unsqueeze(-1)  # nan-cleanup applied upstream by NNDenseScaler in Composer
+
+        nonfinite = ~torch.isfinite(x)
+
+        if f.transform == "none":
+            out = x.unsqueeze(-1)
+        elif f.transform == "log":
+            # clamp away from zero to avoid -inf
+            out = torch.log(x.clamp(min=1e-6)).unsqueeze(-1)
+        elif f.transform == "log1p":
+            # clamp guards against tiny negatives from fp noise in upstream ops
+            out = torch.log1p(x.clamp(min=0.0)).unsqueeze(-1)
+        elif f.transform == "tanh":
+            out = torch.tanh(x).unsqueeze(-1)
+        elif f.transform == "periodic":
+            # angles: stack [sin, cos] as the last dim
+            out = torch.stack([torch.sin(x), torch.cos(x)], dim=-1)
         else:
-            nonfinite = ~torch.isfinite(x)
+            raise ValueError(f"Unknown transform: {f.transform}!")
 
-            if f.transform == "none":
-                out = x.unsqueeze(-1)
-            elif f.transform == "log":
-                # clamp away from zero to avoid -inf
-                out = torch.log(x.clamp(min=1e-6)).unsqueeze(-1)
-            elif f.transform == "log1p":
-                # clamp guards against tiny negatives from fp noise in upstream ops
-                out = torch.log1p(x.clamp(min=0.0)).unsqueeze(-1)
-            elif f.transform == "tanh":
-                out = torch.tanh(x).unsqueeze(-1)
-            elif f.transform == "periodic":
-                # angles: stack [sin, cos] as the last dim
-                out = torch.stack([torch.sin(x), torch.cos(x)], dim=-1)
-            else:
-                raise ValueError(f"Unknown transform: {f.transform}!")
+        return out.masked_fill(nonfinite.unsqueeze(-1), 0.0)
 
-            out = out.masked_fill(nonfinite.unsqueeze(-1), 0.0)
-
-        if invalid is not None:
-            out = out.masked_fill(invalid.unsqueeze(-1), 0.0)
-
-        return out
-
-    def _encode_field(
-        self,
-        f: FieldSpec,
-        x: torch.Tensor,
-        batch: dict[str, torch.Tensor],
-        source_name: str | None,
-    ) -> torch.Tensor:
+    def _encode_field(self, f: FieldSpec, x: torch.Tensor, source_name: str | None) -> torch.Tensor:
         """Encode a single field into `[..., dim]`.
 
         Shared between `encode` (sum) and `encode_stacked` (the
@@ -309,15 +296,12 @@ class FieldEmbedder(nn.Module):
             if not x.is_floating_point():
                 x = x.to(self._float_probe.dtype)
 
-            valid = batch.get("valid", None)
-            field_invalid = ~valid if valid is not None else None
-
-            if f.transform in PIECEWISE_TRANSFORMS:
-                h = self.encoders[f.name](x, invalid=field_invalid, source_name=source_name)
-            elif f.transform in PERIODIC_TRANSFORMS:
-                h = self.encoders[f.name](x, invalid=field_invalid)
+            if f.transform == "quantile_piecewise":
+                h = self.encoders[f.name](x, source_name=source_name)
+            elif f.transform in PIECEWISE_TRANSFORMS or f.transform in PERIODIC_TRANSFORMS:
+                h = self.encoders[f.name](x)
             else:
-                h = self._apply_transform(x, f, invalid=field_invalid)
+                h = self._apply_transform(x, f)
                 if not self.skip_embedder:
                     h = self.encoders[f.name](h)
 
@@ -341,12 +325,11 @@ class FieldEmbedder(nn.Module):
     ) -> torch.Tensor:
         """Returns the combined per-token embedding with shape `[..., dim]`.
 
-        Leading shape follows the inputs: `[B, N, dim]` for dense jagged,
-        `[T, dim]` for varlen jagged, `[B, dim]` for event scalars.
+        Leading shape follows the inputs: `[T, dim]` for objects, `[B, dim]`
+        for event scalars.
 
-        `source_name` is forwarded only to encoders that accept it
-        (currently `PerSourceQuantilePiecewiseEncodingLayer`), the
-        rest ignore the kwarg.
+        `source_name` selects the table of the encoders that have one per
+        source, the quantile-piecewise and the categorical ones.
         """
         acc: torch.Tensor
         if self.fuse_mode == "cat":
@@ -366,7 +349,7 @@ class FieldEmbedder(nn.Module):
                 if f.name not in batch:
                     continue
 
-                h = self._encode_field(f, batch[f.name], batch, source_name)
+                h = self._encode_field(f, batch[f.name], source_name)
                 summed = h if summed is None else summed + h
 
             if summed is None:
@@ -403,7 +386,7 @@ class FieldEmbedder(nn.Module):
             if f.name not in batch:
                 raise RuntimeError(f"FieldEmbedder.encode_stacked: field '{f.name}' missing from batch. ")
 
-            h = self._encode_field(f, batch[f.name], batch, source_name)
+            h = self._encode_field(f, batch[f.name], source_name)
             contributions.append(h)
 
         if self.skip_embedder:
@@ -416,10 +399,9 @@ class FieldEmbedder(nn.Module):
 class EventEmbedder(nn.Module):
     """Event-level scalars, categoricals, and small vectors -> side tokens.
 
-    Always dense. Layout-independent. The composer routes this into the
-    `side` channel of the stream rather than concatenating into the main
-    sequence, so event context is available to pooled heads without
-    participating in varlen packing.
+    The composer routes this into the `side` channel of the stream rather
+    than concatenating into the main sequence, so event context is available
+    to pooled heads without participating in varlen packing.
 
     n_tokens=1 (default): tokens = h.unsqueeze(1) -> shape (B, 1, D).
     The event contributes exactly one side token. n_tokens > 1: h goes
@@ -428,7 +410,6 @@ class EventEmbedder(nn.Module):
     vectors, each a learned linear combination of h.
     """
 
-    provides_kinematics: bool = False
     is_side_tokens: bool = True
 
     def __init__(
@@ -461,7 +442,6 @@ class EventEmbedder(nn.Module):
         self.out_dim = dim
         self.n_tokens = n_tokens
         self.expand = nn.Linear(dim, dim * n_tokens) if n_tokens > 1 else nn.Identity()
-        self.emit_kinematics = False  # never - kept for composer symmetry
 
     def forward(
         self,
@@ -469,7 +449,8 @@ class EventEmbedder(nn.Module):
         source_name: str | None = None,
         field_pool: nn.Module | None = None,
         modality_name: str | None = None,
-    ) -> DenseTokenStream:
+    ) -> torch.Tensor:
+        """Return the `(B, n_tokens, D)` side tokens of the modality."""
         if field_pool is not None:
             if modality_name is None:
                 raise ValueError("EventEmbedder: field_pool requires modality_name.")
@@ -479,39 +460,21 @@ class EventEmbedder(nn.Module):
         else:
             h = self.field_embed.encode(batch, source_name=source_name)  # [B, D]
 
-        B = h.shape[0]
-
         if self.n_tokens == 1:
-            tokens = h.unsqueeze(1)
-        else:
-            tokens = self.expand(h).reshape(B, self.n_tokens, self.dim)
+            return h.unsqueeze(1)
 
-        return DenseTokenStream(
-            tokens=tokens,
-            valid=torch.ones(B, self.n_tokens, dtype=torch.bool, device=tokens.device),
-            modality_ids=torch.zeros(B, self.n_tokens, dtype=torch.long, device=tokens.device),
-            kinematics=None,
-            has_kin=None,
-            known_max_seqlen=self.n_tokens,
-        )
+        return self.expand(h).reshape(h.shape[0], self.n_tokens, self.dim)
 
 
 class ParticleEmbedder(nn.Module):
-    """Embeds a jagged collection.
+    """Embeds the packed objects of a jagged collection, one token per object."""
 
-    Returns a `DenseTokenStream` or `VarlenTokenStream` depending on whether
-    `"cu_seqlens"` is present in the input sub-dict.
-    """
-
-    provides_kinematics: bool = True
     is_side_tokens: bool = False
 
     def __init__(
         self,
         fields: list[FieldSpec],
         dim: int,
-        emit_kinematics: bool = False,
-        zero_pad_tokens: bool = True,
         modality_name: str | None = None,
         per_field_norm: bool = False,
         per_field_weight: bool = False,
@@ -532,16 +495,6 @@ class ParticleEmbedder(nn.Module):
         )
         self.dim = dim
         self.out_dim = dim
-        self.emit_kinematics = emit_kinematics
-        self.zero_pad_tokens = zero_pad_tokens
-
-    @staticmethod
-    def _ptetaphim_to_p4(pt: torch.Tensor, eta: torch.Tensor, phi: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
-        px = pt * torch.cos(phi)
-        py = pt * torch.sin(phi)
-        pz = pt * torch.sinh(eta)
-        E = torch.sqrt(px * px + py * py + pz * pz + m * m)
-        return torch.stack([E, px, py, pz], dim=-1)
 
     def forward(
         self,
@@ -549,82 +502,16 @@ class ParticleEmbedder(nn.Module):
         source_name: str | None = None,
         field_pool: nn.Module | None = None,
         modality_name: str | None = None,
-    ) -> DenseTokenStream | VarlenTokenStream:
-        if "cu_seqlens" in batch:
-            return self._forward_varlen(
-                batch, source_name=source_name, field_pool=field_pool, modality_name=modality_name
-            )
-
-        return self._forward_dense(batch, source_name=source_name, field_pool=field_pool, modality_name=modality_name)
-
-    def _forward_dense(
-        self,
-        batch: dict[str, torch.Tensor],
-        source_name: str | None = None,
-        field_pool: nn.Module | None = None,
-        modality_name: str | None = None,
-    ) -> DenseTokenStream:
-        valid = batch["valid"]  # [B, N] bool
-
-        if field_pool is not None:
-            if modality_name is None:
-                raise ValueError("ParticleEmbedder: field_pool requires modality_name.")
-            stacked = self.field_embed.encode_stacked(batch, source_name=source_name)  # [B, N, F, D]
-
-            n_fields = stacked.shape[-2]
-            field_mask = valid.unsqueeze(-1).expand(*valid.shape, n_fields)  # [B, N, F]
-            tokens = field_pool(stacked, modality_name, field_mask=field_mask)  # [B, N, D]
-        else:
-            tokens = self.field_embed.encode(batch, source_name=source_name)  # [B, N, D]
-
-        if self.zero_pad_tokens:
-            # prevents garbage from uninitialized padded slots propagating through residuals
-            tokens = tokens * valid.unsqueeze(-1)
-
-        kin: torch.Tensor | None = None
-        if self.emit_kinematics:
-            kin = self._ptetaphim_to_p4(batch["pt"], batch["eta"], batch["phi"], batch["mass"])
-            kin = kin * valid.unsqueeze(-1)
-
-        B, N = valid.shape
-        return DenseTokenStream(
-            tokens=tokens,
-            valid=valid,
-            modality_ids=torch.zeros(B, N, dtype=torch.long, device=tokens.device),
-            kinematics=kin,
-            has_kin=None,
-            known_max_seqlen=N,
-        )
-
-    def _forward_varlen(
-        self,
-        batch: dict[str, torch.Tensor],
-        source_name: str | None = None,
-        field_pool: nn.Module | None = None,
-        modality_name: str | None = None,
-    ) -> VarlenTokenStream:
+    ) -> torch.Tensor:
+        """Return the `(T, D)` tokens of the modality."""
         if field_pool is not None:
             if modality_name is None:
                 raise ValueError("ParticleEmbedder: field_pool requires modality_name.")
 
             stacked = self.field_embed.encode_stacked(batch, source_name=source_name)  # [T, F, D]
-            tokens = field_pool(stacked, modality_name)  # [T, D]
-        else:
-            tokens = self.field_embed.encode(batch, source_name=source_name)  # [T, D]
+            return field_pool(stacked, modality_name)
 
-        kin: torch.Tensor | None = None
-        if self.emit_kinematics:
-            kin = self._ptetaphim_to_p4(batch["pt"], batch["eta"], batch["phi"], batch["mass"])
-
-        T = tokens.shape[0]
-        return VarlenTokenStream(
-            tokens=tokens,
-            cu_seqlens=batch["cu_seqlens"],
-            max_seqlen=batch["max_seqlen"],  # type: ignore[arg-type]
-            modality_ids=torch.zeros(T, dtype=torch.long, device=tokens.device),
-            kinematics=kin,
-            has_kin=None,
-        )
+        return self.field_embed.encode(batch, source_name=source_name)
 
 
 @dataclass(frozen=True)
@@ -647,32 +534,19 @@ class SourceConditioningConfig:
     source_ids: tuple[int, ...] = ()
 
 
-def _varlen_sample_id(cu_seqlens: torch.Tensor, n_tokens: int) -> torch.Tensor:
-    """Map each token in a varlen pack to its sample index.
-
-    `cu_seqlens[i+1] - cu_seqlens[i]` is sample `i`'s token count;
-    `repeat_interleave` over `arange(B)` weights gives a length-T mapping.
-    """
-    B = cu_seqlens.shape[0] - 1
-    lens = (cu_seqlens[1:] - cu_seqlens[:-1]).long()
-    return torch.repeat_interleave(
-        torch.arange(B, device=cu_seqlens.device, dtype=torch.long), lens, output_size=n_tokens
-    )
-
-
 class TokenConditioning(nn.Module):
     """Adds modality + source embeddings to per-token features.
 
     Modality embedding identifies each token's role (jet, electron,
-    event, CLS, register). Source embedding identifies which dataset
-    /era/region each *sample* came from; it broadcasts over the per-event
-    token axis at apply time.
+    event, CLS, register). Source embedding identifies the dataset, era or
+    region of the batch. `source_ids` gives the id of every source name, and
+    names with the same id share one embedding.
 
     Source-conditioning modes:
 
     - `"additive"` (default) - adds a learned source vector to every
       token alongside the modality vector. Simple, ViT-style.
-    - `None` - modality-only; source ids are ignored even when
+    - `None` - modality-only; the source is ignored even when
       `n_sources > 0`. Useful for ablations without touching `n_sources`.
 
     Both run once at backbone entry - analogous to ViT's one-shot pos
@@ -686,6 +560,7 @@ class TokenConditioning(nn.Module):
         n_modalities: int = 256,
         n_sources: int = 0,
         mode: str | None = "additive",
+        source_ids: Mapping[str, int] | None = None,
     ) -> None:
         super().__init__()
         if mode not in ("additive", None):
@@ -697,6 +572,7 @@ class TokenConditioning(nn.Module):
         nn.init.normal_(self.modality_table.weight, std=0.02)
 
         self.n_sources = int(n_sources)
+        self.source_ids: dict[str, int] = dict(source_ids or {})
 
         if self.n_sources > 0 and mode == "additive":
             self.source_table: nn.Embedding | None = nn.Embedding(self.n_sources, dim)
@@ -704,45 +580,23 @@ class TokenConditioning(nn.Module):
         else:
             self.source_table = None
 
-    def _apply_dense(
-        self, tokens: torch.Tensor, modality_ids: torch.Tensor, source_ids: torch.Tensor | None
-    ) -> torch.Tensor:
-        # tokens: (B, N, D), modality_ids: (B, N), source_ids: (B,)
-        out = tokens + self.modality_table(modality_ids)
+    def forward(self, stream: VarlenTokenStream, source_name: str | None = None) -> VarlenTokenStream:
+        side = stream.side
 
-        if source_ids is not None and self.source_table is not None:
-            out = out + self.source_table(source_ids).unsqueeze(1)
+        stream.tokens = stream.tokens + self.modality_table(stream.modality_ids)
+        if side is not None:
+            side.tokens = side.tokens + self.modality_table(side.modality_ids)
 
-        return out
+        if self.source_table is None:
+            return stream
 
-    def _apply_varlen(
-        self,
-        tokens: torch.Tensor,
-        modality_ids: torch.Tensor,
-        cu_seqlens: torch.Tensor,
-        source_ids: torch.Tensor | None,
-    ) -> torch.Tensor:
-        # tokens: (T, D), modality_ids: (T,), source_ids: (B,)
-        out = tokens + self.modality_table(modality_ids)
+        if source_name is None or source_name not in self.source_ids:
+            raise KeyError(f"The model conditions on the sources {sorted(self.source_ids)}, got {source_name!r}.")
 
-        if source_ids is not None and self.source_table is not None:
-            sid_per_token = source_ids[_varlen_sample_id(cu_seqlens, tokens.shape[0])]  # (T,)
-            out = out + self.source_table(sid_per_token)
-
-        return out
-
-    def forward(self, stream: DenseTokenStream | VarlenTokenStream) -> DenseTokenStream | VarlenTokenStream:
-        source_ids = stream.source_ids
-
-        if isinstance(stream, DenseTokenStream):
-            stream.tokens = self._apply_dense(stream.tokens, stream.modality_ids, source_ids)
-            if stream.side is not None:
-                stream.side.tokens = self._apply_dense(stream.side.tokens, stream.side.modality_ids, source_ids)
-        else:
-            stream.tokens = self._apply_varlen(stream.tokens, stream.modality_ids, stream.cu_seqlens, source_ids)
-            if stream.side is not None:
-                # side tokens are always dense (one row of side tokens per sample)
-                stream.side.tokens = self._apply_dense(stream.side.tokens, stream.side.modality_ids, source_ids)
+        source = self.source_table.weight[self.source_ids[source_name]]  # (D,)
+        stream.tokens = stream.tokens + source
+        if side is not None:
+            side.tokens = side.tokens + source
 
         return stream
 

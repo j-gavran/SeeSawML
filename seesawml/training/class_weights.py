@@ -300,7 +300,7 @@ def add_class_weights(model_conf: DictConfig, dataset_conf: DictConfig) -> None:
                     "class weights. Use `class_weights: auto`."
                 )
 
-            spec_dict = (
+            spec_dict: dict[str, Any] = (
                 dict(OmegaConf.to_container(cw_spec, resolve=True))  # type: ignore[arg-type]
                 if OmegaConf.is_config(cw_spec)
                 else dict(cw_spec)

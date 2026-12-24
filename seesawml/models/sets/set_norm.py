@@ -42,36 +42,3 @@ class SetNorm(Norm):
         out = out * mask_expanded
 
         return out
-
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        """SetNorm for packed variable-length sequences.
-
-        Parameters
-        ----------
-        x : (T, F)
-            Packed features with no padding.
-        culens : (B+1,)
-            Cumulative sequence lengths.
-        """
-        num_samples = culens.shape[0] - 1
-        lengths = (culens[1:] - culens[:-1]).float()  # (B,)
-        lengths = torch.clamp(lengths, min=1.0)
-
-        batch_idx = torch.arange(num_samples, device=x.device).repeat_interleave(
-            (culens[1:] - culens[:-1]).long()
-        )  # (T,)
-
-        means = torch.zeros(num_samples, x.shape[1], device=x.device, dtype=x.dtype)
-        means.scatter_add_(0, batch_idx.unsqueeze(-1).expand_as(x), x)
-        means = means / lengths.unsqueeze(1)  # (B, F)
-
-        sample_means = means[batch_idx]  # (T, F)
-        sq_dev = torch.zeros(num_samples, x.shape[1], device=x.device, dtype=x.dtype)
-        sq_dev.scatter_add_(0, batch_idx.unsqueeze(-1).expand_as(x), (x - sample_means).square())
-        std = torch.sqrt(sq_dev / lengths.unsqueeze(1) + self.eps)  # (B, F)
-
-        sample_std = std[batch_idx]  # (T, F)
-        out = (x - sample_means) / sample_std
-        out = out * self.weights + self.biases
-
-        return out

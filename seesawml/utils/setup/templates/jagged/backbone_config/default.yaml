@@ -43,3 +43,4 @@ backbone:
   compile_kwargs:
     fullgraph: true
     dynamic: true
+    mode: reduce-overhead # launch the network as CUDA graphs

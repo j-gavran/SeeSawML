@@ -45,7 +45,7 @@ class KFolding:
         if not isinstance(raw, dict):
             raise TypeError(f"k_folding must be a mapping, got {type(raw).__name__}.")
 
-        unknown = sorted(set(raw) - {"current_fold", "n_folds", "skip_val"})
+        unknown = sorted(set(map(str, raw)) - {"current_fold", "n_folds", "skip_val"})
         if unknown:
             raise ValueError(f"k_folding has unknown key(s) {unknown}.")
 

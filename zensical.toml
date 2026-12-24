@@ -43,10 +43,6 @@ nav = [
         { Architecture = "models/particle_transformer.md" },
         { Configuration = "config/particle_transformer.md" },
       ] },
-      { "Rank-3 Attention" = [
-        { Architecture = "models/rank3_attention.md" },
-        { Configuration = "config/candy.md" },
-      ] },
     ] },
     { "Dataset Config" = [
       { Overview = "config/dataset.md" },
@@ -113,7 +109,6 @@ nav = [
       { "Deep Sets" = "api/models/sets.md" },
       { Embeddings = "api/models/embeddings.md" },
       { "Particle Attention" = "api/models/particle_attention.md" },
-      { "Rank-3 Attention" = "api/models/rank3.md" },
       { Tasks = "api/models/tasks.md" },
     ] },
     { Monitoring = [

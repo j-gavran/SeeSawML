@@ -1,7 +1,6 @@
 # Training: optimizer, learning rate schedule, stopping and checkpoints.
 # See https://seesawml.docs.cern.ch/config/training/
 training:
-  steps_per_epoch: null # null is one pass over the training events
   epochs: null # no fixed length, the cooldown ends the run
   max_epochs: ${training_config.training.epochs} # `seesawml tune` sets epochs to the budget of a trial
 

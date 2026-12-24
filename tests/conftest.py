@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import torch
 from seesawml.utils.logging import logger
 
 # set environment variables needed by seesawml at import time
@@ -122,3 +123,16 @@ def caplog(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixtur
     handler_id = logger.add(PropagateHandler(), format="{message}", level=0)
     yield caplog
     logger.remove(handler_id)
+
+
+@pytest.fixture
+def compiler_settings() -> Iterator[None]:
+    """Start a test with the default settings of `torch.compile`, and undo what it changes, as `compile_backbone` does.
+
+    `monkeypatch` cannot do this. It undoes a change by deleting the setting, and then torch no longer knows it.
+    """
+    with (
+        torch._dynamo.config.patch(optimize_ddp=True, recompile_limit=8, specialize_float=False),
+        torch._inductor.config.patch({"triton.cudagraph_or_error": False}),
+    ):
+        yield

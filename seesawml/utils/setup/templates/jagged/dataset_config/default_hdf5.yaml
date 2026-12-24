@@ -30,10 +30,9 @@ sources:
         jet: [jet_e, jet_pt, jet_eta, jet_phi]
         events: [met, metphi]
       modalities_metadata:
-        events: [y, w, source_id]
+        events: [y, w]
       sort_by_variable:
         jet: jet_pt
-      layout: varlen
 
     # The piles already hold the label `y` and the weight `w`, and the fold directories split the stages
     processors:

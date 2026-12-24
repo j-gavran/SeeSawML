@@ -5,27 +5,22 @@ Covers everything *except* `TokenConditioning` (already covered by
 
   * inline linear field encoder - single `nn.Linear` for continuous-fallback / periodic transforms
   * `FieldEmbedder` - per-transform routing, fusion options
-      (per_field_norm, per_field_weight, fuse_norm_type), invalid handling,
+      (per_field_norm, per_field_weight, fuse_norm_type), NaN and inf handling,
       sum semantics
   * `EventEmbedder` - single-token and multi-token modes, side-stream contract
-  * `ParticleEmbedder` - dense vs. varlen dispatch, zero-pad gate,
-      kinematics emission, p4 closed-form check
+  * `ParticleEmbedder` - one token per packed object, also through a field pool
   * `build_embedder` dispatcher
 """
 
 from __future__ import annotations
 
 import math
-from typing import cast
 
 import pytest
 import torch
 import torch.nn as nn
-from seesawml.models.embeddings.config import (
-    DenseTokenStream,
-    FieldSpec,
-    VarlenTokenStream,
-)
+from seesawml.models.components.norms import RMSNorm
+from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import (
     EMBEDDER_KINDS,
     EventEmbedder,
@@ -52,8 +47,8 @@ def test_linear_field_encoder_is_single_linear() -> None:
 
 def test_linear_field_encoder_output_shape() -> None:
     fe = FieldEmbedder(fields=[_continuous_field("x")], dim=8, fuse_norm_type=None)
-    out = fe.encode({"x": torch.randn(4, 5)})
-    assert out.shape == (4, 5, 8)
+    out = fe.encode({"x": torch.randn(5)})
+    assert out.shape == (5, 8)
 
 
 def test_linear_field_encoder_grad_flow() -> None:
@@ -112,22 +107,8 @@ def _continuous_field(name: str, transform: str = "none") -> FieldSpec:
     return FieldSpec(name=name, kind="continuous", transform=transform)  # type: ignore[arg-type]
 
 
-def test_encode_dense_2d_shape() -> None:
-    fields = [_continuous_field("pt"), _continuous_field("eta")]
-    fe = FieldEmbedder(fields=fields, dim=8, fuse_norm_type=None)
-
-    B, N = 3, 5
-    batch = {
-        "pt": torch.randn(B, N),
-        "eta": torch.randn(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-    out = fe.encode(batch)
-    assert out.shape == (B, N, 8)
-
-
-def test_encode_varlen_1d_shape() -> None:
-    """Inputs shaped `[T]` (varlen) - output should be `[T, D]`."""
+def test_encode_object_shape() -> None:
+    """Objects are `[T]` - output should be `[T, D]`."""
     fields = [_continuous_field("pt"), _continuous_field("eta")]
     fe = FieldEmbedder(fields=fields, dim=8, fuse_norm_type=None)
 
@@ -144,6 +125,18 @@ def test_encode_event_scalar_1d_shape() -> None:
     B = 4
     out = fe.encode({"njets": torch.randn(B)})
     assert out.shape == (B, 8)
+
+
+@pytest.mark.parametrize("transform", ["learnable_piecewise", "learnable_periodic"])
+def test_encode_learned_transforms(transform: str) -> None:
+    """The learned encoders that need no fitted tables take the field with and without a source name."""
+    fe = FieldEmbedder(fields=[_continuous_field("x", transform=transform)], dim=8)
+    x = torch.tensor([0.2, 0.7, float("nan"), float("inf")])
+
+    out = fe.encode({"x": x}, source_name="ttH")
+    assert out.shape == (4, 8)
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(fe.encode({"x": x}), out)
 
 
 def test_encode_skips_missing_fields() -> None:
@@ -237,16 +230,6 @@ def test_apply_transform_zeros_nonfinite() -> None:
     torch.testing.assert_close(out, expected, atol=1e-5, rtol=0.0)
 
 
-def test_apply_transform_invalid_mask_zeros_output() -> None:
-    """Explicit `invalid` mask zeros corresponding rows."""
-    fe = FieldEmbedder(fields=[_continuous_field("x")], dim=4)
-    f = fe.fields[0]
-    invalid = torch.tensor([True, False, True])
-    out = fe._apply_transform(torch.tensor([1.0, 2.0, 3.0]), f, invalid=invalid)
-    expected = torch.tensor([[0.0], [2.0], [0.0]])
-    torch.testing.assert_close(out, expected)
-
-
 def test_apply_transform_unknown_raises() -> None:
     """A field with a transform not handled by `_apply_transform` (and outside
     the piecewise / periodic / nn_scaler routes) is a config bug."""
@@ -323,34 +306,20 @@ def test_event_embedder_requires_positive_n_tokens() -> None:
 
 def test_event_embedder_single_token_shape() -> None:
     emb = EventEmbedder(fields=[_continuous_field("njets")], dim=8)
-    out: DenseTokenStream = emb({"njets": torch.tensor([3.0, 5.0])})
-    assert out.tokens.shape == (2, 1, 8)
-    assert out.valid.shape == (2, 1)
-    assert out.modality_ids.shape == (2, 1)
-    assert out.kinematics is None
-    assert out.has_kin is None
-    assert out.known_max_seqlen == 1
+    out = emb({"njets": torch.tensor([3.0, 5.0])})
+    assert out.shape == (2, 1, 8)
 
 
 def test_event_embedder_multi_token_expand() -> None:
     """n_tokens > 1 -> Linear(dim, dim * n_tokens) reshaped to (B, n_tokens, dim)."""
     emb = EventEmbedder(fields=[_continuous_field("njets")], dim=8, n_tokens=3)
     out = emb({"njets": torch.tensor([1.0, 2.0, 3.0, 4.0])})
-    assert out.tokens.shape == (4, 3, 8)
-    # all valid, all dimension == 0 (event side-token has modality_id baked later by composer)
-    assert out.valid.all()
-    assert (out.modality_ids == 0).all()
+    assert out.shape == (4, 3, 8)
 
 
-def test_event_embedder_is_side_tokens() -> None:
+def test_only_event_tokens_go_to_the_side() -> None:
     assert EventEmbedder.is_side_tokens is True
-    assert EventEmbedder.provides_kinematics is False
-
-
-def test_event_embedder_emit_kinematics_is_always_false() -> None:
-    emb = EventEmbedder(fields=[_continuous_field("njets")], dim=4)
-    # The constructor sets emit_kinematics=False and the composer never flips it
-    assert emb.emit_kinematics is False
+    assert ParticleEmbedder.is_side_tokens is False
 
 
 # -----------------------------------------------------------------------------
@@ -367,203 +336,31 @@ def _particle_fields() -> list[FieldSpec]:
     ]
 
 
-def test_particle_embedder_dense_dispatch_shapes() -> None:
+def _particle_batch(n_objects: int) -> dict[str, torch.Tensor]:
+    return {
+        "pt": torch.rand(n_objects) * 10,
+        "eta": torch.randn(n_objects),
+        "phi": torch.rand(n_objects) * 6 - 3,
+        "mass": torch.rand(n_objects),
+    }
+
+
+@pytest.mark.parametrize("n_objects", [6, 0])
+def test_particle_embedder_gives_one_token_per_object(n_objects: int) -> None:
     emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
-    B, N = 3, 5
-    valid = torch.zeros(B, N, dtype=torch.bool)
-    valid[:, :3] = True
-
-    batch = {
-        "pt": torch.randn(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.randn(B, N),
-        "mass": torch.randn(B, N),
-        "valid": valid,
-    }
-    out: DenseTokenStream = emb(batch)
-    assert isinstance(out, DenseTokenStream)
-    assert out.tokens.shape == (B, N, 8)
-    assert torch.equal(out.valid, valid)
-    assert out.known_max_seqlen == N
+    out = emb(_particle_batch(n_objects))
+    assert out.shape == (n_objects, 8)
+    assert torch.isfinite(out).all()
 
 
-def test_particle_embedder_zero_pads_padded_slots() -> None:
-    """With `zero_pad_tokens=True` (default), padded positions have token=0."""
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4, zero_pad_tokens=True)
-    emb.eval()
-
-    B, N = 2, 4
-    valid = torch.tensor([[True, True, False, False], [True, False, False, False]])
-    batch = {
-        "pt": torch.randn(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.randn(B, N),
-        "mass": torch.randn(B, N),
-        "valid": valid,
-    }
+def test_particle_embedder_embeds_each_object_alone() -> None:
+    """A token does not depend on the other objects of the batch."""
+    emb = ParticleEmbedder(fields=_particle_fields(), dim=8).eval()
+    batch = _particle_batch(6)
     out = emb(batch)
-
-    # invalid positions are zero
-    for b in range(B):
-        for n in range(N):
-            if not valid[b, n]:
-                torch.testing.assert_close(out.tokens[b, n], torch.zeros(4))
-
-
-def test_particle_embedder_zero_pad_differs_from_no_pad_after_bias_injection() -> None:
-    """The contract is that `zero_pad_tokens=True` zeros padded positions, and
-    `=False` does not. At init both routes yield zero (encoder weights are
-    init-zero-biased and `_apply_transform` zeroes inputs at invalid positions).
-
-    To verify the *post-init* contract, inject a non-zero bias into the final
-    Linear of one field's encoder so a zero pre-encoder input produces a
-    non-zero post-encoder vector. Then `zero_pad_tokens=True` must zero it
-    and `=False` must keep it.
-    """
-    fields = _particle_fields()
-    pad_emb = ParticleEmbedder(fields=fields, dim=4, zero_pad_tokens=True)
-    nopad_emb = ParticleEmbedder(fields=fields, dim=4, zero_pad_tokens=False)
-    pad_emb.eval()
-    nopad_emb.eval()
-
-    # mirror weights/biases except for the bias trick on the last Linear
-    nopad_emb.load_state_dict(pad_emb.state_dict())
-    for enc in (pad_emb, nopad_emb):
-        # the `pt` encoder is a single Linear - bias it directly
-        last_linear = cast(nn.Linear, enc.field_embed.encoders["pt"])
-        with torch.no_grad():
-            last_linear.bias.fill_(0.5)
-
-    B, N = 1, 3
-    valid = torch.tensor([[True, False, False]])
-    batch = {
-        "pt": torch.tensor([[1.0, 2.0, 3.0]]),
-        "eta": torch.zeros(B, N),
-        "phi": torch.zeros(B, N),
-        "mass": torch.zeros(B, N),
-        "valid": valid,
-    }
-
-    out_pad = pad_emb(batch).tokens
-    out_nopad = nopad_emb(batch).tokens
-
-    # padded positions: pad=True must be exactly zero; pad=False must NOT be zero
-    torch.testing.assert_close(out_pad[0, 1], torch.zeros(4))
-    torch.testing.assert_close(out_pad[0, 2], torch.zeros(4))
-    assert out_nopad[0, 1].abs().sum() > 0
-    assert out_nopad[0, 2].abs().sum() > 0
-    # valid position should match between the two (only the masking is different)
-    torch.testing.assert_close(out_pad[0, 0], out_nopad[0, 0])
-
-
-def test_particle_embedder_p4_closed_form() -> None:
-    """`_ptetaphim_to_p4` must match the closed-form `(E, px, py, pz)` formula."""
-    pt = torch.tensor([10.0])
-    eta = torch.tensor([0.5])
-    phi = torch.tensor([math.pi / 4])
-    m = torch.tensor([2.0])
-    p4 = ParticleEmbedder._ptetaphim_to_p4(pt, eta, phi, m)
-
-    px_exp = 10.0 * math.cos(math.pi / 4)
-    py_exp = 10.0 * math.sin(math.pi / 4)
-    pz_exp = 10.0 * math.sinh(0.5)
-    E_exp = math.sqrt(px_exp**2 + py_exp**2 + pz_exp**2 + 4.0)
-
-    torch.testing.assert_close(p4[0, 0].item(), E_exp, atol=1e-5, rtol=0.0)
-    torch.testing.assert_close(p4[0, 1].item(), px_exp, atol=1e-5, rtol=0.0)
-    torch.testing.assert_close(p4[0, 2].item(), py_exp, atol=1e-5, rtol=0.0)
-    torch.testing.assert_close(p4[0, 3].item(), pz_exp, atol=1e-5, rtol=0.0)
-
-
-def test_particle_embedder_kinematics_emission_dense() -> None:
-    """`emit_kinematics=True` populates the `kinematics` field with (E, px, py, pz);
-    padded positions are zeroed."""
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4, emit_kinematics=True)
-    B, N = 2, 3
-    valid = torch.tensor([[True, True, False], [True, False, False]])
-    batch = {
-        "pt": torch.rand(B, N) * 10,
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": valid,
-    }
-    out = emb(batch)
-    assert out.kinematics is not None
-    assert out.kinematics.shape == (B, N, 4)
-    # padded positions are zero
-    invalid_mask = ~valid
-    if invalid_mask.any():
-        n_invalid = int(invalid_mask.sum().item())
-        torch.testing.assert_close(
-            out.kinematics[invalid_mask],
-            torch.zeros(n_invalid, 4),
-        )
-
-
-def test_particle_embedder_no_kinematics_when_disabled() -> None:
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4, emit_kinematics=False)
-    B, N = 1, 2
-    out = emb(
-        {
-            "pt": torch.rand(B, N),
-            "eta": torch.zeros(B, N),
-            "phi": torch.zeros(B, N),
-            "mass": torch.zeros(B, N),
-            "valid": torch.ones(B, N, dtype=torch.bool),
-        }
-    )
-    assert out.kinematics is None
-
-
-def test_particle_embedder_varlen_dispatch() -> None:
-    """Presence of `cu_seqlens` in the batch toggles the varlen branch."""
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
-    lens = [2, 3, 1]
-    T = sum(lens)
-    cu = torch.zeros(len(lens) + 1, dtype=torch.int32)
-    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
-
-    batch = {
-        "pt": torch.rand(T),
-        "eta": torch.randn(T),
-        "phi": torch.rand(T) * 6 - 3,
-        "mass": torch.rand(T),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(3, dtype=torch.int32),
-    }
-    out = emb(batch)
-    assert isinstance(out, VarlenTokenStream)
-    assert out.tokens.shape == (T, 8)
-    torch.testing.assert_close(out.cu_seqlens, cu)
-
-
-def test_particle_embedder_varlen_kinematics() -> None:
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4, emit_kinematics=True)
-    lens = [1, 2]
-    T = sum(lens)
-    cu = torch.zeros(3, dtype=torch.int32)
-    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
-    batch = {
-        "pt": torch.tensor([10.0, 20.0, 30.0]),
-        "eta": torch.tensor([0.0, 0.0, 0.0]),
-        "phi": torch.tensor([0.0, 0.0, 0.0]),
-        "mass": torch.tensor([0.0, 0.0, 0.0]),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(2, dtype=torch.int32),
-    }
-    out = emb(batch)
-    assert out.kinematics is not None
-    assert out.kinematics.shape == (T, 4)
-    # zero-mass massless particles: E = |p|
-    for i in range(T):
-        E, px, py, pz = out.kinematics[i].tolist()
-        assert E == pytest.approx(math.sqrt(px * px + py * py + pz * pz), abs=1e-5)
-
-
-def test_particle_embedder_provides_kinematics_flag() -> None:
-    assert ParticleEmbedder.provides_kinematics is True
-    assert ParticleEmbedder.is_side_tokens is False
+    for i in range(6):
+        alone = emb({name: x[i : i + 1] for name, x in batch.items()})
+        torch.testing.assert_close(alone, out[i : i + 1])
 
 
 # -----------------------------------------------------------------------------
@@ -587,8 +384,9 @@ def test_build_embedder_unknown_kind_raises() -> None:
 
 
 def test_build_embedder_forwards_kwargs() -> None:
-    emb = build_embedder("particle", fields=_particle_fields(), dim=4, emit_kinematics=True)
-    assert emb.emit_kinematics is True
+    emb = build_embedder("particle", fields=_particle_fields(), dim=4, fuse_norm_type="RMSNorm")
+    assert isinstance(emb, ParticleEmbedder)
+    assert isinstance(emb.field_embed.fuse_norm, RMSNorm)
 
 
 def test_embedder_kinds_registry() -> None:
@@ -604,38 +402,19 @@ def test_embedder_kinds_registry() -> None:
 # -----------------------------------------------------------------------------
 
 
-def test_particle_embedder_grad_flows_only_to_valid_positions() -> None:
-    """The zero-pad gate (out * valid) means padded slots can't influence loss -
-    so grads to per-field encoder weights only come from valid tokens.
-    """
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4, zero_pad_tokens=True)
+def test_particle_embedder_grad_reaches_every_field_encoder() -> None:
+    emb = ParticleEmbedder(fields=_particle_fields(), dim=4)
     emb.train()
+    emb(_particle_batch(5)).sum().backward()
 
-    B, N = 2, 4
-    valid = torch.tensor([[True, True, False, False], [True, False, False, False]])
-    batch = {
-        "pt": torch.rand(B, N) * 10,
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": valid,
-    }
-    out = emb(batch)
-    # only sum the *valid* positions to compute the loss
-    loss = (out.tokens * valid.unsqueeze(-1)).sum()
-    loss.backward()
-
-    # ensure at least one parameter inside the encoders received gradient
-    any_grad = False
-    for p in emb.parameters():
-        if p.grad is not None and p.grad.abs().sum() > 0:
-            any_grad = True
-            break
-    assert any_grad
+    for name, enc in emb.field_embed.encoders.items():
+        assert isinstance(enc, nn.Linear)
+        assert enc.weight.grad is not None, name
+        assert enc.weight.grad.abs().sum() > 0, name
 
 
 # -----------------------------------------------------------------------------
-# Edge cases: empty inputs, varlen empty events, fusion combos, NN_SCALER path
+# Edge cases: empty inputs, NaN inputs, fusion combos, NN_SCALER path
 # -----------------------------------------------------------------------------
 
 
@@ -698,7 +477,7 @@ def test_event_embedder_n_tokens_multi_grad_flows_through_expand() -> None:
     emb = EventEmbedder(fields=[_continuous_field("njets")], dim=4, n_tokens=3)
     emb.train()
     out = emb({"njets": torch.tensor([1.0, 2.0])})
-    out.tokens.sum().backward()
+    out.sum().backward()
     assert isinstance(emb.expand, nn.Linear)
     assert emb.expand.weight.grad is not None
     assert emb.expand.weight.grad.abs().sum() > 0
@@ -711,132 +490,19 @@ def test_event_embedder_n_tokens_one_expand_is_identity() -> None:
 
 
 def test_event_embedder_empty_batch() -> None:
-    """B=0 (empty event batch) - shape preservation: tokens=(0, n_tokens, D)."""
+    """B=0 (empty event batch) - shape preservation: (0, n_tokens, D)."""
     emb = EventEmbedder(fields=[_continuous_field("njets")], dim=4, n_tokens=2)
     out = emb({"njets": torch.tensor([])})
-    assert out.tokens.shape == (0, 2, 4)
-    assert out.valid.shape == (0, 2)
+    assert out.shape == (0, 2, 4)
 
 
-def test_particle_embedder_dense_b_zero_empty_batch() -> None:
-    """B=0 (empty batch). The forward should produce a tokens tensor of shape
-    `(0, N, D)` and a valid mask of `(0, N)` without crashing.
-    """
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=4)
-    batch = {
-        "jet_pt": torch.zeros(0, 5),
-        "jet_eta": torch.zeros(0, 5),
-        "jet_phi": torch.zeros(0, 5),
-        "jet_mass": torch.zeros(0, 5),
-        "valid": torch.zeros(0, 5, dtype=torch.bool),
-    }
-    # field names won't match the per-modality batch contract here; rename
-    fields = [
-        FieldSpec(name="pt", kind="continuous"),
-        FieldSpec(name="eta", kind="continuous"),
-        FieldSpec(name="phi", kind="continuous"),
-        FieldSpec(name="mass", kind="continuous"),
-    ]
-    emb = ParticleEmbedder(fields=fields, dim=4)
-    batch = {
-        "pt": torch.zeros(0, 5),
-        "eta": torch.zeros(0, 5),
-        "phi": torch.zeros(0, 5),
-        "mass": torch.zeros(0, 5),
-        "valid": torch.zeros(0, 5, dtype=torch.bool),
-    }
-    out = emb(batch)
-    assert out.tokens.shape == (0, 5, 4)
-    assert out.valid.shape == (0, 5)
-
-
-def test_particle_embedder_dense_n_zero_empty_modality() -> None:
-    """N=0 - no per-modality tokens at all. The forward should still produce a
-    `(B, 0, D)` tensor.
-    """
-    fields = [
-        FieldSpec(name="pt", kind="continuous"),
-        FieldSpec(name="eta", kind="continuous"),
-        FieldSpec(name="phi", kind="continuous"),
-        FieldSpec(name="mass", kind="continuous"),
-    ]
-    emb = ParticleEmbedder(fields=fields, dim=4)
-    B = 3
-    batch = {
-        "pt": torch.zeros(B, 0),
-        "eta": torch.zeros(B, 0),
-        "phi": torch.zeros(B, 0),
-        "mass": torch.zeros(B, 0),
-        "valid": torch.zeros(B, 0, dtype=torch.bool),
-    }
-    out = emb(batch)
-    assert out.tokens.shape == (B, 0, 4)
-
-
-def test_particle_embedder_varlen_with_empty_middle_event() -> None:
-    """`lens=[2, 0, 3]` - the middle event has zero particles. cu_seqlens still
-    increases monotonically and tokens for that event are simply absent."""
-    fields = [
-        FieldSpec(name="pt", kind="continuous"),
-        FieldSpec(name="eta", kind="continuous"),
-        FieldSpec(name="phi", kind="continuous"),
-        FieldSpec(name="mass", kind="continuous"),
-    ]
-    emb = ParticleEmbedder(fields=fields, dim=4)
-    lens = [2, 0, 3]
-    T = sum(lens)
-    cu = torch.zeros(4, dtype=torch.int32)
-    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
-    batch = {
-        "pt": torch.rand(T),
-        "eta": torch.randn(T),
-        "phi": torch.rand(T) * 6 - 3,
-        "mass": torch.rand(T),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(3, dtype=torch.int32),
-    }
-    out = emb(batch)
-    assert out.tokens.shape == (T, 4)
-    # cu_seqlens preserved
-    torch.testing.assert_close(out.cu_seqlens, cu)
-
-
-def test_particle_embedder_varlen_all_empty_events() -> None:
-    """All events empty (T=0) -> empty varlen stream."""
-    fields = [
-        FieldSpec(name="pt", kind="continuous"),
-        FieldSpec(name="eta", kind="continuous"),
-        FieldSpec(name="phi", kind="continuous"),
-        FieldSpec(name="mass", kind="continuous"),
-    ]
-    emb = ParticleEmbedder(fields=fields, dim=4)
-    cu = torch.zeros(4, dtype=torch.int32)  # B=3, all lens=0
-    batch = {
-        "pt": torch.zeros(0),
-        "eta": torch.zeros(0),
-        "phi": torch.zeros(0),
-        "mass": torch.zeros(0),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(0, dtype=torch.int32),
-    }
-    out = emb(batch)
-    assert out.tokens.shape == (0, 4)
-    assert out.batch_size == 3
-
-
-def test_field_embedder_returns_zero_norm_when_all_invalid() -> None:
-    """All-invalid positions get all fields zeroed by `_apply_transform`. The
-    sum is therefore zero (assuming biases are zero-init); then fuse_norm
-    (RMSNorm or LayerNorm) is applied. RMSNorm of zero is zero (with bias).
-    """
+def test_field_embedder_norm_of_a_zeroed_field_is_finite() -> None:
+    """`_apply_transform` zeroes NaN and inf inputs and the bias starts at zero,
+    so the norm gets a zero vector. Its eps must keep the output finite."""
     fe = FieldEmbedder(fields=[FieldSpec(name="pt", kind="continuous")], dim=4, fuse_norm_type="RMSNorm")
     fe.eval()
-    valid = torch.zeros(2, dtype=torch.bool)
-    out = fe.encode({"pt": torch.tensor([1.0, 2.0]), "valid": valid})
-    # Since per-field weights start with zero biases the encoded output is 0,
-    # then RMSNorm of a zero vector is zero (the RMS denom is zeroed -> nan
-    # in vanilla but RMSNorm impls typically include an eps -> 0/eps = 0)
-    assert torch.isfinite(out).all()
+    out = fe.encode({"pt": torch.tensor([float("nan"), float("inf")])})
+    torch.testing.assert_close(out, torch.zeros(2, 4))
 
 
 def test_field_embedder_categorical_requires_source_name_at_forward() -> None:
@@ -850,38 +516,12 @@ def test_field_embedder_categorical_requires_source_name_at_forward() -> None:
         fe.encode({"flavor": torch.tensor([0, 1])})
 
 
-def test_field_embedder_high_rank_input_consistent_per_field() -> None:
-    """`encode` runs the same fields across `[B, N]` and `[T]` and `[B]` -
-    verify they don't interfere when the same FieldEmbedder is reused across
-    layouts.
-    """
-    fe = FieldEmbedder(fields=[FieldSpec(name="pt", kind="continuous")], dim=4)
-    fe.eval()
-    out_dense = fe.encode({"pt": torch.tensor([[1.0, 2.0], [3.0, 4.0]])})
-    out_varlen = fe.encode({"pt": torch.tensor([1.0, 2.0, 3.0, 4.0])})
-    # forward-call output of dense flattened matches varlen output
-    torch.testing.assert_close(out_dense.reshape(-1, 4), out_varlen, atol=1e-6, rtol=0.0)
-
-
 # -----------------------------------------------------------------------------
-# FieldEmbedder.encode_stacked - shape contract per layout
+# FieldEmbedder.encode_stacked - shape contract
 # -----------------------------------------------------------------------------
 
 
-def test_encode_stacked_dense_shape() -> None:
-    fields = [_continuous_field("pt"), _continuous_field("eta")]
-    fe = FieldEmbedder(fields=fields, dim=8)
-    B, N = 3, 5
-    batch = {
-        "pt": torch.randn(B, N),
-        "eta": torch.randn(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-    out = fe.encode_stacked(batch)
-    assert out.shape == (B, N, 2, 8)
-
-
-def test_encode_stacked_varlen_shape() -> None:
+def test_encode_stacked_object_shape() -> None:
     fields = [_continuous_field("pt"), _continuous_field("eta"), _continuous_field("phi")]
     fe = FieldEmbedder(fields=fields, dim=8)
     T = 7
@@ -1011,89 +651,28 @@ def _make_field_pool(dim: int, modality_names: list[str]):
     return FieldAttentionPool(dim=dim, heads=2, dim_head=4, modality_names=modality_names)
 
 
-def test_particle_embedder_forward_with_field_pool_dense() -> None:
-    torch.manual_seed(0)
+@pytest.mark.parametrize("n_objects", [6, 0])
+def test_particle_embedder_forward_with_field_pool(n_objects: int) -> None:
     emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
     pool = _make_field_pool(dim=8, modality_names=["jets"])
-    emb.eval()
-    pool.eval()
-
-    B, N = 3, 5
-    valid = torch.zeros(B, N, dtype=torch.bool)
-    valid[:, :3] = True
-    batch = {
-        "pt": torch.randn(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.randn(B, N),
-        "mass": torch.randn(B, N),
-        "valid": valid,
-    }
-    out = emb(batch, field_pool=pool, modality_name="jets")
-    assert isinstance(out, DenseTokenStream)
-    assert out.tokens.shape == (B, N, 8)
-    # zero-pad gate still applies
-    for b in range(B):
-        for n in range(N):
-            if not valid[b, n]:
-                torch.testing.assert_close(out.tokens[b, n], torch.zeros(8))
-
-
-def test_particle_embedder_forward_with_field_pool_varlen() -> None:
-    torch.manual_seed(0)
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
-    pool = _make_field_pool(dim=8, modality_names=["jets"])
-    emb.eval()
-    pool.eval()
-
-    lens = [2, 3, 1]
-    T = sum(lens)
-    cu = torch.zeros(len(lens) + 1, dtype=torch.int32)
-    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
-    batch = {
-        "pt": torch.rand(T),
-        "eta": torch.randn(T),
-        "phi": torch.rand(T) * 6 - 3,
-        "mass": torch.rand(T),
-        "cu_seqlens": cu,
-        "max_seqlen": torch.tensor(3, dtype=torch.int32),
-    }
-    out = emb(batch, field_pool=pool, modality_name="jets")
-    assert isinstance(out, VarlenTokenStream)
-    assert out.tokens.shape == (T, 8)
-    torch.testing.assert_close(out.cu_seqlens, cu)
+    out = emb(_particle_batch(n_objects), field_pool=pool, modality_name="jets")
+    assert out.shape == (n_objects, 8)
+    assert torch.isfinite(out).all()
 
 
 def test_particle_embedder_with_pool_requires_modality_name() -> None:
     emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
     pool = _make_field_pool(dim=8, modality_names=["jets"])
-    B, N = 1, 2
-    batch = {
-        "pt": torch.rand(B, N),
-        "eta": torch.zeros(B, N),
-        "phi": torch.zeros(B, N),
-        "mass": torch.zeros(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
     with pytest.raises(ValueError, match="modality_name"):
-        emb(batch, field_pool=pool, modality_name=None)
+        emb(_particle_batch(2), field_pool=pool, modality_name=None)
 
 
-def test_particle_embedder_without_field_pool_uses_sum_path() -> None:
-    """Sanity: field_pool=None falls back to legacy encode path."""
+def test_particle_embedder_without_field_pool_sums_the_fields() -> None:
     torch.manual_seed(0)
     emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
     emb.eval()
-    B, N = 2, 3
-    batch = {
-        "pt": torch.rand(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-    out_no_pool = emb(batch, field_pool=None, modality_name=None)
-    out_default = emb(batch)
-    torch.testing.assert_close(out_no_pool.tokens, out_default.tokens)
+    batch = _particle_batch(6)
+    torch.testing.assert_close(emb(batch), emb.field_embed.encode_stacked(batch).sum(dim=-2))
 
 
 def test_particle_embedder_pool_emits_different_output_than_sum() -> None:
@@ -1105,43 +684,8 @@ def test_particle_embedder_pool_emits_different_output_than_sum() -> None:
     emb.eval()
     pool.eval()
 
-    B, N = 2, 3
-    batch = {
-        "pt": torch.rand(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-    out_sum = emb(batch).tokens
-    out_pool = emb(batch, field_pool=pool, modality_name="jets").tokens
-    assert not torch.allclose(out_sum, out_pool)
-
-
-def test_particle_embedder_pool_kinematics_still_emitted() -> None:
-    """The pool changes how tokens are built; kinematics emission must stay
-    intact and use the raw `pt/eta/phi/mass` regardless of pooling."""
-    torch.manual_seed(0)
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=8, emit_kinematics=True)
-    pool = _make_field_pool(dim=8, modality_names=["jets"])
-    emb.eval()
-    pool.eval()
-    B, N = 2, 3
-    valid = torch.tensor([[True, True, False], [True, False, False]])
-    batch = {
-        "pt": torch.rand(B, N) * 10,
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": valid,
-    }
-    out = emb(batch, field_pool=pool, modality_name="jets")
-    assert out.kinematics is not None
-    assert out.kinematics.shape == (B, N, 4)
-    # padded positions zeroed
-    invalid_mask = ~valid
-    n_invalid = int(invalid_mask.sum().item())
-    torch.testing.assert_close(out.kinematics[invalid_mask], torch.zeros(n_invalid, 4))
+    batch = _particle_batch(6)
+    assert not torch.allclose(emb(batch), emb(batch, field_pool=pool, modality_name="jets"))
 
 
 def test_event_embedder_forward_with_field_pool() -> None:
@@ -1155,7 +699,7 @@ def test_event_embedder_forward_with_field_pool() -> None:
         field_pool=pool,
         modality_name="events",
     )
-    assert out.tokens.shape == (3, 2, 8)
+    assert out.shape == (3, 2, 8)
 
 
 def test_event_embedder_with_pool_requires_modality_name() -> None:
@@ -1169,53 +713,12 @@ def test_event_embedder_with_pool_requires_modality_name() -> None:
         )
 
 
-def test_event_embedder_without_field_pool_uses_sum_path() -> None:
+def test_event_embedder_without_field_pool_sums_the_fields() -> None:
     torch.manual_seed(0)
-    emb = EventEmbedder(fields=[_continuous_field("njets")], dim=4)
+    emb = EventEmbedder(fields=[_continuous_field("njets"), _continuous_field("nbjets")], dim=4)
     emb.eval()
-    out_no_pool = emb({"njets": torch.tensor([1.0, 2.0])}, field_pool=None, modality_name=None)
-    out_default = emb({"njets": torch.tensor([1.0, 2.0])})
-    torch.testing.assert_close(out_no_pool.tokens, out_default.tokens)
-
-
-def test_particle_embedder_pool_auto_row_mask_passed_through() -> None:
-    """`ParticleEmbedder._forward_dense` auto-builds a row-broadcast field
-    mask from `batch["valid"]` and passes it to the pool. We verify by
-    monkey-patching the pool to capture the mask shape and pattern."""
-    torch.manual_seed(0)
-    emb = ParticleEmbedder(fields=_particle_fields(), dim=8)
-    pool = _make_field_pool(dim=8, modality_names=["jets"])
-    emb.eval()
-    pool.eval()
-
-    captured: dict[str, torch.Tensor] = {}
-    real_forward = pool.forward
-
-    def spy(stacked, modality_name, field_mask=None):
-        if field_mask is not None:
-            captured["field_mask"] = field_mask
-        return real_forward(stacked, modality_name, field_mask=field_mask)
-
-    pool.forward = spy
-
-    B, N = 2, 3
-    valid = torch.tensor([[True, True, False], [True, False, False]])
-    batch = {
-        "pt": torch.rand(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": valid,
-    }
-    emb(batch, field_pool=pool, modality_name="jets")
-
-    # mask shape is (B, N, F)
-    assert "field_mask" in captured
-    cell_mask = captured["field_mask"]
-    assert cell_mask.shape == (B, N, 4)  # F=4 fields
-    # mask matches valid broadcast over F (row-only mask)
-    expected = valid.unsqueeze(-1).expand(B, N, 4)
-    torch.testing.assert_close(cell_mask, expected)
+    batch = {"njets": torch.tensor([1.0, 2.0]), "nbjets": torch.tensor([0.0, 1.0])}
+    torch.testing.assert_close(emb(batch).squeeze(1), emb.field_embed.encode_stacked(batch).sum(dim=-2))
 
 
 def test_particle_embedder_pool_grad_flows_into_pool_query() -> None:
@@ -1227,16 +730,7 @@ def test_particle_embedder_pool_grad_flows_into_pool_query() -> None:
     emb.train()
     pool.train()
 
-    B, N = 2, 3
-    batch = {
-        "pt": torch.rand(B, N),
-        "eta": torch.randn(B, N),
-        "phi": torch.rand(B, N) * 6 - 3,
-        "mass": torch.rand(B, N),
-        "valid": torch.ones(B, N, dtype=torch.bool),
-    }
-    out = emb(batch, field_pool=pool, modality_name="jets")
-    out.tokens.sum().backward()
+    emb(_particle_batch(6), field_pool=pool, modality_name="jets").sum().backward()
 
     assert pool.row_query["jets"].grad is not None
     assert pool.row_query["jets"].grad.abs().sum() > 0
@@ -1270,21 +764,11 @@ def test_build_field_fuser_config_bad_fuse_raises() -> None:
         build_field_fuser_config({"fuse": "avg"})
 
 
-def test_field_embedder_no_fuser_is_backward_compatible() -> None:
-    """Absent `field_fuser:` keeps the legacy surface: no net, sum mode, identical output."""
-    torch.manual_seed(0)
-    fields = [_continuous_field("pt"), _continuous_field("eta")]
-    fe = FieldEmbedder(fields=fields, dim=8)
+def test_field_embedder_without_a_fuser_builds_none() -> None:
+    fe = FieldEmbedder(fields=[_continuous_field("pt"), _continuous_field("eta")], dim=8)
     assert fe.field_fuser_net is None
     assert fe.cat_proj is None
     assert fe.fuse_mode == "sum"
-
-    batch = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
-    # an explicit `field_fuser=None` must match the default-constructed embedder bit for bit
-    torch.manual_seed(0)
-    fe_none = FieldEmbedder(fields=fields, dim=8, field_fuser=None)
-    fe_none.load_state_dict(fe.state_dict())
-    torch.testing.assert_close(fe.encode(batch), fe_none.encode(batch))
 
 
 def test_fuser_sum_changes_output_vs_no_fuser() -> None:
@@ -1294,25 +778,17 @@ def test_fuser_sum_changes_output_vs_no_fuser() -> None:
     fused = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "sum"})
     assert fused.field_fuser_net is not None and fused.cat_proj is None
 
-    batch = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
+    batch = {"pt": torch.randn(7), "eta": torch.randn(7)}
     assert not torch.allclose(plain.encode(batch), fused.encode(batch))
 
 
 @pytest.mark.parametrize("fuse", ["sum", "cat"])
-def test_fuser_dense_varlen_event_shapes(fuse: str) -> None:
+def test_fuser_output_shape(fuse: str) -> None:
     fields = [_continuous_field("pt"), _continuous_field("eta")]
     fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": fuse})
-
-    dense = {"pt": torch.randn(3, 5), "eta": torch.randn(3, 5), "valid": torch.ones(3, 5, dtype=torch.bool)}
-    assert fe.encode(dense).shape == (3, 5, 8)
-
-    varlen = {"pt": torch.randn(7), "eta": torch.randn(7)}
-    out_v = fe.encode(varlen)
-    assert out_v.shape == (7, 8)
-    assert torch.isfinite(out_v).all()
-
-    event = {"pt": torch.randn(4), "eta": torch.randn(4)}
-    assert fe.encode(event).shape == (4, 8)
+    out = fe.encode({"pt": torch.randn(7), "eta": torch.randn(7)})
+    assert out.shape == (7, 8)
+    assert torch.isfinite(out).all()
 
 
 def test_fuser_cat_builds_projection() -> None:
@@ -1343,8 +819,7 @@ def test_fuser_cat_raises_on_missing_field() -> None:
 def test_fuser_grad_flows_into_net_and_cat_proj() -> None:
     fields = [_continuous_field("pt"), _continuous_field("eta")]
     fe = FieldEmbedder(fields=fields, dim=8, field_fuser={"fuse": "cat"})
-    batch = {"pt": torch.randn(2, 3), "eta": torch.randn(2, 3), "valid": torch.ones(2, 3, dtype=torch.bool)}
-    fe.encode(batch).sum().backward()
+    fe.encode({"pt": torch.randn(6), "eta": torch.randn(6)}).sum().backward()
 
     assert isinstance(fe.cat_proj, nn.Linear)
     assert fe.cat_proj.weight.grad is not None

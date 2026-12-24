@@ -29,10 +29,14 @@ from seesawml.models.attention.particle_attention.ftag import (
 )
 from seesawml.models.attention.particle_attention.pairwise_features import PairwiseFeaturesCalculator
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import ParticleEmbedder
 from seesawml.models.tasks.classification import ClassificationTask
+
+from tests.models.test_pairwise_features import pair_matrix
+from tests.models.test_particle_transformer_varlen import _make_varlen_batch
 
 PI = math.pi
 
@@ -217,7 +221,7 @@ def test_calculator_requires_flavor_when_ftag_configured() -> None:
     calc = _calculator(_features(["ftag_min"]))
     pt, eta, phi, energy, mask = _two_jet_pair(110.0)
     with pytest.raises(RuntimeError, match="`flavor` was not passed"):
-        calc(pt, eta, phi, energy, mask)
+        pair_matrix(calc, pt, eta, phi, energy, mask)
 
 
 def test_calculator_mass_window_uses_pair_mass() -> None:
@@ -231,7 +235,7 @@ def test_calculator_mass_window_uses_pair_mass() -> None:
     calc = _calculator(ft)
     pt, eta, phi, energy, mask = _two_jet_pair(m_target=110.0)
     flavor = torch.tensor([[3.0, 3.0]])
-    features, _ = calc(pt, eta, phi, energy, mask, flavor=flavor)
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask, flavor=flavor)
     # channel 1 is the mass window: g * exp(0) = 0.9 * 0.9 at the peak
     torch.testing.assert_close(features[0, 0, 1, 1], torch.tensor(0.81), atol=1e-3, rtol=0.0)
     # symmetric
@@ -243,7 +247,7 @@ def test_calculator_zero_bins_kill_pairs_touching_them() -> None:
     ft = _features(["ftag_min", "ftag_prod"], prior_weights={3: 0.9}, zero_bins=[-1])
     calc = _calculator(ft)
     pt, eta, phi, energy, mask = _two_jet_pair(110.0)
-    features, _ = calc(pt, eta, phi, energy, mask, flavor=torch.tensor([[3.0, -1.0]]))
+    features, _ = pair_matrix(calc, pt, eta, phi, energy, mask, flavor=torch.tensor([[3.0, -1.0]]))
     # pair (bin3, untagged): both ftag channels are 0 because w[untagged] == 0
     assert features[0, 0, 1, 1].item() == 0.0 and features[0, 0, 1, 2].item() == 0.0
     # the bin3-bin3 self pair is unaffected: ftag_min = 0.9, ftag_prod = 0.81
@@ -256,28 +260,9 @@ def test_calculator_masked_pairs_zero_ftag_channels() -> None:
     calc = _calculator(ft)
     pt, eta, phi, energy, mask = _two_jet_pair(110.0)
     mask[0, 1] = True
-    features, pair_mask = calc(pt, eta, phi, energy, mask, flavor=torch.tensor([[3.0, 3.0]]))
+    features, pair_mask = pair_matrix(calc, pt, eta, phi, energy, mask, flavor=torch.tensor([[3.0, 3.0]]))
     assert pair_mask[0, 0, 1].item() and pair_mask[0, 1, 0].item() and pair_mask[0, 1, 1].item()
     assert (features[0, 0, 1, :] == 0.0).all() and (features[0, 1, :, :] == 0.0).all()
-
-
-def test_calculator_triangular_matches_full_matrix() -> None:
-    ft = _features(["ftag_min", "ftag_prod", "ftag_mass_window"], prior_weights={2: 0.85, 3: 0.95})
-    calc = PairwiseFeaturesCalculator(quantities=["delta_r", "kt", "z", "m2"], ftag=ft)
-    torch.manual_seed(0)
-    B, N = 3, 5
-    pt = torch.rand(B, N) * 100 + 20
-    eta = torch.randn(B, N)
-    phi = torch.rand(B, N) * 2 * PI - PI
-    energy = pt * torch.cosh(eta) * 1.05
-    mask = torch.zeros(B, N, dtype=torch.bool)
-    mask[:, -1] = True
-    flavor = torch.randint(-1, 7, (B, N)).float()
-
-    f_tri, _ = calc(pt, eta, phi, energy, mask, flavor=flavor)
-    calc._force_is_in_onnx_export = True
-    f_full, _ = calc(pt, eta, phi, energy, mask, flavor=flavor)
-    torch.testing.assert_close(f_tri, f_full, atol=1e-5, rtol=1e-5)
 
 
 # ===================================================================
@@ -461,7 +446,6 @@ def test_all_quantities_appends_ftag_channels() -> None:
 # ===================================================================
 # ParticleTransformer wiring + flavor extraction
 # ===================================================================
-_CAPS = {"jets": 5, "electrons": 2, "muons": 2}
 _FIELDS = {"jets": "jet", "electrons": "el", "muons": "mu"}
 
 
@@ -474,14 +458,7 @@ def _make_model(*, with_ftag: bool, dim: int = 16, heads: int = 2):
     embedders: dict[str, torch.nn.Module] = {
         name: _make_particle_embedder(short, dim) for name, short in _FIELDS.items()
     }
-    composer = Composer(
-        embedders=embedders,
-        dim=dim,
-        expected_max_tokens=dict(_CAPS),
-        add_cls=True,
-        n_registers=0,
-        needs_kinematics=False,
-    )
+    composer = Composer(embedders=embedders, dim=dim, add_cls=False)
     ftag_config = FTagConfig(flavor="jet_ftag_quantile") if with_ftag else None
     specs = [
         ParticleFeatureSpec(
@@ -506,16 +483,13 @@ def _make_model(*, with_ftag: bool, dim: int = 16, heads: int = 2):
         ff_block_variant="SwiGLU",
         norm_type="RMSNorm",
         qk_norm_type="RMSNorm",
-        talking_heads=False,
-        sdp_backend={"enable_math": True},
     )
     model = ParticleTransformer(
         attn_config=AttentionEncoderConfig(block=blk, depth=1),
         tasks=[ClassificationTask(n_classes=3)],
         model_config=ParticleTransformerConfig(particle_attention=pa),
         composer=composer,
-        stream_fuser=None,
-        use_varlen=False,
+        pooling_config=PoolingConfig(kind="cross"),  # its logits read the particles
     )
     model.eval()
     return model
@@ -549,44 +523,25 @@ def test_model_ftag_absent_when_unconfigured() -> None:
 def test_extraction_reads_flavor_from_modality_spec() -> None:
     """kin[6] carries the ftag flavor column for the jet modality, untagged sentinel -1 elsewhere."""
     model = _make_model(with_ftag=True)
-    B = 2
-    batch: dict[str, dict[str, torch.Tensor]] = {}
-    for name, short in _FIELDS.items():
-        cap = _CAPS[name]
-        batch[name] = {
-            f"{short}_pt": torch.rand(B, cap) * 100 + 1.0,
-            f"{short}_eta": torch.randn(B, cap),
-            f"{short}_phi": torch.rand(B, cap) * 2 * PI - PI,
-            f"{short}_e": torch.rand(B, cap) * 100 + 1.0,
-            "valid": torch.ones(B, cap, dtype=torch.bool),
-        }
-    batch["jets"]["jet_ftag_quantile"] = torch.full((B, _CAPS["jets"]), 3.0)  # gated -> read
+    batch = _make_varlen_batch(jet_lens=[5, 3], el_lens=[2, 0], mu_lens=[1, 2])
+    batch.modalities["jets"].columns["jet_ftag_quantile"] = torch.full((8,), 3.0)  # gated -> read
 
-    _, _, _, _, _invalid, modality_ids, flavor = model._extract_kinematics(batch)
-    assert flavor is not None
+    kin = model._extract_kinematics(batch)
+    assert kin.flavor is not None
     jet_idx = model._modality_index["jets"]
-    is_jet = modality_ids == jet_idx
+    is_jet = (kin.modality_ids == jet_idx) & ~kin.invalid
+    is_other = (kin.modality_ids != jet_idx) & ~kin.invalid
     # jet positions carry the quantile (3.0). Non-jet positions carry the untagged sentinel -1.
-    torch.testing.assert_close(flavor[is_jet], torch.full_like(flavor[is_jet], 3.0))
-    assert (flavor[~is_jet] == -1.0).all()
+    torch.testing.assert_close(kin.flavor[is_jet], torch.full_like(kin.flavor[is_jet], 3.0))
+    assert (kin.flavor[is_other] == -1.0).all()
 
 
 def test_model_forward_with_ftag_runs() -> None:
     model = _make_model(with_ftag=True)
-    B = 2
-    batch: dict[str, dict[str, torch.Tensor]] = {}
-    for name, short in _FIELDS.items():
-        cap = _CAPS[name]
-        batch[name] = {
-            f"{short}_pt": torch.rand(B, cap) * 100 + 1.0,
-            f"{short}_eta": torch.randn(B, cap),
-            f"{short}_phi": torch.rand(B, cap) * 2 * PI - PI,
-            f"{short}_e": torch.rand(B, cap) * 100 + 1.0,
-            "valid": torch.ones(B, cap, dtype=torch.bool),
-        }
-    batch["jets"]["jet_ftag_quantile"] = torch.randint(-1, 7, (B, _CAPS["jets"])).float()
+    batch = _make_varlen_batch(jet_lens=[5, 3], el_lens=[2, 0], mu_lens=[1, 2])
+    batch.modalities["jets"].columns["jet_ftag_quantile"] = torch.randint(-1, 7, (8,)).float()
 
     out = model(batch)
     logits = next(iter(out.values()))
-    assert logits.shape == (B, 3)
+    assert logits.shape == (2, 3)
     assert torch.isfinite(logits).all()

@@ -122,20 +122,17 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                     if modality not in mods_dict:
                         continue
 
-                    cols, layout, _ = mods_dict[modality]
-
-                    valid = layout.get("valid", None)
+                    cols, _, _ = mods_dict[modality]
 
                     for field in fields:
                         tensor = cols.get(field, None)
                         if tensor is None or not tensor.is_floating_point():
                             continue
 
-                        if valid is not None:
-                            x = tensor[valid.bool()].numpy()
-                        else:
-                            x = tensor.numpy()
+                        if tensor.dim() != 1:
+                            raise ValueError(f"{modality}.{field} is not packed, set `layout: varlen` in the collate.")
 
+                        x = tensor.numpy()
                         x = x[np.isfinite(x)]
                         if x.size == 0:
                             continue

@@ -1,7 +1,7 @@
 """Tests for :class:`seesawml.models.attention.pooling.FieldAttentionPool`.
 
 Covers the standalone module - shape contract, query / attention parameter
-wiring, gradient flow, and the deliberately-unmasked padded-row case.
+wiring, gradient flow, and rows of zeros.
 End-to-end integration with `FieldEmbedder` / `Composer` lives in
 `test_embedders.py` and `test_composer.py`.
 """
@@ -63,10 +63,8 @@ def test_field_attention_pool_depth_greater_than_one_forward_shape() -> None:
     """Depth > 1 must not change the output shape contract."""
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"], depth=2)
-    out_dense = pool(torch.randn(2, 5, 3, 16), "jets")
-    assert out_dense.shape == (2, 5, 16)
-    out_varlen = pool(torch.randn(7, 3, 16), "jets")
-    assert out_varlen.shape == (7, 16)
+    out = pool(torch.randn(7, 3, 16), "jets")
+    assert out.shape == (7, 16)
 
 
 def test_field_attention_pool_depth_2_differs_from_depth_1() -> None:
@@ -79,7 +77,7 @@ def test_field_attention_pool_depth_2_differs_from_depth_1() -> None:
     pool2 = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], depth=2)
     pool2.eval()
 
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     out1 = pool1(x, "jets")
     out2 = pool2(x, "jets")
     assert not torch.allclose(out1, out2)
@@ -90,7 +88,7 @@ def test_field_attention_pool_depth_grad_flows_through_all_layers() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], depth=3)
     pool.train()
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     pool(x, "jets").sum().backward()
 
     for i in range(len(pool.attns)):
@@ -110,19 +108,11 @@ def test_field_attention_pool_per_modality_query_params() -> None:
 
 
 # -----------------------------------------------------------------------------
-# shape contract: dense / varlen / event leading layouts
+# shape contract: one row per object or per event
 # -----------------------------------------------------------------------------
 
 
-def test_field_attention_pool_dense_shape() -> None:
-    torch.manual_seed(0)
-    pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"])
-    x = torch.randn(2, 5, 3, 16)  # (B, O, F, E)
-    out = pool(x, "jets")
-    assert out.shape == (2, 5, 16)
-
-
-def test_field_attention_pool_varlen_shape() -> None:
+def test_field_attention_pool_object_shape() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"])
     x = torch.randn(7, 3, 16)  # (T, F, E)
@@ -141,9 +131,9 @@ def test_field_attention_pool_event_shape() -> None:
 def test_field_attention_pool_with_ff_preserves_shape() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"], ff_block="SwiGLU", ff_mult=2.0)
-    x = torch.randn(2, 5, 3, 16)
+    x = torch.randn(7, 3, 16)
     out = pool(x, "jets")
-    assert out.shape == (2, 5, 16)
+    assert out.shape == (7, 16)
 
 
 def test_field_attention_pool_single_field_F_equals_one() -> None:
@@ -151,20 +141,17 @@ def test_field_attention_pool_single_field_F_equals_one() -> None:
     pool itself must not assume F >= 2."""
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"])
-    x = torch.randn(2, 5, 1, 16)
+    x = torch.randn(7, 1, 16)
     out = pool(x, "jets")
-    assert out.shape == (2, 5, 16)
+    assert out.shape == (7, 16)
 
 
-def test_field_attention_pool_empty_leading_dims() -> None:
-    """B=0 must short-circuit to a zero tensor, not call into SDPA (which can
-    NaN on empty inputs depending on backend)."""
-    torch.manual_seed(0)
+def test_field_attention_pool_without_rows() -> None:
+    """A modality without objects must short-circuit, not call into SDPA
+    (some backends fail on empty inputs)."""
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    x = torch.randn(0, 5, 3, 8)
-    out = pool(x, "jets")
-    assert out.shape == (0, 5, 8)
-    assert torch.isfinite(out).all()
+    out = pool(torch.randn(0, 3, 8), "jets")
+    assert out.shape == (0, 8)
 
 
 # -----------------------------------------------------------------------------
@@ -174,14 +161,14 @@ def test_field_attention_pool_empty_leading_dims() -> None:
 
 def test_field_attention_pool_unknown_modality_raises() -> None:
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    x = torch.randn(2, 3, 3, 8)
+    x = torch.randn(6, 3, 8)
     with pytest.raises(KeyError, match="not_registered"):
         pool(x, "not_registered")
 
 
 def test_field_attention_pool_wrong_dim_raises() -> None:
     pool = FieldAttentionPool(dim=16, heads=2, dim_head=8, modality_names=["jets"])
-    x = torch.randn(2, 5, 3, 8)  # last dim 8 != 16
+    x = torch.randn(10, 3, 8)  # last dim 8 != 16
     with pytest.raises(ValueError, match="last dim"):
         pool(x, "jets")
 
@@ -201,7 +188,7 @@ def test_field_attention_pool_identical_queries_give_identical_outputs() -> None
     with torch.no_grad():
         pool.row_query["electrons"].copy_(pool.row_query["jets"])
 
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     out_jets = pool(x, "jets")
     out_el = pool(x, "electrons")
     torch.testing.assert_close(out_jets, out_el)
@@ -216,7 +203,7 @@ def test_field_attention_pool_different_queries_give_different_outputs() -> None
         pool.row_query["jets"].fill_(0.1)
         pool.row_query["electrons"].fill_(-0.7)
 
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     out_jets = pool(x, "jets")
     out_el = pool(x, "electrons")
     assert not torch.allclose(out_jets, out_el)
@@ -231,7 +218,7 @@ def test_field_attention_pool_gradient_flow_attention_only() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
     pool.train()
-    x = torch.randn(2, 3, 4, 8, requires_grad=True)
+    x = torch.randn(6, 4, 8, requires_grad=True)
     out = pool(x, "jets")
     out.sum().backward()
 
@@ -253,7 +240,7 @@ def test_field_attention_pool_gradient_flow_with_ff() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], ff_block="SwiGLU", ff_mult=2.0)
     pool.train()
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     out = pool(x, "jets")
     out.sum().backward()
 
@@ -269,8 +256,8 @@ def test_field_attention_pool_shared_attn_across_modalities() -> None:
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets", "electrons"])
     pool.train()
-    x1 = torch.randn(2, 3, 4, 8)
-    x2 = torch.randn(2, 2, 4, 8)
+    x1 = torch.randn(6, 4, 8)
+    x2 = torch.randn(4, 4, 8)
     out = pool(x1, "jets").sum() + pool(x2, "electrons").sum()
     out.backward()
 
@@ -326,12 +313,11 @@ def test_field_attention_pool_residual_added_externally_not_doubled() -> None:
         attn.to_kv.weight.zero_()
         attn.to_out.weight.zero_()
 
-    x = torch.randn(2, 3, 4, 8)
-    out = pool(x, "jets")  # (2, 3, 8)
+    x = torch.randn(6, 4, 8)
+    out = pool(x, "jets")  # (6, 8)
 
-    # output for every (b, n) slot must equal final_norm(row_query) exactly
-    expected_q = pool.row_query["jets"].view(1, 1, 8).expand(2, 3, 8)
-    expected = pool.final_norm(expected_q)
+    # output for every row must equal final_norm(row_query) exactly
+    expected = pool.final_norm(pool.row_query["jets"].expand(6, 8))
     torch.testing.assert_close(out, expected, atol=1e-6, rtol=0.0)
 
 
@@ -348,8 +334,8 @@ def test_field_attention_pool_final_norm_applied() -> None:
 
     # output magnitude must be controlled (RMS ~ O(1)) thanks to final norm -
     # we feed an artificially large stack and the output cannot scale linearly
-    out_small = pool(torch.randn(2, 3, 4, 8) * 1.0, "jets")
-    out_large = pool(torch.randn(2, 3, 4, 8) * 1000.0, "jets")
+    out_small = pool(torch.randn(6, 4, 8), "jets")
+    out_large = pool(torch.randn(6, 4, 8) * 1000.0, "jets")
     # RMS of large is not 1000x RMS of small (it stays bounded)
     rms_small = out_small.pow(2).mean().sqrt()
     rms_large = out_large.pow(2).mean().sqrt()
@@ -362,15 +348,9 @@ def test_field_attention_pool_final_norm_uses_norm_type_layernorm() -> None:
     assert pool.final_norm.__class__.__name__ == "LayerNorm"
 
 
-# -----------------------------------------------------------------------------
-# optional per-cell field_mask
-# -----------------------------------------------------------------------------
-
-
 def test_field_attention_pool_to_kv_has_no_bias() -> None:
-    """Locked invariant: `to_kv`, `to_q`, `to_out` must all have `bias=False`.
-    With any non-zero bias, a zero field would produce a non-zero key, breaking
-    the upstream zeroing-as-masking assumption that the docstring relies on."""
+    """Locked invariant: `to_kv`, `to_q`, `to_out` must all have `bias=False`,
+    so a field that is embedded as zero has the value zero."""
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
     layer0 = cast(CrossAttention, pool.attns[0])
     # mypy can prove these are statically None from the nn.Linear(..., bias=False)
@@ -381,83 +361,19 @@ def test_field_attention_pool_to_kv_has_no_bias() -> None:
     assert layer0.to_out.bias is None
 
 
-def test_field_attention_pool_field_mask_shape() -> None:
-    """Pool accepts a `(..., F)` boolean mask and runs without error."""
-    torch.manual_seed(0)
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    pool.eval()
-    x = torch.randn(2, 3, 4, 8)
-    mask = torch.ones(2, 3, 4, dtype=torch.bool)
-    mask[0, 1, 2] = False
-    out = pool(x, "jets", field_mask=mask)
-    assert out.shape == (2, 3, 8)
-    assert torch.isfinite(out).all()
-
-
-def test_field_attention_pool_field_mask_wrong_shape_raises() -> None:
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    x = torch.randn(2, 3, 4, 8)
-    bad_mask = torch.ones(2, 3, dtype=torch.bool)  # missing F axis
-    with pytest.raises(ValueError, match="field_mask shape"):
-        pool(x, "jets", field_mask=bad_mask)
-
-
-def test_field_attention_pool_field_mask_all_invalid_row_does_not_nan() -> None:
-    """A fully-padded row (every F invalid) would normally NaN softmax. The
-    pool's all-invalid-row guard un-masks the row, so the output is finite
-    (the caller is expected to zero it downstream)."""
-    torch.manual_seed(0)
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    pool.eval()
-    x = torch.randn(2, 3, 4, 8)
-    mask = torch.ones(2, 3, 4, dtype=torch.bool)
-    mask[0, 1] = False  # entire row 0,1 has every field invalid
-    out = pool(x, "jets", field_mask=mask)
-    assert torch.isfinite(out).all()
-
-
-def test_field_attention_pool_field_mask_affects_output() -> None:
-    """Masking a field must change the output vs no mask - confirms the mask
-    actually flows into the attention call."""
-    torch.manual_seed(0)
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"], dropout=0.0)
-    pool.eval()
-    x = torch.randn(2, 3, 4, 8)
-    out_unmasked = pool(x, "jets", field_mask=None)
-    mask = torch.ones(2, 3, 4, dtype=torch.bool)
-    mask[..., 0] = False  # drop the first field everywhere
-    out_masked = pool(x, "jets", field_mask=mask)
-    assert not torch.allclose(out_unmasked, out_masked)
-
-
 # -----------------------------------------------------------------------------
-# robustness: no F-axis mask, padded rows must not NaN
+# robustness: rows of zeros must not NaN
 # -----------------------------------------------------------------------------
-
-
-def test_field_attention_pool_no_nan_with_zero_input() -> None:
-    """An all-zero `(B, O, F, E)` stack - emulating the padded-row case where
-    every field embedding has been zeroed by `_apply_transform` - must not
-    produce NaN. The pool intentionally applies no F-axis key padding mask, so
-    a softmax over zero K still produces a finite output."""
-    torch.manual_seed(0)
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    pool.eval()
-    x = torch.zeros(2, 5, 3, 8)
-    out = pool(x, "jets")
-    assert torch.isfinite(out).all()
-    assert out.shape == (2, 5, 8)
 
 
 def test_field_attention_pool_no_nan_with_mixed_zero_and_real_rows() -> None:
-    """Mixed batch where some rows are all-zero (padded) and others are real.
-    Both must produce finite outputs."""
+    """An object whose fields are all embedded as zero, as `_apply_transform` does
+    with NaN inputs, gets a finite output next to the other objects."""
     torch.manual_seed(0)
     pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
     pool.eval()
-    x = torch.randn(2, 5, 3, 8)
-    x[0, 2:] = 0  # second half of first sample is "padded"
-    x[1, 4:] = 0
+    x = torch.randn(10, 3, 8)
+    x[4:] = 0
     out = pool(x, "jets")
     assert torch.isfinite(out).all()
 
@@ -477,7 +393,7 @@ def test_field_attention_pool_state_dict_round_trip() -> None:
     pool2.load_state_dict(sd, strict=True)
     pool2.eval()
 
-    x = torch.randn(2, 3, 4, 8)
+    x = torch.randn(6, 4, 8)
     out1 = pool(x, "jets")
     out2 = pool2(x, "jets")
     torch.testing.assert_close(out1, out2)

@@ -7,6 +7,7 @@ import lightning as L
 import pytest
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
+from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
 from seesawml.training.ema import EMACallback
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
@@ -16,12 +17,9 @@ class _SimpleModule(L.LightningModule):
     def __init__(self) -> None:
         super().__init__()
         self.linear = nn.Linear(10, 3)
-        self.bn = nn.BatchNorm1d(3)
+        self.bn = MaskedBatchNorm1d(3)
         # a diagnostic buffer the module zeroes before validation, it must never be swapped
         self.register_buffer("_diag", torch.zeros(()), persistent=False)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.bn(self.linear(x))
 
 
 def _fitted(cb: EMACallback, module: L.LightningModule) -> MagicMock:
@@ -104,7 +102,7 @@ class TestEMAUpdate:
 
         assert _n_averaged(cb) == 1
 
-    def test_buffers_are_copied_not_averaged(self) -> None:
+    def test_checkpoint_holds_the_live_buffers(self) -> None:
         module = _SimpleModule()
         cb = EMACallback(decay=0.9)
         trainer = _fitted(cb, module)
@@ -114,7 +112,30 @@ class TestEMAUpdate:
         module.get_buffer("bn.running_mean").fill_(5.0)
         _update(cb, trainer, module, 2)
 
-        assert torch.equal(cb._averaged.module.get_buffer("bn.running_mean"), module.get_buffer("bn.running_mean"))
+        checkpoint: dict = {"state_dict": module.state_dict()}
+        cb.on_save_checkpoint(trainer, module, checkpoint)
+        assert torch.all(checkpoint["state_dict"]["bn.running_mean"] == 5.0)
+
+        # the averaged copy has old buffers, the model must not get them at the end
+        cb.on_train_end(trainer, module)
+        assert torch.all(module.get_buffer("bn.running_mean") == 5.0)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+    def test_update_does_not_wait_for_the_gpu(self) -> None:
+        module = _SimpleModule()
+        cb = EMACallback(decay=0.9)
+        trainer = _fitted(cb, module)
+        module.cuda()
+        cb.on_fit_start(trainer, module)
+
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            for step in range(1, 4):
+                _update(cb, trainer, module, step)
+        finally:
+            torch.cuda.set_sync_debug_mode("default")
+
+        assert _n_averaged(cb) == 3
 
 
 class TestEMASwap:

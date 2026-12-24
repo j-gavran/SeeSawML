@@ -4,8 +4,6 @@ Covers the task registry, factory functions, and ClassificationTask
 loss/metrics behaviour in isolation from any backbone or data module.
 """
 
-from types import SimpleNamespace
-
 import pytest
 import torch
 from seesawml.models.tasks.base import (
@@ -13,28 +11,11 @@ from seesawml.models.tasks.base import (
     Task,
     TasksBuilder,
     WeightedLossBuffer,
-    build_task,
-    build_tasks,
 )
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.registry import TASK_REGISTRY, register_task
 
-
-# Lightweight stand-in for ``SourceBatchView`` - the task only reads ``y``,
-# ``w``, ``source_ids`` so a bare object will do.
-class _View:
-    def __init__(self, y: torch.Tensor, w: torch.Tensor, source_ids: torch.Tensor):
-        self.y = y
-        self.w = w
-        self.source_ids = source_ids
-
-
-def _view(B: int, n_classes: int, source_id: int = 0) -> _View:
-    return _View(
-        y=torch.randint(0, n_classes, (B,), dtype=torch.long),
-        w=torch.ones(B),
-        source_ids=torch.full((B,), source_id, dtype=torch.long),
-    )
+from tests.views import make_view
 
 
 def test_classification_registered() -> None:
@@ -42,35 +23,20 @@ def test_classification_registered() -> None:
     assert TASK_REGISTRY["classification"] is ClassificationTask
 
 
-def test_build_task_dispatches_by_name() -> None:
-    task = build_task({"name": "classification", "n_classes": 3})
+def test_builder_dispatches_by_name() -> None:
+    task = TasksBuilder([{"name": "classification", "n_classes": 3}]).build()[0]
     assert isinstance(task, ClassificationTask)
     assert task.n_classes == 3
 
 
-def test_build_task_defaults_to_classification() -> None:
-    task = build_task({"n_classes": 4})
+def test_builder_defaults_to_classification() -> None:
+    task = TasksBuilder([{"n_classes": 4}]).build()[0]
     assert isinstance(task, ClassificationTask)
-
-
-def test_build_tasks_supports_list_and_single() -> None:
-    one = build_tasks({"name": "classification", "n_classes": 3})
-    assert len(one) == 1
-
-    multi = build_tasks(
-        [
-            {"name": "classification", "n_classes": 3},
-            {"name": "classification", "n_classes": 5},
-        ]
-    )
-    assert len(multi) == 2
-    assert multi[0].n_classes == 3
-    assert multi[1].n_classes == 5
 
 
 def test_unknown_task_raises() -> None:
     with pytest.raises(ValueError, match="Unknown task"):
-        build_task({"name": "no_such_task"})
+        TasksBuilder([{"name": "no_such_task"}]).build()
 
 
 def test_tasks_builder_consumes_compile_keys_before_strict_task_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,7 +65,7 @@ def test_classification_loss_finite_and_decreases() -> None:
     task = ClassificationTask(n_classes=3)
 
     logits = torch.randn(8, 3, requires_grad=True)
-    view = _view(8, 3)
+    view = make_view(torch.randint(0, 3, (8,)))
 
     loss = task.loss(logits, view)
     assert torch.isfinite(loss)
@@ -116,20 +82,16 @@ def test_classification_2d_weights_divide_the_weighted_losses_by_their_sum() -> 
 
     per_event = torch.nn.functional.cross_entropy(logits, y, reduction="none")
     expected = (w_2d * per_event).sum() / w_2d.sum()
-    assert torch.allclose(task.loss(logits, SimpleNamespace(y=y, metadata={"w_2d": w_2d})), expected)
+    assert torch.allclose(task.loss(logits, make_view(y, metadata={"w_2d": w_2d})), expected)
 
     with pytest.raises(RuntimeError, match="w_2d"):
-        task.loss(logits, SimpleNamespace(y=y, metadata={}))
+        task.loss(logits, make_view(y, metadata={}))
 
 
 def test_classification_binary_squeezes_logits() -> None:
     task = ClassificationTask(n_classes=2, loss_name="bce")
     logits = torch.randn(8, 1)
-    view = _View(
-        y=torch.randint(0, 2, (8,), dtype=torch.long),
-        w=torch.ones(8),
-        source_ids=torch.zeros(8, dtype=torch.long),
-    )
+    view = make_view(torch.randint(0, 2, (8,)))
     loss = task.loss(logits, view)
     assert torch.isfinite(loss)
     assert task.output_dim == 1
@@ -157,7 +119,7 @@ def test_register_custom_task() -> None:
             return torch.nn.Linear(embedding_dim, self.output_dim)
 
     try:
-        task = build_task({"name": "square_test_task"})
+        task = TasksBuilder([{"name": "square_test_task"}]).build()[0]
         assert isinstance(task, _SquareTask)
         head = task.build_head(embedding_dim=8)
         out = head(torch.randn(4, 8))

@@ -1,5 +1,3 @@
-from typing import cast
-
 import torch
 from torch import nn
 
@@ -15,9 +13,6 @@ def _hidden_dim(dim: int, mult: float) -> int:
 
 class FFBlock(nn.Module):
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
-        raise NotImplementedError
-
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
 
 
@@ -65,12 +60,6 @@ class ReLUNet(FFBlock):
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         if self.norm is not None:
             x = self.norm(x, mask=mask)
-
-        return self.layers(x)
-
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        if self.norm is not None:
-            x = self.norm.varlen_forward(x, culens)
 
         return self.layers(x)
 
@@ -122,12 +111,6 @@ class GELUNet(FFBlock):
 
         return self.layers(x)
 
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        if self.norm is not None:
-            x = self.norm.varlen_forward(x, culens)
-
-        return self.layers(x)
-
 
 class GeGLUNet(FFBlock):
     def __init__(
@@ -173,12 +156,6 @@ class GeGLUNet(FFBlock):
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         if self.norm is not None:
             x = self.norm(x, mask=mask)
-
-        return self.layers(x)
-
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        if self.norm is not None:
-            x = self.norm.varlen_forward(x, culens)
 
         return self.layers(x)
 
@@ -230,12 +207,6 @@ class SwiGLUNet(FFBlock):
 
         return self.layers(x)
 
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        if self.norm is not None:
-            x = self.norm.varlen_forward(x, culens)
-
-        return self.layers(x)
-
 
 class DeepFFBlock(FFBlock):
     """A stack of feed-forward blocks with optional residual connections."""
@@ -251,12 +222,6 @@ class DeepFFBlock(FFBlock):
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         for block, residual in zip(self.blocks, self.residual_flags):
             out = block(x, mask=mask)
-            x = x + out if residual else out
-        return x
-
-    def varlen_forward(self, x: torch.Tensor, culens: torch.Tensor) -> torch.Tensor:
-        for block, residual in zip(self.blocks, self.residual_flags):
-            out = cast(FFBlock, block).varlen_forward(x, culens)
             x = x + out if residual else out
         return x
 

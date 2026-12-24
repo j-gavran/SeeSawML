@@ -99,7 +99,7 @@ Unlike `slurm` and `condor`, this submits the job. Use `--dry-run` to write the 
 
     ```shell
     # one A100, 24 hours, piles staged from rucio, follow the job to the end
-    seesawml arc train --did user.<nickname>:<dataset> -- experiment_config.max_epochs=50
+    seesawml arc train --did user.<nickname>:<dataset> -- training_config.training.max_epochs=50
 
     # ask for the whole node and four GPUs, submit and walk away
     seesawml arc train --gpus 4 --walltime "48 hours" --no-wait --did user.<nickname>:<dataset>

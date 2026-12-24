@@ -24,6 +24,7 @@ from seesawml.analysis.processors import (
     SumFieldsProcessor,
     ZCandidatesProcessor,
 )
+from seesawml.training.batch import ModalityInputs, ModelInputs
 
 
 def _pair(pt_1: float, pt_2: float, mass: float) -> tuple[list[float], list[float], list[float]]:
@@ -516,12 +517,12 @@ class FakeFactorBackbone(torch.nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.calls: list[tuple[dict[str, dict[str, torch.Tensor]], str | None]] = []
+        self.calls: list[ModelInputs] = []
 
-    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
-        self.calls.append((batch, source_name))
+    def fake_factor(self, batch: ModelInputs) -> torch.Tensor:
+        self.calls.append(batch)
 
-        fields = batch["events"]
+        fields = batch.modalities["events"].columns
         nominal = (
             0.01 * fields["tau_pt"] + fields["tau_abs_eta"] + fields["tau_nTracks"] / 10.0 + fields["met"] / 1000.0
         )
@@ -578,7 +579,7 @@ class ModelServer:
         self.models = models
         self.calls: list[tuple[str, str]] = []
 
-    def infer(self, batch: dict[str, dict[str, torch.Tensor]], model_key: str, source_name: str) -> np.ndarray:
+    def infer(self, batch: ModalitiesDict, model_key: str, source_name: str) -> np.ndarray:
         self.calls.append((model_key, source_name))
 
         with torch.inference_mode():
@@ -610,10 +611,11 @@ def test_a_fake_factor_model_reads_one_value_per_loose_object(tau_backbone: Fake
 
     assert server.calls == [("ff_tau", "probe")]
 
-    batch, _ = tau_backbone.calls[0]
-    assert list(batch["events"]) == TAU_MODEL_FIELDS
-    assert batch["events"]["tau_pt"].dtype == torch.float32
-    assert batch["events"]["tau_nTracks"].dtype == torch.int64
+    batch = tau_backbone.calls[0]
+    columns = batch.modalities["events"].columns
+    assert list(columns) == TAU_MODEL_FIELDS
+    assert columns["tau_pt"].dtype == torch.float32
+    assert columns["tau_nTracks"].dtype == torch.int64
 
 
 class ObjectFakeFactorBackbone(torch.nn.Module):
@@ -621,29 +623,25 @@ class ObjectFakeFactorBackbone(torch.nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.calls: list[dict[str, dict[str, torch.Tensor]]] = []
+        self.calls: list[ModelInputs] = []
 
-    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
-        del source_name
+    def fake_factor(self, batch: ModelInputs) -> torch.Tensor:
         self.calls.append(batch)
 
-        jets, el_pt = batch["jet"], batch["el"]["el_pt"]
-        if "cu_seqlens" in jets:
-            # varlen: the jets of the events one after the other
-            lengths = jets["cu_seqlens"].diff().long()
-            event = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
-            jet_pt = torch.zeros(len(lengths)).index_add_(0, event, jets["jet_pt"])
-        else:
-            jet_pt = (jets["jet_pt"] * jets["valid"]).sum(dim=1)
-            el_pt = el_pt[:, 0]
+        # the jets of the events one after the other
+        jets = batch.modalities["jet"]
+        assert jets.cu_seqlens is not None
+        lengths = jets.cu_seqlens.diff().long()
+        event = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+        jet_pt = torch.zeros(len(lengths)).index_add_(0, event, jets.columns["jet_pt"])
 
-        nominal = el_pt / 1.0e4 + jet_pt / 1.0e5 + batch["events"]["met"] / 1000.0
+        el_pt = batch.modalities["el"].columns["el_pt"]
+        nominal = el_pt / 1.0e4 + jet_pt / 1.0e5 + batch.modalities["events"].columns["met"] / 1000.0
         return nominal.unsqueeze(0)
 
 
-@pytest.mark.parametrize("layout", ["padding", "varlen"])
 def test_a_model_of_objects_reads_the_loose_object_and_the_objects_of_its_event(
-    layout: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backbone = ObjectFakeFactorBackbone()
     modalities = {"events": ["met"], "el": ["el_pt"], "jet": ["jet_pt"]}
@@ -657,8 +655,7 @@ def test_a_model_of_objects_reads_the_loose_object_and_the_objects_of_its_event(
     }
 
     def load_checkpoint(path: str, disable_compile: bool, disable_trackers: bool) -> SimpleNamespace:
-        collate = {"modalities": modalities, "layout": layout, "max_lengths": {"el": 1, "jet": 2}}
-        sources = [{"name": "probe", "collate": collate}]
+        sources = [{"name": "probe", "collate": {"modalities": modalities}}]
         return SimpleNamespace(model=backbone, hparams={"sources_conf": {"sources": sources}, "model_conf": model_conf})
 
     monkeypatch.setattr(train_module, "load_checkpoint", load_checkpoint)
@@ -683,17 +680,13 @@ def test_a_model_of_objects_reads_the_loose_object_and_the_objects_of_its_event(
     # the two leading jets of event 0, as the model was trained on ten; both electrons of event 1 see its one jet
     np.testing.assert_allclose(factors, [2.0 + 1.5 + 0.1, 3.0 + 0.7 + 0.2, 4.0 + 0.7 + 0.2], rtol=1e-6)
 
-    # the layout of the training
+    # packed, as in the training
     batch = backbone.calls[0]
-    if layout == "padding":
-        assert batch["el"]["el_pt"].shape == (3, 1)
-        assert batch["el"]["valid"].all()
-        assert batch["jet"]["valid"].tolist() == [[True, True], [True, False], [True, False]]
-    else:
-        assert batch["el"]["cu_seqlens"].tolist() == [0, 1, 2, 3]
-        assert batch["jet"]["cu_seqlens"].tolist() == [0, 2, 3, 4]
-        assert batch["jet"]["jet_pt"].tolist() == [100.0e3, 50.0e3, 70.0e3, 70.0e3]
-        assert batch["metadata"]["combined_cu_seqlens"].tolist() == [0, 3, 5, 7]
+    el_culens, jet_culens = batch.modalities["el"].cu_seqlens, batch.modalities["jet"].cu_seqlens
+    assert el_culens is not None and el_culens.tolist() == [0, 1, 2, 3]
+    assert jet_culens is not None and jet_culens.tolist() == [0, 2, 3, 4]
+    assert batch.modalities["jet"].columns["jet_pt"].tolist() == [100.0e3, 50.0e3, 70.0e3, 70.0e3]
+    assert batch.combined is not None and batch.combined.cu_seqlens.tolist() == [0, 3, 5, 7]
 
 
 def test_a_fake_factor_model_skips_a_chunk_with_no_loose_object(tau_backbone: FakeFactorBackbone) -> None:
@@ -744,20 +737,20 @@ class LinearFakeFactor(torch.nn.Module):
         super().__init__()
         self.linear = torch.nn.Linear(1, 2)
 
-    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
-        return self.linear(batch["events"]["x"].unsqueeze(1)).T
+    def fake_factor(self, batch: ModelInputs) -> torch.Tensor:
+        return self.linear(batch.modalities["events"].columns["x"].unsqueeze(1)).T
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the server autocasts on CUDA only")
 def test_a_served_fake_factor_runs_in_float32_under_the_autocast_of_the_server() -> None:
     backbone = LinearFakeFactor()
-    batch = {"events": {"x": torch.linspace(0.1, 10.0, 64)}}
+    columns = {"x": torch.linspace(0.1, 10.0, 64)}
 
     with torch.inference_mode():
-        expected = backbone.fake_factor(batch).numpy()
+        expected = backbone.fake_factor(ModelInputs({"events": ModalityInputs(columns)})).numpy()
 
     # the collated batch: the columns, the layout and the metadata of each modality
-    modalities: ModalitiesDict = {"events": (batch["events"], {}, {})}
+    modalities: ModalitiesDict = {"events": (columns, {}, {})}
 
     # the server autocasts the requests to the bf16 of the classifier, CUDA starts in the server process only
     server = InferenceServer(
@@ -950,8 +943,8 @@ def test_a_run_period_can_take_its_fake_factors_from_a_model(
     np.testing.assert_allclose(out["w"].to_numpy(), [1.1, 0.5 + 2.0 + 0.3 + 0.2, 1.0, 0.3 + 1.0 + 0.1 + 0.1], rtol=1e-6)
 
     # the model reads only the loose taus of its period
-    batch, _ = tau_backbone.calls[-1]
-    np.testing.assert_allclose(batch["events"]["tau_pt"].numpy(), [50.0, 30.0])
+    batch = tau_backbone.calls[-1]
+    np.testing.assert_allclose(batch.modalities["events"].columns["tau_pt"].numpy(), [50.0, 30.0])
 
 
 def test_a_run_period_model_needs_the_server(tau_backbone: FakeFactorBackbone, run3_tau_file: str) -> None:

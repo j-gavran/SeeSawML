@@ -5,23 +5,28 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from conftest import ttHcc2L
+from f9columnar.ml.scalers import CategoricalFeatureScaler
+from f9columnar.utils.helpers import dump_pickle
 from omegaconf import OmegaConf
 from seesawml.configuration import Configuration
 from seesawml.models.attention.particle_attention.pairwise_features import PairwiseFeaturesEmbedder
 from seesawml.models.embeddings.composer import Composer
+from seesawml.models.embeddings.scaler import get_quantile_bins_path
 from seesawml.training.pretrained import EmbedderMap, PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
+from seesawml.utils.helpers import get_hash_key
 
 from tests.training.test_tthcc_signal_training import _CLASSES, _model_config, _sources_config
 
 _FIELD_FUSER = {"fuse": "sum", "activation": "SwiGLU", "mult": 1, "depth": 1, "norm_type": "RMSNorm"}
 
 # a jet-level event token of the pretrained model (like JetClass's `events`), declared first so its modality row
-# differs from the target's `jets`; being a side token it is simply absent from the ttHcc2L batches
-_OBJECTS = {
+# differs from the target's `jets`
+_OBJECTS: dict[str, Any] = {
     "kind": "event",
     "n_tokens": 1,
     "per_field_norm": True,
@@ -56,6 +61,15 @@ def _with_objects(cfg: dict[str, Any]) -> dict[str, Any]:
     return pretrained
 
 
+def _with_objects_in(sources_cfg: dict) -> dict:
+    """The sources of the pretrained model, which have the fields of `objects`."""
+    sources = copy.deepcopy(sources_cfg)
+    for source in sources["sources"]:
+        source["collate"]["modalities"]["objects"] = [field["name"] for field in _OBJECTS["fields"]]
+
+    return sources
+
+
 def _with_jets_like_objects(cfg: dict[str, Any], per_field_norm: bool = True) -> dict[str, Any]:
     """The target: `jets` declared like the pretrained `objects`, plus one field the pretrained model never had."""
     target = copy.deepcopy(cfg)
@@ -72,20 +86,60 @@ def _with_jets_like_objects(cfg: dict[str, Any], per_field_norm: bool = True) ->
     return target
 
 
+def _with_fitted_jets(cfg: dict[str, Any]) -> dict[str, Any]:
+    """`jets` with two fields that need a fit: the quantile bins of `jet_pt`, the categories of `jet_ftag_quantile`."""
+    fitted = copy.deepcopy(cfg)
+    for field in fitted["embedders"]["jets"]["fields"]:
+        if field["name"] == "jet_pt":
+            field["transform"] = "quantile_piecewise"
+
+        if field["name"] == "jet_ftag_quantile":
+            field["kind"] = "categorical"
+
+    return fitted
+
+
+def _fitted_sources(
+    tthcc_2l: ttHcc2L,
+    save_path: Path,
+    names: tuple[str, str] = ("2L_Run2", "2L_Run3"),
+    max_pt: float = 100.0,
+    n_bins: int = 8,
+    categories: tuple[int, ...] = (1, 2, 3),
+) -> dict:
+    """The test sources under `names` with their own fits on disk, the bins end at `max_pt` and at twice `max_pt`."""
+    sources = _sources_config(Path(tthcc_2l.root_data_dir), batch_size=32, scaler_path=str(save_path))
+    extra_hash = get_hash_key(OmegaConf.create({}))
+    save_path.mkdir()
+
+    for i, (source, name) in enumerate(zip(sources["sources"], names, strict=True)):
+        source["name"] = name
+        source["feature_scaling"].update(
+            {"numer_scaler_type": None, "categ_scaler_type": "categorical", "quantile_bins": n_bins}
+        )
+        bins = np.linspace(0.0, max_pt * (i + 1), n_bins + 1)
+        dump_pickle(get_quantile_bins_path(str(save_path), name, extra_hash, n_bins), {"jets": {"jet_pt": bins}})
+
+        scaler = CategoricalFeatureScaler("categorical", str(save_path))
+        scaler.fit(np.array(categories)[:, None])
+        scaler.save(["jet_ftag_quantile"], postfix=f"{name}_jets", extra_hash=extra_hash)
+
+    return sources
+
+
 def _build(sources_cfg: dict, cfg: dict[str, Any], seed: int) -> UnifiedLightningModule:
     torch.manual_seed(seed)
     return build_unified_module(
         OmegaConf.create(cfg),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
 
 def _save(module: UnifiedLightningModule, path: Path, extra: dict[str, Any] | None = None) -> str:
     blob: dict[str, Any] = {
         "state_dict": module.state_dict(),
-        "hyper_parameters": {"model_conf": module.model_conf, "sources_conf": module.sources_conf, "dataset_conf": {}},
+        "hyper_parameters": dict(module.hparams),
     }
     if extra is not None:
         blob.update(extra)
@@ -237,6 +291,28 @@ class TestBlockTransfer:
             if name.startswith("model.pool."):
                 assert torch.equal(param, pretrained_params[name])
 
+    def test_class_token_brings_its_type(self, sources_cfg: dict, tmp_path: Path) -> None:
+        """`composer.cls` works between runs with other embedders and other sources, `composer` does not."""
+        cfg = _model_config(add_cls=True)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(cfg), seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+
+        target_sources = copy.deepcopy(sources_cfg)
+        target_sources["sources"][0]["name"] = "3L_Run2"
+        target = _build(target_sources, cfg, seed=1)
+        fresh = copy.deepcopy(target.state_dict())
+
+        copied = _load(target, _pretrained(path, ("composer.cls",)))
+
+        source, state = pretrained.state_dict(), target.state_dict()
+        token, table = "model.composer.cls", "model.token_conditioning.modality_table.weight"
+        assert [key for key in state if not torch.equal(state[key], fresh[key])] == [token, table]
+        assert torch.equal(state[token], source[token])
+        assert torch.equal(state[table][Composer.CLS_ID], source[table][Composer.CLS_ID])
+        # the types of all other tokens stay as they are
+        assert (state[table] != fresh[table]).any(dim=1).nonzero().tolist() == [[Composer.CLS_ID]]
+        assert copied["composer.cls"] == state[token].numel() + state[table].shape[1]
+
     def test_unknown_block_raises(self, sources_cfg: dict, tmp_path: Path) -> None:
         pretrained = _build(sources_cfg, _config(), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
@@ -300,7 +376,7 @@ class TestBlockTransfer:
             _load(target, _pretrained(path, ("heads",)))
 
     def test_token_conditioning_needs_identical_modalities(self, sources_cfg: dict, tmp_path: Path) -> None:
-        pretrained = _build(sources_cfg, _with_objects(_config()), seed=0)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         target = _build(sources_cfg, _config(), seed=1)
 
@@ -353,7 +429,7 @@ class TestBlockTransfer:
 
 class TestEmbedderMap:
     def test_fields_are_copied_by_name_with_the_modality_row(self, sources_cfg: dict, tmp_path: Path) -> None:
-        pretrained = _build(sources_cfg, _with_objects(_config()), seed=0)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         target = _build(sources_cfg, _with_jets_like_objects(_config()), seed=1)
         before = {key: value.clone() for key, value in target.state_dict().items()}
@@ -399,7 +475,7 @@ class TestEmbedderMap:
         assert not torch.equal(target_state[table][1], before[table][1])
 
     def test_field_declared_differently_raises(self, sources_cfg: dict, tmp_path: Path) -> None:
-        pretrained = _build(sources_cfg, _with_objects(_config()), seed=0)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         emap = EmbedderMap(target="jets", source="objects", fields={"jet_e": "jet_energy"})
 
@@ -413,8 +489,59 @@ class TestEmbedderMap:
         with pytest.raises(ValueError, match=r"jet_pt.weight.*has shape"):
             _load(wrong_shape, _pretrained(path, (), (emap,)))
 
+    @pytest.mark.parametrize("names", [("2L_Run2", "2L_Run3"), ("new_A", "new_B")])
+    def test_quantile_bins_stay_those_of_the_run(
+        self, tthcc_2l: ttHcc2L, tmp_path: Path, names: tuple[str, str]
+    ) -> None:
+        """The learned weights are copied, the bins fitted to the data of a source are not, whatever its name."""
+        cfg = _with_fitted_jets(_config())
+        pretrained = _build(_fitted_sources(tthcc_2l, tmp_path / "old", max_pt=100.0), cfg, seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+        target = _build(_fitted_sources(tthcc_2l, tmp_path / "new", names, max_pt=700.0), cfg, seed=1)
+
+        _load(target, _pretrained(path, (), (EmbedderMap("jets", "jets", {}),)))
+
+        head = "model.composer.embedders.jets.field_embed.encoders.jet_pt."
+        state = target.state_dict()
+        assert torch.equal(state[f"{head}projection.weight"], pretrained.state_dict()[f"{head}projection.weight"])
+        assert state[f"{head}layers.{names[0]}._finite_bins"][-1] == 700.0
+        assert state[f"{head}layers.{names[1]}._finite_bins"][-1] == 1400.0
+
+    def test_another_number_of_quantile_bins_raises(self, tthcc_2l: ttHcc2L, tmp_path: Path) -> None:
+        cfg = _with_fitted_jets(_config())
+        pretrained = _build(_fitted_sources(tthcc_2l, tmp_path / "old", n_bins=8), cfg, seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+        target = _build(_fitted_sources(tthcc_2l, tmp_path / "new", n_bins=16), cfg, seed=1)
+
+        with pytest.raises(ValueError, match=r"jet_pt.projection.weight.*has shape"):
+            _load(target, _pretrained(path, (), (EmbedderMap("jets", "jets", {}),)))
+
+    @pytest.mark.parametrize("categories", [(0, 1, 2), (0, 1, 2, 3, 4)])
+    def test_table_rows_are_copied_by_category(
+        self, tthcc_2l: ttHcc2L, tmp_path: Path, caplog: pytest.LogCaptureFixture, categories: tuple[int, ...]
+    ) -> None:
+        """Row 0 stands for 1 in the pretrained model and for 0 here, a category the checkpoint lacks starts fresh."""
+        cfg = _with_fitted_jets(_config())
+        pretrained = _build(_fitted_sources(tthcc_2l, tmp_path / "old", categories=(1, 2, 3)), cfg, seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+        target = _build(_fitted_sources(tthcc_2l, tmp_path / "new", categories=categories), cfg, seed=1)
+
+        key = "model.composer.embedders.jets.field_embed.encoders.jet_ftag_quantile.table.weight"
+        fresh = target.state_dict()[key].clone()
+        with caplog.at_level(logging.INFO):
+            _load(target, _pretrained(path, (), (EmbedderMap("jets", "jets", {}),)))
+
+        old = pretrained.state_dict()[key]
+        new = target.state_dict()[key]
+        for row, category in enumerate(categories):
+            expected = old[category - 1] if category in (1, 2, 3) else fresh[row]
+            assert torch.equal(new[row], expected)
+
+        assert torch.equal(new[-1], old[-1])  # the row of the invalid values
+        assert "jet_ftag_quantile=0" in caplog.text
+
     def test_unknown_modalities_raise(self, sources_cfg: dict, tmp_path: Path) -> None:
-        pretrained = _build(sources_cfg, _with_objects(_config()), seed=0)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         target = _build(sources_cfg, _with_jets_like_objects(_config()), seed=1)
 
@@ -545,7 +672,7 @@ class TestApplyArchitecture:
         assert _backbone(untouched)["particle_attention"] == cfg["backbone"]["particle_attention"]
 
     def test_mapped_embedder_takes_the_checkpoint_fuser_settings(self, sources_cfg: dict, tmp_path: Path) -> None:
-        pretrained = _build(sources_cfg, _with_objects(_config()), seed=0)
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
 
         cfg = _with_jets_like_objects(_config(), per_field_norm=False)

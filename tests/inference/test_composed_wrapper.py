@@ -13,13 +13,10 @@ from typing import Any
 import pytest
 import torch
 from seesawml.inference.topk_model_average import CheckpointEnsemble
-from seesawml.inference.wrapper import (
-    InferenceConfig,
-    InferenceFlatModality,
-    InferenceWrapper,
-)
+from seesawml.inference.wrapper import InferenceConfig, InferenceModality, InferenceWrapper
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
+from seesawml.training.batch import ModalityInputs, ModelInputs
 from torch import nn
 
 _K = 3
@@ -44,13 +41,8 @@ class _TwoHeadBackbone(nn.Module):
         self.w_cls = torch.randn(1, _K, generator=gen)
         self.w_reg = torch.randn(1, _K, generator=gen)
 
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
-        x = batch["evt"]["a"]
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
+        x = batch.modalities["evt"].columns["a"]
         return {
             "classification": x.unsqueeze(-1) @ self.w_cls,
             "weight_reg": x.unsqueeze(-1) @ self.w_reg,
@@ -64,10 +56,23 @@ def _config(**overrides) -> InferenceConfig:
         num_classes=_K,
         weight_task="weight_reg",
         composition_eps=1.0e-4,
-        flat=[InferenceFlatModality(modality="evt", columns=["a"])],
+        flat=[InferenceModality(modality="evt", columns=["a"])],
     )
     kwargs.update(overrides)
     return InferenceConfig(**kwargs)
+
+
+def _batch(X: torch.Tensor) -> ModelInputs:
+    return ModelInputs({"evt": ModalityInputs({"a": X[:, 0]})})
+
+
+def _scores(wrapper: InferenceWrapper, X: torch.Tensor) -> torch.Tensor:
+    """Return the `(B, K)` scores of the events in the rows of `X`, one event at a time as the graph reads them."""
+    rows: list[torch.Tensor] = []
+    for row in X:
+        rows.append(wrapper.scores(row[None]))
+
+    return torch.cat(rows)
 
 
 def test_composed_softmax_equals_manual_composition() -> None:
@@ -76,9 +81,9 @@ def test_composed_softmax_equals_manual_composition() -> None:
 
     X = torch.tensor([[1.5], [-0.3], [2.0]])
     with torch.no_grad():
-        out = wrapper(X)
+        out = _scores(wrapper, X)
 
-        per_task = backbone({"evt": {"a": X[:, 0]}})
+        per_task = backbone(_batch(X))
         weight_task = backbone.tasks[1]
         assert isinstance(weight_task, MeanWeightRegressionTask)
         q = torch.softmax(per_task["classification"] - torch.log(torch.tensor(_PSCW[0])), dim=-1)
@@ -96,15 +101,15 @@ def test_composed_uses_pinned_source_row() -> None:
     w_a = InferenceWrapper(backbone, _config(source_name="srcA")).eval()
     w_b = InferenceWrapper(backbone, _config(source_name="srcB")).eval()
 
-    assert w_a._source_name_index == 0
-    assert w_b._source_name_index == 1
+    assert w_a._source_index == 0
+    assert w_b._source_index == 1
 
     X = torch.tensor([[1.0]])
     with torch.no_grad():
         # different c_ks and Z rows -> different posteriors for the same input.
         # (source conditioning inside a real backbone would differ too; the toy
         # isolates the composition constants.)
-        assert not torch.allclose(w_a(X), w_b(X), atol=1e-6)
+        assert not torch.allclose(_scores(w_a, X), _scores(w_b, X), atol=1e-6)
 
 
 def test_raw_logits_mode_emits_composable_logits() -> None:
@@ -115,7 +120,7 @@ def test_raw_logits_mode_emits_composable_logits() -> None:
 
     X = torch.tensor([[0.7], [-1.2]])
     with torch.no_grad():
-        assert torch.allclose(torch.softmax(w_logits(X), dim=-1), w_probs(X), atol=1e-6)
+        assert torch.allclose(torch.softmax(_scores(w_logits, X), dim=-1), _scores(w_probs, X), atol=1e-6)
 
 
 def test_floor_engages_on_negative_means() -> None:
@@ -127,8 +132,8 @@ def test_floor_engages_on_negative_means() -> None:
     wrapper = InferenceWrapper(backbone, _config()).eval()
     X = torch.tensor([[1.0]])
     with torch.no_grad():
-        out = wrapper(X)
-        per_task = backbone({"evt": {"a": X[:, 0]}})
+        out = _scores(wrapper, X)
+        per_task = backbone(_batch(X))
         assert isinstance(backbone.tasks[1], MeanWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
     assert w_bar[0, 0] < 0  # genuinely negative mean
@@ -158,9 +163,9 @@ def test_classifier_without_auto_weights_composes_without_log_c() -> None:
 
     X = torch.tensor([[1.5], [-0.3]])
     with torch.no_grad():
-        out = wrapper(X)
+        out = _scores(wrapper, X)
 
-        per_task = backbone({"evt": {"a": X[:, 0]}})
+        per_task = backbone(_batch(X))
         q = torch.softmax(per_task["classification"], dim=-1)
         assert isinstance(backbone.tasks[1], MeanWeightRegressionTask)
         w_bar = backbone.tasks[1].predicted_weight_all(per_task["weight_reg"], 0)
@@ -187,9 +192,9 @@ def test_zero_class_weight_for_the_pinned_source_raises() -> None:
     X = torch.tensor([[1.0]])
     with torch.no_grad():
         with pytest.raises(ValueError, match="undefined"):
-            InferenceWrapper(backbone, _config(source_name="srcA")).eval()(X)
+            InferenceWrapper(backbone, _config(source_name="srcA")).eval().scores(X)
 
-        assert torch.isfinite(InferenceWrapper(backbone, _config(source_name="srcB")).eval()(X)).all()
+        assert torch.isfinite(InferenceWrapper(backbone, _config(source_name="srcB")).eval().scores(X)).all()
 
 
 def test_event_weighted_classifier_raises() -> None:
@@ -208,8 +213,8 @@ def test_no_weight_task_is_plain_wrapper() -> None:
     wrapper = InferenceWrapper(backbone, _config(weight_task=None)).eval()
     X = torch.tensor([[1.5], [-0.3]])
     with torch.no_grad():
-        out = wrapper(X)
-        per_task = backbone({"evt": {"a": X[:, 0]}})
+        out = _scores(wrapper, X)
+        per_task = backbone(_batch(X))
         expected = torch.softmax(per_task["classification"], dim=-1)
     assert torch.allclose(out, expected, atol=1e-6)
 
@@ -228,24 +233,6 @@ def test_non_positive_or_non_finite_composition_eps_raises(bad_eps: float) -> No
     """`nan <= 0` is False -- the guard must demand finite AND positive."""
     with pytest.raises(ValueError, match="composition_eps must be finite and > 0"):
         InferenceWrapper(_TwoHeadBackbone(), _config(composition_eps=bad_eps))
-
-
-def test_config_from_dict_reads_composition_keys() -> None:
-    raw = {
-        "source_name": "srcA",
-        "task": "classification",
-        "num_classes": _K,
-        "weight_task": "weight_reg",
-        "composition_eps": 1.0e-3,
-        "flat": [{"modality": "evt", "columns": ["a"]}],
-    }
-    cfg = InferenceConfig.from_dict(raw)
-    assert cfg.weight_task == "weight_reg"
-    assert cfg.composition_eps == pytest.approx(1.0e-3)
-    # default: composition off
-    raw.pop("weight_task")
-    raw.pop("composition_eps")
-    assert InferenceConfig.from_dict(raw).weight_task is None
 
 
 def test_composed_wrapper_rejects_checkpoint_ensembles() -> None:

@@ -38,7 +38,7 @@ class LRPlateauTrigger(L.Callback):
       mode: cooldown            # cooldown | drop
       monitor: val_metrics/loss
       monitor_mode: min
-      patience: 3               # validations, so patience x steps_per_epoch steps
+      patience: 3               # validations
       min_delta: 0.001          # a smaller gain counts as a stall
       factor: 0.3               # `drop` only, the multiplier per stall
       min_lr: 1.0e-6            # `drop` only, the floor

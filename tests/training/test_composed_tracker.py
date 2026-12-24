@@ -20,28 +20,15 @@ from seesawml.monitoring.weight_regression_trackers import (
     LogRatioLinearityTrackerTask,
     LogRatioReweightingTrackerTask,
 )
+from seesawml.training.batch import ModalityInputs, ModelInputs, SourceBatchView
+
+from tests.views import make_view
 
 _K = 3
 _PSCW = [[2.0, 0.5, 1.0], [4.0, 0.25, 1.0]]
 _Z = [[0.5, 1.0, 2.0], [0.6, 1.2, 2.4]]
 _CLASSES = {"sig": 0, "bkg1": 1, "bkg2": 2}
 _GROUPS = {"grp": {"signal": ["sig"], "background": ["bkg1", "bkg2"]}}
-
-
-class _View:
-    def __init__(
-        self,
-        y: torch.Tensor,
-        w: torch.Tensor,
-        source_name_index: int = 0,
-        metadata: dict[str, torch.Tensor] | None = None,
-        inputs: dict[str, dict[str, torch.Tensor]] | None = None,
-    ) -> None:
-        self.y = y.long()
-        self.w = w.float()
-        self.metadata = {} if metadata is None else metadata
-        self.inputs = {} if inputs is None else inputs
-        self.source_name_indices = torch.full_like(self.y, source_name_index, dtype=torch.long)
 
 
 def _tasks() -> list[Any]:
@@ -83,14 +70,14 @@ def test_manager_composes_the_physical_posterior() -> None:
     n = 32
     cls_logits = torch.randn(n, _K)
     w_logits = torch.randn(n, _K)
-    view = _View(y=torch.randint(0, _K, (n,)), w=torch.rand(n), source_name_index=1)
+    view = make_view(y=torch.randint(0, _K, (n,)), w=torch.rand(n), source_index=1)
 
-    composed = manager({"classification": cls_logits, "weight_reg": w_logits}, view.source_name_indices)
+    composed = manager({"classification": cls_logits, "weight_reg": w_logits}, view.source_index)
 
     # manual composition with source row 1
     q_logits = cls_logits - torch.log(torch.tensor(_PSCW[1]))
-    w_bar = manager.head.predicted_weight_all(w_logits, view.source_name_indices)
-    floor = 1.0e-4 * torch.tensor(_Z)[view.source_name_indices]
+    w_bar = manager.head.predicted_weight_all(w_logits, view.source_index)
+    floor = 1.0e-4 * torch.tensor(_Z)[view.source_index]
     expected = torch.softmax(q_logits + torch.log(torch.clamp(w_bar, min=floor)), dim=-1)
 
     assert torch.allclose(torch.softmax(composed, dim=-1), expected, atol=1e-6)
@@ -117,10 +104,9 @@ def test_manager_composes_a_single_logit_binary_classifier() -> None:
     ]
     manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
 
-    source = torch.zeros(2, dtype=torch.long)
     weight_logits = torch.zeros(2, 2)
-    low = torch.softmax(manager({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, source), -1)
-    high = torch.softmax(manager({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, source), -1)
+    low = torch.softmax(manager({"classification": torch.full((2, 1), -3.0), "weight_reg": weight_logits}, 0), -1)
+    high = torch.softmax(manager({"classification": torch.full((2, 1), 3.0), "weight_reg": weight_logits}, 0), -1)
 
     assert bool((high[:, 1] > low[:, 1]).all())
 
@@ -135,7 +121,7 @@ def test_manager_rejects_a_zero_class_weight() -> None:
     logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K)}
 
     with pytest.raises(ValueError, match="undefined"):
-        manager(logits, torch.zeros(2, dtype=torch.long))
+        manager(logits, 0)
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
@@ -161,7 +147,7 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
             self.remove_priors = remove_priors
             self.bound_task = "classification"
 
-        def update(self, logits: torch.Tensor, view: Any) -> None:
+        def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
             seen[self.task_name] = logits
 
     trackers: list[Any] = [
@@ -171,11 +157,11 @@ def test_trainer_dispatch_composes_for_classifier_trackers() -> None:
     ]
     runner = TrackerRunner(trackers, _tasks(), composition={"classification": manager})
 
-    view = _View(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
+    view = make_view(y=torch.randint(0, _K, (4,)), w=torch.rand(4))
     logits = {"classification": torch.randn(4, _K), "weight_reg": torch.randn(4, _K)}
     runner.update(logits, view)
 
-    composed = manager(logits, view.source_name_indices)
+    composed = manager(logits, view.source_index)
     assert torch.equal(seen["plain"], logits["classification"])
     assert torch.allclose(seen["corrected"], composed)
     # a `Binary*` tracker reads one logit, the log-odds of class 1 against class 0
@@ -193,7 +179,7 @@ def test_flush_gives_corrected_metrics_their_own_keys() -> None:
     runner = TrackerRunner([plain, corrected], _tasks(), composition={"classification": _manager()})
     module = _Module()
 
-    view = _View(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
+    view = make_view(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
     for tracker in (plain, corrected):
         tracker.update(torch.randn(6, _K), view)
 
@@ -215,7 +201,7 @@ def test_validation_within_an_epoch_runs_only_the_trackers_without_on_epoch_end(
 
     runner = TrackerRunner([every, end], _tasks())
     module = _Module()
-    view = _View(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
+    view = make_view(y=torch.tensor([0, 0, 1, 1, 2, 2]), w=torch.ones(6))
     logits = {"classification": torch.randn(6, _K)}
 
     runner.start(epoch_end=False)
@@ -240,16 +226,16 @@ def test_validation_within_an_epoch_runs_only_the_trackers_without_on_epoch_end(
 # --------------------------------------------------------------------------------------
 
 
-def _two_source_toy() -> list[tuple[torch.Tensor, _View]]:
+def _two_source_toy() -> list[tuple[torch.Tensor, SourceBatchView]]:
     """The composed logits and the view of two sources of 512 random events each."""
     manager = _manager()
     torch.manual_seed(0)
 
-    batches: list[tuple[torch.Tensor, _View]] = []
+    batches: list[tuple[torch.Tensor, SourceBatchView]] = []
     for source in (0, 1):
-        view = _View(y=torch.randint(0, _K, (512,)), w=torch.rand(512) + 0.5, source_name_index=source)
+        view = make_view(y=torch.randint(0, _K, (512,)), w=torch.rand(512) + 0.5, source_index=source)
         logits = {"classification": torch.randn(512, _K), "weight_reg": torch.randn(512, _K)}
-        batches.append((manager(logits, view.source_name_indices), view))
+        batches.append((manager(logits, view.source_index), view))
 
     return batches
 
@@ -296,7 +282,7 @@ _BINARY_GROUPS = {"sig_vs_bkg": {"signal": ["sig"], "background": ["bkg"]}}
 
 def _binary_toy(
     n: int, seed: int, log_odds_scale: float = 1.0, signal_weight_scale: float = 1.0
-) -> tuple[torch.Tensor, _View]:
+) -> tuple[torch.Tensor, SourceBatchView]:
     """Signal `x ~ N(1, 1)` against background `x ~ N(-1, 1)`, so `D = log p_S / p_B = 2x`.
 
     The composed logits `[L, 0]` hold the right `L = D + c` with `c = log Y_S / Y_B`, unless `log_odds_scale`
@@ -312,7 +298,7 @@ def _binary_toy(
 
     log_odds = log_odds_scale * 2.0 * x.double() + c
     logits = torch.stack([log_odds, torch.zeros_like(log_odds)], dim=1)
-    return logits, _View(y=y, w=w, metadata={"x": x})
+    return logits, make_view(y=y, w=w, metadata={"x": x})
 
 
 def _linearity(**kwargs: Any) -> LogRatioLinearityTrackerTask:
@@ -386,7 +372,7 @@ def test_linearity_per_source_and_per_group() -> None:
         x = torch.randn(y.shape[0], generator=generator) + means[y]
         # composed logits log(Y_k p_k(x)) with unit weights: the Gaussian log densities
         logits = -0.5 * (x.view(-1, 1) - means.view(1, -1)) ** 2
-        tracker.update(logits, _View(y=y, w=torch.ones(y.shape[0]), source_name_index=source))
+        tracker.update(logits, make_view(y=y, w=torch.ones(y.shape[0]), source_index=source))
 
     out = tracker.compute()
     assert set(out) == {
@@ -408,7 +394,7 @@ def test_linearity_state_does_not_grow_and_two_batches_fill_as_one() -> None:
     two = _linearity()
     half = 20_000
     for part in (slice(0, half), slice(half, 2 * half)):
-        part_view = _View(y=view.y[part], w=view.w[part])
+        part_view = make_view(y=view.y[part], w=view.w[part])
         two.update(logits[part], part_view)
 
     assert one._histogram.shape == (1, 1, 2, 2, one.log_odds_bins + 2)
@@ -476,7 +462,7 @@ def test_linearity_on_event_counts_ignores_the_weights() -> None:
     counts = _uncorrected_linearity(weighted=False)
     weighted = _uncorrected_linearity()
     for tracker in (counts, weighted):
-        tracker.update(logits, _View(y=y, w=w))
+        tracker.update(logits, make_view(y=y, w=w))
 
     chi2ndf = float(counts.compute()["linearity_chi2ndf_sig_vs_bkg_Run2_counts"])
     assert 0.3 < chi2ndf < 2.5
@@ -498,7 +484,7 @@ class _CountRecorder:
         self.remove_class_weights = remove_class_weights
         self.seen = seen
 
-    def update(self, logits: torch.Tensor, view: Any) -> None:
+    def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
         self.seen[self.name] = logits
 
 
@@ -507,16 +493,17 @@ def test_trainer_removes_the_auto_class_weights_for_the_count_trackers() -> None
     seen: dict[str, torch.Tensor] = {}
     trackers = [_CountRecorder("plain", False, seen), _CountRecorder("counts", True, seen)]
     classifier = ClassificationTask(n_classes=_K, per_source_class_weight=[[2.0, 0.5, 1.0], [4.0, 0.0, 1.0]])
+    runner = TrackerRunner(trackers, [classifier])  # type: ignore[arg-type]
 
-    view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
-    view.source_name_indices = torch.tensor([0, 1])
     logits = {"classification": torch.randn(2, _K)}
-    TrackerRunner(trackers, [classifier]).update(logits, view)  # type: ignore[arg-type]
+    for source_index, class_weight in enumerate(([2.0, 0.5, 1.0], [4.0, 1.0, 1.0])):
+        runner.update(logits, make_view(y=torch.tensor([0, 2]), w=torch.ones(2), source_index=source_index))
 
-    expected = logits["classification"] - torch.log(torch.tensor([[2.0, 0.5, 1.0], [4.0, 1.0, 1.0]]))
-    expected[1, 1] = float("-inf")
-    assert torch.equal(seen["plain"], logits["classification"])
-    assert torch.equal(seen["counts"], expected)
+        expected = logits["classification"] - torch.log(torch.tensor(class_weight))
+        if source_index == 1:
+            expected[:, 1] = float("-inf")
+        assert torch.equal(seen["plain"], logits["classification"])
+        assert torch.equal(seen["counts"], expected)
 
 
 def test_trainer_removes_the_manual_class_weights_for_the_count_trackers() -> None:
@@ -524,7 +511,7 @@ def test_trainer_removes_the_manual_class_weights_for_the_count_trackers() -> No
     weight = torch.tensor([2.0, 0.5, 1.0])
     classifier = ClassificationTask(n_classes=_K, loss_params={"weight": weight})
 
-    view = _View(y=torch.tensor([0, 2]), w=torch.ones(2))
+    view = make_view(y=torch.tensor([0, 2]), w=torch.ones(2))
     logits = {"classification": torch.randn(2, _K)}
     TrackerRunner([_CountRecorder("counts", True, seen)], [classifier]).update(logits, view)  # type: ignore[list-item]
 
@@ -539,7 +526,7 @@ def test_counts_linearity_of_a_class_weighted_classifier() -> None:
     generator = torch.Generator().manual_seed(6)
     y = torch.cat([torch.full((n,), k) for k, n in enumerate(counts)])
     x = torch.randn(y.shape[0], generator=generator) + means[y]
-    view = _View(y=y, w=torch.ones(y.shape[0]))
+    view = make_view(y=y, w=torch.ones(y.shape[0]))
 
     # the class-balanced posterior: the Gaussian log densities, every class with the same share
     logits = -0.5 * (x.view(-1, 1) - means.view(1, -1)) ** 2
@@ -633,50 +620,47 @@ def test_reweighting_object_field_fills_once_per_object() -> None:
     tracker.remove_priors = True
     tracker.bind_source_names({0: "Run2"})
 
-    # three background events with 2, 0 and 1 electrons, and a signal event without one (it sets c)
-    inputs = {"el": {"el_pt": torch.tensor([0.5, 1.5, 2.5]), "cu_seqlens": torch.tensor([0, 2, 2, 3, 3])}}
-    view = _View(y=torch.tensor([1, 1, 1, 0]), w=torch.tensor([1.0, 2.0, 4.0, 1.0]), inputs=inputs)
-    tracker.update(torch.zeros(4, 2), view)
+    # background events with 2, 0, 1, 1 and 1 electrons, two of them with a negative and a zero weight, and a signal
+    # event without electrons, which sets c, then two filler rows
+    el_pt = torch.tensor([0.5, 1.5, 2.5, 0.5, 3.5, 3.5, 3.5])
+    inputs = ModelInputs({"el": ModalityInputs({"el_pt": el_pt}, cu_seqlens=torch.tensor([0, 2, 2, 3, 4, 5, 5]))})
+    weights = torch.tensor([1.0, 2.0, 4.0, -0.5, 0.0, 1.0])
+    view = make_view(y=torch.tensor([1, 1, 1, 1, 1, 0]), w=weights, inputs=inputs)
+    tracker.update(torch.zeros(6, 2), view)
     tracker.compute()
 
     (page,) = tracker._cached[("Run2", "sig_vs_bkg")]
-    assert page["background"].tolist() == [1.0, 1.0, 4.0, 0.0]
-
-
-def test_reweighting_object_field_of_the_padded_layout_fills_the_valid_objects() -> None:
-    histograms = {"el_pt": {"bins": 4, "range": [0.0, 4.0]}}
-    tracker = LogRatioReweightingTrackerTask(
-        signal_groups=_BINARY_GROUPS,
-        classes=_BINARY,
-        histograms=histograms,
-        plot=True,
-        d_range=[None, None],
-        neff_threshold=0.0,
-    )
-    tracker.remove_priors = True
-    tracker.bind_source_names({0: "Run2"})
-
-    # the events of the varlen test, padded to two electrons: the padded slots hold 3.5 and must not fill
-    el_pt = torch.tensor([[0.5, 1.5], [3.5, 3.5], [2.5, 3.5], [3.5, 3.5]])
-    valid = torch.tensor([[True, True], [False, False], [True, False], [False, False]])
-    view = _View(
-        y=torch.tensor([1, 1, 1, 0]),
-        w=torch.tensor([1.0, 2.0, 4.0, 1.0]),
-        inputs={"el": {"el_pt": el_pt, "valid": valid}},
-    )
-    tracker.update(torch.zeros(4, 2), view)
-    tracker.compute()
-
-    (page,) = tracker._cached[("Run2", "sig_vs_bkg")]
-    assert page["background"].tolist() == [1.0, 1.0, 4.0, 0.0]
+    assert page["background"].tolist() == [0.5, 1.0, 4.0, 0.0]
 
 
 def test_reweighting_missing_field_lists_the_fields() -> None:
     tracker = _reweighting()
-    view = _View(y=torch.zeros(2), w=torch.ones(2), metadata={"mll": torch.ones(2)})
+    view = make_view(y=torch.zeros(2), w=torch.ones(2), metadata={"mll": torch.ones(2)})
 
-    with pytest.raises(KeyError, match=r"'x' is not in the batch.*mll"):
+    with pytest.raises(KeyError, match=r"no source has the histogram field 'x'.*mll"):
         tracker.update(torch.zeros(2, 2), view)
+
+
+def test_reweighting_leaves_out_a_field_that_a_source_lacks() -> None:
+    tracker = LogRatioReweightingTrackerTask(
+        signal_groups=_BINARY_GROUPS,
+        classes=_BINARY,
+        histograms={field: {"bins": 20, "range": [-3.0, 5.0]} for field in ("x", "z")},
+        plot=True,
+    )
+    tracker.remove_priors = True
+    tracker.bind_source_names({0: "Run2", 1: "Run3"})
+
+    # only Run3 has `z`
+    logits, run2 = _binary_toy(1000, seed=7)
+    run3 = make_view(y=run2.y, w=run2.w, source_index=1, metadata={"x": run2.metadata["x"], "z": run2.metadata["x"]})
+    for view in (run2, run3):
+        tracker.update(logits, view)
+
+    tracker.compute()
+
+    fields = {source: [page["xlabel"] for page in pages] for (source, _), pages in tracker._cached.items()}
+    assert fields == {"Run2": ["x"], "Run3": ["x", "z"]}
 
 
 def test_reweighting_plots(tmp_path) -> None:
@@ -710,7 +694,7 @@ def _weight_pull(plot: bool = False) -> Any:
     return tracker
 
 
-def _weight_toy(n: int, seed: int, source_name_index: int = 0, scale: float = 1.0) -> tuple[torch.Tensor, _View]:
+def _weight_toy(n: int, seed: int, source_index: int = 0, scale: float = 1.0) -> tuple[torch.Tensor, SourceBatchView]:
     """`n` events per class with `w ~ N(mean_k, 1)`, so a part of them is negative, and a head that learned
     `scale * mean_k`."""
     generator = torch.Generator().manual_seed(seed)
@@ -718,7 +702,7 @@ def _weight_toy(n: int, seed: int, source_name_index: int = 0, scale: float = 1.
     means = torch.tensor(_MEANS)
     w = means[y] + torch.randn(_K * n, generator=generator)
     logits = (scale * means).expand(_K * n, _K)
-    return logits, _View(y=y, w=w, source_name_index=source_name_index)
+    return logits, make_view(y=y, w=w, source_index=source_index)
 
 
 def test_weight_pull_of_a_right_head() -> None:
@@ -759,8 +743,8 @@ def test_weight_pull_finds_a_biased_head() -> None:
 def test_weight_pull_per_source_and_plots(tmp_path) -> None:
     pytest.importorskip("matplotlib")
     tracker = _weight_pull(plot=True)
-    for source_name_index in (0, 1):
-        logits, view = _weight_toy(1_000, seed=2 + source_name_index, source_name_index=source_name_index)
+    for source_index in (0, 1):
+        logits, view = _weight_toy(1_000, seed=2 + source_index, source_index=source_index)
         tracker.update(logits, view)
 
     assert set(tracker.compute()) == {"weight_yield_error_Run2", "weight_yield_error_Run3"}

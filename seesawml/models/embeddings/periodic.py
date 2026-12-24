@@ -55,10 +55,8 @@ class LearnablePeriodicEncodingLayer(nn.Module):
         self.projection = nn.Linear(2 * n_frequencies + 1, dim, bias=False)
         self.act = get_activation(act) if act is not None else None
 
-    def forward(self, x: torch.Tensor, invalid: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         bad = ~torch.isfinite(x)
-        if invalid is not None:
-            bad = bad | invalid
 
         # finite sentinel so sin/cos produce finite numbers that we then zero out
         x_safe = torch.where(bad, torch.zeros_like(x), x)

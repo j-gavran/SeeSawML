@@ -46,7 +46,7 @@ def resolve_source_weights(dataset_conf: DictConfig | dict[str, Any], power: flo
     """Power-scaled per-NAME weights derived from per-source event counts.
 
     Returns a dict keyed by per-name index (the yaml-order slot of each unique source name),
-    matching `Backbone.source_name_to_index` and the runtime lookup at `view.source_name_indices`.
+    matching `Backbone.source_name_to_index` and the runtime lookup at `view.source_index`.
     """
     if power < 0.0:
         raise ValueError(f"resolve_source_weights: `power` must be >= 0, got {power}.")
@@ -58,7 +58,7 @@ def resolve_source_weights(dataset_conf: DictConfig | dict[str, Any], power: flo
     hash_key = get_hash_key(dataset_conf, to_hash=True)
 
     # yaml-order unique source names define the per-name index axis, the runtime indexes the
-    # loss buffer by `view.source_name_indices` which is built from this same order
+    # loss buffer by `view.source_index` which is built from this same order
     source_names: list[str] = []
     seen: set[str] = set()
     for _, name in sources:

@@ -35,13 +35,13 @@ These keys are accepted on every task entry.
 | `name` | (required) | Task kind. Looks up the `Task` subclass in the registry. `kind` is accepted as a synonym. |
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
-| `learnable_weight` | `false` | Learn per-task uncertainty weighting. Overrides `lambda` when enabled. Supported by `classification`. Adapted from [arxiv:1705.07115](https://arxiv.org/abs/1705.07115). |
+| `learnable_weight` | `false` | Learn per-task uncertainty weighting, `lambda` stays a factor on top. Supported by `classification`. Adapted from [arxiv:1705.07115](https://arxiv.org/abs/1705.07115). |
 | `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
 
 !!! note "Multi-task auto-weighting"
-    With `learnable_weight: true` the task adds a learnable `log_sigma_sq` scalar and the contribution becomes $e^{-s_t}\mathcal{L}_t + \tfrac{1}{2} s_t$. The `lambda` field is then ignored.
+    With `learnable_weight: true` the task adds a learnable `log_sigma_sq` scalar and the contribution becomes $\lambda_t \left(e^{-s_t}\mathcal{L}_t + \tfrac{1}{2} s_t\right)$.
 
 ## `head`
 
@@ -60,7 +60,7 @@ The projection head sits between the backbone's pooled per-event features `(B, e
 | `act_out` | `null` | Output activation. `null` returns raw logits (correct for `ce` and BCE-with-logits losses). |
 | `init_std` | `0.02` | Std for truncated-normal initialization of the final projection. Bias is zero-initialized. |
 | `detach_features` | `false` | Feed the head `pooled.detach()`, so the head's gradient never reaches the shared backbone. The trainer clips such a head's parameters as a separate group. |
-| `embedding_residual` | `false` | Add a LayerNorm masked mean of the post-composer embedding tokens to the head's input, giving the head a view of the inputs upstream of the encoder. |
+| `embedding_residual` | `false` | Add the mean of the post-composer embedding tokens, after a LayerNorm, to the head's input, giving the head a view of the inputs upstream of the encoder. |
 | `detach_embedding_residual` | `true` | Detach that residual. With `detach_features` this makes the head a pure probe. Set to `false` to let the head's loss train the embedders through the residual. |
 
 !!! example "Deeper SwiGLU head with residual connections"
@@ -165,11 +165,11 @@ This lets the head down-weight events whose target it cannot predict precisely, 
 
 ### `energy_momentum`
 
-Predict the per-event sum of visible 4-momentum `(E, px, py, pz)` (or `(E, |pT|, pz)` when `phi_invariant: true`). The target is built from the listed modality kinematic fields in `view.inputs`.
+Predict the per-event sum of visible 4-momentum `(E, px, py, pz)` (or `(E, |pT|, pz)` when `phi_invariant: true`). The target is built from the kinematic fields of the listed modalities, before they are scaled.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, and `phi`, plus the optional `energy`, `rest_mass`, and `valid`. `rest_mass` takes a number in GeV or the string `default`, which reads the PDG mass of the modality. The example below shows the shape. |
+| `modalities` | `[jet, el, mu]` with the standard `*_pt`/`*_eta`/`*_phi` fields and `default` rest masses for leptons | List of per-modality kinematic specs. Each entry is a mapping with `modality`, `pt`, `eta`, and `phi`, plus the optional `energy` and `rest_mass`. `rest_mass` takes a number in GeV or the string `default`, which reads the PDG mass of the modality. The example below shows the shape. |
 | `phi_invariant` | `false` | Collapse `(px, py)` into $\lvert p_T \rvert$, giving a 3-component target invariant under a global $\phi$ rotation. |
 | `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)` so $\sigma$ stays strictly positive. |
 | `momentum_unit` | `particle_attention.momentum_unit`, else `GeV` | Unit of the momentum columns, `GeV` or `MeV` in any letter case. The rest masses are written in GeV and converted to it. With a particle transformer leave it out: the task takes the backbone's [`momentum_unit`](particle_transformer.md#backboneparticle_attention), because both read the same columns, and a different value stops the run. |
@@ -178,11 +178,10 @@ The target is computed in `sign(x) * log1p(|x|)` space, so the loss is well-cond
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `modality` | (required) | Modality name as it appears in `view.inputs`. |
+| `modality` | (required) | Modality name, as in the [dataset config](dataset.md). |
 | `pt`, `eta`, `phi` | (required) | Branch names of the kinematic components inside that modality. |
 | `energy` | `null` | Branch name of the stored energy. When omitted, energy is derived from $(p_T, \eta)$ and `rest_mass`. |
 | `rest_mass` | `null` | Particle rest mass in GeV, converted with `momentum_unit`. Accepts a number or the string `default` (looked up in the [`DEFAULT_PARTICLE_MASSES` table](../api/utils/constants/#seesawml.utils.constants) via the short-name table). When `null` and `energy` is `null`, the massless approximation $E = p_T \cosh \eta$ is used. |
-| `valid` | `valid` | Per-particle mask field. Set to `null` to treat every entry as valid. |
 
 !!! example "Default `energy_momentum` configuration"
     ```yaml
@@ -209,7 +208,7 @@ Regress a known invariant-mass resonance on signal events. The head returns one 
 | `signal_class_indices` | `null` | Integer indices of the signal classes. Direct alternative to `signal_class_names` when the class list isn't shared. |
 | `signal_weight` | `1.0` | Coefficient on the mass-anchor term. Set to `0.0` for consistency-only mode. |
 | `consistency_field` | `null` | Branch name of the precomputed event-level invariant mass (e.g. `mcc`, `mbb`, `mll`). Set to `null` to disable the consistency branch entirely. |
-| `consistency_modality` | `events` | Modality in `view.inputs` that holds `consistency_field`. |
+| `consistency_modality` | `events` | Modality that holds `consistency_field`. |
 | `consistency_weight` | `0.5` | Coefficient on the consistency term. Ignored when `consistency_field` is `null` or zero. |
 | `sigma_min` | `1.0e-3` | Floor added to `softplus(rho)`. |
 

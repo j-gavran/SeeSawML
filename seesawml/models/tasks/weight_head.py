@@ -8,6 +8,7 @@ from omegaconf import OmegaConf
 from torch import nn
 
 from seesawml.models.tasks.base import Task
+from seesawml.training.batch import SourceBatchView
 
 
 class WeightHead(Task):
@@ -24,14 +25,14 @@ class WeightHead(Task):
 
     Shapes use `B` for the batch size, `S` for the number of source names, and `K` for the
     number of classes. An `(S, K)` table has one element per (source, class) pair. Row `s` belongs
-    to the source with `source_name_indices == s`.
+    to the source with `source_index == s`.
     """
 
     n_classes: int
     max_weight_ratio: float | None
 
     @abstractmethod
-    def predicted_weight_all(self, logits: torch.Tensor, source_name_indices: torch.Tensor | int) -> torch.Tensor:
+    def predicted_weight_all(self, logits: torch.Tensor, source_index: int) -> torch.Tensor:
         """Conditional means `w_bar_k(x)` for every class, `(B, K)`, signed physical units."""
 
     @abstractmethod
@@ -43,15 +44,11 @@ class WeightHead(Task):
         """Optional boolean mask matching `floor_scale_rows`. `None` means every element is valid."""
 
     @abstractmethod
-    def predicted_weight_variance_all(
-        self,
-        logits: torch.Tensor,
-        source_name_indices: torch.Tensor | int,
-    ) -> torch.Tensor | None:
+    def predicted_weight_variance_all(self, logits: torch.Tensor, source_index: int) -> torch.Tensor | None:
         """Conditional `Var[W|x,k]`, `(B, K)` physical units squared, or `None` for a point-estimate head."""
 
     @abstractmethod
-    def target_weight(self, view: Any) -> torch.Tensor:
+    def target_weight(self, view: SourceBatchView) -> torch.Tensor:
         """The weight each event trains towards, `(B,)` physical units: `view.w` with the `max_weight_ratio` cap."""
 
     @classmethod
@@ -93,16 +90,11 @@ class WeightHead(Task):
         return value
 
     @staticmethod
-    def lookup_by_source(
-        rows: torch.Tensor,
-        source_name_indices: torch.Tensor | int,
-        valid_rows: torch.Tensor | None = None,
-        batch_size: int | None = None,
-    ) -> torch.Tensor:
-        """Look up the row of each event's source in an `(S, K)` table, `(B, K)`, or `(1, K)` for one pinned source.
+    def lookup_by_source(rows: torch.Tensor, source_index: int, valid_rows: torch.Tensor | None = None) -> torch.Tensor:
+        """Look up the row of one source in an `(S, K)` table, `(1, K)`.
 
-        A single `(1, K)` row is the pooled representation and broadcasts to every
-        non-negative index. Any selected `False` validity element raises.
+        A table with a single row is the pooled representation, every source reads this row. A row with a `False`
+        validity element raises.
         """
         if rows.ndim != 2 or rows.shape[0] < 1:
             raise ValueError(f"Rows must have shape (S, K) with S >= 1, got {tuple(rows.shape)}.")
@@ -110,43 +102,15 @@ class WeightHead(Task):
         if valid_rows is not None and valid_rows.shape != rows.shape:
             raise ValueError(f"Validity rows must match rows, got {tuple(valid_rows.shape)} vs {tuple(rows.shape)}.")
 
-        if isinstance(source_name_indices, int):
-            if source_name_indices < 0:
-                raise ValueError(f"source_name_indices must be non-negative, got {source_name_indices}.")
+        row_index = 0 if rows.shape[0] == 1 else source_index
+        if source_index < 0 or row_index >= rows.shape[0]:
+            raise ValueError(f"source_index={source_index} is outside rows [0, {rows.shape[0]}).")
 
-            row_index = 0 if rows.shape[0] == 1 else source_name_indices
-            if row_index >= rows.shape[0]:
-                raise ValueError(f"source_name_indices outside rows [0, {rows.shape[0]}).")
+        if valid_rows is not None and not bool(valid_rows[row_index].all()):
+            classes = torch.nonzero(~valid_rows[row_index]).view(-1).tolist()
+            raise ValueError(f"The table is undefined for the classes {classes} of the source {source_index}.")
 
-            selected = rows[row_index].unsqueeze(0)
-            selected_valid = None if valid_rows is None else valid_rows[row_index].unsqueeze(0)
-        else:
-            indices = source_name_indices.long().reshape(-1).to(rows.device)
-            if batch_size is not None and indices.numel() != batch_size:
-                raise ValueError(
-                    f"source_name_indices has {indices.numel()} entries, expected batch size {batch_size}."
-                )
-
-            if bool((indices < 0).any()):
-                raise ValueError("source_name_indices must be non-negative.")
-
-            if rows.shape[0] == 1:
-                selected = rows.expand(indices.numel(), -1)
-                selected_valid = None if valid_rows is None else valid_rows.expand(indices.numel(), -1)
-            else:
-                if bool((indices >= rows.shape[0]).any()):
-                    raise ValueError(f"source_name_indices outside rows [0, {rows.shape[0]}).")
-
-                selected = rows[indices]
-                selected_valid = None if valid_rows is None else valid_rows.to(rows.device)[indices]
-
-        if selected_valid is not None and not bool(selected_valid.all()):
-            bad = torch.nonzero(~selected_valid, as_tuple=False)
-            preview = [tuple(int(value) for value in pair) for pair in bad[:10].tolist()]
-
-            raise ValueError(f"Table is undefined for selected (event, class) elements {preview}.")
-
-        return selected
+        return rows[row_index].unsqueeze(0)
 
 
 class WeightRegressionManager(nn.Module):
@@ -155,7 +119,7 @@ class WeightRegressionManager(nn.Module):
     `forward` returns `z - log(c_sk) + log(max(w_bar_k(x), eps * f_sk))`. Its softmax is the
     physical posterior `pi(k|x) ~ w_bar_k(x) q(k|x)`. `c_sk` are the classifier's
     `class_weights: auto` weights, removed exactly because the source is known.
-    `InferenceWrapper` runs it for one pinned source, the composed trackers for each event.
+    `InferenceWrapper` runs it for one pinned source, the composed trackers for the source of each batch.
     """
 
     log_class_weight: torch.Tensor
@@ -251,19 +215,17 @@ class WeightRegressionManager(nn.Module):
             )
 
     def mean_and_floor(
-        self,
-        per_task_logits: dict[str, torch.Tensor],
-        source_name_indices: torch.Tensor | int,
+        self, per_task_logits: dict[str, torch.Tensor], source_index: int
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the conditional means `w_bar` `(B, K)` and their floor `eps * f_sk` `(B or 1, K)`."""
-        w_bar = self.head.predicted_weight_all(per_task_logits[self.head.name], source_name_indices)
-        floor = self.head.lookup_by_source(self.floor, source_name_indices, self.floor_valid)
+        """Return the conditional means `w_bar` `(B, K)` and their floor `eps * f_sk` `(1, K)`."""
+        w_bar = self.head.predicted_weight_all(per_task_logits[self.head.name], source_index)
+        floor = self.head.lookup_by_source(self.floor, source_index, self.floor_valid)
         return w_bar, floor
 
     def compose(
         self,
         per_task_logits: dict[str, torch.Tensor],
-        source_name_indices: torch.Tensor | int,
+        source_index: int,
         w_bar: torch.Tensor,
         floor: torch.Tensor,
     ) -> torch.Tensor:
@@ -273,12 +235,10 @@ class WeightRegressionManager(nn.Module):
             # one BCE logit with `sigmoid(z) = p(class 1)` is the softmax form `[0, z]`
             z = torch.cat([torch.zeros_like(z), z], dim=-1)
 
-        log_c = self.head.lookup_by_source(self.log_class_weight, source_name_indices, self.log_class_weight_valid)
+        log_c = self.head.lookup_by_source(self.log_class_weight, source_index, self.log_class_weight_valid)
         return z - log_c + torch.log(torch.clamp(w_bar, min=floor))
 
-    def forward(
-        self, per_task_logits: dict[str, torch.Tensor], source_name_indices: torch.Tensor | int
-    ) -> torch.Tensor:
+    def forward(self, per_task_logits: dict[str, torch.Tensor], source_index: int) -> torch.Tensor:
         """Return the composed logits `(B, K)`, their softmax is the physical posterior."""
-        w_bar, floor = self.mean_and_floor(per_task_logits, source_name_indices)
-        return self.compose(per_task_logits, source_name_indices, w_bar, floor)
+        w_bar, floor = self.mean_and_floor(per_task_logits, source_index)
+        return self.compose(per_task_logits, source_index, w_bar, floor)

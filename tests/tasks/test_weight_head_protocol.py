@@ -17,6 +17,8 @@ from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightHead, WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 
+from tests.views import make_view
+
 _K = 3
 _Z = [0.4, 1.0, 2.5]
 
@@ -24,16 +26,6 @@ _Z = [0.4, 1.0, 2.5]
 def _manager(head) -> WeightRegressionManager:
     """Pair `head` with a plain `K`-class classifier."""
     return WeightRegressionManager([ClassificationTask(n_classes=_K), head], "classification", head.name, 1.0e-4)
-
-
-class _View:
-    """Minimal batch view: true class, signed weight, per-name source index."""
-
-    def __init__(self, y: torch.Tensor, w: torch.Tensor, src: torch.Tensor | None = None) -> None:
-        self.y = y
-        self.w = w
-        if src is not None:
-            self.source_name_indices = src
 
 
 # --------------------------------------------------------------------------------------
@@ -60,7 +52,7 @@ def test_predicted_weight_all_shape_and_true_class_agreement() -> None:
     allk = head.predicted_weight_all(logits, 0)
     assert allk.shape == (7, _K)
 
-    true_class = head.predicted_weight(logits, _View(y, torch.zeros(7)))
+    true_class = head.predicted_weight(logits, make_view(y, torch.zeros(7)))
     assert torch.allclose(true_class, allk.gather(1, y.view(-1, 1)).squeeze(1), atol=1e-6)
 
 
@@ -134,29 +126,25 @@ def test_composed_posterior_is_finite_for_a_negative_predicted_mean() -> None:
     assert bool(torch.isfinite(posterior).all())
 
 
-def test_pooled_source_row_broadcasts_for_any_nonnegative_source() -> None:
-    """A `(1,K)` table means pooled statistics, not "source zero only"."""
-    rows = torch.tensor([[0.5, 1.0, 2.0]])
-    indices = torch.tensor([7, 0, 42])
-    got = WeightHead.lookup_by_source(rows, indices, batch_size=3)
-    assert torch.equal(got, rows.expand(3, -1))
-    assert torch.equal(WeightHead.lookup_by_source(rows, 99), rows)
+def test_a_source_reads_its_row_or_the_pooled_one() -> None:
+    """A `(1, K)` table means pooled statistics, not "source zero only"."""
+    rows = torch.tensor([[0.5, 1.0, 2.0], [3.0, 4.0, 5.0]])
+    assert torch.equal(WeightHead.lookup_by_source(rows, 1), rows[1:])
+    for source_index in (0, 7, 42):
+        assert torch.equal(WeightHead.lookup_by_source(rows[:1], source_index), rows[:1])
 
 
-def test_source_row_selection_rejects_bad_batch_length_and_bounds() -> None:
-    rows = torch.ones(2, _K)
-    with pytest.raises(ValueError, match="expected batch size 3"):
-        WeightHead.lookup_by_source(rows, torch.tensor([0, 1]), batch_size=3)
+@pytest.mark.parametrize("source_index", [-1, 2])
+def test_source_row_selection_rejects_an_index_outside_the_table(source_index: int) -> None:
     with pytest.raises(ValueError, match="outside rows"):
-        WeightHead.lookup_by_source(rows, torch.tensor([0, 2]), batch_size=2)
-    with pytest.raises(ValueError, match="non-negative"):
-        WeightHead.lookup_by_source(rows, -1)
+        WeightHead.lookup_by_source(torch.ones(2, _K), source_index)
 
 
 def test_source_row_selection_rejects_an_incomplete_all_class_row() -> None:
     rows = torch.ones(2, _K)
     valid = torch.tensor([[True, True, True], [True, False, True]])
-    with pytest.raises(ValueError, match=r"undefined.*event, class.*\(0, 1\)"):
+    assert torch.equal(WeightHead.lookup_by_source(rows, 0, valid_rows=valid), rows[:1])
+    with pytest.raises(ValueError, match=r"undefined for the classes \[1\] of the source 1"):
         WeightHead.lookup_by_source(rows, 1, valid_rows=valid)
 
 
@@ -170,7 +158,7 @@ def _fit(head, y, w, steps=1500, lr=0.05):
     torch.manual_seed(0)
     params = torch.zeros(1, head.output_dim, requires_grad=True)
     opt = torch.optim.Adam([params], lr=lr)
-    view = _View(y, w, torch.zeros_like(y))
+    view = make_view(y, w)
     for _ in range(steps):
         opt.zero_grad()
         head.loss(params.expand(y.numel(), -1), view).backward()

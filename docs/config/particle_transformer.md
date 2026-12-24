@@ -21,7 +21,7 @@ The block is optional. Omit `particle_attention`, or omit its `modalities` list,
 | Key | Default | Description |
 |-----|---------|-------------|
 | `pairwise_embedder` | defaults | The shared pairwise-bias embedder. See [the pairwise embedder](#pairwise-embedder). |
-| `modalities` | (required) | List of modality entries. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities` and the optional `met` and `ftag` blocks. |
+| `modalities` | `null` | List of modality entries, no pairwise bias without it. Each entry declares `modality`, `pt`, `eta`, `phi`, and optionally `energy` or `rest_mass`, plus `quantities` and the optional `met` and `ftag` blocks. |
 | `met_injection` | `null` | MET token-injection path. See [MET injection](#met-injection). |
 | `log_kind` | `log1p` | Log of the kinematic pair channels and of the MET `ln_m_t`, `log1p` or `log`. Values below `epsilon` clamp to `log(1e-6) = -13.8`. The signed Fox-Wolfram kernels always keep the signed `log1p`. |
 | `kinematics_dtype` | `float32` | Precision of the pair kinematics, `float32` or `float64`. `float64` also takes the MET `ln_m_t` in its precise form, which keeps the transverse mass of a particle close to the MET in `phi`. Set `float64` for every new model. |
@@ -170,79 +170,29 @@ The `met_injection` block enables the separate token-injection path: per-particl
     ```
 
     Use `energy` when the branch stores $E$ directly. Use `rest_mass: default` to have
-    SeeSawML look up the PDG mass for the modality type (electron or muon). The two
-    options are mutually exclusive.
+    SeeSawML look up the PDG mass for the modality type (electron or muon).
+    `energy` wins when both are set.
 
 ## `backbone.moe`
 
-Replace the FFN inside selected encoder layers with a mixture-of-experts FFN. Only `ParticleTransformer` reads this block. Add `moe` to enable it, omit it to keep the standard shared FFN on every layer.
-
-<figure markdown="span">
-  [![One FFN compared with a mixture of experts](../images/moe.png){ width="800" }](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-mixture-of-experts)
-  <figcaption>A dense layer keeps one FFN. A mixture-of-experts layer keeps several expert FFNs in its place, and each token goes to a subset of them. The figure shows a decoder, but SeeSawML makes the same replacement in an encoder layer.</figcaption>
-</figure>
-
-Each entry under `blocks` picks a `kind` and the encoder `layers` it replaces:
-
-- `modality` gives each modality its own FFN and routes every token to its modality's expert by exact modality-id match. No learned router and no auxiliary loss.
-- `learned` is a top-k mixture with a learned router and a load-balancing auxiliary loss. It follows the sparsely-gated mixture of [arxiv:1701.06538](https://arxiv.org/abs/1701.06538) and the Switch Transformer of [arxiv:2101.03961](https://arxiv.org/abs/2101.03961). The auxiliary loss, the capacity limit, and the router jitter all come from the Switch Transformer.
+Give the encoder layers in `layers` one FFN per modality in place of the shared FFN. Each token runs the FFN of its modality, picked by its modality id: there is no router and no auxiliary loss. A token of a modality without an FFN, such as the CLS token, gets no FFN output in these layers, only the residual. Only `ParticleTransformer` reads this block. Add `moe` to enable it, omit it to keep the shared FFN on every layer.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `aux_coef` | `1.0` | Outer scale on the learned-MoE auxiliary loss added to the training loss. |
-| `dropout` | `0.0` | Default expert dropout for every block. A block may override it with its own `dropout`. See the note below. |
-| `blocks` | one learned block | List of per-block configs (see below). Without this list the parser makes one `learned` block out of the other keys of `moe`. See the note below. |
+| `layers` | (required) | Encoder layer indices that get one FFN per modality, e.g. `[0, 1]`. Each index must be `0` or more, and less than `backbone.depth`. An index outside that range stops the run with an error. |
+| `expert_hidden_dim` | `4 x embedding_dim` | Hidden width of the FFN of each modality. |
+| `dropout` | `0.0` | Dropout inside the FFN of each modality. |
+| `modality_ids` | from composer | The modalities that get an FFN, by their position under `embedders`, counted from 0. Defaults to all of them. |
+| `disable_drop_path` | `true` | Zero the DropPath (stochastic depth) on these layers. |
+| `disable_layer_dropout` | `true` | Zero the attention dropout on these layers. |
 
-!!! note "The short form of the moe block"
-    Write the keys of a single `learned` block directly under `moe` and leave out the `blocks` list. `moe: {n_experts: 8, layers: [0, 1]}` and a `blocks` list with the one block give the same model. Use the `blocks` list for two or more blocks.
+Any other key stops the run with an error.
 
-### `backbone.moe.blocks`
-
-Keys read by every block:
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `kind` | `learned` | `modality` (one FFN per modality, no router) or `learned` (top-k router with aux loss). |
-| `layers` | (required) | Encoder layer indices this block replaces, e.g. `[0, 1, 2, 3]`. Each index must be `0` or more, and less than `backbone.depth`. An index outside that range stops the run with an error. |
-| `expert_hidden_dim` | `4 x embedding_dim` | Hidden width of each expert FFN. |
-| `dropout` | `moe.dropout` | Per-block expert dropout. Falls back to the top-level `moe.dropout` when unset. |
-| `disable_drop_path` | `true` | Zero the DropPath (stochastic depth) on the replaced layers. |
-| `disable_layer_dropout` | `true` | Zero the attention dropout on the replaced layers. |
-
-Learned-only keys (ignored when `kind: modality`):
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `n_experts` | (required) | Number of parallel expert FFNs. |
-| `top_k` | `2` | Experts each token is routed to. |
-| `routing_mode` | `token_choice` | `token_choice` (each token picks its top experts) or `expert_choice` (each expert picks its top tokens, perfect balance, no aux loss). With `expert_choice` no expert reads some of the tokens. The residual connection carries those tokens through the layer. Expert choice is from [arxiv:2202.09368](https://arxiv.org/abs/2202.09368). |
-| `capacity_factor` | `1.25` | Token-choice only. Per-expert token-budget slack. Tokens beyond capacity are dropped and carried by the residual. |
-| `aux_loss_coef` | `0.01` | Weight on the load-balancing aux loss inside the block. The loss is the one of [arxiv:2101.03961](https://arxiv.org/abs/2101.03961). |
-| `router_jitter_eps` | `0.01` | Multiplicative router-input jitter during training. |
-| `z_loss_coef` | `0.001` | Router z-loss, penalizes large router logits for stability. Adapted from [arxiv:2202.08906](https://arxiv.org/abs/2202.08906) (ST-MoE). |
-
-Modality-only keys (ignored when `kind: learned`):
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `modality_ids` | from composer | Explicit list of modality ids to build experts for. Defaults to every modality the composer registered. |
-
-!!! example "Modality experts on early layers, learned experts on late layers"
+!!! example "One FFN per modality on the first two layers"
     ```yaml
     backbone:
       moe:
-        aux_coef: 1.0
-        dropout: 0.1 # default expert dropout for every block
-
-        blocks:
-          - kind: modality
-            layers: [0, 1, 2, 3]
-            expert_hidden_dim: 512
-
-          - kind: learned
-            layers: [6, 7]
-            n_experts: 8
-            top_k: 2
-            expert_hidden_dim: 512
-            dropout: 0.0 # override: no dropout on the learned block
+        layers: [0, 1]
+        expert_hidden_dim: 512
+        dropout: 0.1
     ```

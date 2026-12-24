@@ -108,20 +108,26 @@ def _full_cfg(
     `scale` and `quantiles` runners have something to do, AND attach
     `weights_calc` so the `weights` runner can fit class weights.
     """
-    model_cfg = _model_config()  # unscaled embedders (log1p/periodic/none) + backbone + tasks
+    model_cfg = _model_config()
     src_cfg = _sources_config(root_data_dir, batch_size=8, scaler_path=scaler_save_path)
 
-    # Force quantile_bins + scaler save path on each source so quantiles/scale stages
-    # have a config slot to act on. Using unscaled embedders means train doesn't
-    # actually use these on-disk pickles (avoids the documented hash-key bug).
+    # one field for every kind of fit, all others are raw
+    for modality, name, fit in (
+        ("jets", "jet_pt", {"transform": "quantile_piecewise"}),
+        ("events", "met", {"transform": "standard"}),
+        ("events", "nbjets", {"kind": "categorical"}),
+    ):
+        (field,) = [f for f in model_cfg["embedders"][modality]["fields"] if f["name"] == name]
+        field.update(fit)
+
+    # the second source has no muons and lacks a field of the jets
+    lean = src_cfg["sources"][1]
+    del lean["collate"]["modalities"]["muons"]
+    lean["collate"]["modalities"]["jets"].remove("jet_ftag_quantile")
+    del lean["processors"]["start_graph"]["ScaleBranchProcessor"]["scale_dct"]["mu_pt"]
+
     for source in src_cfg["sources"]:
-        fs = source.setdefault("feature_scaling", {})
-        fs.setdefault("numer_scaler_type", "standard")
-        fs.setdefault("categ_scaler_type", None)
-        fs.setdefault("save_path", scaler_save_path)
-        fs.setdefault("quantile_bins", 8)
-        fs.setdefault("n_max", 256)
-        fs.setdefault("scaler_params", {"partial_fit": True, "copy": True})
+        source["feature_scaling"].update({"categ_scaler_type": "categorical", "quantile_bins": 8, "n_max": 256})
 
     # weights_calc block: required by `_weights_run`.
     src_cfg["weights_calc"] = {"labels": list(_CLASSES), "class": True, "mc": False}
@@ -161,16 +167,11 @@ def _full_cfg(
 
 
 def _inference_cfg() -> dict[str, Any]:
-    """`backbone_config.inference` for ONNX export. Matches the unscaled embedders."""
+    """`backbone_config.inference` for ONNX export."""
     return {
-        "source_names": {"Run2": "2L_Run2"},
+        "source_names": {"Run2": "2L_Run2", "Run3": "2L_Run3"},
         "task": "classification",
         "num_classes": len(_CLASSES),
-        "modality_overrides": {
-            "jets": {"valid_type_field": None, "valid_type_values": None},
-            "electrons": {"valid_type_field": None, "valid_type_values": None},
-            "muons": {"valid_type_field": None, "valid_type_values": None},
-        },
     }
 
 
@@ -359,10 +360,13 @@ def test_full_cli_pipeline_e2e(
     assert metadata.get("model_type") == "jagged", (
         f"onnx-export: metadata missing model_type=jagged, got {metadata.get('model_type')!r}"
     )
-    # Sanity: each ONNX input name, stripped of the `X_` prefix, must appear as a
-    # key in `feature_names`. TNAnalysis C++ does the same strip when looking up.
-    for name in onnx_input_names:
-        key = name.removeprefix("X_")
-        assert key in metadata["feature_names"], (
-            f"onnx-export: ONNX input {name!r} (key {key!r}) not in metadata.feature_names={metadata['feature_names']!r}"
-        )
+    assert metadata["backbone"] == "ParticleTransformer"
+    # TNAnalysis looks up the columns of each graph input by its name
+    assert sorted(onnx_input_names) == sorted(metadata["feature_names"])
+    assert "muon_features" in onnx_input_names and "jet_ftag_quantile" in metadata["feature_names"]["jet_features"]
+
+    # a graph reads only what its source had in the training
+    with (onnx_out / "e2e_model.Run3_metadata.json").open() as f:
+        feature_names = json.load(f)["feature_names"]
+    assert "muon_features" not in feature_names
+    assert feature_names["jet_features"] == ["jet_e", "jet_pt", "jet_eta", "jet_phi"]

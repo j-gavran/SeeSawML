@@ -1,46 +1,51 @@
-"""Unit tests for :class:`seesawml.models.embeddings.embedders.TokenConditioning`.
-
-Verifies the additive source-conditioning mode plus the varlen
-sample-id expansion helper.
-"""
+"""Unit tests for :class:`seesawml.models.embeddings.embedders.TokenConditioning`."""
 
 from __future__ import annotations
 
 import pytest
 import torch
-from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
-from seesawml.models.embeddings.embedders import TokenConditioning, _varlen_sample_id
+from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream
+from seesawml.models.embeddings.embedders import TokenConditioning
+
+# two names that share an id, and one with its own
+_SOURCE_IDS = {"2L_Run2": 1, "2L_Run2_syst": 1, "2L_Run3": 2}
 
 
-def test_varlen_sample_id_expansion() -> None:
-    cu = torch.tensor([0, 2, 5, 6], dtype=torch.int32)
-    expanded = _varlen_sample_id(cu, n_tokens=6)
-    assert expanded.tolist() == [0, 0, 1, 1, 1, 2]
-
-
-def test_additive_changes_with_source() -> None:
+def _stream(lens: list[int]) -> VarlenTokenStream:
+    """Return a packed stream with `lens[b]` tokens and two side tokens in event `b`."""
     torch.manual_seed(0)
-    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, mode="additive")
-
-    B, N = 4, 5
-    base = torch.randn(B, N, 8)
-    mids = torch.zeros(B, N, dtype=torch.long)
-
-    s0 = DenseTokenStream(
-        tokens=base.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=mids,
-        source_ids=torch.zeros(B, dtype=torch.long),
+    n_tokens, n_events = sum(lens), len(lens)
+    cu = torch.zeros(n_events + 1, dtype=torch.int32)
+    cu[1:] = torch.tensor(lens, dtype=torch.int32).cumsum(0)
+    return VarlenTokenStream(
+        tokens=torch.randn(n_tokens, 8),
+        cu_seqlens=cu,
+        max_seqlen=max(lens),
+        modality_ids=torch.arange(n_tokens) % 2,
+        side=SideTokens(tokens=torch.randn(n_events, 2, 8), modality_ids=torch.tensor([[2, 3]] * n_events)),
     )
-    s1 = DenseTokenStream(
-        tokens=base.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=mids,
-        source_ids=torch.full((B,), 2, dtype=torch.long),
-    )
-    out0 = cond(s0).tokens
-    out1 = cond(s1).tokens
-    assert not torch.allclose(out0, out1)
+
+
+@pytest.mark.parametrize("source_name", sorted(_SOURCE_IDS))
+def test_every_token_gets_its_modality_and_the_source_of_the_batch(source_name: str) -> None:
+    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, source_ids=_SOURCE_IDS)
+    assert cond.source_table is not None
+    source = cond.source_table.weight[_SOURCE_IDS[source_name]]
+
+    before = _stream([3, 0, 2])
+    after = cond(_stream([3, 0, 2]), source_name)
+    torch.testing.assert_close(after.tokens, before.tokens + cond.modality_table(before.modality_ids) + source)
+
+    assert before.side is not None and after.side is not None
+    expected = before.side.tokens + cond.modality_table(before.side.modality_ids) + source
+    torch.testing.assert_close(after.side.tokens, expected)
+
+
+@pytest.mark.parametrize("source_name", ["3L_Run2", None])
+def test_an_unknown_source_raises(source_name: str | None) -> None:
+    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, source_ids=_SOURCE_IDS)
+    with pytest.raises(KeyError, match=r"2L_Run2.*2L_Run3"):
+        cond(_stream([3, 2]), source_name)
 
 
 def test_invalid_mode_raises() -> None:
@@ -48,35 +53,12 @@ def test_invalid_mode_raises() -> None:
         TokenConditioning(dim=8, n_sources=2, mode="bad")
 
 
-def test_no_source_means_modality_only() -> None:
-    """``n_sources=0`` => only modality is added; source_table not built."""
-    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=0)
+@pytest.mark.parametrize(("n_sources", "mode"), [(0, "additive"), (3, None)])
+def test_no_source_means_modality_only(n_sources: int, mode: str | None) -> None:
+    """Without sources, or with the mode off, only the modality is added, for any name of a source."""
+    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=n_sources, mode=mode)
     assert cond.source_table is None
 
-
-def test_varlen_dispatch() -> None:
-    torch.manual_seed(0)
-    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, mode="additive")
-
-    cu = torch.tensor([0, 3, 5], dtype=torch.int32)
-    T = int(cu[-1].item())
-    base = torch.randn(T, 8)
-    mids = torch.zeros(T, dtype=torch.long)
-
-    s0 = VarlenTokenStream(
-        tokens=base.clone(),
-        cu_seqlens=cu,
-        max_seqlen=3,
-        modality_ids=mids,
-        source_ids=torch.zeros(2, dtype=torch.long),
-    )
-    s1 = VarlenTokenStream(
-        tokens=base.clone(),
-        cu_seqlens=cu,
-        max_seqlen=3,
-        modality_ids=mids,
-        source_ids=torch.full((2,), 2, dtype=torch.long),
-    )
-    out0 = cond(s0).tokens
-    out1 = cond(s1).tokens
-    assert not torch.allclose(out0, out1)
+    before = _stream([3, 2])
+    after = cond(_stream([3, 2]), "3L_Run2")
+    torch.testing.assert_close(after.tokens, before.tokens + cond.modality_table(before.modality_ids))

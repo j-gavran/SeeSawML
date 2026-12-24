@@ -100,7 +100,7 @@ The [command reference](start/run.md) lists all commands and their flags.
 
 -   :material-database-arrow-right-outline:{ .lg .middle } **Data loading**
 
-    Direct ROOT loading via uproot, or pre-converted HDF5 piles for faster I/O. Variable-length packing or padded dense layout, both end-to-end.
+    Direct ROOT loading via uproot, or pre-converted HDF5 piles for faster I/O. Events of any length are packed one after the other, without padding between them.
 
 -   :material-chart-line:{ .lg .middle } **Deployment & tracking**
 

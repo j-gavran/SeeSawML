@@ -8,20 +8,22 @@ from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
-from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
+from seesawml.models.embeddings.config import VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.base import Task
+from seesawml.training.batch import ModelInputs
+from seesawml.utils.varlen_ops import real_rows, varlen_seq_index
 
 
 class Backbone(ABC, nn.Module):
     """Common base class for all source-config-aware backbones.
 
-    A backbone takes a per-source modality dict (the model-facing form of
+    A backbone takes the `ModelInputs` of one source (the model-facing form of
     `f9columnar.ml.collate.AwkwardCollate`'s output) and returns per-task logits.
 
     1. Run a `Composer` to embed per-modality columns into a single
-    token stream (dense or varlen).
+    packed token stream.
     2. Apply `TokenConditioning` to inject modality-type and per-source
     conditioning into the stream.
     3. Run a model-specific encoder over the stream.
@@ -63,10 +65,8 @@ class Backbone(ABC, nn.Module):
         Repeated names are made unique by suffixing the later ones
         (`classification`, `classification__1`, ...), which is what happens
         by default when two tasks of the same kind carry no `task_name`.
-    use_varlen : bool
-        Whether the backbone runs the varlen kernel path.
     source_conditioning_config : SourceConditioningConfig or None
-        Controls how `source_id` is injected into the token stream
+        Controls how the source is injected into the token stream
         (`"additive"` table). `None` disables source conditioning.
 
     Notes
@@ -76,18 +76,17 @@ class Backbone(ABC, nn.Module):
     from `sources_conf`:
 
     `source_names` holds the unique source names in yaml declaration order. It
-    defines the slot index for every name-keyed axis in the model: MoEFFN's
-    `[n_source_names, n_modalities, n_experts]` diagnostic counter, per-name
+    defines the slot index for every name-keyed axis in the model: per-name
     tracker labels (AUROC/CM/significance bars), and per-name composer components
     (`nn_scalers`, `PerSourceCategoricalEmbedding`, PLE bins).
 
     `source_name_to_index` is the inverse of `source_names`, mapping a name to its
-    slot index. Forward time uses it to convert the per-batch `source_name` string
-    into the per-event `source_name_indices` tensor that the MoE adapter passes to
-    MoEFFN for diagnostic binning.
+    slot index. Training and inference use it to turn the `source_name` of a batch
+    into its `source_index`, which the per-source weights, the weight heads and the
+    trackers read.
 
     `source_name_to_source_id` maps each name to its id-keyed `source_id`, the index
-    used by the additive `source_table` and the per-source loss-weight buffer.
+    used by the additive `source_table`.
     Multiple names may map to the same id, so those sources share id-keyed
     parameters. `InferenceWrapper` reads this so users can specify just `source_name`
     in the export YAML and have the (shared) id resolved automatically.
@@ -108,7 +107,6 @@ class Backbone(ABC, nn.Module):
         model_config: ModelConfig | None = None,
         composer: Composer | None = None,
         stream_fuser: StreamFuser | None = None,
-        use_varlen: bool = False,
         source_conditioning_config: SourceConditioningConfig | None = None,
         moe_config: MoEConfig | None = None,
         pooling_config: PoolingConfig | None = None,
@@ -123,7 +121,6 @@ class Backbone(ABC, nn.Module):
 
         self.attn_config = attn_config
         self.embedding_dim = embedding_dim
-        self.use_varlen = use_varlen
         self.source_conditioning_config = source_conditioning_config or SourceConditioningConfig()
         self.model_config = model_config
         self.moe_config = moe_config
@@ -150,18 +147,7 @@ class Backbone(ABC, nn.Module):
 
         self._validate_flat_only(composer, stream_fuser)
 
-        # the class-attention tail runs on the layout of the backbone
-        if use_varlen and stream_fuser is not None and stream_fuser.class_attention is not None:
-            if stream_fuser.class_attention.talking_heads:
-                raise ValueError("stream_fuser.class_attention.talking_heads has no varlen kernel. Set it to false.")
-
         self._setup_composer_projection(composer, embedding_dim)
-
-        self.token_conditioning = TokenConditioning(
-            dim=embedding_dim,
-            n_sources=self.source_conditioning_config.n_sources,
-            mode=self.source_conditioning_config.mode,
-        )
 
         # source-name lookups
         self.source_names: tuple[str, ...] = tuple(self.source_conditioning_config.source_names)
@@ -170,10 +156,17 @@ class Backbone(ABC, nn.Module):
         for n, sid in zip(self.source_names, self.source_conditioning_config.source_ids):
             self.source_name_to_source_id[n] = int(sid)
 
+        self.token_conditioning = TokenConditioning(
+            dim=embedding_dim,
+            n_sources=self.source_conditioning_config.n_sources,
+            mode=self.source_conditioning_config.mode,
+            source_ids=self.source_name_to_source_id,
+        )
+
         # per-task heads
         self.heads = nn.ModuleDict({t.name: t.build_head(embedding_dim) for t in task_list})
 
-        # tasks whose head additionally reads a normed masked-mean residual of the
+        # tasks whose head additionally reads a normed mean residual of the
         # post-composer embedding tokens (see `_save_embedding_pool` and `_apply_head`)
         self._embedding_residual_tasks: set[str] = set()
         for t in task_list:
@@ -216,54 +209,23 @@ class Backbone(ABC, nn.Module):
                 f"pre_backbone_groups={sorted(prepended)} prepends none of the side modalities {side_names}."
             )
 
-    def _pre_main_encoder_hook(
-        self,
-        kin: tuple[torch.Tensor | None, ...] | None,
-        dense_stream: DenseTokenStream,
-    ) -> None:
-        """Hook called between pairwise-bias build and the main encoder.
-
-        `kin` is the optional kinematics tuple as produced by the
-        concrete backbone (or `None` if it does not compute kinematics).
-        """
-        return None
-
-    def _post_main_encoder_hook(
-        self,
-        any_stream: DenseTokenStream | VarlenTokenStream,
-        bias: torch.Tensor | list[torch.Tensor] | None = None,
-    ) -> DenseTokenStream | VarlenTokenStream:
-        """Hook called between main encoder output and the pooling tail.
-
-        `bias` is the pairwise bias as seen by the main encoder (or `None`).
-        """
-        return any_stream
-
     @abstractmethod
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
 
     @staticmethod
-    def _pool_embedding_stream(stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
-        """Masked-mean pool of the embedding tokens: shape `(B, D)`."""
-        tokens = stream.tokens
+    def _pool_embedding_stream(stream: VarlenTokenStream) -> torch.Tensor:
+        """Mean of the embedding tokens of each event: shape `(B, D)`, zero for an event without tokens."""
+        real = real_rows(stream.cu_seqlens, stream.tokens.shape[0])
+        tokens = stream.tokens.masked_fill(~real.unsqueeze(-1), 0.0)
+        seq_id, _ = varlen_seq_index(stream.cu_seqlens, tokens.shape[0])
+        # `scatter_add_`, not `index_add_`: the ONNX exporter writes `index_add_` as an overwrite
+        index = seq_id.unsqueeze(-1).expand_as(tokens)
+        total = tokens.new_zeros(stream.batch_size, tokens.shape[-1]).scatter_add_(0, index, tokens)
+        lengths = stream.cu_seqlens[1:] - stream.cu_seqlens[:-1]
+        return total / lengths.to(tokens.dtype).clamp_min(1).unsqueeze(-1)
 
-        if isinstance(stream, VarlenTokenStream):
-            lengths = (stream.cu_seqlens[1:] - stream.cu_seqlens[:-1]).long()
-            B = lengths.shape[0]
-            seg = torch.repeat_interleave(torch.arange(B, device=tokens.device), lengths, output_size=tokens.shape[0])
-            pool = tokens.new_zeros(B, tokens.shape[-1]).index_add_(0, seg, tokens)
-            return pool / lengths.to(tokens.dtype).clamp_min(1).unsqueeze(-1)
-
-        valid = stream.valid.to(tokens.dtype).unsqueeze(-1)
-        return (tokens * valid).sum(1) / valid.sum(1).clamp_min(1.0)
-
-    def _save_embedding_pool(self, stream: DenseTokenStream | VarlenTokenStream) -> None:
+    def _save_embedding_pool(self, stream: VarlenTokenStream) -> None:
         """Save the embedding pool for `embedding_residual` heads, a no-op when none declare it."""
         if not self._embedding_residual_tasks:
             return None

@@ -12,6 +12,7 @@ import torch.nn.functional as F
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import Command
+from seesawml.training.batch import ModelInputs
 from seesawml.utils.logging import logger
 
 # trailing `=<value>.ckpt` written by the ModelCheckpoint filename template
@@ -137,13 +138,8 @@ class CheckpointEnsemble(nn.Module):
 
         return stacked[best_member, batch_idx]
 
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_ids: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> dict[str, torch.Tensor]:
-        outputs = [m(batch, source_ids=source_ids, source_name=source_name) for m in self.models]
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
+        outputs = [m(batch) for m in self.models]
 
         combined: dict[str, torch.Tensor] = {}
         for task in outputs[0]:

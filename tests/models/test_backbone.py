@@ -58,32 +58,30 @@ def test_backbone_is_abstract() -> None:
         )
 
 
-def test_pool_embedding_stream_dense_and_varlen_agree() -> None:
-    from seesawml.models.backbone import Backbone
-    from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
+def test_varlen_pool_is_the_mean_of_each_event() -> None:
+    """The varlen pool is the mean of the tokens of each event, and zero for an event without tokens."""
+    from seesawml.models.embeddings.config import VarlenTokenStream
 
     torch.manual_seed(0)
-    B, N, D = 3, 5, 8
-    tokens = torch.randn(B, N, D)
-    valid = torch.tensor(
-        [[True, True, True, False, False], [True, True, True, True, True], [True, False, False, False, False]]
-    )
-
-    dense = DenseTokenStream(tokens=tokens, valid=valid, modality_ids=torch.zeros(B, N, dtype=torch.long))
-
-    lengths = valid.sum(1)
-    packed = torch.cat([tokens[b, : lengths[b]] for b in range(B)])
-    cu = torch.zeros(B + 1, dtype=torch.int32)
-    cu[1:] = torch.cumsum(lengths, 0)
-    varlen = VarlenTokenStream(
-        tokens=packed,
+    lengths = [3, 0, 1, 4]
+    tokens = torch.randn(sum(lengths), 8)
+    cu = torch.zeros(len(lengths) + 1, dtype=torch.int32)
+    cu[1:] = torch.tensor(lengths).cumsum(0)
+    stream = VarlenTokenStream(
+        tokens=tokens,
         cu_seqlens=cu,
-        max_seqlen=int(lengths.max()),
-        modality_ids=torch.zeros(packed.shape[0], dtype=torch.long),
+        max_seqlen=max(lengths),
+        modality_ids=torch.zeros(tokens.shape[0], dtype=torch.long),
     )
 
-    pool_dense = Backbone._pool_embedding_stream(dense)
-    pool_varlen = Backbone._pool_embedding_stream(varlen)
-    assert torch.allclose(pool_dense, pool_varlen, atol=1e-6)
-    # hand check row 2: mean of the single valid token
-    assert torch.allclose(pool_dense[2], tokens[2, 0], atol=1e-6)
+    expected = torch.zeros(len(lengths), 8)
+    for b in range(len(lengths)):
+        start, stop = int(cu[b]), int(cu[b + 1])
+        if stop > start:
+            expected[b] = tokens[start:stop].mean(0)
+
+    torch.testing.assert_close(Backbone._pool_embedding_stream(stream), expected)
+
+    # the padding past the last event counts for no event
+    stream.tokens = torch.cat([tokens, torch.randn(5, 8)])
+    torch.testing.assert_close(Backbone._pool_embedding_stream(stream), expected)

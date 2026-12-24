@@ -7,7 +7,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.models.embeddings.scaler import collect_field_kinds
+from seesawml.models.embeddings.scaler import check_source_fields, collect_field_kinds
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import (
     add_merge_source_ids_arg,
@@ -39,6 +39,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
     # fit only the fields the embedders read
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
+    check_source_fields(embedders_cfg, sources_conf)  # type: ignore[arg-type]
     field_kinds = collect_field_kinds(embedders_cfg)  # type: ignore[arg-type]
 
     ensure_processors_registered()

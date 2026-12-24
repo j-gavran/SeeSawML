@@ -26,6 +26,10 @@ def _build_dm(config: Configuration) -> LightningCombinedSourcesDataModule:
     if not isinstance(sources_yaml, dict):
         raise TypeError(f"dataset_config must resolve to a dict, got {type(sources_yaml).__name__}.")
 
+    # filler rows give all batches the same sizes, which the CUDA graphs of a compiled model need
+    for source in sources_yaml["sources"]:
+        source["collate"]["fill"] = True
+
     dm_name = config.experiment_config.get("experiment_name", "seesawml")
     # a resumed run takes the seed of its checkpoint (all ranks agree), should be set for DDP jobs
     seed = config.experiment_config.get("seed", None)

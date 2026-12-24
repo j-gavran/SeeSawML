@@ -1,6 +1,8 @@
-"""Tests for `seesawml.models.attention.attention.pooling`."""
+"""Tests for `seesawml.models.attention.pooling`."""
 
 from __future__ import annotations
+
+from itertools import accumulate
 
 import pytest
 import torch
@@ -10,34 +12,26 @@ from seesawml.models.attention.pooling import (
     PoolingConfig,
     VarlenAttentionPooling,
 )
-from seesawml.models.embeddings.config import DenseTokenStream, VarlenTokenStream
+from seesawml.models.embeddings.config import VarlenTokenStream
 
-HAS_CUDA = torch.cuda.is_available()
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def _make_dense(B: int, N: int, D: int, n_valid: list[int], device: str = "cpu") -> DenseTokenStream:
-    tokens = torch.randn(B, N, D, device=device)
-    valid = torch.zeros(B, N, dtype=torch.bool, device=device)
-    for b, n in enumerate(n_valid):
-        valid[b, :n] = True
-    return DenseTokenStream(
-        tokens=tokens,
-        valid=valid,
-        modality_ids=torch.zeros(B, N, dtype=torch.long, device=device),
-    )
+def _make_dense(N: int, D: int, lens: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return padded tokens `(B, N, D)` and the mask of the real ones."""
+    valid = torch.arange(N) < torch.tensor(lens).unsqueeze(-1)
+    return torch.randn(len(lens), N, D), valid
 
 
 class TestAttentionPooling:
     def test_output_shape_scalar_pooling(self) -> None:
         pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=1, dropout=0.0).eval()
-        stream = _make_dense(2, 5, 16, [5, 3])
-        out = pool(stream)
+        out = pool(*_make_dense(5, 16, [5, 3]))
         assert out.shape == (2, 1, 16)
 
     def test_output_shape_multi_query(self) -> None:
         pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4, dropout=0.0).eval()
-        stream = _make_dense(3, 5, 16, [5, 3, 1])
-        out = pool(stream)
+        out = pool(*_make_dense(5, 16, [5, 3, 1]))
         assert out.shape == (3, 4, 16)
 
     def test_queries_initialized_orthogonal(self) -> None:
@@ -56,80 +50,63 @@ class TestAttentionPooling:
         """Changing values at invalid positions must not change the pooled output."""
         torch.manual_seed(0)
         pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=2, dropout=0.0).eval()
+        tokens, valid = _make_dense(6, 16, [3])
+        polluted = tokens.clone()
+        polluted[0, 3:] = torch.randn(3, 16) * 100
 
-        B, N, D = 1, 6, 16
-        valid = torch.zeros(B, N, dtype=torch.bool)
-        valid[0, :3] = True
-        tokens = torch.randn(B, N, D)
-        stream_a = DenseTokenStream(
-            tokens=tokens.clone(),
-            valid=valid,
-            modality_ids=torch.zeros(B, N, dtype=torch.long),
-        )
-        tokens2 = tokens.clone()
-        tokens2[0, 3:] = torch.randn(3, D) * 100  # pollute invalid positions
-        stream_b = DenseTokenStream(
-            tokens=tokens2,
-            valid=valid,
-            modality_ids=torch.zeros(B, N, dtype=torch.long),
-        )
-        out_a = pool(stream_a)
-        out_b = pool(stream_b)
-        torch.testing.assert_close(out_a, out_b, atol=1e-5, rtol=1e-5)
-
-    def test_all_valid_matches_no_mask(self) -> None:
-        """When every token is valid, the mask should be all-False, producing the
-        same output as passing no mask explicitly."""
-        torch.manual_seed(0)
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=2, dropout=0.0).eval()
-        stream = _make_dense(1, 5, 16, [5])
-        out = pool(stream)
-        # Sanity: output is not all-zero.
-        assert out.abs().sum().item() > 0
+        torch.testing.assert_close(pool(tokens, valid), pool(polluted, valid), atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
 class TestVarlenAttentionPooling:
-    def _make_varlen(self, cu: list[int], D: int) -> VarlenTokenStream:
-        cu_t = torch.tensor(cu, dtype=torch.int32, device="cuda")
-        T = cu[-1]
-        return VarlenTokenStream(
-            tokens=torch.randn(T, D, device="cuda"),
-            cu_seqlens=cu_t,
-            max_seqlen=max(cu[i + 1] - cu[i] for i in range(len(cu) - 1)),
-            modality_ids=torch.zeros(T, dtype=torch.long, device="cuda"),
-        )
+    """On the triton kernel with CUDA and on the math kernel without."""
 
-    def test_output_shape_scalar_pooling(self) -> None:
-        pool = VarlenAttentionPooling(dim=32, heads=2, dim_head=16, num_queries=1, dropout=0.0).to("cuda").eval()
-        stream = self._make_varlen([0, 3, 8], D=32)
-        out = pool(stream)
-        assert out.shape == (2, 1, 32)
-
-    def test_output_shape_multi_query(self) -> None:
-        pool = VarlenAttentionPooling(dim=32, heads=2, dim_head=16, num_queries=3, dropout=0.0).to("cuda").eval()
-        stream = self._make_varlen([0, 3, 8, 10], D=32)
-        out = pool(stream)
-        assert out.shape == (3, 3, 32)
-
-    def test_per_sample_isolation(self) -> None:
-        """Permuting tokens of sample 1 must not change sample 0's pooled output."""
+    @staticmethod
+    def _pool(num_queries: int) -> VarlenAttentionPooling:
         torch.manual_seed(0)
-        pool = VarlenAttentionPooling(dim=32, heads=2, dim_head=16, num_queries=2, dropout=0.0).to("cuda").eval()
-        stream = self._make_varlen([0, 3, 8], D=32)
-        out1 = pool(stream)
+        pool = VarlenAttentionPooling(dim=32, heads=2, dim_head=16, num_queries=num_queries, dropout=0.0)
+        return pool.to(DEVICE).eval()
 
-        tokens2 = stream.tokens.clone()
-        perm = torch.tensor([3, 4, 5, 6, 7], device="cuda")[torch.randperm(5, device="cuda")]
-        tokens2[3:8] = stream.tokens[perm]
-        stream2 = VarlenTokenStream(
-            tokens=tokens2,
-            cu_seqlens=stream.cu_seqlens,
-            max_seqlen=stream.max_seqlen,
-            modality_ids=stream.modality_ids,
+    @staticmethod
+    def _pack(tokens: torch.Tensor, lens: list[int]) -> VarlenTokenStream:
+        return VarlenTokenStream(
+            tokens=tokens,
+            cu_seqlens=torch.tensor(list(accumulate(lens, initial=0)), dtype=torch.int32, device=DEVICE),
+            max_seqlen=max(lens),
+            modality_ids=torch.zeros(tokens.shape[0], dtype=torch.long, device=DEVICE),
         )
-        out2 = pool(stream2)
-        torch.testing.assert_close(out1[0], out2[0], atol=1e-5, rtol=1e-5)
+
+    @pytest.mark.parametrize("num_queries", [1, 3])
+    def test_matches_the_dense_pool(self, num_queries: int) -> None:
+        """Both pools read the same tokens with the same weights, the third event has none."""
+        lens = [6, 3, 0, 1]
+        varlen_pool = self._pool(num_queries)
+        dense_pool = AttentionPooling(dim=32, heads=2, dim_head=16, num_queries=num_queries, dropout=0.0)
+        dense_pool.load_state_dict(varlen_pool.state_dict())
+        dense_pool.to(DEVICE).eval()
+        tokens, valid = (t.to(DEVICE) for t in _make_dense(6, 32, lens))
+
+        out = varlen_pool(self._pack(tokens[valid], lens))
+
+        assert out.shape == (4, num_queries, 32)
+        torch.testing.assert_close(out, dense_pool(tokens, valid), atol=1e-5, rtol=1e-5)
+
+    def test_reads_a_set(self) -> None:
+        """The order of the tokens of one event changes neither its own output nor that of the others."""
+        pool = self._pool(num_queries=2)
+        tokens = torch.randn(8, 32, device=DEVICE)
+        permuted = tokens[[0, 1, 2, 7, 5, 3, 6, 4]]
+        torch.testing.assert_close(
+            pool(self._pack(tokens, [3, 5])), pool(self._pack(permuted, [3, 5])), atol=1e-5, rtol=1e-5
+        )
+
+    def test_reads_only_its_own_event(self) -> None:
+        pool = self._pool(num_queries=2)
+        tokens = torch.randn(8, 32, device=DEVICE)
+        other = torch.cat([tokens[:3], torch.randn(5, 32, device=DEVICE)])
+
+        out, out_other = pool(self._pack(tokens, [3, 5])), pool(self._pack(other, [3, 5]))
+        torch.testing.assert_close(out[0], out_other[0], atol=1e-5, rtol=1e-5)
+        assert not torch.allclose(out[1], out_other[1])
 
 
 class TestMultiQueryCombiner:
@@ -229,8 +206,7 @@ class TestMultiQueryCombiner:
     def test_end_to_end_pool_then_combine(self) -> None:
         pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4, dropout=0.0).eval()
         combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
-        stream = _make_dense(3, 5, 16, [5, 3, 1])
-        out = combiner(pool(stream))
+        out = combiner(pool(*_make_dense(5, 16, [5, 3, 1])))
         assert out.shape == (3, 16)
         assert out.abs().sum().item() > 0
 

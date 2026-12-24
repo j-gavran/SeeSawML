@@ -88,8 +88,8 @@ With `checkpoints`, the command loads the checkpoints and scores every event. Th
 every input.
 
 Each chunk is collated with the collate config that the checkpoint saved for that source, without
-augmentations. So a varlen model gets varlen batches and a padding model gets padded batches, as in training. The
-model runs on the inference server, on `accelerator` and `devices`, with the autocast of `precision`.
+augmentations. The model runs on the inference server, on `accelerator` and `devices`, with the autocast of
+`precision`.
 
 The fields of the classification task `<task>` (for example `classification`):
 

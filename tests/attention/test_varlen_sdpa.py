@@ -3,14 +3,14 @@
 kernels is Tri Dao's native FlashAttention-2 varlen kernel (prebuilt
 from the Hub via the `kernels` package, packed layout, no nested-tensor
 wrapping).
-flash / mem_efficient / math are the stock-SDPA kernels on nested jagged
-tensors.
+flash / mem_efficient / cudnn are the stock-SDPA kernels on nested jagged
+tensors. math, the plain-torch reference, has its own tests in
+`test_varlen_math_backend.py`.
 
-`varlen_backend` names exactly one kernel - nothing auto-switches. Each SDPA
-backend must match the Triton flash-bias kernel and the dense SDPA path
-numerically (same weights, `bias=None`), reject an attention bias, and fail
-loudly (not fall back) on inputs the pinned kernel cannot handle. Skips
-without CUDA.
+On CUDA `varlen_backend` names exactly one kernel - nothing auto-switches. Each
+SDPA backend must match the Triton flash-bias kernel numerically (same weights,
+`bias=None`), reject an attention bias, and fail loudly (not fall back) on
+inputs the pinned kernel cannot handle. Skips without CUDA.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 import torch
 from seesawml.models.attention.attend import VARLEN_BACKENDS, VarlenAttend, sdpa_varlen_attention
 from seesawml.models.attention.config import AttentionBlockConfig
-from seesawml.models.attention.layers import VarlenAttention
+from seesawml.models.attention.layers import ClassAttention, VarlenAttention
 from seesawml.models.attention.pooling import VarlenAttentionPooling
 
 HAS_CUDA = torch.cuda.is_available()
@@ -53,7 +53,7 @@ def test_varlen_backend_validation() -> None:
 
 
 @requires_cuda
-@pytest.mark.parametrize("backend", ["flash", "mem_efficient", "math"])
+@pytest.mark.parametrize("backend", ["flash", "mem_efficient"])
 def test_sdpa_backends_reject_bias(backend: str) -> None:
     layer = VarlenAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend=backend).to(DEVICE)
     x, cu, ms = _pack([3, 2])
@@ -130,6 +130,22 @@ def test_no_fallback_zero_length_sample(backend: str, should_run: bool) -> None:
     out.square().sum().backward()
     for name, p in layer.named_parameters():
         assert p.grad is not None and torch.isfinite(p.grad).all(), name
+
+
+@requires_cuda
+@pytest.mark.parametrize("backend", ["math", "mem_efficient"])
+def test_class_attention_takes_an_event_without_particles(backend: str) -> None:
+    """The class tokens are keys as well, so no sequence is empty for the kernels that reject empty ones."""
+    main, cu, ms = _pack([6, 0, 5, 2], seed=6)
+    cls = torch.randn(4, 1, DIM, device=DEVICE)
+    triton_layer = ClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0).to(DEVICE)
+    layer = ClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend=backend).to(DEVICE)
+    layer.load_state_dict(triton_layer.state_dict())
+
+    with torch.no_grad():
+        out, ref = layer(cls, main, cu, ms), triton_layer(cls, main, cu, ms)
+
+    torch.testing.assert_close(out, ref, atol=2e-5, rtol=2e-5)
 
 
 @requires_cuda

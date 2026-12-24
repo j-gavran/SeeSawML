@@ -20,7 +20,6 @@ from f9columnar.ml.discriminants import EventCountsArgmax
 from f9columnar.ml.inference_server import InferenceServer
 from f9columnar.ml.ml_score import KFoldModelProcessor, MLScoreProcessor
 from f9columnar.ml.sources import SourcesConfigBuilder
-from f9columnar.ml.stage_split import SourceIdProcessor
 from f9columnar.pipeline.processors import CheckpointProcessor, ProcessorsGraph
 from f9columnar.pipeline.readers import get_chunk_reader
 from f9columnar.utils.helpers import load_pickle
@@ -49,7 +48,7 @@ from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.registry import ensure_processors_registered
-from seesawml.training.batch import model_inputs
+from seesawml.training.batch import ModelInputs
 from seesawml.utils.k_folding import KFolding
 
 # per sample: eventWeight, met and the jagged el_pt of each event; the same sample in two directories is one group
@@ -486,37 +485,29 @@ class StubBackbone(torch.nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
+        self.composer = None
         self.tasks = _tasks()
         self.source_names = ["toy"]
         self.source_name_to_index = {"toy": 0}
 
-    def forward(
-        self, batch: dict[str, dict[str, torch.Tensor]], source_ids: torch.Tensor, source_name: str
-    ) -> dict[str, torch.Tensor]:
-        el = batch["el"]
-        if "cu_seqlens" in el:
-            lengths = (el["cu_seqlens"][1:] - el["cu_seqlens"][:-1]).long()
-            event = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
-            total = torch.zeros(len(lengths), dtype=el["el_pt"].dtype).index_add_(0, event, el["el_pt"])
-        else:
-            total = (el["el_pt"] * el["valid"]).sum(dim=1)
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
+        el = batch.modalities["el"]
+        assert el.cu_seqlens is not None
+        el_pt = el.columns["el_pt"]
+        lengths = el.cu_seqlens.diff().long()
+        event = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+        total = torch.zeros(len(lengths), dtype=el_pt.dtype).index_add_(0, event, el_pt)
 
         # the source of the batch shifts the logit, so a wrong source shows in the probabilities
-        shift = 0.0 if source_name == "toy" else 100.0
-        logit = (total + source_ids + shift).unsqueeze(1).float()
+        shift = 0.0 if batch.source_name == "toy" else 100.0
+        logit = (total + shift).unsqueeze(1).float()
 
         return {"classification": logit, "weight_reg": torch.zeros(len(logit), 2)}
 
 
-@pytest.mark.parametrize("layout", ["varlen", "padding"])
 @pytest.mark.parametrize("num_workers", [0, 2])
-def test_the_model_scores_through_the_inference_server(ntuples: Path, layout: str, num_workers: int) -> None:
-    collate = CollateConfig(
-        modalities={"el": ["el_pt"]},
-        modalities_metadata={"events": ["source_id"]},
-        layout=layout,  # type: ignore[arg-type]
-        max_lengths={"el": 4},
-    )
+def test_the_model_scores_through_the_inference_server(ntuples: Path, num_workers: int) -> None:
+    collate = CollateConfig(modalities={"el": ["el_pt"]})
     labels = {"signal": 0, "background": 1}
     outputs = ["classification", "classification_corrected"]
     score = MLScoreProcessor(collate, labels, outputs, model_kwargs={"source_name": "toy"})
@@ -530,7 +521,7 @@ def test_the_model_scores_through_the_inference_server(ntuples: Path, layout: st
     histograms = ObservableHistograms(observables, ["ttZ", "signal_500", "data", "dijet"], {"all": [{}]}, "eventWeight")
 
     graph = ProcessorsGraph()
-    graph.add(CheckpointProcessor("input"), SourceIdProcessor(source_id=0), score, histograms)
+    graph.add(CheckpointProcessor("input"), score, histograms)
     graph.chain()
 
     files = sorted(str(path) for path in ntuples.glob("*/*.root"))
@@ -583,17 +574,15 @@ class ShiftedBackbone(StubBackbone):
         super().__init__()
         self.shift = shift
 
-    def forward(
-        self, batch: dict[str, dict[str, torch.Tensor]], source_ids: torch.Tensor, source_name: str
-    ) -> dict[str, torch.Tensor]:
-        outputs = super().forward(batch, source_ids, source_name)
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
+        outputs = super().forward(batch)
         outputs["classification"] = outputs["classification"] + self.shift
         return outputs
 
 
 @pytest.mark.parametrize("num_workers", [0, 2])
 def test_k_fold_models_score_the_events_of_their_fold(ntuples: Path, num_workers: int) -> None:
-    collate = CollateConfig(modalities={"el": ["el_pt"]}, modalities_metadata={"events": ["source_id"]})
+    collate = CollateConfig(modalities={"el": ["el_pt"]})
     labels = {"signal": 0, "background": 1}
     score = KFoldModelProcessor(
         collate, labels, ["classification"], ["fold_0", "fold_1"], model_kwargs={"source_name": "toy"}
@@ -603,7 +592,7 @@ def test_k_fold_models_score_the_events_of_their_fold(ntuples: Path, num_workers
     histograms = ObservableHistograms(observables, ["ttZ", "signal_500", "data", "dijet"], {"all": [{}]}, "eventWeight")
 
     graph = ProcessorsGraph()
-    graph.add(CheckpointProcessor("input"), SourceIdProcessor(source_id=0), score, histograms)
+    graph.add(CheckpointProcessor("input"), score, histograms)
     graph.chain()
 
     files = sorted(str(path) for path in ntuples.glob("*/*.root"))
@@ -651,8 +640,8 @@ def test_k_fold_models_score_the_events_of_their_fold(ntuples: Path, num_workers
 class StubFakeFactorBackbone(torch.nn.Module):
     """A fake-factor model of nnsf: `F = el_pt / 10`, with a second bootstrap channel of `2 F`."""
 
-    def fake_factor(self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None) -> torch.Tensor:
-        nominal = batch["events"]["el_pt"] / 10.0
+    def fake_factor(self, batch: ModelInputs) -> torch.Tensor:
+        nominal = batch.modalities["events"].columns["el_pt"] / 10.0
         return torch.stack([nominal, 2.0 * nominal])
 
 
@@ -737,24 +726,31 @@ def test_the_fake_factor_models_run_on_the_server_of_the_plot(
 
 
 def test_batch_model_gives_the_backbone_the_training_inputs() -> None:
-    arrays = ak.Array({"el_pt": [[1.0, 2.0], [], [3.0]], "source_id": np.array([5, 5, 5], dtype=np.int64)})
-    collate = CollateConfig(modalities={"el": ["el_pt"]}, modalities_metadata={"events": ["source_id"]})
+    arrays = ak.Array({"el_pt": [[1.0, 2.0], [], [3.0]], "met": np.array([5.0, 6.0, 7.0])})
+    collate = CollateConfig(modalities={"el": ["el_pt"], "events": ["met"]})
     modalities, _ = collate.resolved_collate_fn()((arrays, {}))
 
-    seen: dict[str, Any] = {}
+    seen: list[Any] = []
 
     class Recorder(torch.nn.Module):
-        def forward(self, batch: Any, source_ids: torch.Tensor, source_name: str) -> dict[str, torch.Tensor]:
-            seen.update(batch=batch, source_ids=source_ids, source_name=source_name)
+        def forward(self, batch: Any) -> dict[str, torch.Tensor]:
+            seen.append(batch)
             return {"classification": torch.zeros(3, 1), "weight_reg": torch.ones(3, 2)}
 
     outputs = BatchModel(Recorder(), "classification")(modalities, source_name="run3")  # type: ignore[arg-type]
 
-    inputs, _ = model_inputs(modalities)
-    assert seen["batch"].keys() == inputs.keys()
-    assert torch.equal(seen["batch"]["el"]["el_pt"], inputs["el"]["el_pt"])
-    assert torch.equal(seen["source_ids"], torch.tensor([5, 5, 5]))
-    assert seen["source_name"] == "run3"
+    (batch,) = seen
+    assert list(batch.modalities) == ["el", "events"]
+    assert batch.modalities["el"].columns["el_pt"].tolist() == [1.0, 2.0, 3.0]
+    assert batch.modalities["el"].cu_seqlens.tolist() == [0, 2, 2, 3]
+    assert batch.modalities["events"].columns["met"].tolist() == [5.0, 6.0, 7.0]
+    assert batch.modalities["events"].cu_seqlens is None
+
+    # the layout of the packed stream, here of the electrons alone
+    assert batch.combined.perm.tolist() == [0, 1, 2]
+    assert batch.combined.cu_seqlens.tolist() == [0, 2, 2, 3]
+    assert (batch.combined.max_seqlen, batch.combined.num_pairs) == (2, 4)
+    assert batch.source_name == "run3"
 
     # without a weight head the model gives the classifier only
     assert list(outputs) == ["classification"]
@@ -762,8 +758,8 @@ def test_batch_model_gives_the_backbone_the_training_inputs() -> None:
 
 
 def test_batch_model_compiles_the_backbone_on_its_first_forward() -> None:
-    arrays = ak.Array({"el_pt": [[1.0, 2.0], [], [3.0]], "source_id": np.array([0, 0, 0], dtype=np.int64)})
-    collate = CollateConfig(modalities={"el": ["el_pt"]}, modalities_metadata={"events": ["source_id"]})
+    arrays = ak.Array({"el_pt": [[1.0, 2.0], [], [3.0]]})
+    collate = CollateConfig(modalities={"el": ["el_pt"]})
     modalities, _ = collate.resolved_collate_fn()((arrays, {}))
 
     eager = BatchModel(StubBackbone(), "classification")(modalities, source_name="toy")  # type: ignore[arg-type]
@@ -781,7 +777,7 @@ def test_batch_model_compiles_the_backbone_on_its_first_forward() -> None:
 
 
 def test_the_server_compiles_the_model(ntuples: Path) -> None:
-    collate = CollateConfig(modalities={"el": ["el_pt"]}, modalities_metadata={"events": ["source_id"]})
+    collate = CollateConfig(modalities={"el": ["el_pt"]})
     score = MLScoreProcessor(
         collate, {"signal": 0, "background": 1}, ["classification"], model_kwargs={"source_name": "toy"}
     )
@@ -789,7 +785,7 @@ def test_the_server_compiles_the_model(ntuples: Path) -> None:
     histograms = ObservableHistograms(observables, ["ttZ", "signal_500", "data"], {"all": [{}]}, "eventWeight")
 
     graph = ProcessorsGraph()
-    graph.add(CheckpointProcessor("input"), SourceIdProcessor(source_id=0), score, histograms)
+    graph.add(CheckpointProcessor("input"), score, histograms)
     graph.chain()
 
     files = sorted(str(path) for path in ntuples.glob("*/*.root"))
@@ -1222,6 +1218,7 @@ def _stub_checkpoint(
     data: dict[str, Any],
     sources: list[str] | None = None,
     composition: bool = True,
+    compile_kwargs: dict[str, Any] | None = None,
 ) -> str:
     """A checkpoint of the stub backbone, fold 1 of 2, with the hyperparameters that a training saves."""
     names = sources or ["toy"]
@@ -1240,7 +1237,7 @@ def _stub_checkpoint(
     hparams: dict[str, Any] = {
         "run_name": "toy_run_fold1",
         "model_conf": {
-            "backbone": {"compile_kwargs": {"backend": "eager"}, "recompile_limit": 4},
+            "backbone": {"compile_kwargs": compile_kwargs or {"backend": "eager"}, "recompile_limit": 4},
             "tasks": [{"name": "classification", "classes": ["signal", "background"]}],
             "tracker_composition": {"task": "classification", "weight_task": "weight_reg"},
         },
@@ -1262,6 +1259,17 @@ def _stub_checkpoint(
 
     monkeypatch.setattr(plot_module, "load_checkpoint", load_checkpoint)
     return str(path)
+
+
+def test_the_server_compiles_a_model_without_cuda_graphs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A training may use them, but the requests to the server have any number of events."""
+    compile_kwargs = {"fullgraph": True, "dynamic": True, "mode": "reduce-overhead"}
+    path = _stub_checkpoint(tmp_path, monkeypatch, {}, compile_kwargs=compile_kwargs)
+    settings = PlotSettings(
+        histograms={"met": HISTOGRAMS["met"]}, inputs={"toy": None}, checkpoints=[path], compile=True
+    )
+
+    assert Checkpoint(path, settings).compile_kwargs == {"fullgraph": True, "dynamic": True}
 
 
 def test_a_checkpoint_gives_the_inputs_their_training_source_and_fold(

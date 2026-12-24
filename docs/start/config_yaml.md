@@ -66,7 +66,7 @@ seesawml train --config-name config backbone_config=deep_sets
 Override individual fields with `key=value`:
 
 ```shell
-seesawml train model_config.training.max_epochs=100
+seesawml train training_config.training.max_epochs=100
 seesawml train +experiment_config.run_name=my_run
 ```
 
@@ -104,7 +104,7 @@ OmegaConf built-ins:
 | `strategy` | `auto` | Lightning training strategy. `auto` picks DDP automatically when `devices > 1`. Set to `ddp` to force it. |
 | `num_nodes` | `1` | Number of machines in the training job. Increase for multi-node DDP. |
 | `find_unused_parameters` | `false` | Read only with DDP. `true` lets a step leave some parameters without a gradient. |
-| `sync_batchnorm` | `false` | Replace `BatchNorm` layers with `SyncBatchNorm` under DDP so running statistics are averaged across ranks each step. |
+| `sync_batchnorm` | `false` | Replace `BatchNorm` layers with `SyncBatchNorm` under DDP so running statistics are averaged across ranks each step. The pair norm of the `ParticleTransformer` keeps the statistics of the first rank. |
 | `seed` | `0` | Global random seed. |
 | `check_eval_n_epoch` | `1` | Run validation every N epochs. |
 | `check_metrics_n_epoch` | `1` | Run the trackers (`trackers_config`) on every Nth validation epoch. `null` never runs them during training, which saves their time in short runs like a tuning study. The validation loss is logged either way. |

@@ -24,7 +24,7 @@ whole stage. `update` copies each batch to the CPU, so a large validation set us
         plot: true
     ```
 
-Each key under `trackers` is a tracker class name. It labels the tracker's metric (`val_metrics/<name>`) and the plot output directory. A tracker reporting several metrics logs the others under their own names (`val_metrics/<metric>`), so a metric that already carries the tracker's name in it is not prefixed with it twice.
+Each key under `trackers` is a name of your choice, and `kind` picks the tracker class. The name labels the tracker's metric (`val_metrics/<name>`) and the plot output directory. A tracker reporting several metrics logs the others under their own names (`val_metrics/<metric>`), so a metric that already carries the tracker's name in it is not prefixed with it twice.
 
 ## Composed Model Outputs
 
@@ -119,13 +119,12 @@ These keys apply to every tracker entry.
 | `BackgroundRejection` | [`BackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.BackgroundRejectionTrackerTask) | Background rejection at fixed signal efficiency per signal group. |
 | `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
-| `MoEExpertHistogram` | [`MoEExpertTokenFractionHistogramTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.MoEExpertTokenFractionHistogramTrackerTask) | Per-expert token fraction histograms for every MoE block. Plot-only. |
 | `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the classifier, corrected or alone, learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
 | `LogRatioReweighting` | [`LogRatioReweightingTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioReweightingTrackerTask) | Checks that the signal weighted by $e^{-D}$ gives the background in each listed histogram. Plot-only, see [Log-Ratio Tests](#log-ratio-tests). |
 | `WeightPull` | [`WeightPullTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.WeightPullTrackerTask) | Pull of the learned mean weight of the weight head against the MC mean weight, per class and source, see [Weight Pull](#weight-pull). |
 
 !!! note "Per-source variants"
-    The `PerSource*` trackers key their internal accumulators on `view.source_name` (falling back to `source_<id>` when no name is set). They rely on each per-source dataloader yielding batches in `source_name`, which is the default behaviour of the data module. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys when they have different names.
+    The `PerSource*` trackers split the events by source name and log one value per name. Sources that share a `source_id` (shared id-keyed parameters) still get distinct logging keys, because their names differ.
 
 !!! note "Signal-efficiency working points"
     `BackgroundRejection` and `PerSourceBackgroundRejection` report how strongly the model rejects the background at a signal efficiency you fix in advance. Set the points with `working_points`, as a list of fractions between 0 and 1. Leave the key out to keep the default `[0.3, 0.5, 0.7, 0.85]`.
@@ -207,7 +206,7 @@ observable. The tracker plots both, and their ratio, for each listed field. It l
 A field comes from the event metadata (`collate.modalities_metadata.events`), else from the model
 inputs, before the scalers. An object field fills once per object. The two cuts remove the region far
 into the background, where a few signal events with large weights stand in for the background. The
-plots are `reweighting_<group>_<source>_<postfix>.pdf`, one page per field.
+plots are `reweighting_<group>_<source>_<postfix>.pdf`, one page per field that the source has.
 
 !!! tip "Many classes"
     A group tests only the ratio of its two sides. To test every class, give one group per class
@@ -366,8 +365,4 @@ events of the source.
         plot: true
         task: classification
         signal_groups: *signal_groups
-
-      moe_expert_histogram:
-        kind: MoEExpertHistogram
-        plot: true
     ```

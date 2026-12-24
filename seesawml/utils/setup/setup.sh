@@ -56,7 +56,7 @@ else
     fi
 
     # ANALYSIS_ML_TORCH: user can set this to specify which torch variant to install
-    TORCH_EXTRA="torch-${ANALYSIS_ML_TORCH:-cu130}"
+    TORCH_EXTRA="torch-${ANALYSIS_ML_TORCH:-cu132}"
     # ANALYSIS_ML_PYTHON: python version to use (default: 3.14)
     PYTHON_VERSION="${ANALYSIS_ML_PYTHON:-3.14}"
 

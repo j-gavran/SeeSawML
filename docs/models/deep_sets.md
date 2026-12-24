@@ -12,6 +12,8 @@ The model is permutation-invariant: the same result regardless of how particles 
 
 `norm_type: SetNorm` is a set-equivariant normalisation that subtracts the masked set mean before normalising. Unlike `LayerNorm` (which normalises per token) or `RMSNorm` (which normalises per token without centering), `SetNorm` centres tokens relative to their set context while remaining equivariant.
 
+Use `SetNorm` only with `set_pooling: max` or `attention`. The last norm comes before the pool and subtracts the mean of each event, so a mean or sum pool would give every event the same vector. The model stops with an error for these two pools.
+
 ### Attention Pooling
 
 When `set_pooling: attention`, an `AttentionPooling` module replaces scalar pooling with a cross-attention readout. A set of learned query vectors attends over the phi-encoded tokens, producing a per-event summary that can focus on different parts of the set. Three modes are available via `pooling_config.mode`:

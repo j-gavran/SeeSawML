@@ -11,21 +11,18 @@ from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.models.attention.pooling import FieldAttentionPool
-from seesawml.models.embeddings.config import (
-    DenseTokenStream,
-    SideTokens,
-    VarlenTokenStream,
-    build_field_spec,
-    is_tracing,
-)
+from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream, build_field_spec
 from seesawml.models.embeddings.embedders import EMBEDDER_KINDS, build_embedder
 from seesawml.models.embeddings.scaler import (
     PerFieldFeatureScaler,
-    build_per_source_cardinalities,
     build_per_source_field_feature_scalers,
     build_per_source_quantile_bins,
+    check_source_fields,
+    get_per_source_cardinalities,
+    load_categories,
     transpose_per_source_to_per_field,
 )
+from seesawml.training.batch import ModelInputs
 from seesawml.utils.logging import logger
 
 
@@ -39,12 +36,12 @@ class ComposerAux:
 
 
 class Composer(nn.Module):
-    """Joins per-modality embeddings into a single TokenStream.
+    """Joins per-modality embeddings into a single packed token stream.
 
     Runs each modality's embedder, projects every output to a shared width
-    `dim`, assigns integer modality IDs, then concatenates the results into
-    one [`DenseTokenStream`][seesawml.models.embeddings.config.DenseTokenStream]
-    or [`VarlenTokenStream`][seesawml.models.embeddings.config.VarlenTokenStream].
+    `dim`, assigns integer modality IDs, then packs the objects of all
+    modalities, event by event, into one
+    [`VarlenTokenStream`][seesawml.models.embeddings.config.VarlenTokenStream].
     CLS and register tokens are appended as side tokens, not inline.
 
     Parameters
@@ -56,21 +53,14 @@ class Composer(nn.Module):
     dim : int
         Shared token width. Each embedder's output is projected to this width
         before concatenation.
-    expected_max_tokens : dict[str, int] | None
-        Optional per-modality token budget. At runtime, if a dense modality
-        exceeds its cap the forward raises rather than silently truncating.
-        `None` disables all cap checks.
     add_cls : bool
         If `True` (default), prepend a learned CLS token to the side stream.
     n_registers : int
         Number of learned register tokens prepended before the CLS token in
         the side stream. `0` disables registers.
-    needs_kinematics : bool
-        If `True`, propagate `(pt, eta, phi, e)` kinematics through the
-        token stream. Not used at the moment.
     nn_scalers : dict[str, nn.Module] | None
-        Per-source feature scalers applied to the raw batch dict before
-        embedders run. When provided, `forward` requires `source_name` to
+        Per-source feature scalers applied to the raw columns before the
+        embedders run. When provided, the batch needs its `source_name` to
         select the right scaler.
     field_attention_pool : FieldAttentionPool | None
         Optional shared pool that replaces the per-modality sum over the
@@ -87,10 +77,8 @@ class Composer(nn.Module):
         self,
         embedders: dict[str, nn.Module],
         dim: int,
-        expected_max_tokens: dict[str, int] | None = None,
         add_cls: bool = True,
         n_registers: int = 0,
-        needs_kinematics: bool = False,
         nn_scalers: dict[str, nn.Module] | None = None,
         field_attention_pool: FieldAttentionPool | None = None,
     ) -> None:
@@ -106,8 +94,6 @@ class Composer(nn.Module):
         self.embedders = nn.ModuleDict(embedders)
         self.modality_registry: dict[str, int] = {name: i for i, name in enumerate(embedders)}
         self.dim = dim
-        self.expected_max_tokens = dict(expected_max_tokens or {})
-        self.needs_kinematics = needs_kinematics
 
         self.field_attention_pool = field_attention_pool
         self._pool_routed = self.pool_routed(embedders, field_attention_pool)
@@ -125,12 +111,6 @@ class Composer(nn.Module):
                 projections[name] = nn.Identity()
 
         self.projections = nn.ModuleDict(projections)
-
-        # propagate the kinematics requirement to embedders that can emit it
-        for e in embedders.values():
-            if hasattr(e, "emit_kinematics"):
-                provides_kinematics = getattr(e, "provides_kinematics", False)
-                setattr(e, "emit_kinematics", needs_kinematics and provides_kinematics)
 
         self.cls = nn.Parameter(torch.zeros(1, 1, dim)) if add_cls else None
         self.registers = nn.Parameter(torch.zeros(1, n_registers, dim)) if n_registers > 0 else None
@@ -182,26 +162,12 @@ class Composer(nn.Module):
 
         return routed
 
-    def _detect_layout(self, batch: dict[str, dict[str, torch.Tensor]]) -> str:
-        for name in self.main_names:
-            if name in batch:
-                return "varlen" if "cu_seqlens" in batch[name] else "dense"
-
-        # flat-only: no main embedders configured at all, composer makes an empty `(B, 0, D)`
-        if not self.main_names:
-            return "dense"
-
-        raise RuntimeError("Composer: no main-stream modalities in batch!")
-
-    def forward(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_name: str | None = None,
-    ) -> DenseTokenStream | VarlenTokenStream:
-        # apply feature scaling to the raw per-modality dict once, upstream of the embedders
+    def forward(self, batch: ModelInputs) -> VarlenTokenStream:
+        # scale the raw columns once, before the embedders
         if self.nn_scalers is not None:
+            source_name = batch.source_name
             if source_name is None:
-                raise ValueError("Composer was built with per-source nn_scalers; pass `source_name=...` to forward().")
+                raise ValueError("Composer was built with per-source nn_scalers, set `source_name` in the batch.")
 
             if source_name not in self.nn_scalers:
                 raise KeyError(
@@ -212,253 +178,79 @@ class Composer(nn.Module):
 
             batch = self.nn_scalers[source_name](batch)
 
-        layout = self._detect_layout(batch)
-
-        main: DenseTokenStream | VarlenTokenStream
-        if layout == "dense":
-            main = self._forward_main_dense(batch, source_name=source_name)
-        else:
-            main = self._forward_main_varlen(batch, source_name=source_name)
-
-        main.side = self._build_side(batch, main.batch_size, main.tokens.device, source_name=source_name)
+        main = self._empty_main(batch) if self.is_flat_only else self._forward_main(batch)
+        main.side = self._build_side(batch, main.batch_size, main.tokens.device)
         return main
-
-    def _forward_main_dense(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        source_name: str | None = None,
-    ) -> DenseTokenStream:
-        streams: list[DenseTokenStream] = []
-
-        for name in self.main_names:
-            if name not in batch:
-                continue
-
-            pool = self.field_attention_pool if name in self._pool_routed else None
-            s: DenseTokenStream = self.embedders[name](
-                batch[name],
-                source_name=source_name,
-                field_pool=pool,
-                modality_name=name,
-            )
-            if s.layout != "dense":
-                raise RuntimeError(f"{name}: expected dense stream, got {s.layout}!")
-
-            cap = self.expected_max_tokens.get(name, None)
-            if cap is not None and not is_tracing():  # handled by dataloader - runtime safety check
-                n = s.tokens.shape[1]
-                if n > cap:
-                    raise RuntimeError(f"{name}: dense N={n} exceeds budget {cap}; pre-truncate in the dataloader!")
-
-            s = self._project_dense(s, name)
-            s = self._tag_dense(s, self.modality_registry[name])
-            streams.append(s)
-
-        if not streams:
-            if not self.main_names:
-                # flat-only path: emit an empty `(B, 0, D)` main stream
-                return self._empty_dense_main(batch)
-
-            raise RuntimeError("Composer: no main-stream modalities matched!")
-
-        return self._concat_dense(streams)
-
-    def _empty_dense_main(self, batch: dict[str, dict[str, torch.Tensor]]) -> DenseTokenStream:
-        """Build an empty `(B, 0, D)` main stream from any side modality's batch shape."""
-        sample: torch.Tensor | None = None
-        for name in self.side_names:
-            if name not in batch:
-                continue
-
-            modality_dct = batch[name]
-            if not modality_dct:
-                continue
-
-            sample = next(iter(modality_dct.values()))
-            break
-
-        if sample is None:
-            raise RuntimeError("Composer flat-only path: batch carries no side modalities.")
-
-        B = sample.shape[0]
-        device = sample.device
-        dtype = sample.dtype if sample.is_floating_point() else torch.float32
-
-        tokens = torch.zeros(B, 0, self.dim, device=device, dtype=dtype)
-        valid = torch.zeros(B, 0, dtype=torch.bool, device=device)
-        mids = torch.zeros(B, 0, dtype=torch.long, device=device)
-
-        if self.needs_kinematics:
-            kin = torch.zeros(B, 0, 4, device=device, dtype=dtype)
-            hk = torch.zeros(B, 0, dtype=torch.bool, device=device)
-        else:
-            kin = None
-            hk = None
-
-        return DenseTokenStream(
-            tokens=tokens,
-            valid=valid,
-            modality_ids=mids,
-            kinematics=kin,
-            has_kin=hk,
-            known_max_seqlen=0,
-        )
 
     @property
     def is_flat_only(self) -> bool:
         return not self.main_names
 
-    def _project_dense(self, s: DenseTokenStream, name: str) -> DenseTokenStream:
-        s.tokens = self.projections[name](s.tokens)
-        return s
+    def _embed(self, name: str, batch: ModelInputs) -> torch.Tensor:
+        """Embed one modality and project its tokens to the shared width."""
+        pool = self.field_attention_pool if name in self._pool_routed else None
+        columns = batch.modalities[name].columns
+        tokens = self.embedders[name](columns, source_name=batch.source_name, field_pool=pool, modality_name=name)
+        return self.projections[name](tokens)
 
-    def _tag_dense(self, s: DenseTokenStream, mid: int) -> DenseTokenStream:
-        B, N, _ = s.tokens.shape
-        device = s.tokens.device
-        dtype = s.tokens.dtype
+    def _empty_main(self, batch: ModelInputs) -> VarlenTokenStream:
+        """Return a main stream without tokens, for as many events as the flat modalities have."""
+        columns: list[torch.Tensor] = []
+        for name in self.side_names:
+            if name in batch.modalities:
+                columns.extend(batch.modalities[name].columns.values())
 
-        s.modality_ids = torch.full((B, N), mid, dtype=torch.long, device=device)
+        if not columns:
+            raise RuntimeError("Composer: no side modalities in batch!")
 
-        if self.needs_kinematics:
-            if s.kinematics is None:
-                s.kinematics = torch.zeros(B, N, 4, device=device, dtype=dtype)
-                s.has_kin = torch.zeros(B, N, dtype=torch.bool, device=device)
-            else:
-                s.has_kin = torch.ones(B, N, dtype=torch.bool, device=device)
-        else:
-            s.kinematics = None
-            s.has_kin = None
-
-        return s
-
-    def _concat_dense(self, streams: list[DenseTokenStream]) -> DenseTokenStream:
-        tokens = torch.cat([s.tokens for s in streams], dim=1)
-        valid = torch.cat([s.valid for s in streams], dim=1)
-        mids = torch.cat([s.modality_ids for s in streams], dim=1)
-
-        if self.needs_kinematics:
-            kin = torch.cat([s.kinematics for s in streams], dim=1)  # type: ignore[misc]
-            hk = torch.cat([s.has_kin for s in streams], dim=1)  # type: ignore[misc]
-        else:
-            kin = None
-            hk = None
-
-        return DenseTokenStream(
-            tokens=tokens,
-            valid=valid,
-            modality_ids=mids,
-            kinematics=kin,
-            has_kin=hk,
-            known_max_seqlen=tokens.shape[1],
-        )
-
-    def _forward_main_varlen(
-        self, batch: dict[str, dict[str, torch.Tensor]], source_name: str | None = None
-    ) -> VarlenTokenStream:
-        concat_names = [
-            name
-            for name in batch.keys()
-            if name in self.embedders and name in self.main_names and "cu_seqlens" in batch[name]
-        ]
-        if not concat_names:
-            raise RuntimeError("Composer varlen path: no main-stream varlen modalities in batch!")
-
-        streams: list[VarlenTokenStream] = []
-        for name in concat_names:
-            pool = self.field_attention_pool if name in self._pool_routed else None
-            s: VarlenTokenStream = self.embedders[name](
-                batch[name],
-                source_name=source_name,
-                field_pool=pool,
-                modality_name=name,
-            )
-            if s.layout != "varlen":
-                raise RuntimeError(f"{name}: expected varlen stream, got {s.layout}!")
-
-            s = self._project_varlen(s, name)
-            s = self._tag_varlen(s, self.modality_registry[name])
-            streams.append(s)
-
-        return self._concat_varlen(streams, batch, concat_names)
-
-    def _concat_varlen(
-        self,
-        streams: list[VarlenTokenStream],
-        batch: dict[str, dict[str, torch.Tensor]],
-        concat_names: list[str],
-    ) -> VarlenTokenStream:
-        # modality-major concat in the dataloader's (perm-building) order
-        tokens_cat = torch.cat([s.tokens for s in streams], dim=0)  # (T_total, D)
-        mids_cat = torch.cat([s.modality_ids for s in streams], dim=0)
-
-        if self.needs_kinematics:
-            kin_cat = torch.cat([s.kinematics for s in streams], dim=0)  # type: ignore[misc]
-            hk_cat = torch.cat([s.has_kin for s in streams], dim=0)  # type: ignore[misc]
-        else:
-            kin_cat = None
-            hk_cat = None
-
-        # reorder via the precomputed permutation the dataloader stashed on `metadata`
-        meta = batch.get("metadata", None)
-        if meta is None:
-            raise RuntimeError("Composer varlen path requires `metadata` with combined reorder info!")
-
-        perm = meta.get("combined_perm")
-        cu_seqlens = meta.get("combined_cu_seqlens")
-        if perm is None or cu_seqlens is None:
-            raise RuntimeError("Missing `combined_perm` / `combined_cu_seqlens` in metadata!")
-
-        if perm.numel() != tokens_cat.shape[0]:
-            raise RuntimeError(
-                f"combined_perm size ({perm.numel()}) does not match concatenated token count "
-                f"({tokens_cat.shape[0]}); the dataloader and composer disagree on which varlen "
-                f"modalities are in main. Concat order was {concat_names}."
-            )
-
-        tokens_out = tokens_cat[perm]
-        mids_out = mids_cat[perm]
-        kin_out = kin_cat[perm] if kin_cat is not None else None
-        hk_out = hk_cat[perm] if hk_cat is not None else None
+        sample = columns[0]
+        dtype = sample.dtype if sample.is_floating_point() else torch.float32
 
         return VarlenTokenStream(
-            tokens=tokens_out,
-            cu_seqlens=cu_seqlens,
-            max_seqlen=int(meta["combined_max_seqlen"]),
-            modality_ids=mids_out,
-            kinematics=kin_out,
-            has_kin=hk_out,
+            tokens=torch.zeros(0, self.dim, dtype=dtype, device=sample.device),
+            cu_seqlens=torch.zeros(sample.shape[0] + 1, dtype=torch.int32, device=sample.device),
+            max_seqlen=0,
+            modality_ids=torch.zeros(0, dtype=torch.long, device=sample.device),
         )
 
-    def _project_varlen(self, s: VarlenTokenStream, name: str) -> VarlenTokenStream:
-        s.tokens = self.projections[name](s.tokens)
-        return s
+    def _forward_main(self, batch: ModelInputs) -> VarlenTokenStream:
+        """Embed the objects of every modality and pack the tokens event by event."""
+        # in the order of the batch, for which the collate built the permutation
+        names = [name for name in batch.modalities if name in self.main_names]
+        if not names:
+            raise RuntimeError("Composer: no main-stream modalities in batch!")
 
-    def _tag_varlen(self, s: VarlenTokenStream, mid: int) -> VarlenTokenStream:
-        T = s.tokens.shape[0]
-        device = s.tokens.device
-        dtype = s.tokens.dtype
+        chunks: list[torch.Tensor] = []
+        chunk_mids: list[torch.Tensor] = []
+        for name in names:
+            if batch.modalities[name].cu_seqlens is None:
+                raise RuntimeError(f"Composer: modality {name!r} is not packed, set `layout: varlen` in the collate!")
 
-        s.modality_ids = torch.full((T,), mid, dtype=torch.long, device=device)
+            t = self._embed(name, batch)  # (T_m, D)
+            mid = self.modality_registry[name]
+            chunks.append(t)
+            chunk_mids.append(torch.full((t.shape[0],), mid, dtype=torch.long, device=t.device))
 
-        if self.needs_kinematics:
-            if s.kinematics is None:
-                s.kinematics = torch.zeros(T, 4, device=device, dtype=dtype)
-                s.has_kin = torch.zeros(T, dtype=torch.bool, device=device)
-            else:
-                s.has_kin = torch.ones(T, dtype=torch.bool, device=device)
-        else:
-            s.kinematics = None
-            s.has_kin = None
+        tokens = torch.cat(chunks, dim=0)  # (T_total, D)
+        mids = torch.cat(chunk_mids, dim=0)
 
-        return s
+        # the permutation from modality by modality to event by event comes from the collate
+        layout = batch.combined
+        if layout is None:
+            raise RuntimeError("The batch has no combined layout, set `combine_varlen_objects: true` in the collate!")
 
-    def _build_side(
-        self,
-        batch: dict[str, dict[str, torch.Tensor]],
-        B: int,
-        device: torch.device,
-        source_name: str | None = None,
-    ) -> SideTokens | None:
+        if layout.perm.numel() != tokens.shape[0]:
+            raise RuntimeError("combined_perm size does not match concatenated token count.")
+
+        return VarlenTokenStream(
+            tokens=tokens[layout.perm],
+            cu_seqlens=layout.cu_seqlens,
+            # no `int()`, which would fix the length of the traced event in the exported graph
+            max_seqlen=layout.max_seqlen,
+            modality_ids=mids[layout.perm],
+        )
+
+    def _build_side(self, batch: ModelInputs, B: int, device: torch.device) -> SideTokens | None:
         chunks: list[torch.Tensor] = []
         chunk_mids: list[torch.Tensor] = []
         slices: dict[str, tuple[int, int]] = {}
@@ -479,20 +271,10 @@ class Composer(nn.Module):
             cursor += n
 
         for name in self.side_names:
-            if name not in batch:
+            if name not in batch.modalities:
                 continue
 
-            pool = self.field_attention_pool if name in self._pool_routed else None
-            s: DenseTokenStream = self.embedders[name](
-                batch[name],
-                source_name=source_name,
-                field_pool=pool,
-                modality_name=name,
-            )
-            if s.layout != "dense":
-                raise RuntimeError(f"side embedder {name} must be dense!")
-
-            t = self.projections[name](s.tokens)  # [B, n_tok, D]
+            t = self._embed(name, batch)  # [B, n_tok, D]
             n = self._n_side_per_embedder[name]
             mid = self.modality_registry[name]
             chunks.append(t)
@@ -529,8 +311,7 @@ def _build_composer(
     dim: int                     # shared token dim
     add_cls: bool = True
     n_registers: int = 0
-    needs_kinematics: bool = False
-    expected_max_tokens:         # optional per-modality token caps
+    expected_max_tokens:         # object cap per modality, which the model itself does not apply
       <name>: int
       ...
 
@@ -543,13 +324,11 @@ def _build_composer(
       ff_mult: float = 4.0
       norm_type: str = "RMSNorm"
       qk_norm_type: str | null = null
-      talking_heads: bool = false
 
     # `embedders_cfg`: -> embedders:
     <name>:
       kind: "event" | "particle"
       n_tokens: int            # event only (default 1)
-      zero_pad_tokens: bool    # particle only (default True)
       fields:
         - name: str
           kind: "continuous" | "categorical" | "vector"
@@ -622,10 +401,8 @@ def _build_composer(
     return Composer(
         embedders=embedders,
         dim=dim,
-        expected_max_tokens=dict(cfg.get("expected_max_tokens") or {}),
         add_cls=bool(cfg.get("add_cls", True)),
         n_registers=int(cfg.get("n_registers", 0)),
-        needs_kinematics=bool(cfg.get("needs_kinematics", False)),
         nn_scalers=nn_scalers,
         field_attention_pool=field_pool,
     )
@@ -644,26 +421,6 @@ def _transpose_per_source_cardinalities(
     return out
 
 
-def _validate_modality_alignment(
-    embedders_cfg: Mapping[str, Any],
-    sources_conf: SourcesConfig,
-) -> None:
-    """Raise if any source declares a `collate.modalities` key the embedders don't know."""
-    embedder_names = set(embedders_cfg.keys())
-    for source in sources_conf.sources:
-        if source.collate_config is None:
-            continue
-
-        source_names = set(source.collate_config.modalities.keys())
-        unknown = source_names - embedder_names
-        if unknown:
-            raise ValueError(
-                f"Source {source.name!r}: `collate.modalities` declares "
-                f"{sorted(unknown)} which are not embedder modalities "
-                f"(known: {sorted(embedder_names)})"
-            )
-
-
 def build_model_composer(
     model_conf: DictConfig,
     sources_conf: SourcesConfig | DictConfig | dict[str, Any],
@@ -674,7 +431,7 @@ def build_model_composer(
 
     Per-source `PerFieldFeatureScaler`s are loaded from disk and stored on the
     composer as a `ModuleDict` keyed by source name. The training loop must
-    then call `composer(batch, source_name=...)` per source.
+    then call `composer(batch)` per source, with its `source_name` in the batch.
 
     If `composer_aux` is provided, the disk-loaded state (cardinalities,
     NN scalers, quantile bins) is taken from it instead of re-reading the
@@ -699,14 +456,14 @@ def build_model_composer(
 
         sources_conf = SourcesConfigBuilder.from_config(sources_conf).build()
 
-    _validate_modality_alignment(embedders_cfg, sources_conf)
-
     if composer_aux is None:
-        per_source_cards = build_per_source_cardinalities(sources_conf, dataset_conf, embedders_cfg)
-        nn_scalers = build_per_source_field_feature_scalers(sources_conf, dataset_conf, embedders_cfg)
+        check_source_fields(embedders_cfg, sources_conf)
+
+        categories = load_categories(sources_conf, dataset_conf, embedders_cfg)
+        nn_scalers = build_per_source_field_feature_scalers(sources_conf, dataset_conf, embedders_cfg, categories)
         per_source_bins = build_per_source_quantile_bins(sources_conf, dataset_conf, embedders_cfg)
         composer_aux = ComposerAux(
-            per_source_cards=per_source_cards,
+            per_source_cards=get_per_source_cardinalities(sources_conf, embedders_cfg, categories),
             nn_scalers=nn_scalers,
             per_source_bins=per_source_bins,
         )

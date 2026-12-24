@@ -8,6 +8,7 @@ from torch import nn
 from seesawml.models.tasks.base import HeadConfig, build_head_config, make_head
 from seesawml.models.tasks.weight_head import WeightHead
 from seesawml.registry import register_task
+from seesawml.training.batch import SourceBatchView
 from seesawml.training.losses import TwohotLoss
 from seesawml.utils.logging import logger
 
@@ -291,7 +292,7 @@ class MeanWeightRegressionTask(WeightHead):
 
         return means
 
-    def _true_class_mean(self, logits: torch.Tensor, view: Any) -> torch.Tensor:
+    def _true_class_mean(self, logits: torch.Tensor, view: SourceBatchView) -> torch.Tensor:
         """Return the predicted mean of each event's true class `y`, `(B,)`, in the units of `_target`.
 
         An event has one class and one weight, so only the mean of its true class can be
@@ -316,18 +317,17 @@ class MeanWeightRegressionTask(WeightHead):
         """Validity mask for source-aware Z rows; pooled Z is valid for every class."""
         return self.z_per_source_class_valid if self.z_per_source_class is not None else None
 
-    def _z_event(self, view: Any, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    def _z_event(self, view: SourceBatchView, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
         """Return `Z_{source,class}` of each event's source and true class."""
         y = view.y.long().view(-1).to(device)
         if self.z_per_source_class is not None:
-            s = view.source_name_indices.long().view(-1).to(device)
-            return self.z_per_source_class.to(dtype=dtype, device=device)[s, y]
+            return self.z_per_source_class.to(dtype=dtype, device=device)[view.source_index, y]
 
         z = self.z_per_class.to(dtype=dtype, device=device)  # type: ignore[union-attr]
         return z[y]
 
-    def _z_rows_for(self, source_name_indices: torch.Tensor | int, like: torch.Tensor) -> torch.Tensor:
-        """Select `(B or 1, K)` Z rows for de-standardization, raising without a resolved Z."""
+    def _z_row_for(self, source_index: int, like: torch.Tensor) -> torch.Tensor:
+        """Select the `(1, K)` Z row for de-standardization, raising without a resolved Z."""
         rows = self.floor_scale_rows()
         if rows is None:
             raise ValueError("MeanWeightRegressionTask: standardize_by_z=True but no Z is resolved.")
@@ -337,14 +337,9 @@ class MeanWeightRegressionTask(WeightHead):
         if valid_rows is not None:
             valid_rows = valid_rows.to(like.device)
 
-        return self.lookup_by_source(
-            rows,
-            source_name_indices,
-            valid_rows=valid_rows,
-            batch_size=like.shape[0] if not isinstance(source_name_indices, int) else None,
-        )
+        return self.lookup_by_source(rows, source_index, valid_rows)
 
-    def target_weight(self, view: Any) -> torch.Tensor:
+    def target_weight(self, view: SourceBatchView) -> torch.Tensor:
         w = view.w
         if self.max_weight_ratio is None:
             return w
@@ -353,7 +348,7 @@ class MeanWeightRegressionTask(WeightHead):
         cap = self.max_weight_ratio * self._z_event(view, dtype=w.dtype, device=w.device)
         return w.clamp(-cap, cap)
 
-    def _target(self, view: Any, dtype: torch.dtype) -> torch.Tensor:
+    def _target(self, view: SourceBatchView, dtype: torch.dtype) -> torch.Tensor:
         """Regression target on the true-class column, shape `(B,)`."""
         w = self.target_weight(view).to(dtype)
         if not self.standardize_by_z:
@@ -361,7 +356,7 @@ class MeanWeightRegressionTask(WeightHead):
 
         return w / self._z_event(view, dtype=dtype, device=w.device)
 
-    def loss(self, logits: torch.Tensor, view: Any, stage: str | None = None) -> torch.Tensor:
+    def loss(self, logits: torch.Tensor, view: SourceBatchView, stage: str | None = None) -> torch.Tensor:
         """Plain MSE on the true-class column between the prediction and the (signed) target.
 
         In binned_mean mode, the two-hot cross-entropy on the bins of the true class.
@@ -398,7 +393,7 @@ class MeanWeightRegressionTask(WeightHead):
 
             return (beta_w * nll).mean()
 
-    def predicted_weight_all(self, logits: torch.Tensor, source_name_indices: torch.Tensor | int) -> torch.Tensor:
+    def predicted_weight_all(self, logits: torch.Tensor, source_index: int) -> torch.Tensor:
         self._validate_logits(logits)
 
         means = self._mean_block(logits)
@@ -406,13 +401,9 @@ class MeanWeightRegressionTask(WeightHead):
         if not self.standardize_by_z:
             return means
 
-        return means * self._z_rows_for(source_name_indices, means)
+        return means * self._z_row_for(source_index, means)
 
-    def predicted_weight_variance_all(
-        self,
-        logits: torch.Tensor,
-        source_name_indices: torch.Tensor | int,
-    ) -> torch.Tensor | None:
+    def predicted_weight_variance_all(self, logits: torch.Tensor, source_index: int) -> torch.Tensor | None:
         self._validate_logits(logits)
         if not self.nll:
             return None
@@ -421,16 +412,16 @@ class MeanWeightRegressionTask(WeightHead):
         if not self.standardize_by_z:
             return variance
 
-        return variance * self._z_rows_for(source_name_indices, variance).square()
+        return variance * self._z_row_for(source_index, variance).square()
 
-    def predicted_weight(self, logits: torch.Tensor, view: Any) -> torch.Tensor:
+    def predicted_weight(self, logits: torch.Tensor, view: SourceBatchView) -> torch.Tensor:
         """Conditional mean, `(B,)`, in physical units."""
         pred = self._true_class_mean(logits, view)
         if self.standardize_by_z:
             pred = pred * self._z_event(view, dtype=pred.dtype, device=pred.device)
         return pred
 
-    def metrics(self, logits: torch.Tensor, view: Any) -> dict[str, torch.Tensor]:
+    def metrics(self, logits: torch.Tensor, view: SourceBatchView) -> dict[str, torch.Tensor]:
         """Scalar diagnostics on the true-class column.
 
         `mae`, and the de-standardized `pred_mean` / `target_mean`, which should agree in

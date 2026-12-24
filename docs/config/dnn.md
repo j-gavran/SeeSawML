@@ -32,7 +32,7 @@ The z-score learns its statistics during the training, so it needs no fitting st
 
 ## Dataset Config
 
-Each modality in `collate.modalities` must have an embedder, and the DNN reads only one embedder. Thus each source collates only the flat modality. The metadata (`modalities_metadata`) stays as for the other backbones. `layout` and `max_lengths` apply only to jagged modalities, so a DNN run does not need them.
+Each modality in `collate.modalities` must have an embedder, and the DNN reads only one embedder. Thus each source collates only the flat modality. The metadata (`modalities_metadata`) stays as for the other backbones.
 
 A categorical field needs the number of its categories, and `seesawml scale` counts them. Set `feature_scaling.categ_scaler_type` for each source that has a categorical field. Set `feature_scaling.numer_scaler_type` when a field uses `standard`, `minmax`, `logit`, or `standard_logit`. See [Feature Scaling](dataset.md#feature-scaling).
 
@@ -85,7 +85,6 @@ The DNN uses the field encoders and the optional attention pool of the composer.
 | `dim` | The width of the body, for example `${backbone_config.embedding_dim}`. |
 | `add_cls` | `false`. There is no token stream, so a CLS token has no effect. |
 | `n_registers` | `0`, for the same reason. |
-| `needs_kinematics` | `false`. |
 | `field_attention_pool` | Optional. Combines the fields with attention, see [Combining the Fields](#combining-the-fields). |
 
 ### `stream_fuser`
@@ -131,7 +130,6 @@ Some transforms need a fitting step before `seesawml train`:
       dim: 128
       add_cls: false
       n_registers: 0
-      needs_kinematics: false
 
     # backbone_config
     backbone:

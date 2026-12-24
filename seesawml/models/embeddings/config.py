@@ -39,11 +39,11 @@ PERIODIC_TRANSFORMS: frozenset[str] = frozenset({"learnable_periodic"})
 class FieldSpec:
     """Schema entry for one input feature.
 
-    | Kind          | jagged dense  | jagged varlen | event scalar |
-    |---------------|---------------|---------------|--------------|
-    | `continuous`  | `[B, N]`      | `[T]`         | `[B]`        |
-    | `categorical` | `[B, N]` int  | `[T]` int     | `[B]` int    |
-    | `vector`      | `[B, N, F]`   | `[T, F]`      | `[B, F]`     |
+    | Kind          | objects    | event scalar |
+    |---------------|------------|--------------|
+    | `continuous`  | `[T]`      | `[B]`        |
+    | `categorical` | `[T]` int  | `[B]` int    |
+    | `vector`      | `[T, F]`   | `[B, F]`     |
 
     - A field is one feature (pT, b-tag, charge)
     - A modality is a collection of fields that together describe one kind
@@ -74,9 +74,9 @@ class FieldSpec:
 class SideTokens:
     """Per-sample tokens that bypass varlen packing.
 
-    CLS, registers, and event-level tokens live here. Always dense
-    `[B, n_side, D]` regardless of main-stream layout. `slices` is Python
-    metadata used only on the eager/compile path.
+    CLS, registers, and event-level tokens live here, dense as
+    `[B, n_side, D]`. `slices` is Python metadata used only on the
+    eager/compile path.
     """
 
     tokens: torch.Tensor  # [B, n_side, D]
@@ -85,39 +85,12 @@ class SideTokens:
 
 
 @dataclass
-class DenseTokenStream:
-    tokens: torch.Tensor  # [B, N, D]
-    valid: torch.Tensor  # [B, N] bool, True = real token
-    modality_ids: torch.Tensor  # [B, N] long
-    kinematics: torch.Tensor | None = None  # [B, N, 4] (E, px, py, pz) or None
-    has_kin: torch.Tensor | None = None  # [B, N] bool or None if kinematics is None
-    side: SideTokens | None = None
-    known_max_seqlen: int = 0
-    source_ids: torch.Tensor | None = None  # [B] long, one source_id per sample
-    # [B] long, one source-name index per sample
-    source_name_indices: torch.Tensor | None = None
-
-    layout: str = "dense"
-
-    @property
-    def batch_size(self) -> int:
-        return self.tokens.shape[0]
-
-
-@dataclass
 class VarlenTokenStream:
     tokens: torch.Tensor  # [T_total, D]
-    cu_seqlens: torch.Tensor  # [B+1] int32, cu_seqlens[0]=0, cu_seqlens[-1]=T_total
+    cu_seqlens: torch.Tensor  # [B+1] int32, cu_seqlens[0]=0, the rows from cu_seqlens[-1] on are filler
     max_seqlen: int
     modality_ids: torch.Tensor  # [T_total] long
-    kinematics: torch.Tensor | None = None  # [T_total, 4] or None
-    has_kin: torch.Tensor | None = None  # [T_total] bool
     side: SideTokens | None = None
-    source_ids: torch.Tensor | None = None  # [B] long, one source_id per sample
-    # [T_total] long, one source-name index per token
-    source_name_indices: torch.Tensor | None = None
-
-    layout: str = "varlen"
 
     @property
     def batch_size(self) -> int:
@@ -143,17 +116,7 @@ def register_dataclass_pytree(cls: type) -> None:
 
 
 register_dataclass_pytree(SideTokens)
-register_dataclass_pytree(DenseTokenStream)
 register_dataclass_pytree(VarlenTokenStream)
-
-
-def is_tracing() -> bool:
-    """True if we're inside torch.jit.trace or torch.onnx.export tracing.
-
-    Used to skip Python-level shape checks that would emit spurious tracer
-    warnings. The check is evaluated at module-load-cost once per forward.
-    """
-    return torch.jit.is_tracing()
 
 
 def build_field_spec(

@@ -17,54 +17,51 @@ The command [`seesawml onnx-export`](../start/run.md#seesawml-onnx-export) write
 |-----|---------|-------------|
 | `source_names` | (required) | The sources to export, one graph each. Each must match a `name` in `dataset_config.sources`. Give a list, for example `[typeIIseesaw_2L_Run2, typeIIseesaw_2L_Run3]`, or a mapping from label to source, for example `{Run2: typeIIseesaw_2L_Run2}`. A list labels each source with its own name. The label names the files and goes into the metadata file as `source_label`. The export resolves each source to a `source_id` and writes both into the metadata file. |
 | `source_id` | `null` | The id-keyed index of the source. `null` reads the ID of each source from the model. If you set it, it must agree with the ID of each source, or the export stops with an error. |
-| `task` | (required) | The one task head to export. Must match a `name` or a `task_name` in `tasks_config.tasks`. The name goes into the metadata file as `task_name`. |
+| `task` | (required) | The one task head to export: the `task_name` of a task in `tasks_config.tasks`, or its `name` when it has no `task_name`. The name goes into the metadata file as `task_name`. |
 | `num_classes` | `null` | The number of classes. An integer puts the softmax into the graph. `null` gives the raw logits. See the table below. |
 | `ml_mass` | `null` | A fixed mass hypothesis in GeV, written into the graph. The flat inputs must hold a column whose name contains `mlmass`, in any combination of capital and small letters. `null` gives no mass hypothesis. |
 
 ### What Comes Out of the Graph
 
-`num_classes` and `weight_task` together decide the name of the output tensor and the
+The graph reads one event and gives one float per class, named by the class label, as a
+[SALT](onnx.md#the-graph) graph does. `num_classes` and `weight_task` decide what the floats are, and the
 `output` field of the metadata file:
 
-| `num_classes` | `weight_task` | Output tensor | Sidecar `output` |
+| `num_classes` | `weight_task` | Each output | Metadata `output` |
 |---|---|---|---|
-| `null` | any | `logits` | `logits` |
-| an integer | not set | `probs` | `probabilities` |
-| an integer | set | `probs` | `physical_posterior` |
+| `null` | not set | the logit of the class | `logits` |
+| an integer | not set | the probability of the class | `probabilities` |
+| an integer | set | the physical posterior of the class | `physical_posterior` |
 
-Without `weight_task`, a `num_classes` of more than 2 gives a softmax. A smaller value gives a
-sigmoid, and the graph removes the last axis. With `weight_task`, the graph always gives a softmax
-over the $K$ composed logits, also for two classes, so `probs` has the shape `(B, K)`.
+The probabilities are the softmax of the logits. A binary head gives one logit $z$ for the second class, and the graph
+reads it as the two logits $[0, z]$, so it gives two outputs. With `weight_task`, the graph takes the softmax of the $K$
+composed logits, so `num_classes` must have a value.
 
-The metadata file holds the class labels, the names of the input features, the maximum number of
-objects of each modality, the resolved `source_name`, `source_id`, and `task_name`, the
+The metadata file holds the class labels, the columns of each graph input, the most objects that TNAnalysis feeds to
+each object input, the resolved `source_name`, `source_id`, and `task_name`, the
 per-class training yields of that source, and the commit hash of the SeeSawML checkout.
-A composed export also holds the block `weight_correction`, which records the settings of
-the composition. See [the ONNX metadata reference](onnx.md) for every field.
+A composed export also holds `z_per_class`, the mean MC weight of each class in the source. See [the ONNX reference](onnx.md) for the inputs, the outputs and every field.
 
 !!! warning "What the export needs"
     - Without `--checkpoints`, `backbone_config.checkpoint.load` must name the checkpoint file, and `save_path` must find it.
-    - A model with jagged modalities needs [`composer.expected_max_tokens`](features.md#composer). The export pads the objects of each modality to that length, and it stops with an error when the block is absent or when it does not name a jagged modality.
+    - The task needs its class names in `tasks_config`, because they name the outputs. Without them the export stops with an error.
+    - A model with particle modalities needs [`composer.expected_max_tokens`](features.md#composer). It gives `max_objects`, the most objects of each modality that TNAnalysis feeds, as many as the model saw in training. The export stops with an error when the block does not name a particle modality.
+    - The export reads the class names and `expected_max_tokens` from the checkpoint. Set them before the training, a later change of the YAML has no effect.
     - The training yields must hold the chosen source, when the task has yields at all. A task with yields for other sources but not for this one stops the export with an error. A task with no yields is permitted, and the metadata file then holds no `training_yields`.
 
-!!! note "A varlen model exports without a change"
-    The graph runs on the dense path. A backbone trained on the varlen layout is rebuilt
-    with `use_varlen=false` before the export, and the rebuild copies every trained weight.
+!!! note "The graph runs the model as in training"
+    The graph lays the event out as the collate of the training does, and runs the trained model on it. Before
+    it writes the files, the export checks that torch and onnxruntime give the same outputs: for each object input
+    every count from 0 to `max_objects`, then an event without objects and a full one.
 
 !!! tip "Command line flags"
     `--checkpoints` selects run directories or checkpoint files. Glob patterns are allowed.
     `--checkpoint` selects the `best` or the `last` checkpoint of a run directory, and the default is `best`.
-    `--sources` exports one graph for each source.
     `--output-dir` selects where the two files go. Without it they go to `<run directory>/onnx`.
-    `--name` selects the base name of the two files. The default is the name of the run directory. The export adds the
-    source and the task to it.
+    `--name` selects the base name of the two files. The default is `experiment_config.experiment_name`. The export adds
+    the label of the source and, for a k-fold training, the fold: `<name>.<label>.fold<k>`.
     `--opset` selects the ONNX opset version, and the default is `17`.
     The [command reference](../start/run.md#seesawml-onnx-export) shows an example for all the folds of a training.
-
-!!! note "An empty class list gives a warning"
-    The export reads the class names of the task from `tasks_config`. Without them the
-    metadata file holds an empty `class_labels` map, and the export writes a warning. The graph
-    itself still works.
 
 ## Composed Posterior
 

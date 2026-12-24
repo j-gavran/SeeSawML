@@ -2,11 +2,11 @@
 
 End-to-end coverage:
 
-* :func:`unpack_source_batch` extracts ``y``/``w``/``source_id`` from
-  per-source CombinedLoader payloads.
+* :func:`source_views` extracts ``y``/``w`` from per-source
+  CombinedLoader payloads.
 * :class:`TokenConditioning` applies modality + additive source
-  embeddings - verified by varying ``source_ids`` and confirming logits
-  change.
+  embeddings - verified by varying the source name and confirming
+  logits change.
 * :class:`WeightedLossBuffer` indexes per-source weights correctly.
 * :class:`MultiSourceDatasetScaler` fits per-source scalers, the composer
   picks them up, and the same input through different sources produces
@@ -17,7 +17,10 @@ End-to-end coverage:
 
 import copy
 import logging
+import math
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import lightning as L
@@ -30,6 +33,7 @@ from f9columnar.ml.lightning_data_module import LightningCombinedSourcesDataModu
 from f9columnar.ml.sources import SourcesConfigBuilder
 from omegaconf import OmegaConf, open_dict
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.components.moe import ModalityMoEFFNAdapter
 from seesawml.models.dnn import DNN
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.embedders import TokenConditioning
@@ -38,8 +42,10 @@ from seesawml.models.tasks.base import WeightedLossBuffer
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
-from seesawml.training.batch import iter_combined_batch, unpack_source_batch
+from seesawml.training.batch import LoaderBatch, SourceBatchView, source_views
+from seesawml.training.train import _build_dm
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
+from views import make_view
 
 ensure_processors_registered()  # populate PROCESSORS_REGISTRY (lazy) before snapshotting it
 _ML_EXTRA_PROCESSORS = list(PROCESSORS_REGISTRY.values())
@@ -67,9 +73,6 @@ def _common_collate() -> dict:
     # Modality names match the ParticleTransformer's OBJECTS_SHORT_NAMES
     # ("electrons" -> "el", "muons" -> "mu") so the kinematics extractor can
     # resolve `mod[f"{short}_pt"]`.
-    #
-    # Use "padding" layout in tests - varlen requires `flex_attention` which
-    # JIT-compiles via torch.inductor and isn't reliable on the CPU CI path.
     return {
         "modalities": {
             "events": ["mll", "mbb", "mcc", "met", "metphi", "nbjets", "ncjets", "nlightjets"],
@@ -80,10 +83,9 @@ def _common_collate() -> dict:
         # ``eventNumber`` lives in the metadata pool so the StageSplitProcessor
         # can split by ``eventNumber % divisor`` while still dropping the
         # branch from the model-facing batch.
-        "modalities_metadata": {"events": ["eventWeight", "eventNumber", "y", "w", "source_id"]},
-        "layout": "padding",
-        "max_lengths": {"jets": 12, "electrons": 2, "muons": 2},
-        "combine_varlen_objects": False,
+        "modalities_metadata": {"events": ["eventWeight", "eventNumber", "y", "w"]},
+        "layout": "varlen",
+        "combine_varlen_objects": True,
     }
 
 
@@ -122,11 +124,14 @@ def _common_processors() -> dict:
     }
 
 
-# Source-name -> source_id mapping used by every test that calls
-# `unpack_source_batch`. Mirrors what `UnifiedLightningModule._run_sources` does at
-# runtime via `model.source_name_to_source_id`.
-_NAME_TO_SID = {"2L_Run2": 0, "2L_Run3": 1}
+# the index of each source in the order of the config, here also its `id`
 _NAME_TO_IDX = {"2L_Run2": 0, "2L_Run3": 1}
+
+
+def _view(payload: LoaderBatch, source_name: str = "2L_Run2") -> SourceBatchView:
+    """The view of one source in a batch of the dataloader."""
+    (view,) = source_views({source_name: payload[source_name]}, _NAME_TO_IDX)
+    return view
 
 
 def _sources_config(root_data_dir: Path, batch_size: int = 32, scaler_path: str | None = None) -> dict:
@@ -321,7 +326,6 @@ def _model_config(
         "dim": embedding_dim,
         "add_cls": add_cls,
         "n_registers": 0,
-        "needs_kinematics": False,
         "expected_max_tokens": {"jets": 12, "electrons": 2, "muons": 2},
     }
 
@@ -345,11 +349,11 @@ def _model_config(
             "norm_type": "RMSNorm",
             "qk_norm_type": "RMSNorm",
             "drop_path_rate": 0.0,
-            "sdp_backend": {"enable_math": True},
         }
 
     cfg: dict = {
         "name": "unifiedClassifier",
+        "classes": list(_CLASSES),
         "embedders": _embedders(scaled=scaled),
         "composer": composer_cfg,
         "stream_fuser": stream_fuser_cfg,
@@ -368,7 +372,6 @@ def _model_config(
                 "norm_type": "RMSNorm",
                 "drop_path_rate": 0.0,
                 "first_attn_no_residual": False,
-                "sdp_backend": {"enable_math": True},
             },
             "depth": 1,
             "pooling": {"kind": pooling, "mode": pooling_mode},
@@ -457,46 +460,6 @@ def scaled_sources_cfg(root_data_dir: Path, tmp_path_factory: pytest.TempPathFac
 
 
 # ---------------------------------------------------------------------------
-# Token-conditioning unit tests
-# ---------------------------------------------------------------------------
-
-
-def test_token_conditioning_additive_changes_with_source() -> None:
-    """Source embedding changes the token output for the same input."""
-    torch.manual_seed(0)
-    from seesawml.models.embeddings.config import DenseTokenStream
-
-    dim = 8
-    cond = TokenConditioning(dim=dim, n_modalities=4, n_sources=3, mode="additive")
-
-    B, N = 4, 5
-    base_tokens = torch.randn(B, N, dim)
-    modality_ids = torch.zeros(B, N, dtype=torch.long)
-
-    src0 = torch.zeros(B, dtype=torch.long)
-    src1 = torch.full((B,), 2, dtype=torch.long)
-
-    s0 = DenseTokenStream(
-        tokens=base_tokens.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=modality_ids,
-        source_ids=src0,
-    )
-    s1 = DenseTokenStream(
-        tokens=base_tokens.clone(),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=modality_ids,
-        source_ids=src1,
-    )
-
-    out0 = cond(s0).tokens
-    out1 = cond(s1).tokens
-
-    # Same input + modality IDs but different source_ids => different outputs
-    assert not torch.allclose(out0, out1)
-
-
-# ---------------------------------------------------------------------------
 # Weighted loss unit tests
 # ---------------------------------------------------------------------------
 
@@ -515,23 +478,11 @@ def test_weighted_loss_buffer_indexes_per_source() -> None:
 
 def test_classification_task_runs_without_source_weights() -> None:
     """ClassificationTask produces a finite loss in isolation (no source weighting)."""
-    from seesawml.training.batch import SourceBatchView
-
     task = ClassificationTask(n_classes=3)
 
     B = 6
     logits = torch.randn(B, 3)
-    view = SourceBatchView(
-        inputs={},
-        metadata={},
-        reports={},
-        y=torch.randint(0, 3, (B,)),
-        w=torch.ones(B),
-        source_id=1,
-        source_ids=torch.tensor([1] * B, dtype=torch.long),
-        source_name="src1",
-        source_name_indices=torch.tensor([1] * B, dtype=torch.long),
-    )
+    view = make_view(torch.randint(0, 3, (B,)), source_index=1)
     loss = task.loss(logits, view, stage="train")
     assert torch.isfinite(loss)
 
@@ -541,48 +492,73 @@ def test_classification_task_runs_without_source_weights() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_unpack_source_batch_extracts_metadata(sources_cfg: dict) -> None:
-    """``unpack_source_batch`` must surface ``y``/``w``/``source_id`` from metadata."""
+def test_source_views_extract_metadata(sources_cfg: dict) -> None:
+    """``source_views`` must surface ``y``/``w`` from metadata."""
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     loader = dm._build_dataloader("train")
 
     payload, *_ = next(iter(loader))
 
-    per_source = iter_combined_batch(payload)
-    assert len(per_source) == 2
-
-    seen_source_ids: set[int] = set()
-    seen_source_names: set[str] = set()
-    for src_name, src_batch in per_source:
-        view = unpack_source_batch(
-            src_batch,
-            source_name=src_name,
-            source_id=_NAME_TO_SID[src_name],
-            source_name_index=_NAME_TO_IDX[src_name],
-        )
+    assert set(payload) == {"2L_Run2", "2L_Run3"}
+    for src_name in payload:
+        view = _view(payload, src_name)
 
         assert view.y.shape[0] > 0
         assert view.y.shape == view.w.shape
-        assert view.source_ids.shape == view.y.shape
         assert view.y.dtype == torch.long
         assert int(view.y.min()) >= 0
         assert int(view.y.max()) < len(_CLASSES)
 
-        # Every event in this per-source batch carries the same source_id.
-        assert int(view.source_ids.min()) == int(view.source_ids.max()) == view.source_id
-        assert view.source_name == src_name
+        assert view.inputs.source_name == src_name
+        assert view.source_index == _NAME_TO_IDX[src_name]
 
-        seen_source_ids.add(view.source_id)
-        seen_source_names.add(view.source_name)
 
-    assert seen_source_ids == {0, 1}, f"expected source_ids {{0, 1}}, got {seen_source_ids}"
-    assert seen_source_names == {"2L_Run2", "2L_Run3"}
+def test_the_batches_of_a_training_have_filler(sources_cfg: dict) -> None:
+    config = SimpleNamespace(dataset_config=OmegaConf.create(sources_cfg), experiment_config=OmegaConf.create({}))
+    dm = _build_dm(config)  # type: ignore[arg-type]
+    payload, *_ = next(iter(dm._build_dataloader("train")))
+
+    for view in source_views(payload, _NAME_TO_IDX):
+        for modality in view.inputs.modalities.values():
+            if modality.cu_seqlens is not None:
+                n_rows = next(iter(modality.columns.values())).shape[0]
+                assert n_rows > int(modality.cu_seqlens[-1])
+
+
+def test_source_views_of_incomplete_batches() -> None:
+    """A source without a batch has no view, `w` defaults to one. A batch without events or without `y` raises."""
+
+    def batch(n_events: int, *fields: str) -> LoaderBatch:
+        metadata = {field: torch.ones(n_events) for field in fields}
+        return {"2L_Run2": None, "2L_Run3": ({"events": ({"met": torch.ones(n_events)}, {}, metadata)}, {})}
+
+    (view,) = source_views(batch(2, "y", "w"), _NAME_TO_IDX)
+    assert (view.inputs.source_name, view.source_index) == ("2L_Run3", 1)
+
+    (view,) = source_views(batch(2, "y"), _NAME_TO_IDX)
+    assert view.w.dtype == torch.float32
+    assert view.w.tolist() == [1.0, 1.0]
+
+    with pytest.raises(RuntimeError, match="'2L_Run3' is missing 'y'"):
+        source_views(batch(2, "w"), _NAME_TO_IDX)
+
+    with pytest.raises(RuntimeError, match="empty batch for source '2L_Run3'"):
+        source_views(batch(0, "y", "w"), _NAME_TO_IDX)
+
+
+def test_a_modality_with_labels_only_is_no_input() -> None:
+    labels = {"y": torch.tensor([0, 1])}
+    batch: LoaderBatch = {"2L_Run2": ({"events": ({}, {}, labels), "met": ({"met": torch.ones(2)}, {}, {})}, {})}
+
+    (view,) = source_views(batch, _NAME_TO_IDX)
+    assert list(view.inputs.modalities) == ["met"]
+    assert view.y.tolist() == [0, 1]
 
 
 def test_duplicate_source_id_is_accepted_and_routed_per_name(sources_cfg: dict) -> None:
     """Two source names sharing a `source_id` share id-keyed params (max(id)+1 == 1
     -> single source-table/loss-buffer row) but stay distinct in batch routing and name-keyed
-    logging (`source_name_to_index` has 2 entries, MoE diag is sized [2, ...])."""
+    logging (`source_name_to_index` has 2 entries)."""
     dup_cfg = copy.deepcopy(sources_cfg)
     for src in dup_cfg["sources"]:
         src["id"] = 0
@@ -591,35 +567,28 @@ def test_duplicate_source_id_is_accepted_and_routed_per_name(sources_cfg: dict) 
         OmegaConf.create(_model_config()),
         dup_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     ).eval()
-
-    assert classifier.source_id_to_names == {0: ["2L_Run2", "2L_Run3"]}
 
     backbone = classifier.model
     assert backbone.source_names == ("2L_Run2", "2L_Run3")
     assert backbone.source_name_to_index == {"2L_Run2": 0, "2L_Run3": 1}
 
+    # both names read the one row of the source table
+    conditioning = backbone.token_conditioning
+    assert isinstance(conditioning, TokenConditioning)
+    assert conditioning.source_ids == {"2L_Run2": 0, "2L_Run3": 0}
+    assert conditioning.source_table is not None
+    assert conditioning.source_table.weight.shape[0] == 1
+
     dm = LightningCombinedSourcesDataModule(name="t", config=dup_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    per_source = iter_combined_batch(payload)
-    assert {n for n, _ in per_source} == {"2L_Run2", "2L_Run3"}
+    views = source_views(payload, classifier.source_name_to_index)
+    assert [view.inputs.source_name for view in views] == ["2L_Run2", "2L_Run3"]
+    assert [view.source_index for view in views] == [0, 1]
 
-    for src_name, src_batch in per_source:
-        # In `dup_cfg` both sources have id=0 - pass that fixed value, not the
-        # default `_NAME_TO_SID` which maps to {0, 1}. Source-name index is
-        # per-name (0, 1) regardless of shared source_id.
-        dup_name_to_idx = {"2L_Run2": 0, "2L_Run3": 1}
-        view = unpack_source_batch(
-            src_batch,
-            source_name=src_name,
-            source_id=0,
-            source_name_index=dup_name_to_idx[src_name],
-        )
-        # both sources share source_id=0 but keep distinct names / name indices
-        assert view.source_id == 0
-        assert int(view.source_name_indices[0].item()) == dup_name_to_idx[src_name]
-        assert view.source_name == src_name
+    with torch.no_grad():
+        for view in views:
+            assert torch.isfinite(classifier(view.inputs)["classification"]).all()
 
 
 def test_build_unified_module_constructs_unified_module(sources_cfg: dict) -> None:
@@ -627,14 +596,13 @@ def test_build_unified_module_constructs_unified_module(sources_cfg: dict) -> No
         OmegaConf.create(_model_config()),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
     assert isinstance(classifier, UnifiedLightningModule)
-    primary_task = classifier._tasks[0]
+    primary_task = classifier.tasks[0]
     assert isinstance(primary_task, ClassificationTask)
     assert primary_task.n_classes == len(_CLASSES)
-    assert classifier.source_id_to_names == {0: ["2L_Run2"], 1: ["2L_Run3"]}
+    assert classifier.source_name_to_index == {"2L_Run2": 0, "2L_Run3": 1}
     # no probe head in the plain single-task config
     assert classifier._probe_param_ids == {}
 
@@ -664,7 +632,6 @@ def test_detach_weight_head_probe_params_identified(sources_cfg: dict) -> None:
         OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
     # the probe map is exactly the weight-head params, nothing from the backbone/classifier
     heads = module.model.heads
@@ -694,7 +661,6 @@ def test_configure_gradient_clipping_separates_each_probe(sources_cfg: dict) -> 
         OmegaConf.create(_model_config(tasks=_two_probe_tasks())),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
     assert set(module._probe_param_ids.values()) == {"weight_reg", "weight_reg_b"}
@@ -731,7 +697,6 @@ def test_configure_gradient_clipping_decouples_probe_from_backbone(sources_cfg: 
         OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
     clip = 5.0
@@ -762,35 +727,25 @@ def test_configure_gradient_clipping_decouples_probe_from_backbone(sources_cfg: 
     assert probe_norm_after.item() == pytest.approx(clip, rel=1e-4)
 
 
-def test_forward_pass_and_source_id_changes_logits(sources_cfg: dict) -> None:
-    """Forward yields ``[B, n_classes]``; flipping ``source_ids`` shifts the output."""
+def test_forward_pass_and_source_changes_logits(sources_cfg: dict) -> None:
+    """Forward yields ``[B, n_classes]``; the name of the other source shifts the output."""
     classifier = build_unified_module(
         OmegaConf.create(_model_config()),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     ).eval()
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     with torch.no_grad():
-        logits_a = classifier(view.inputs, source_ids=view.source_ids)
-        logits_b = classifier(
-            view.inputs,
-            source_ids=torch.full_like(view.source_ids, 1) - view.source_ids,
-        )
+        logits_a = classifier(view.inputs)
+        logits_b = classifier(replace(view.inputs, source_name="2L_Run3"))
 
     # Multi-task forward returns dict[task_name -> Tensor]; the default
     # classifier sets up exactly one task ("classification").
-    task_name = classifier._tasks[0].name
+    task_name = classifier.tasks[0].name
     assert logits_a[task_name].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(logits_a[task_name]).all()
 
@@ -805,7 +760,6 @@ def test_lightning_fit_runs_one_step(sources_cfg: dict, tmp_path: Path) -> None:
         OmegaConf.create(_model_config()),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_unified_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
@@ -832,7 +786,7 @@ def test_lightning_fit_runs_one_step_with_dnn(sources_cfg: dict, tmp_path: Path)
         collate["modalities"] = {"events": collate["modalities"]["events"]}
 
         # the layout keys apply only to jagged modalities
-        for key in ("layout", "max_lengths", "combine_varlen_objects"):
+        for key in ("layout", "combine_varlen_objects"):
             del collate[key]
 
         # `ScaleBranchProcessor` scales jagged branches, and a flat-only source reads none
@@ -850,74 +804,11 @@ def test_lightning_fit_runs_one_step_with_dnn(sources_cfg: dict, tmp_path: Path)
         OmegaConf.create(model_cfg),
         flat_sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
     assert isinstance(classifier.model, DNN)
 
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_dnn_test", config=flat_sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
-    )
-
-    trainer = L.Trainer(
-        max_epochs=1,
-        accelerator="cpu",
-        devices=1,
-        enable_checkpointing=False,
-        enable_progress_bar=False,
-        logger=False,
-        default_root_dir=str(tmp_path),
-        fast_dev_run=1,
-    )
-    trainer.fit(classifier, dm)
-
-
-def test_lightning_fit_runs_one_step_with_rank3_layers(sources_cfg: dict, tmp_path: Path) -> None:
-    """End-to-end ``trainer.fit`` with rank-3 block-as-layer install.
-
-    Smoke-tests the rank-3 install path: ``Rank3AttentionBlock`` replaces
-    a particle encoder slot. The current ``ParticleTransformer`` builds
-    the encoder with all self-attention slots, so only the particle
-    rank-3 variant is exerciseable today (the class-attention variant
-    waits on a CaiT-tail reintroduction in the encoder builder).
-    """
-    cfg = OmegaConf.create(_model_config(pooling="class"))
-    # Switch to CANDY (rank-3 lives there, not in ParticleTransformer).
-    cfg.backbone.model = "CANDY"
-    # Bump encoder to depth=2 so we can replace the last slot with rank-3
-    # while leaving a plain self-attention slot ahead of it.
-    cfg.backbone.depth = 2
-    cfg.backbone.particle_attention.rank3 = OmegaConf.create(
-        {
-            "enabled": True,
-            "layers": [1],
-            "scoring": "esp",
-            "value_mode": "minimal",
-            "mixing": "gated_residual",
-            "gate_init_bias": -3.0,
-            "triplet_bias": False,
-            "score_clamp": 15.0,
-        }
-    )
-
-    classifier = build_unified_module(
-        cfg,
-        sources_cfg,
-        dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
-    )
-
-    from seesawml.models.attention.rank3_attention.attention import Rank3AttentionBlock
-
-    backbone = classifier.model
-    assert isinstance(backbone, ParticleTransformer)
-    layers = backbone.main_encoder.layers
-    assert isinstance(layers, nn.ModuleList)
-    assert isinstance(layers[1], Rank3AttentionBlock), (
-        f"layer 1 should be Rank3AttentionBlock (install router target); got {type(layers[1]).__name__}"
-    )
-
-    dm = LightningCombinedSourcesDataModule(
-        name="ttHcc_unified_rank3_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
     )
 
     trainer = L.Trainer(
@@ -939,7 +830,6 @@ def test_loss_decreases_over_a_few_steps(sources_cfg: dict, tmp_path: Path) -> N
         OmegaConf.create(_model_config()),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_unified_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
@@ -967,45 +857,19 @@ def test_loss_decreases_over_a_few_steps(sources_cfg: dict, tmp_path: Path) -> N
     assert losses[-1] < max(losses) + 1e-3, f"loss didn't drop below max anywhere in the run: {losses}"
 
 
-def test_moe_swaps_ffn_inside_attention_layers(sources_cfg: dict) -> None:
-    """Legacy single-block ``backbone.moe`` config swaps the FFN with a learned MoE.
-
-    The legacy schema (no ``blocks`` key) is still accepted - treated as
-    a single ``learned`` block at the configured layers. Per-block aux
-    losses accumulate onto the backbone and are exposed via
-    :attr:`ParticleTransformer.last_moe_aux_loss`; the trainer folds it
-    into the total loss.
-    """
+def test_modality_moe_gives_the_listed_layers_one_ffn_per_modality(sources_cfg: dict) -> None:
+    """`backbone.moe` swaps the FFN of the listed encoder layers for one FFN per modality, which trains."""
     cfg = OmegaConf.create(_model_config())
     cfg.backbone.depth = 3
-    cfg.backbone.moe = OmegaConf.create(
-        {
-            "layers": [1],
-            "n_experts": 4,
-            "top_k": 2,
-            "expert_hidden_dim": 32,
-            "routing_mode": "token_choice",
-            "capacity_factor": 1.25,
-            "aux_loss_coef": 0.01,
-            "aux_coef": 1.0,
-        }
-    )
+    cfg.backbone.moe = OmegaConf.create({"layers": [0, 1], "expert_hidden_dim": 16})
 
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-
-    from seesawml.models.attention.particle_attention.particle_transformer import (
-        LearnedMoEFFNAdapter,
-        ModalityMoEFFNAdapter,
-    )
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
 
     backbone = cast(ParticleTransformer, classifier.model)
     layers = cast(nn.ModuleList, backbone.main_encoder.layers)
-    assert isinstance(layers[1].ff, LearnedMoEFFNAdapter)
-    assert not isinstance(layers[0].ff, LearnedMoEFFNAdapter)
-    assert not isinstance(layers[0].ff, ModalityMoEFFNAdapter)
-    assert backbone._moe_layers == [1]
+    assert isinstance(layers[0].ff, ModalityMoEFFNAdapter)
+    assert isinstance(layers[1].ff, ModalityMoEFFNAdapter)
+    assert not isinstance(layers[2].ff, ModalityMoEFFNAdapter)
 
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_moe_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
@@ -1016,70 +880,12 @@ def test_moe_swaps_ffn_inside_attention_layers(sources_cfg: dict) -> None:
     loss = classifier.training_step(payload, batch_idx=0)
     assert torch.isfinite(loss)
 
-    aux = backbone.last_moe_aux_loss
-    assert aux is not None and torch.isfinite(aux)
-
-
-def test_moe_blocks_mix_modality_and_learned(sources_cfg: dict) -> None:
-    """Mixed-block ``backbone.moe.blocks`` wires modality-MoE early + learned-MoE in the middle.
-
-    Validates the recommended HEP schedule: modality-conditioned routing
-    in the first 1-2 layers (where modality identity is salient),
-    learned MoE for capacity in the middle, and a plain shared FFN at
-    the end.
-    """
-    cfg = OmegaConf.create(_model_config())
-    cfg.backbone.depth = 4
-    cfg.backbone.moe = OmegaConf.create(
-        {
-            "blocks": [
-                {
-                    "kind": "modality",
-                    "layers": [0, 1],
-                    "expert_hidden_dim": 16,
-                },
-                {
-                    "kind": "learned",
-                    "layers": [2],
-                    "n_experts": 4,
-                    "top_k": 2,
-                    "expert_hidden_dim": 16,
-                },
-            ],
-            "aux_coef": 1.0,
-        }
-    )
-
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-
-    from seesawml.models.attention.particle_attention.particle_transformer import (
-        LearnedMoEFFNAdapter,
-        ModalityMoEFFNAdapter,
-    )
-
-    backbone = cast(ParticleTransformer, classifier.model)
-    layers = cast(nn.ModuleList, backbone.main_encoder.layers)
-    assert isinstance(layers[0].ff, ModalityMoEFFNAdapter)
-    assert isinstance(layers[1].ff, ModalityMoEFFNAdapter)
-    assert isinstance(layers[2].ff, LearnedMoEFFNAdapter)
-    # Layer 3 keeps the standard FFN (untouched).
-    assert not isinstance(layers[3].ff, (ModalityMoEFFNAdapter, LearnedMoEFFNAdapter))
-
-    # End-to-end forward + a training step.
-    dm = LightningCombinedSourcesDataModule(
-        name="ttHcc_moe_mix_test", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
-    )
-    payload, *_ = next(iter(dm._build_dataloader("train")))
-
-    classifier.train()
-    loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
-
-    # Modality-MoE has no aux loss; learned-MoE in layer 2 contributes one.
-    aux = backbone.last_moe_aux_loss
-    assert aux is not None and torch.isfinite(aux)
+    loss.backward()
+    n_trained = 0
+    for parameter in layers[0].ff.parameters():
+        if parameter.grad is not None and bool(parameter.grad.abs().sum() > 0):
+            n_trained += 1
+    assert n_trained > 0
 
 
 def test_multi_task_pipeline_runs_with_lambda_weights(sources_cfg: dict) -> None:
@@ -1099,9 +905,7 @@ def test_multi_task_pipeline_runs_with_lambda_weights(sources_cfg: dict) -> None
         ]
     )
 
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
     assert len(classifier.tasks) == 2
     assert classifier.tasks[0].loss_lambda == 1.0
     assert classifier.tasks[1].loss_lambda == 0.3
@@ -1118,23 +922,68 @@ def test_multi_task_pipeline_runs_with_lambda_weights(sources_cfg: dict) -> None
     assert torch.isfinite(loss)
 
 
-def test_source_weighted_loss_through_pipeline(sources_cfg: dict, tmp_path: Path) -> None:
-    """Global ``training.source_weights`` reweights the cross-source aggregation."""
+def test_source_weighted_loss_through_pipeline(sources_cfg: dict) -> None:
+    """The loss is the mean over the sources, weighted by their events and by ``training.source_weights``."""
+    sources_cfg = copy.deepcopy(sources_cfg)
+    sources_cfg["sources"][1]["sampling"]["batch_size"] = 18
+
     cfg = OmegaConf.create(_model_config())
     with open_dict(cfg):
         cfg.training.source_weights = {0: 1.0, 1: 4.0}
 
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    # a training step moves the batch norm of the pair features, in eval mode the steps can be compared
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({})).eval()
     assert classifier.source_loss is not None
     assert classifier.source_loss.weights.tolist() == [1.0, 4.0]
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
 
+    # a source without a batch in the step comes as `None`
+    run2_loss = classifier.training_step({**payload, "2L_Run3": None}, batch_idx=0)
+    run3_loss = classifier.training_step({**payload, "2L_Run2": None}, batch_idx=0)
+    assert not torch.isclose(run2_loss, run3_loss)
+
+    n_run2 = _view(payload, "2L_Run2").y.shape[0]
+    n_run3 = _view(payload, "2L_Run3").y.shape[0]
+    assert n_run2 != n_run3
+
     loss = classifier.training_step(payload, batch_idx=0)
-    assert torch.isfinite(loss)
+    expected = (n_run2 * run2_loss + 4.0 * n_run3 * run3_loss) / (n_run2 + 4.0 * n_run3)
+    torch.testing.assert_close(loss, expected)
+
+    # sources with the weight zero give no loss instead of NaN
+    classifier.source_loss.weights.zero_()
+    assert classifier.training_step(payload, batch_idx=0).item() == 0.0
+
+
+def test_learnable_task_weight(sources_cfg: dict) -> None:
+    """With `learnable_weight`, a task contributes `lambda * (exp(-s) * loss + 0.5 * s)`."""
+    cfg = _model_config()
+    cfg["tasks"][0].update({"lambda": 0.5, "learnable_weight": True})
+    # a training step moves the batch norm of the pair features, in eval mode the steps can be compared
+    classifier = build_unified_module(OmegaConf.create(cfg), sources_cfg, dataset_conf=OmegaConf.create({})).eval()
+
+    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
+    payload, *_ = next(iter(dm._build_dataloader("train")))
+
+    log_sigma_sq = classifier.tasks[0].log_sigma_sq
+    assert log_sigma_sq is not None
+    assert log_sigma_sq.item() == 0.0
+    task_loss = classifier.training_step(payload, batch_idx=0) / 0.5
+
+    with torch.no_grad():
+        log_sigma_sq.fill_(0.7)
+
+    logged: dict[str, float] = {}
+    classifier.log = lambda name, value, **kwargs: logged.update({name: value.item()})  # type: ignore[method-assign]
+    loss = classifier.training_step(payload, batch_idx=0)
+    torch.testing.assert_close(loss, 0.5 * (math.exp(-0.7) * task_loss + 0.5 * 0.7))
+
+    # the logged loss of the task has neither weight, the learned one is logged apart
+    assert logged["train_metrics/total_classification_loss"] == pytest.approx(task_loss.item())
+    assert logged["train_metrics/classification_log_sigma_sq"] == pytest.approx(0.7)
+    assert logged["train_metrics/classification_effective_weight"] == pytest.approx(math.exp(-0.7))
 
 
 # ---------------------------------------------------------------------------
@@ -1153,9 +1002,7 @@ def test_source_weighted_loss_through_pipeline(sources_cfg: dict, tmp_path: Path
 def test_per_source_feature_scalers_load(scaled_sources_cfg: dict) -> None:
     """Composer carries one PerFieldFeatureScaler per source after fitting."""
     cfg = OmegaConf.create(_model_config(scaled=True))
-    classifier = build_unified_module(
-        cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    classifier = build_unified_module(cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({}))
 
     composer = cast(Composer, classifier.model.composer)
     assert composer is not None
@@ -1173,20 +1020,12 @@ def test_per_source_scaling_transforms_data(scaled_sources_cfg: dict) -> None:
     raw inputs (means != raw, stds != 1).
     """
     cfg = OmegaConf.create(_model_config(scaled=True))
-    classifier = build_unified_module(
-        cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    ).eval()
+    classifier = build_unified_module(cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({})).eval()
 
     dm = LightningCombinedSourcesDataModule(name="t", config=scaled_sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
 
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     composer = cast(Composer, classifier.model.composer)
     assert composer is not None
@@ -1198,12 +1037,10 @@ def test_per_source_scaling_transforms_data(scaled_sources_cfg: dict) -> None:
 
     # At least one numer column under at least one modality must change after scaling.
     changed = False
-    for mod_name, mod_out in out.items():
-        if mod_name not in raw:
-            continue
-        for col, scaled in mod_out.items():
-            r = raw[mod_name].get(col)
-            if r is None or not r.is_floating_point():
+    for mod_name, mod_out in out.modalities.items():
+        for col, scaled in mod_out.columns.items():
+            r = raw.modalities[mod_name].columns[col]
+            if not r.is_floating_point():
                 continue
             if r.shape == scaled.shape and not torch.allclose(r, scaled):
                 changed = True
@@ -1217,9 +1054,7 @@ def test_per_source_scaling_transforms_data(scaled_sources_cfg: dict) -> None:
 def test_pipeline_with_scaled_sources_runs(scaled_sources_cfg: dict, tmp_path: Path) -> None:
     """Full pipeline with per-source scaling runs and loss is finite."""
     cfg = OmegaConf.create(_model_config(scaled=True))
-    classifier = build_unified_module(
-        cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    classifier = build_unified_module(cfg, scaled_sources_cfg, dataset_conf=OmegaConf.create({}))
 
     dm = LightningCombinedSourcesDataModule(
         name="ttHcc_unified_scaled", config=scaled_sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS
@@ -1246,9 +1081,7 @@ def test_pipeline_with_scaled_sources_runs(scaled_sources_cfg: dict, tmp_path: P
 def test_cross_pooling_shared_runs(sources_cfg: dict) -> None:
     """``pooling=cross`` + ``pooling_mode=shared`` builds a single learnable query."""
     cfg = OmegaConf.create(_model_config(pooling="cross", pooling_mode="shared"))
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    ).eval()
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({})).eval()
 
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
@@ -1259,18 +1092,12 @@ def test_cross_pooling_shared_runs(sources_cfg: dict) -> None:
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     with torch.no_grad():
-        out = classifier(view.inputs, source_ids=view.source_ids)
+        out = classifier(view.inputs)
 
-    primary = classifier._tasks[0].name
+    primary = classifier.tasks[0].name
     assert out[primary].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(out[primary]).all()
 
@@ -1302,20 +1129,18 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
         },
     ]
     cfg = OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=tasks))
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    ).eval()
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({})).eval()
 
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
     assert backbone.pool.num_queries == len(tasks)
-    assert {t.name for t in classifier._tasks} == {
+    assert {t.name for t in classifier.tasks} == {
         "classification",
         "mean_weight_regression",
         "mean_weight_regression_nll",
     }
 
-    task_by_name = {task.name: task for task in classifier._tasks}
+    task_by_name = {task.name: task for task in classifier.tasks}
     assert task_by_name["mean_weight_regression"].output_dim == len(_CLASSES)
     assert task_by_name["mean_weight_regression_nll"].output_dim == 2 * len(_CLASSES)
     assert isinstance(task_by_name["mean_weight_regression_nll"], MeanWeightRegressionTask)
@@ -1327,22 +1152,15 @@ def test_cross_pooling_per_task_allocates_one_query_per_task(sources_cfg: dict) 
         OmegaConf.create(_model_config(pooling="cross", pooling_mode="per_task", tasks=copy.deepcopy(tasks))),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     ).eval()
     rebuilt.load_state_dict(classifier.state_dict(), strict=True)
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     with torch.no_grad():
-        out = classifier(view.inputs, source_ids=view.source_ids)
+        out = classifier(view.inputs)
 
     assert out["classification"].shape == (view.y.shape[0], len(_CLASSES))
     # The direct MSE and beta-NLL heads emit K and 2K columns respectively.
@@ -1355,7 +1173,7 @@ def test_partial_participation_pairwise_only_on_listed_modalities(sources_cfg: d
     """A composer main modality without a `particle_attention.modalities` entry
     is non-participating: its tokens still flow through the encoder, but it
     contributes zero pairwise bias. The forward must build, run, and produce
-    finite logits; the backbone reports `_partial_participation == True`.
+    finite logits.
     """
     cfg = OmegaConf.create(_model_config())
     cfg.backbone.particle_attention = OmegaConf.create(
@@ -1374,30 +1192,21 @@ def test_partial_participation_pairwise_only_on_listed_modalities(sources_cfg: d
         }
     )
 
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    ).eval()
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({})).eval()
 
     # ``electrons`` and ``muons`` remain composer mains (their embedders are
     # ``kind: particle``) but have no spec, so partial-participation kicks in.
     backbone = cast(ParticleTransformer, classifier.model)
-    assert backbone._partial_participation is True
     assert [s.object_name for s in backbone._particle_attention_specs] == ["jets"]
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     with torch.no_grad():
-        out = classifier(view.inputs, source_ids=view.source_ids)
+        out = classifier(view.inputs)
 
-    primary = classifier._tasks[0].name
+    primary = classifier.tasks[0].name
     assert out[primary].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(out[primary]).all()
 
@@ -1435,9 +1244,7 @@ def test_partial_participation_side_modality_spec_raises(sources_cfg: dict) -> N
     )
 
     with pytest.raises(ValueError, match=r"not.*composer main modalities"):
-        build_unified_module(
-            cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-        )
+        build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
 
 
 # ---------------------------------------------------------------------------
@@ -1524,10 +1331,8 @@ def test_energy_momentum_task_runs_end_to_end(sources_cfg: dict) -> None:
             ]
         )
     )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-    assert {t.name for t in classifier._tasks} == {"classification", "energy_momentum"}
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
+    assert {t.name for t in classifier.tasks} == {"classification", "energy_momentum"}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1542,11 +1347,9 @@ def test_energy_momentum_task_takes_the_particle_attention_momentum_unit(sources
     muons = {"modality": "muons", "pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi", "rest_mass": "default"}
     cfg = _multi_task_cfg([{"name": "energy_momentum", "head": _aux_task_head(), "modalities": [muons]}])
     cfg["backbone"]["particle_attention"]["momentum_unit"] = "MeV"
-    classifier = build_unified_module(
-        OmegaConf.create(cfg), sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    classifier = build_unified_module(OmegaConf.create(cfg), sources_cfg, dataset_conf=OmegaConf.create({}))
 
-    task = classifier._tasks[1]
+    task = classifier.tasks[1]
     assert isinstance(task, EnergyMomentumTask)
     assert task.modalities[0].rest_mass == pytest.approx(105.658)
 
@@ -1567,10 +1370,8 @@ def test_resonance_regression_task_runs_end_to_end(sources_cfg: dict) -> None:
             ]
         )
     )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-    higgs_task = next(t for t in classifier._tasks if t.name == "resonance_regression")
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
+    higgs_task = next(t for t in classifier.tasks if t.name == "resonance_regression")
     assert higgs_task.signal_class_indices == [0]
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
@@ -1618,15 +1419,13 @@ def test_all_aux_tasks_together_with_per_task_pooling(sources_cfg: dict, tmp_pat
     ]
     cfg = OmegaConf.create(_multi_task_cfg(extra, pooling="cross", pooling_mode="per_task"))
 
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
     # 1 primary + 3 aux = 4 query slots
     backbone = cast(ParticleTransformer, classifier.model)
     assert backbone.pool is not None
     assert backbone.pool.num_queries == 4
-    assert len(classifier._tasks) == 4
-    assert "mean_weight_regression" in {task.name for task in classifier._tasks}
+    assert len(classifier.tasks) == 4
+    assert "mean_weight_regression" in {task.name for task in classifier.tasks}
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
@@ -1652,7 +1451,6 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
 
     from seesawml.monitoring.tracker_runner import TrackerRunner
     from seesawml.monitoring.trackers import TrackerTask
-    from seesawml.training.batch import SourceBatchView
 
     class _StubTracker(TrackerTask):
         kind = "stub"
@@ -1686,17 +1484,7 @@ def test_per_task_tracker_routing_via_bound_task() -> None:
         "classification": primary_logits,
         "classification__1": secondary_logits,
     }
-    view = SourceBatchView(
-        inputs={},
-        metadata={},
-        reports={},
-        y=torch.zeros(B, dtype=torch.long),
-        w=torch.ones(B),
-        source_id=0,
-        source_ids=torch.zeros(B, dtype=torch.long),
-        source_name="src0",
-        source_name_indices=torch.zeros(B, dtype=torch.long),
-    )
+    view = make_view(torch.zeros(B))
 
     runner.update(logits_dict, view)
 
@@ -1734,7 +1522,11 @@ def test_per_task_tracker_unknown_bound_task_raises() -> None:
 
 
 def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
-    """``_log_per_task_losses`` emits ``<stage>_metrics/total_<task_name>_loss`` per task."""
+    """A step logs ``<stage>_metrics/total_<task_name>_loss`` once per task: the mean over the events of all sources,
+    without the weight of the task."""
+    sources_cfg = copy.deepcopy(sources_cfg)
+    sources_cfg["sources"][1]["sampling"]["batch_size"] = 18
+
     cfg = OmegaConf.create(
         _multi_task_cfg(
             [
@@ -1750,10 +1542,8 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
             ]
         )
     )
-    classifier = build_unified_module(
-        cfg, sources_cfg, dataset_conf=OmegaConf.create({}), shared_task_kwargs={"classes": _CLASSES}
-    )
-    mean_nll = next(task for task in classifier._tasks if task.name == "mean_weight_regression_nll")
+    classifier = build_unified_module(cfg, sources_cfg, dataset_conf=OmegaConf.create({}))
+    mean_nll = next(task for task in classifier.tasks if task.name == "mean_weight_regression_nll")
     assert isinstance(mean_nll, MeanWeightRegressionTask)
     assert mean_nll.nll is True
     assert mean_nll.beta == pytest.approx(1.0)
@@ -1761,20 +1551,23 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
 
     captured: dict[str, float] = {}
 
-    def _capture(name, value, *args, **kwargs):
-        captured[name] = float(value.item()) if isinstance(value, torch.Tensor) else float(value)
+    def _capture(name: str, value: torch.Tensor, **kwargs: Any) -> None:
+        assert name not in captured, f"{name} is logged more than once in a step"
+        captured[name] = value.item()
 
-    classifier.log = _capture  # type: ignore[method-assign]
+    classifier.log = _capture  # type: ignore[assignment, method-assign]
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
+    assert _view(payload, "2L_Run2").y.shape[0] != _view(payload, "2L_Run3").y.shape[0]
 
     classifier.train()
     classifier.training_step(payload, batch_idx=0)
 
-    assert "train_metrics/total_classification_loss" in captured
-    assert "train_metrics/total_mean_weight_regression_nll_loss" in captured
-    assert "train_metrics/loss" in captured
+    # the loss of the step is the mean over the events of both sources, the logged losses only add up to it if they are too
+    classification = captured["train_metrics/total_classification_loss"]
+    weight_regression = captured["train_metrics/total_mean_weight_regression_nll_loss"]
+    assert captured["train_metrics/loss"] == pytest.approx(classification + 0.05 * weight_regression)
 
 
 def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
@@ -1786,7 +1579,6 @@ def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
         OmegaConf.create(_model_config(tasks=tasks)),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     ).eval()
 
     backbone = module.model
@@ -1799,16 +1591,10 @@ def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:
 
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("val")))
-    src_name, src_batch = iter_combined_batch(payload)[0]
-    view = unpack_source_batch(
-        src_batch,
-        source_name=src_name,
-        source_id=_NAME_TO_SID[src_name],
-        source_name_index=_NAME_TO_IDX[src_name],
-    )
+    view = _view(payload)
 
     with torch.no_grad():
-        out = module(view.inputs, source_ids=view.source_ids, source_name=view.source_name)
+        out = module(view.inputs)
 
     assert out["weight_reg"].shape == (view.y.shape[0], len(_CLASSES))
     assert torch.isfinite(out["weight_reg"]).all()
@@ -1829,7 +1615,6 @@ def test_attached_embedding_residual_warns_about_probe_clipping(sources_cfg: dic
             OmegaConf.create(_model_config(tasks=tasks)),
             sources_cfg,
             dataset_conf=OmegaConf.create({}),
-            shared_task_kwargs={"classes": _CLASSES},
         )
 
     assert "detach_embedding_residual" in caplog.text
@@ -1846,7 +1631,6 @@ def test_detached_embedding_residual_does_not_warn(sources_cfg: dict, caplog) ->
             OmegaConf.create(_model_config(tasks=tasks)),
             sources_cfg,
             dataset_conf=OmegaConf.create({}),
-            shared_task_kwargs={"classes": _CLASSES},
         )
 
     assert "detach_embedding_residual" not in caplog.text
@@ -1866,7 +1650,6 @@ def test_configure_gradient_clipping_zero_is_an_unconditional_noop(
         OmegaConf.create(_model_config(tasks=_detach_weight_tasks())),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
     assert module._probe_param_ids  # the custom path would otherwise be skipped anyway
 
@@ -1906,7 +1689,7 @@ def test_binned_mean_head_names_a_class_whose_weights_sum_to_zero(
     from seesawml.utils.helpers import get_hash_key
 
     monkeypatch.setenv("ANALYSIS_ML_RESULTS_DIR", str(tmp_path))
-    dataset_conf = OmegaConf.create({"sources": [{"id": sid, "name": name} for name, sid in _NAME_TO_SID.items()]})
+    dataset_conf = OmegaConf.create({"sources": [{"id": idx, "name": name} for name, idx in _NAME_TO_IDX.items()]})
     hash_key = get_hash_key(dataset_conf, to_hash=True)
 
     (tmp_path / "mc_class_weights").mkdir()
@@ -1917,7 +1700,7 @@ def test_binned_mean_head_names_a_class_whose_weights_sum_to_zero(
         "inverse_labels": dict(enumerate(_CLASSES)),
         "w_quantiles": {k: [-1.0, 1.0] for k in range(n_classes)},
     }
-    for name in _NAME_TO_SID:
+    for name in _NAME_TO_IDX:
         dump_pickle(str(tmp_path / "mc_class_weights" / f"{name}_{hash_key}.p"), blob)
 
     weight_head = {
@@ -1930,4 +1713,4 @@ def test_binned_mean_head_names_a_class_whose_weights_sum_to_zero(
     cfg = OmegaConf.create(_multi_task_cfg([weight_head]))
 
     with pytest.raises(ValueError, match=r"'ttH_cc' \(index 0\) has non-positive or non-finite Z"):
-        build_unified_module(cfg, sources_cfg, dataset_conf=dataset_conf, shared_task_kwargs={"classes": _CLASSES})
+        build_unified_module(cfg, sources_cfg, dataset_conf=dataset_conf)

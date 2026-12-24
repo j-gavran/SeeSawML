@@ -1,25 +1,133 @@
-"""Tests for `seesawml.models.attention.attention.layers`."""
+"""Tests for `seesawml.models.attention.layers`, on the triton kernel with CUDA and on the math kernel without."""
 
 from __future__ import annotations
 
+from itertools import accumulate
+
 import pytest
 import torch
-from seesawml.models.attention.attend import build_adjacency_mask
 from seesawml.models.attention.layers import (
-    Attention,
     ClassAttention,
     CrossAttention,
     VarlenAttention,
     VarlenCrossAttention,
-    _AttentionBase,
 )
 
-HAS_CUDA = torch.cuda.is_available()
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _cu_seqlens(*bounds: int) -> torch.Tensor:
+    return torch.tensor(bounds, dtype=torch.int32, device=DEVICE)
+
+
+def _attention_of_one_sample(
+    layer: VarlenAttention | ClassAttention | VarlenCrossAttention,
+    x: torch.Tensor,
+    context: torch.Tensor,
+    bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """`softmax(q k^T scale + bias) v` with the weights of `layer`, for `x` `(Nq, D)` and `context` `(Nk, D)`."""
+    context_norm = layer.context_norm if isinstance(layer, VarlenCrossAttention) else layer.norm
+    x, context = layer.norm(x), context_norm(context)
+
+    split = (layer.heads, layer.dim_head)
+    q = layer.to_q(x).unflatten(-1, split).transpose(0, 1)  # (H, Nq, D_head)
+    k, v = (t.unflatten(-1, split).transpose(0, 1) for t in layer.to_kv(context).chunk(2, dim=-1))
+    if layer.attend.qk_norm:
+        q, k = layer.attend.q_norm(q), layer.attend.k_norm(k)
+
+    logits = q @ k.transpose(-1, -2) * layer.scale
+    if bias is not None:
+        logits = logits + bias
+
+    out = (logits.softmax(dim=-1) @ v).transpose(0, 1).flatten(1)
+    if layer.gated:
+        out = out * torch.sigmoid(layer.to_gate(x))
+
+    return layer.to_out(out)
+
+
+class TestPackedLayersMatchTheDefinition:
+    """The output and the gradients of a pack equal those of its samples one by one, empty ones included."""
+
+    @staticmethod
+    def _check(
+        layer: VarlenAttention | ClassAttention | VarlenCrossAttention,
+        out: torch.Tensor,
+        samples: list[torch.Tensor],
+        inputs: list[torch.Tensor],
+    ) -> None:
+        reference = torch.cat(samples)
+        torch.testing.assert_close(out, reference, atol=1e-5, rtol=1e-5)
+
+        leaves = [*inputs, *layer.parameters()]
+        weight = torch.randn_like(out)
+        grads = torch.autograd.grad((out * weight).sum(), leaves)
+        expected = torch.autograd.grad((reference * weight).sum(), leaves)
+        for grad, expected_grad in zip(grads, expected, strict=True):
+            torch.testing.assert_close(grad, expected_grad, atol=1e-4, rtol=1e-4)
+
+    @pytest.mark.parametrize("gated", [False, True], ids=["plain", "gated"])
+    @pytest.mark.parametrize("qk_norm_type", [None, "RMSNorm"])
+    @pytest.mark.parametrize("with_bias", [False, True], ids=["no-bias", "bias"])
+    def test_self_attention(self, with_bias: bool, qk_norm_type: str | None, gated: bool) -> None:
+        torch.manual_seed(0)
+        lens = [6, 3, 0, 1]
+        layer = VarlenAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type, gated=gated)
+        layer.to(DEVICE)
+        x = torch.randn(10, 32, device=DEVICE, requires_grad=True)
+        bias = torch.randn(4, 2, 6, 6, device=DEVICE, requires_grad=True) if with_bias else None
+
+        out = layer(x, _cu_seqlens(0, 6, 9, 9, 10), 6, bias=bias)
+
+        samples = []
+        for b, x_b in enumerate(x.split(lens)):
+            bias_b = None if bias is None else bias[b, :, : lens[b], : lens[b]]
+            samples.append(_attention_of_one_sample(layer, x_b, x_b, bias_b))
+
+        self._check(layer, out, samples, [x] if bias is None else [x, bias])
+
+    @pytest.mark.parametrize("gated", [False, True], ids=["plain", "gated"])
+    @pytest.mark.parametrize("qk_norm_type", [None, "RMSNorm"])
+    @pytest.mark.parametrize("n_cls", [1, 3])
+    @pytest.mark.parametrize("lens", [[6, 3, 0, 1], [5], [0, 0]], ids=["pack", "one-event", "no-particles"])
+    def test_class_attention(self, lens: list[int], n_cls: int, qk_norm_type: str | None, gated: bool) -> None:
+        """The class tokens are keys as well, so they have something to read in an event without particles."""
+        torch.manual_seed(0)
+        layer = ClassAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type, gated=gated)
+        layer.to(DEVICE)
+        cls = torch.randn(len(lens), n_cls, 32, device=DEVICE, requires_grad=True)
+        main = torch.randn(sum(lens), 32, device=DEVICE, requires_grad=True)
+        cu_seqlens = _cu_seqlens(*accumulate(lens, initial=0))
+
+        out = layer(cls, main, cu_seqlens, max(lens))
+
+        samples = []
+        for cls_b, main_b in zip(cls, main.split(lens), strict=True):
+            samples.append(_attention_of_one_sample(layer, cls_b, torch.cat([cls_b, main_b]), None))
+
+        self._check(layer, out.flatten(0, 1), samples, [cls, main])
+
+    @pytest.mark.parametrize("qk_norm_type", [None, "RMSNorm"])
+    def test_cross_attention(self, qk_norm_type: str | None) -> None:
+        torch.manual_seed(0)
+        lens_q, lens_k = [2, 2, 2], [3, 0, 5]
+        layer = VarlenCrossAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type).to(DEVICE)
+        x = torch.randn(6, 32, device=DEVICE, requires_grad=True)
+        context = torch.randn(8, 32, device=DEVICE, requires_grad=True)
+
+        out = layer(x, context, _cu_seqlens(0, 2, 4, 6), _cu_seqlens(0, 3, 3, 8), 2, 5)
+
+        samples = []
+        for x_b, context_b in zip(x.split(lens_q), context.split(lens_k), strict=True):
+            samples.append(_attention_of_one_sample(layer, x_b, context_b, None))
+
+        self._check(layer, out, samples, [x, context])
 
 
 class TestAttentionBase:
     def test_has_expected_submodules(self) -> None:
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0)
+        layer = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0)
         assert hasattr(layer, "to_q")
         assert hasattr(layer, "to_kv")
         assert hasattr(layer, "to_out")
@@ -27,57 +135,14 @@ class TestAttentionBase:
         assert hasattr(layer, "norm")  # pre_norm=True default
 
     def test_no_prenorm_has_no_norm_attr(self) -> None:
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, pre_norm=False)
+        layer = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0, pre_norm=False)
         assert not hasattr(layer, "norm")
-
-    def test_abstract_requires_attend_cls(self) -> None:
-        """Instantiating `_AttentionBase` directly fails without `_attend_cls`."""
-        with pytest.raises(AttributeError):
-            _AttentionBase(dim=16, heads=2, dim_head=8, dropout=0.0)
-
-
-class TestAttention:
-    def test_self_attention_shape(self) -> None:
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(2, 5, 16)
-        out = layer(x)
-        assert out.shape == x.shape
-
-    def test_cross_attention_shape(self) -> None:
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(2, 3, 16)
-        ctx = torch.randn(2, 7, 16)
-        out = layer(x, context=ctx)
-        assert out.shape == x.shape
-
-    def test_mask_respected(self) -> None:
-        torch.manual_seed(0)
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(1, 4, 16)
-        valid = torch.tensor([[True, True, False, False]])
-        mask = build_adjacency_mask(valid, valid, Nq=4)
-        out_masked = layer(x, mask=mask)
-        out_plain = layer(x)
-        assert not torch.allclose(out_masked, out_plain)
-
-    def test_bias_changes_output(self) -> None:
-        torch.manual_seed(0)
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(1, 4, 16)
-        bias = torch.randn(1, 2, 4, 4)
-        torch.testing.assert_close(layer(x), layer(x))  # determinism
-        assert not torch.allclose(layer(x), layer(x, bias=bias))
-
-    def test_qk_norm_forward(self) -> None:
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, qk_norm_type="RMSNorm").eval()
-        out = layer(torch.randn(1, 4, 16))
-        assert out.shape == (1, 4, 16)
 
 
 class TestGatedAttention:
     def test_gated_creates_gate_projection(self) -> None:
-        gated = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True)
-        plain = Attention(dim=16, heads=2, dim_head=8, dropout=0.0)
+        gated = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True)
+        plain = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0)
         assert hasattr(gated, "to_gate")
         assert not hasattr(plain, "to_gate")
 
@@ -85,70 +150,28 @@ class TestGatedAttention:
         """With `to_gate` zeroed the gate score is sigmoid(0) = 0.5 everywhere,
         and since `to_out` has no bias the output is exactly half the ungated one."""
         torch.manual_seed(0)
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
+        layer = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).to(DEVICE).eval()
         torch.nn.init.zeros_(layer.to_gate.weight)
-        x = torch.randn(2, 5, 16)
-        out_gated = layer(x)
+        x, cu = torch.randn(10, 16, device=DEVICE), _cu_seqlens(0, 5, 10)
+        out_gated = layer(x, cu, 5)
         layer.gated = False
-        out_plain = layer(x)
+        out_plain = layer(x, cu, 5)
         torch.testing.assert_close(out_gated, 0.5 * out_plain)
 
     def test_gate_changes_output(self) -> None:
         torch.manual_seed(0)
-        layer = Attention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
-        x = torch.randn(2, 5, 16)
-        out_gated = layer(x)
+        layer = VarlenAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).to(DEVICE).eval()
+        x, cu = torch.randn(10, 16, device=DEVICE), _cu_seqlens(0, 5, 10)
+        out_gated = layer(x, cu, 5)
         layer.gated = False
-        out_plain = layer(x)
+        out_plain = layer(x, cu, 5)
         assert not torch.allclose(out_gated, out_plain)
-
-    def test_gated_class_attention_shape(self) -> None:
-        layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
-        cls = torch.randn(2, 3, 16)
-        main = torch.randn(2, 7, 16)
-        assert layer(cls, context=main).shape == cls.shape
 
     def test_gated_cross_attention_shape(self) -> None:
         layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
         x = torch.randn(2, 3, 16)
         ctx = torch.randn(2, 7, 16)
         assert layer(x, ctx).shape == x.shape
-
-    @pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
-    def test_gated_varlen_shape(self) -> None:
-        layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0, gated=True).to("cuda").eval()
-        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        x = torch.randn(8, 32, device="cuda")
-        assert layer(x, cu, 5).shape == (8, 32)
-
-
-class TestClassAttention:
-    def test_output_shape_matches_cls_tokens(self) -> None:
-        layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        cls = torch.randn(2, 1, 16)
-        main = torch.randn(2, 5, 16)
-        out = layer(cls, context=main)
-        assert out.shape == cls.shape
-
-    def test_works_with_n_cls_greater_than_one(self) -> None:
-        layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        cls = torch.randn(2, 3, 16)
-        main = torch.randn(2, 7, 16)
-        out = layer(cls, context=main)
-        assert out.shape == cls.shape
-
-    def test_mask_respected(self) -> None:
-        torch.manual_seed(0)
-        layer = ClassAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        cls = torch.randn(1, 1, 16)
-        main = torch.randn(1, 4, 16)
-        # n_cls=1, Nk = n_cls + N = 5
-        cls_valid = torch.ones(1, 1, dtype=torch.bool)
-        full_valid_k = torch.cat([cls_valid, torch.tensor([[True, True, False, False]])], dim=1)
-        mask = build_adjacency_mask(cls_valid, full_valid_k, Nq=1)
-        out_masked = layer(cls, context=main, mask=mask)
-        out_plain = layer(cls, context=main)
-        assert not torch.allclose(out_masked, out_plain)
 
 
 class TestCrossAttention:
@@ -169,47 +192,18 @@ class TestCrossAttention:
         out = layer(x, ctx)
         assert out.shape == x.shape
 
-    def test_mask_respected(self) -> None:
+    def test_a_masked_key_does_not_count(self) -> None:
         torch.manual_seed(0)
         layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
         x = torch.randn(1, 2, 16)
         ctx = torch.randn(1, 4, 16)
-        valid_k = torch.tensor([[True, True, False, False]])
-        mask = build_adjacency_mask(None, valid_k, Nq=2)
-        out_masked = layer(x, ctx, mask=mask)
-        out_plain = layer(x, ctx)
-        assert not torch.allclose(out_masked, out_plain)
+        mask = torch.tensor([False, False, True, True]).view(1, 1, 1, 4)
+        torch.testing.assert_close(layer(x, ctx, mask=mask), layer(x, ctx[:, :2]))
+        assert not torch.allclose(layer(x, ctx, mask=mask), layer(x, ctx))
 
 
-@pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
-class TestVarlenAttention:
-    def test_output_shape(self) -> None:
-        layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
-        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        x = torch.randn(8, 32, device="cuda")
-        out = layer(x, cu, 5)
-        assert out.shape == (8, 32)
-
-    def test_output_shape_with_bias(self) -> None:
-        layer = VarlenAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
-        cu = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        x = torch.randn(8, 32, device="cuda")
-        bias = torch.randn(2, 2, 5, 5, device="cuda")
-        out = layer(x, cu, 5, bias=bias)
-        assert out.shape == (8, 32)
-
-
-@pytest.mark.skipif(not HAS_CUDA, reason="varlen requires CUDA")
 class TestVarlenCrossAttention:
     def test_has_separate_context_norm(self) -> None:
         layer = VarlenCrossAttention(dim=32, heads=2, dim_head=16, dropout=0.0, pre_norm=True)
         assert hasattr(layer, "context_norm")
-
-    def test_output_shape(self) -> None:
-        layer = VarlenCrossAttention(dim=32, heads=2, dim_head=16, dropout=0.0).to("cuda").eval()
-        cu_q = torch.tensor([0, 2, 5], dtype=torch.int32, device="cuda")
-        cu_k = torch.tensor([0, 3, 8], dtype=torch.int32, device="cuda")
-        x = torch.randn(5, 32, device="cuda")
-        ctx_tokens = torch.randn(8, 32, device="cuda")
-        out = layer(x, ctx_tokens, cu_q, cu_k, 3, 5)
-        assert out.shape == (5, 32)
+        assert layer.norm is not layer.context_norm

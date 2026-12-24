@@ -20,19 +20,12 @@ from seesawml.monitoring.tracker_tasks import (
     PerSourceSignificanceTrackerTask,
     SignificanceTrackerTask,
 )
-from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask, build_trackers
+from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask
 from seesawml.registry import TRACKER_REGISTRY, register_tracker
+from seesawml.training.batch import SourceBatchView
 from sklearn.metrics import roc_auc_score, roc_curve
 
-
-class _View:
-    def __init__(self, y: torch.Tensor, source_id: int = 0, w: torch.Tensor | None = None):
-        self.y = y
-        self.w = torch.ones_like(y, dtype=torch.float32) if w is None else w.to(torch.float32)
-        self.source_ids = torch.full_like(y, source_id, dtype=torch.long)
-        # per-source trackers slice on source_name_indices, not source_ids
-        self.source_name_indices = torch.full_like(y, source_id, dtype=torch.long)
-
+from tests.views import make_view
 
 # shared signal-group config for the significance / rejection tracker tests
 _SIG_CLASSES = ["sig", "bkg0", "bkg1"]
@@ -81,7 +74,7 @@ def test_builder_missing_kind_raises() -> None:
         builder.build()
 
 
-def test_build_trackers_helper_accepts_extras() -> None:
+def test_builder_builds_a_tracker_registered_later() -> None:
     @register_tracker
     class _DummyTracker(TrackerTask):
         kind = "_DummyForBuilderTest"
@@ -100,7 +93,7 @@ def test_build_trackers_helper_accepts_extras() -> None:
             self._n = 0
 
     try:
-        trackers = build_trackers({"d": {"kind": "_DummyForBuilderTest"}})
+        trackers = TrackerBuilder({"d": {"kind": "_DummyForBuilderTest"}}).build()
         assert len(trackers) == 1
     finally:
         del TRACKER_REGISTRY["_DummyForBuilderTest"]
@@ -113,7 +106,7 @@ def test_binary_roc_lifecycle() -> None:
 
     for _ in range(3):
         logits = torch.randn(16, 1)
-        view = _View(y=torch.randint(0, 2, (16,), dtype=torch.long))
+        view = make_view(y=torch.randint(0, 2, (16,), dtype=torch.long))
         tracker.update(logits, view)
 
     metrics = tracker.compute()
@@ -130,7 +123,7 @@ def test_binary_roc_takes_bf16_logits() -> None:
     tracker.reset()
 
     logits = torch.randn(32, 1).to(torch.bfloat16)
-    view = _View(y=torch.randint(0, 2, (32,), dtype=torch.long))
+    view = make_view(y=torch.randint(0, 2, (32,), dtype=torch.long))
     tracker.update(logits, view)
 
     metrics = tracker.compute()
@@ -143,7 +136,7 @@ def test_binary_confusion_matrix_accuracy() -> None:
 
     # Always predict positive => accuracy = pos_rate
     logits = torch.full((10, 1), 5.0)  # sigmoid -> ~1
-    view = _View(y=torch.tensor([1] * 7 + [0] * 3))
+    view = make_view(y=torch.tensor([1] * 7 + [0] * 3))
     tracker.update(logits, view)
 
     acc = float(tracker.compute()["accuracy"])
@@ -158,7 +151,7 @@ def test_multiclass_trackers_accept_logits() -> None:
     cm_t = MulticlassConfusionMatrixTrackerTask(n_classes=n)
 
     logits = torch.randn(20, n)
-    view = _View(y=torch.randint(0, n, (20,), dtype=torch.long))
+    view = make_view(y=torch.randint(0, n, (20,), dtype=torch.long))
 
     for tracker in (acc_t, auroc_t, cm_t):
         tracker.reset()
@@ -172,7 +165,7 @@ def test_plot_writes_file_when_enabled(tmp_path) -> None:
 
     tracker = BinaryROCTrackerTask(name="t", plot=True)
     logits = torch.randn(64, 1)
-    view = _View(y=torch.randint(0, 2, (64,), dtype=torch.long))
+    view = make_view(y=torch.randint(0, 2, (64,), dtype=torch.long))
 
     tracker.reset()
     tracker.update(logits, view)
@@ -185,7 +178,7 @@ def test_plot_writes_file_when_enabled(tmp_path) -> None:
 def test_plot_disabled_writes_nothing(tmp_path) -> None:
     tracker = BinaryROCTrackerTask(name="t", plot=False)
     logits = torch.randn(8, 1)
-    view = _View(y=torch.randint(0, 2, (8,), dtype=torch.long))
+    view = make_view(y=torch.randint(0, 2, (8,), dtype=torch.long))
 
     tracker.reset()
     tracker.update(logits, view)
@@ -304,7 +297,7 @@ def test_significance_tracker_emits_only_integrated() -> None:
     )
     t.reset()
     for _ in range(3):
-        t.update(torch.randn(64, 3), _View(y=torch.randint(0, 3, (64,), dtype=torch.long)))
+        t.update(torch.randn(64, 3), make_view(y=torch.randint(0, 3, (64,), dtype=torch.long)))
 
     metrics = t.compute()
     assert set(metrics) == {"integrated_grp"}
@@ -332,13 +325,13 @@ def test_significance_excludes_classes_outside_configured_group(tracker_cls) -> 
     weights = torch.ones(6)
 
     baseline = tracker_cls(signal_groups=groups, classes=classes, n_bins=4)
-    baseline.update(logits, _View(y=labels, w=weights))
+    baseline.update(logits, make_view(y=labels, w=weights))
     baseline_metrics = baseline.compute()
 
     with_other = tracker_cls(signal_groups=groups, classes=classes, n_bins=4)
     with_other.update(
         torch.cat([logits, torch.tensor([[10.0, 0.0, -8.0]])]),
-        _View(y=torch.cat([labels, torch.tensor([2])]), w=torch.cat([weights, torch.tensor([1.0e30])])),
+        make_view(y=torch.cat([labels, torch.tensor([2])]), w=torch.cat([weights, torch.tensor([1.0e30])])),
     )
     with_other_metrics = with_other.compute()
 
@@ -363,7 +356,7 @@ def test_background_rejection_tracker_emits_rej_only() -> None:
     t = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
     t.reset()
     for _ in range(3):
-        t.update(torch.randn(64, 3), _View(y=torch.randint(0, 3, (64,), dtype=torch.long)))
+        t.update(torch.randn(64, 3), make_view(y=torch.randint(0, 3, (64,), dtype=torch.long)))
 
     metrics = t.compute()
     assert metrics
@@ -379,7 +372,7 @@ def test_background_rejection_fractional_working_point_label() -> None:
         signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False, working_points=[0.99, 0.995]
     )
     t.reset()
-    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+    t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
     assert set(t.compute()) == {"rej_eff99_grp", "rej_eff99p5_grp"}
 
@@ -394,7 +387,7 @@ def test_multiclass_auroc_ovo_matches_sklearn() -> None:
 
     t = MulticlassAUROCTrackerTask(n_classes=k, multi_class="ovo")
     t.reset()
-    t.update(logits, _View(y=y))
+    t.update(logits, make_view(y=y))
     value = t.compute()["auroc"]
 
     probs = torch.softmax(logits, dim=-1).numpy()
@@ -415,12 +408,12 @@ def test_list_states_keep_their_chunks_on_the_cpu() -> None:
     logits[torch.arange(n), y] += 1.0
 
     reference = MulticlassAUROCTrackerTask(n_classes=k)
-    reference.update(logits, _View(y=y))
+    reference.update(logits, make_view(y=y))
 
     tracker = MulticlassAUROCTrackerTask(n_classes=k).cuda()
     for start in range(0, n, 100):
         rows = slice(start, start + 100)
-        tracker.update(logits[rows].cuda(), _View(y=y[rows].cuda()))
+        tracker.update(logits[rows].cuda(), make_view(y=y[rows].cuda()))
 
     for state in ("_probs_chunks", "_target_chunks", "_weight_chunks"):
         chunks = getattr(tracker, state)
@@ -436,7 +429,7 @@ def test_multiclass_auroc_ovo_skips_when_classes_missing() -> None:
     torch.manual_seed(0)
     t = MulticlassAUROCTrackerTask(n_classes=4, multi_class="ovo")
     t.reset()
-    t.update(torch.randn(64, 4), _View(y=torch.randint(0, 3, (64,), dtype=torch.long)))  # class 3 absent
+    t.update(torch.randn(64, 4), make_view(y=torch.randint(0, 3, (64,), dtype=torch.long)))  # class 3 absent
 
     assert t.compute() == {}
 
@@ -452,7 +445,7 @@ def test_multiclass_accuracy_micro_is_plain_top1() -> None:
     macro = MulticlassAccuracyTrackerTask(n_classes=3)
     for t in (micro, macro):
         t.reset()
-        t.update(logits, _View(y=y))
+        t.update(logits, make_view(y=y))
 
     top1 = (logits.argmax(dim=-1) == y).float().mean().item()
     assert micro.compute()["accuracy"].item() == pytest.approx(top1)
@@ -467,7 +460,7 @@ def test_background_rejection_default_working_points() -> None:
     torch.manual_seed(0)
     t = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
     t.reset()
-    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+    t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
     assert set(t.compute()) == {"rej_eff30_grp", "rej_eff50_grp", "rej_eff70_grp", "rej_eff85_grp"}
 
@@ -489,7 +482,7 @@ def test_background_rejection_custom_working_points(
         working_points=[0.5, 0.77, 0.99],
     )
     t.reset()
-    t.update(torch.randn(256, 3), _View(y=torch.randint(0, 3, (256,), dtype=torch.long)))
+    t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
     metrics = t.compute()
     assert set(metrics) == {f"rej_eff50_{suffix}", f"rej_eff77_{suffix}", f"rej_eff99_{suffix}"}
@@ -511,7 +504,7 @@ def test_background_rejection_working_point_matches_manual_rejection() -> None:
     logits = torch.randn(4000, 3)
     y = torch.randint(0, 3, (4000,), dtype=torch.long)
     logits[torch.arange(4000), y] += 1.5  # make the classes separable, so rejection is finite
-    t.update(logits, _View(y=y))
+    t.update(logits, make_view(y=y))
 
     value = t.compute()["rej_eff77_grp"]
 
@@ -549,7 +542,7 @@ def test_per_source_background_rejection_per_source_keys() -> None:
     t = PerSourceBackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
     t.reset()
     for sid in (0, 1):
-        t.update(torch.randn(80, 3), _View(y=torch.randint(0, 3, (80,), dtype=torch.long), source_id=sid))
+        t.update(torch.randn(80, 3), make_view(y=torch.randint(0, 3, (80,), dtype=torch.long), source_index=sid))
 
     metrics = t.compute()
     assert any(k.endswith("_source_0") for k in metrics)
@@ -560,7 +553,7 @@ def test_rejection_single_class_source_emits_nothing(tmp_path) -> None:
     t = PerSourceBackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=True)
     t.reset()
     # source 0 has only background classes -> in_play is single-class, no ROC
-    t.update(torch.randn(64, 3), _View(y=torch.randint(1, 3, (64,), dtype=torch.long), source_id=0))
+    t.update(torch.randn(64, 3), make_view(y=torch.randint(1, 3, (64,), dtype=torch.long), source_index=0))
 
     assert t.compute() == {}
     t.plot(str(tmp_path), postfix="x")
@@ -693,7 +686,7 @@ def _run_auroc_plot(tracker: TrackerTask, n_classes: int, save_dir) -> None:
     """Update, compute and plot one epoch of random logits into `save_dir`."""
     torch.manual_seed(0)
     logits = torch.randn(64, n_classes)
-    view = _View(y=torch.randint(0, n_classes, (64,), dtype=torch.long))
+    view = make_view(y=torch.randint(0, n_classes, (64,), dtype=torch.long))
 
     tracker.reset()
     tracker.update(logits, view)
@@ -756,7 +749,7 @@ def test_bkg_rej_plot_written_for_fractional_working_points(tmp_path) -> None:
     assert (tmp_path / "bkg_rej_vs_sig_eff_curve_wp.pdf").exists()
 
 
-def _prior_dominated_batch() -> tuple[torch.Tensor, _View]:
+def _prior_dominated_batch() -> tuple[torch.Tensor, SourceBatchView]:
     """Composed logits `log(Y_k p(x|k))` with class totals `Y = [2, 198]`.
 
     Each event has `p(x|true class) = 0.9`. The plain argmax picks class 1 everywhere, the prior-free
@@ -765,7 +758,7 @@ def _prior_dominated_batch() -> tuple[torch.Tensor, _View]:
     totals = torch.tensor([2.0, 198.0])
     likelihood = torch.tensor([[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]])
     logits = torch.log(totals * likelihood)
-    view = _View(y=torch.tensor([0, 0, 1, 1]), w=torch.tensor([1.0, 1.0, 99.0, 99.0]))
+    view = make_view(y=torch.tensor([0, 0, 1, 1]), w=torch.tensor([1.0, 1.0, 99.0, 99.0]))
     return logits, view
 
 
@@ -778,8 +771,8 @@ def test_confusion_matrix_remove_priors_decides_on_the_likelihood() -> None:
 
     tracker = MulticlassConfusionMatrixTrackerTask(n_classes=2, plot=True)
     tracker.remove_priors = True
-    tracker.update(logits[:2], _View(y=view.y[:2], w=view.w[:2]))
-    tracker.update(logits[2:], _View(y=view.y[2:], w=view.w[2:]))
+    tracker.update(logits[:2], make_view(y=view.y[:2], w=view.w[:2]))
+    tracker.update(logits[2:], make_view(y=view.y[2:], w=view.w[2:]))
     assert float(tracker.compute()["accuracy"]) == pytest.approx(1.0)
 
     assert tracker._plot_cache is not None
@@ -792,7 +785,7 @@ def test_confusion_matrix_remove_priors_decides_on_the_likelihood() -> None:
 def test_confusion_matrix_remove_priors_needs_a_positive_class_total() -> None:
     tracker = MulticlassConfusionMatrixTrackerTask(n_classes=2)
     tracker.remove_priors = True
-    tracker.update(torch.zeros(2, 2), _View(y=torch.tensor([0, 1]), w=torch.tensor([1.0, -1.0])))
+    tracker.update(torch.zeros(2, 2), make_view(y=torch.tensor([0, 1]), w=torch.tensor([1.0, -1.0])))
 
     with pytest.raises(ValueError, match="positive summed weight"):
         tracker.compute()
@@ -810,7 +803,7 @@ def test_auroc_remove_priors_plots_the_prior_free_scores() -> None:
     np.testing.assert_allclose(y_pred, [[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]], rtol=1e-6)
 
 
-def _mirrored_sources() -> list[tuple[torch.Tensor, _View]]:
+def _mirrored_sources() -> list[tuple[torch.Tensor, SourceBatchView]]:
     """Composed logits of two sources with mirrored class totals, `Y = [2, 198]` and `Y = [198, 2]`.
 
     Each event has `p(x|true class) = 0.9`. With the totals of its own source removed every event is
@@ -820,10 +813,10 @@ def _mirrored_sources() -> list[tuple[torch.Tensor, _View]]:
     likelihood = torch.tensor([[0.9, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.9]])
     y = torch.tensor([0, 0, 1, 1])
 
-    batches: list[tuple[torch.Tensor, _View]] = []
+    batches: list[tuple[torch.Tensor, SourceBatchView]] = []
     for source_id, totals in enumerate((torch.tensor([2.0, 198.0]), torch.tensor([198.0, 2.0]))):
         # two events per class, each with half of its class total
-        batches.append((torch.log(totals * likelihood), _View(y=y, source_id=source_id, w=totals[y] / 2.0)))
+        batches.append((torch.log(totals * likelihood), make_view(y=y, source_index=source_id, w=totals[y] / 2.0)))
 
     return batches
 
@@ -878,7 +871,7 @@ def test_per_source_remove_priors_skips_a_source_without_a_class(name: str) -> N
     (logits, view), _ = _mirrored_sources()
     tracker.update(logits, view)
     # the second source holds class 0 only, it has no total to remove for class 1
-    tracker.update(logits[:2], _View(y=view.y[:2], source_id=1, w=view.w[:2]))
+    tracker.update(logits[:2], make_view(y=view.y[:2], source_index=1, w=view.w[:2]))
 
     keys = set(tracker.compute())
     assert keys
@@ -959,7 +952,7 @@ def test_rejection_at_efficiency_takes_the_first_crossing() -> None:
 def test_binary_roc_weighted_auroc_matches_sklearn() -> None:
     scores, is_signal, weights = _weighted_toy()
     logits = torch.logit(torch.tensor(1.0 / (1.0 + np.exp(-scores)), dtype=torch.float64)).float().unsqueeze(-1)
-    view = _View(y=torch.tensor(is_signal.astype(np.int64)), w=torch.tensor(weights))
+    view = make_view(y=torch.tensor(is_signal.astype(np.int64)), w=torch.tensor(weights))
 
     weighted = BinaryROCTrackerTask(weighted=True)
     weighted.update(logits, view)
@@ -980,7 +973,7 @@ def test_multiclass_auroc_weighted_ovr_matches_sklearn() -> None:
     weights = torch.tensor(rng.uniform(0.1, 3.0, n))
 
     tracker = MulticlassAUROCTrackerTask(n_classes=3, weighted=True)
-    tracker.update(logits, _View(y=y, w=weights))
+    tracker.update(logits, make_view(y=y, w=weights))
     probs = torch.softmax(logits, dim=-1).numpy()
 
     expected = roc_auc_score(y.numpy(), probs, multi_class="ovr", average="macro", sample_weight=weights.numpy())
@@ -993,7 +986,7 @@ def test_background_rejection_uses_the_weights() -> None:
     y = torch.tensor(np.concatenate([np.zeros(n), np.ones(n), 2 * np.ones(n)]).astype(np.int64))
     logits = torch.randn(3 * n, 3) + 1.5 * torch.nn.functional.one_hot(y, 3)
     weights = torch.tensor(rng.uniform(0.1, 5.0, 3 * n))
-    view = _View(y=y, w=weights)
+    view = make_view(y=y, w=weights)
 
     weighted = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, weighted=True)
     weighted.update(logits, view)

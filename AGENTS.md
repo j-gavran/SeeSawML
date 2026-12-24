@@ -26,8 +26,8 @@ flags are in `docs/start/run.md`, variables in `docs/start/environment.md`.
 - State your assumptions. If the request has several readings or something is unclear, name
   exactly what and ask. Do not pick one silently.
 - If a simpler approach exists, say so and push back.
-- Physics assumptions fail silently: momentum units (MeV or GeV), negative event weights, padded
-  objects behind a mask. Check them in the code, do not assume them.
+- Physics assumptions fail silently: momentum units (MeV or GeV), negative event weights. Check
+  them in the code, do not assume them.
 
 ## 2. Simplicity first
 
@@ -89,14 +89,14 @@ A strong check lets you work alone. "Make it work" needs constant clarification.
 - Numpy-style docstrings, one line in imperative mood with single backticks. A `Parameters` block
   only when the signature is not enough. No semicolons or em dashes.
 - Comments are short and say why. Tensor shapes go inline:
-  `f = one_hot.mean(dim=0)  # (n_experts,)`.
+  `lens = cu_seqlens[1:] - cu_seqlens[:-1]  # (B,)`.
 - Python files are plain ASCII: write `sigma` or `->`, not Greek letters or arrows.
 - One module, one job.
 
 ## Before saying done
 
 - Tests cover the edges that bite: one source vs many, a modality with no objects, a batch of one,
-  padded vs varlen layout, zero and negative weights.
+  zero and negative weights.
 - New tests go in `tests/<area>/`. A new test file must be added to the matrix in
   `.gitlab/.ci-test.yaml`, or CI never runs it.
 - Document in `docs/` what a user can see: new or changed behaviour, config keys, commands and

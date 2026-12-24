@@ -15,7 +15,7 @@ from seesawml.training.optimizers import split_no_decay_param_groups
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from torch import nn
 
-from tests.training.test_tthcc_signal_training import _CLASSES, _model_config, _sources_config
+from tests.training.test_tthcc_signal_training import _model_config, _sources_config
 
 
 class _Backbone(nn.Module):
@@ -154,7 +154,6 @@ def _module(sources_cfg: dict, training: dict) -> UnifiedLightningModule:
         OmegaConf.create(cfg),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
 

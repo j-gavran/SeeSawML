@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -7,9 +8,11 @@ from seesawml.models.dnn import DNN, DNNConfig
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
+from seesawml.models.model_builder import compile_backbone
 from seesawml.models.tasks.base import Task
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.registry import BACKBONE_REGISTRY, ensure_backbones_registered
+from seesawml.training.batch import ModalityInputs, ModelInputs
 from torch import nn
 
 DIM = 16
@@ -32,8 +35,8 @@ def _make_model(composer: Composer | None = None, **settings: Any) -> DNN:
     return DNN(tasks=tasks, model_config=DNNConfig(**settings), composer=composer)
 
 
-def _make_batch(batch: int = BATCH) -> dict[str, dict[str, torch.Tensor]]:
-    return {"events": {"x0": torch.randn(batch), "x1": torch.randn(batch)}}
+def _make_batch(batch: int = BATCH) -> ModelInputs:
+    return ModelInputs({"events": ModalityInputs({"x0": torch.randn(batch), "x1": torch.randn(batch)})})
 
 
 class _Shift(nn.Module):
@@ -43,8 +46,9 @@ class _Shift(nn.Module):
         super().__init__()
         self.shift = shift
 
-    def forward(self, batch: dict[str, dict[str, torch.Tensor]]) -> dict[str, dict[str, torch.Tensor]]:
-        return {"events": {**batch["events"], "x0": batch["events"]["x0"] + self.shift}}
+    def forward(self, batch: ModelInputs) -> ModelInputs:
+        columns = batch.modalities["events"].columns
+        return ModelInputs({"events": ModalityInputs({**columns, "x0": columns["x0"] + self.shift})})
 
 
 def test_dnn_is_registered() -> None:
@@ -123,7 +127,7 @@ def test_residual_carries_the_embedding_past_a_dead_block(residual: bool) -> Non
     model(batch)
 
     if residual:
-        torch.testing.assert_close(seen[0], model.embedder.encode(batch["events"]))
+        torch.testing.assert_close(seen[0], model.embedder.encode(batch.modalities["events"].columns))
     else:
         torch.testing.assert_close(seen[0], torch.zeros_like(seen[0]))
 
@@ -149,16 +153,16 @@ def test_the_scaler_of_the_source_is_applied() -> None:
     model = _make_model(composer).eval()
 
     batch = _make_batch()
-    shifted = {"events": {**batch["events"], "x0": batch["events"]["x0"] + 100.0}}
+    shifted = _Shift(100.0)(batch)
 
-    run3 = model(batch, source_name="run3")["classification"]
-    torch.testing.assert_close(run3, model(shifted, source_name="run2")["classification"])
+    run3 = model(replace(batch, source_name="run3"))["classification"]
+    torch.testing.assert_close(run3, model(replace(shifted, source_name="run2"))["classification"])
 
-    with pytest.raises(RuntimeError, match=r"pass `source_name=...`"):
+    with pytest.raises(RuntimeError, match="set `source_name` in the batch"):
         model(batch)
 
     with pytest.raises(RuntimeError, match="No nn_scaler for source_name='run4'"):
-        model(batch, source_name="run4")
+        model(replace(batch, source_name="run4"))
 
 
 def test_the_standardizer_puts_the_continuous_columns_on_one_scale() -> None:
@@ -188,9 +192,25 @@ def test_the_standardizer_puts_the_continuous_columns_on_one_scale() -> None:
     torch.testing.assert_close(standardized[:, 1:5], columns[:, 1:5])
 
     # so the model does not see the units: the same momentum in GeV gives the same logits
-    in_gev = {**events, "pt": events["pt"] * 1.0e-3}
-    logits = model({"events": events}, source_name="src")["classification"]
-    torch.testing.assert_close(model({"events": in_gev}, source_name="src")["classification"], logits)
+    in_mev = ModelInputs({"events": ModalityInputs(events)}, source_name="src")
+    in_gev = ModelInputs({"events": ModalityInputs({**events, "pt": events["pt"] * 1.0e-3})}, source_name="src")
+    logits = model(in_mev)["classification"]
+    torch.testing.assert_close(model(in_gev)["classification"], logits)
+
+
+@pytest.mark.usefixtures("compiler_settings")
+def test_compile_keeps_the_options_of_the_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A flat model reads no packed stream, so the settings of the packed models do not apply."""
+    model = _make_model()
+
+    # record the kwargs instead of compiling
+    compile_kwargs: dict[str, Any] = {}
+    monkeypatch.setattr(model, "compile", lambda **kwargs: compile_kwargs.update(kwargs))
+
+    compile_backbone(model, {"fullgraph": True, "dynamic": False}, recompile_limit=8)
+
+    assert compile_kwargs == {"fullgraph": True, "dynamic": False}
+    assert torch._dynamo.config.optimize_ddp is True
 
 
 def test_a_setup_the_dnn_cannot_read_is_refused() -> None:

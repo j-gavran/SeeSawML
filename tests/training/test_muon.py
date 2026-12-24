@@ -10,14 +10,20 @@ from conftest import ttHcc2L
 from omegaconf import OmegaConf
 from seesawml.models.tasks.base import Head
 from seesawml.training.lr_schedulers import WSDScheduler
-from seesawml.training.optimizers import BatchedMuon, MuonAdamW, get_optimizer, split_no_decay_param_groups
+from seesawml.training.optimizers import (
+    BatchedMuon,
+    MuonAdamW,
+    _plan_stacks,
+    get_optimizer,
+    split_no_decay_param_groups,
+)
 from seesawml.training.train import _train_run
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from torch import nn
 
 from tests.training.test_finetune_pipeline import _full_cfg, _latest_ckpt
 from tests.training.test_pretrained import _config
-from tests.training.test_tthcc_signal_training import _CLASSES, _model_config, _sources_config
+from tests.training.test_tthcc_signal_training import _model_config, _sources_config
 
 
 class _Model(nn.Module):
@@ -134,7 +140,7 @@ class TestMuonParamGroups:
 # BatchedMuon
 # ---------------------------------------------------------------------------
 
-# square, tall and wide twice each, so every shape makes a batch of two, and the thin shapes of the ParT heads
+# square, tall and wide, and the thin shapes of the ParT heads, which get padding in the stack of the larger ones
 _SHAPES = [(8, 8), (8, 8), (16, 8), (16, 8), (8, 16), (8, 16), (8, 2), (2, 8)]
 
 # both run the Newton-Schulz iteration in bf16, each about 2% from an fp64 run of it (measured on CPU and GPU)
@@ -191,6 +197,11 @@ class TestBatchedMuon:
                 ref_change = ref - start
                 difference = float((new - start - ref_change).norm() / ref_change.norm())
                 assert difference < _BF16_RTOL, f"shape {tuple(ref.shape)}, step {step}: {difference:.3e}"
+
+    def test_a_shape_joins_a_larger_stack_while_the_padding_is_cheap(self) -> None:
+        # the few small matrices fill up a stack, the many of (256, 256) would add too much padding to the first one
+        shapes = tuple(torch.Size(shape) for shape in [(1024, 256), (8, 8), (2, 8), (8, 2), *[(256, 256)] * 200])
+        assert _plan_stacks(shapes) == [((256, 1024), [0]), ((256, 256), [*range(4, 204), 1, 2, 3])]
 
     def test_state_loads_from_torch_muon(self) -> None:
         reference, batched = _matrices("cpu"), _matrices("cpu")
@@ -357,7 +368,6 @@ def _module(sources_cfg: dict, optimizer_name: str = "Muon") -> UnifiedLightning
         OmegaConf.create(cfg),
         sources_cfg,
         dataset_conf=OmegaConf.create({}),
-        shared_task_kwargs={"classes": _CLASSES},
     )
 
 

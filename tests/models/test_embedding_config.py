@@ -5,10 +5,9 @@ embedding pipeline reads at construction time:
 
   * `FieldSpec` shape, defaults, immutability
   * Transform / kind constant sets are non-overlapping and self-consistent
-  * `DenseTokenStream` / `VarlenTokenStream` / `SideTokens` defaults & `batch_size`
+  * `VarlenTokenStream` / `SideTokens` defaults & `batch_size`
   * pytree round-trip for the dataclass-as-tensor-container path (needed for
     `torch.compile` / `vmap`)
-  * `is_tracing()` returns False outside tracing contexts
   * `build_field_spec` validation paths and wiring of piecewise / periodic
     specs (including the source-bins overlay)
 """
@@ -26,12 +25,10 @@ from seesawml.models.embeddings.config import (
     PIECEWISE_TRANSFORMS,
     TRANSFORMS,
     VARIABLE_KINDS,
-    DenseTokenStream,
     FieldSpec,
     SideTokens,
     VarlenTokenStream,
     build_field_spec,
-    is_tracing,
 )
 from seesawml.models.embeddings.periodic import PeriodicSpec
 from seesawml.models.embeddings.piecewise import PiecewiseSpec
@@ -97,16 +94,8 @@ def test_field_spec_is_hashable() -> None:
 
 
 # -----------------------------------------------------------------------------
-# DenseTokenStream / VarlenTokenStream / SideTokens
+# VarlenTokenStream / SideTokens
 # -----------------------------------------------------------------------------
-
-
-def _toy_dense_stream(B: int = 2, N: int = 3, D: int = 4) -> DenseTokenStream:
-    return DenseTokenStream(
-        tokens=torch.zeros(B, N, D),
-        valid=torch.ones(B, N, dtype=torch.bool),
-        modality_ids=torch.zeros(B, N, dtype=torch.long),
-    )
 
 
 def _toy_varlen_stream(lens: Sequence[int] = (2, 1, 3), D: int = 4) -> VarlenTokenStream:
@@ -121,32 +110,13 @@ def _toy_varlen_stream(lens: Sequence[int] = (2, 1, 3), D: int = 4) -> VarlenTok
     )
 
 
-def test_dense_stream_batch_size() -> None:
-    s = _toy_dense_stream(B=5)
-    assert s.batch_size == 5
-
-
 def test_varlen_stream_batch_size() -> None:
     s = _toy_varlen_stream(lens=[2, 1, 3, 0])
     assert s.batch_size == 4
 
 
-def test_dense_stream_defaults() -> None:
-    s = _toy_dense_stream()
-    assert s.layout == "dense"
-    assert s.known_max_seqlen == 0
-    assert s.kinematics is None
-    assert s.has_kin is None
-    assert s.side is None
-    assert s.source_ids is None
-    assert s.source_name_indices is None
-
-
 def test_varlen_stream_defaults() -> None:
     s = _toy_varlen_stream()
-    assert s.layout == "varlen"
-    assert s.kinematics is None
-    assert s.has_kin is None
     assert s.side is None
 
 
@@ -158,21 +128,6 @@ def test_side_tokens_default_slices() -> None:
 # -----------------------------------------------------------------------------
 # pytree registration
 # -----------------------------------------------------------------------------
-
-
-def test_dense_stream_pytree_round_trip() -> None:
-    """`tree_flatten` / `tree_unflatten` must reproduce the dataclass losslessly so
-    `torch.compile` / `vmap` can treat it as a tensor container.
-    """
-    s = _toy_dense_stream(B=2, N=3, D=4)
-    s.known_max_seqlen = 3
-    leaves, spec = pytree.tree_flatten(s)
-    restored = pytree.tree_unflatten(leaves, spec)
-    assert isinstance(restored, DenseTokenStream)
-    assert restored.batch_size == 2
-    torch.testing.assert_close(restored.tokens, s.tokens)
-    assert restored.layout == "dense"
-    assert restored.known_max_seqlen == 3
 
 
 def test_varlen_stream_pytree_round_trip() -> None:
@@ -196,22 +151,14 @@ def test_side_tokens_pytree_round_trip() -> None:
     assert restored.slices == {"cls": (0, 1), "events": (1, 3)}
 
 
-def test_pytree_can_map_over_dense_stream() -> None:
+def test_pytree_can_map_over_a_stream() -> None:
     """`tree_map` over a stream should hit every tensor leaf."""
-    s = _toy_dense_stream(B=2, N=3, D=4)
+    s = _toy_varlen_stream(lens=[1, 2, 3])
+    s.tokens = torch.randn_like(s.tokens)
     doubled = pytree.tree_map(lambda x: x * 2 if isinstance(x, torch.Tensor) else x, s)
-    # all tensor leaves got *2
     torch.testing.assert_close(doubled.tokens, s.tokens * 2)
-
-
-# -----------------------------------------------------------------------------
-# is_tracing
-# -----------------------------------------------------------------------------
-
-
-def test_is_tracing_returns_false_outside_tracing() -> None:
-    """Sanity-check: at module-import time we are not tracing."""
-    assert is_tracing() is False
+    assert torch.equal(doubled.cu_seqlens, s.cu_seqlens * 2)
+    assert doubled.max_seqlen == s.max_seqlen
 
 
 # -----------------------------------------------------------------------------
@@ -354,8 +301,8 @@ def test_build_field_spec_non_quantile_ignores_bins_per_source() -> None:
 # -----------------------------------------------------------------------------
 
 
-def test_dense_stream_with_nested_side_round_trips_via_pytree() -> None:
-    """A dataclass-in-dataclass: DenseTokenStream.side is a SideTokens. Both
+def test_varlen_stream_with_nested_side_round_trips_via_pytree() -> None:
+    """A dataclass-in-dataclass: VarlenTokenStream.side is a SideTokens. Both
     levels are registered as pytrees, so flatten/unflatten must reproduce the
     full nested structure. This matters for `torch.compile`.
     """
@@ -364,32 +311,14 @@ def test_dense_stream_with_nested_side_round_trips_via_pytree() -> None:
         modality_ids=torch.zeros(2, 1, dtype=torch.long),
         slices={"cls": (0, 1)},
     )
-    s = DenseTokenStream(
-        tokens=torch.zeros(2, 3, 4),
-        valid=torch.ones(2, 3, dtype=torch.bool),
-        modality_ids=torch.zeros(2, 3, dtype=torch.long),
-        side=side,
-        known_max_seqlen=3,
-    )
+    s = _toy_varlen_stream(lens=[2, 1])
+    s.side = side
     leaves, spec = pytree.tree_flatten(s)
     restored = pytree.tree_unflatten(leaves, spec)
-    assert isinstance(restored, DenseTokenStream)
+    assert isinstance(restored, VarlenTokenStream)
     assert isinstance(restored.side, SideTokens)
     torch.testing.assert_close(restored.side.tokens, side.tokens)
     assert restored.side.slices == {"cls": (0, 1)}
-
-
-def test_varlen_stream_with_source_ids_round_trips_via_pytree() -> None:
-    """`source_ids` and `source_name_indices` are optional tensor fields - they
-    must be carried through flatten/unflatten without losing identity."""
-    sids = torch.tensor([0, 1, 0], dtype=torch.long)
-    s = _toy_varlen_stream(lens=[2, 1, 3])
-    s.source_ids = sids
-    s.source_name_indices = sids
-    leaves, spec = pytree.tree_flatten(s)
-    restored = pytree.tree_unflatten(leaves, spec)
-    torch.testing.assert_close(restored.source_ids, sids)
-    torch.testing.assert_close(restored.source_name_indices, sids)
 
 
 def test_field_spec_value_equality() -> None:
@@ -419,30 +348,3 @@ def test_build_field_spec_categorical_with_extras_propagates() -> None:
     )
     assert spec.transform == "none"
     assert spec.cardinalities_per_source == {"ttH": 5}
-
-
-def test_dense_stream_pytree_leaves_carry_all_tensors() -> None:
-    """`tree_flatten` should emit exactly the configured leaf fields (tokens,
-    valid, modality_ids, kinematics, has_kin, side, ..., source_ids, source_name_indices, layout)."""
-    s = _toy_dense_stream()
-    s.source_ids = torch.tensor([0, 1])
-    leaves, _ = pytree.tree_flatten(s)
-    # tokens, valid, mids, source_ids should be in leaves
-    found_tensors = [l for l in leaves if isinstance(l, torch.Tensor)]
-    # at minimum the 3 required tensors + source_ids
-    assert len(found_tensors) >= 4
-
-
-def test_dense_stream_with_kinematics_round_trip() -> None:
-    """Kinematics is an optional `(B, N, 4)` tensor - if present it must round-trip."""
-    s = DenseTokenStream(
-        tokens=torch.zeros(2, 3, 4),
-        valid=torch.ones(2, 3, dtype=torch.bool),
-        modality_ids=torch.zeros(2, 3, dtype=torch.long),
-        kinematics=torch.arange(24, dtype=torch.float32).reshape(2, 3, 4),
-        has_kin=torch.ones(2, 3, dtype=torch.bool),
-    )
-    leaves, spec = pytree.tree_flatten(s)
-    restored = pytree.tree_unflatten(leaves, spec)
-    torch.testing.assert_close(restored.kinematics, s.kinematics)
-    torch.testing.assert_close(restored.has_kin, s.has_kin)

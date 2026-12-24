@@ -37,7 +37,7 @@ Once the environment variables are set, the virtual environment is created autom
 After successfully setting all the environment variables, you should get the following output every time you source the setup script:
 
 ```
-Setting up ML environment with uv (Python 3.12, torch-cu130)
+Setting up ML environment with uv (Python 3.12, torch-cu132)
 
                              Welcome to
   _____                  _____                      __  __   _
@@ -66,8 +66,8 @@ Repository: https://gitlab.cern.ch/ijs-f9-ljubljana/SeeSawML
 
 Python  3.12.11
 PyTorch
-  Version: 2.14.1+cu130
-  CUDA:    13.0
+  Version: 2.16.0+cu132
+  CUDA:    13.2
   GPU:     NVIDIA GeForce RTX 4090
 
 Use `track -p <PORT>` to start the MLFlow UI

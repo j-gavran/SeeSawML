@@ -53,7 +53,7 @@ sources:
         PileWriterProcessor:
           n_piles: 32
           default_chunk_shape: 128
-          # each event keeps its own number of objects, packed without padding, for `layout: varlen` of the dataset
+          # each event keeps its own number of objects, packed without padding, as the models read them
           varlen: true
           append: true # the loaders of the files write into the same piles
           # each event goes to the piles of fold eventNumber % 10, in $ANALYSIS_ML_DATA_DIR/<name>/fold_<k>

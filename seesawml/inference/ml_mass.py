@@ -5,41 +5,35 @@ from torch import nn
 
 
 class FixedMlMassInferenceWrapper(nn.Module):
-    """Adapter that sets the `mlmass` column of the flat input X.
+    """Set the `mlmass` column of the event input to a constant, so that the graph holds the mass hypothesis.
 
-    The ONNX wrapper's signature is `forward(X, *Xs)` where `X` is the
-    row-wise concatenation of every flat modality's columns. This adapter
-    overwrites the configured column in `X` with a constant before calling
-    the inner wrapper, baking the mass hypothesis into the ONNX graph.
+    Parameters
+    ----------
+    inner : nn.Module
+        The wrapper of the model, whose first input is the `(1, F)` event input.
+    event_columns : Sequence[str]
+        The columns of the event input. The first name that contains `mlmass`, in any case, is the one to set.
+    ml_mass : float
+        The mass hypothesis in GeV.
     """
 
     ml_mass_value: torch.Tensor
 
-    def __init__(
-        self,
-        inner: nn.Module,
-        ml_mass_feature_idx: int,
-        ml_mass: float,
-    ) -> None:
+    def __init__(self, inner: nn.Module, event_columns: Sequence[str], ml_mass: float) -> None:
         super().__init__()
         self.inner = inner
-        self.ml_mass_feature_idx = int(ml_mass_feature_idx)
+        self.column = self._find_column(event_columns)
         self.register_buffer("ml_mass_value", torch.tensor(float(ml_mass), dtype=torch.float32))
 
-    def forward(self, X: torch.Tensor, *Xs: torch.Tensor) -> torch.Tensor:
+    @staticmethod
+    def _find_column(event_columns: Sequence[str]) -> int:
+        for i, name in enumerate(event_columns):
+            if "mlmass" in name.lower():
+                return i
+
+        raise ValueError(f"`inference.ml_mass` needs an event column with `mlmass` in its name, got {event_columns}.")
+
+    def forward(self, X: torch.Tensor, *Xs: torch.Tensor) -> tuple[torch.Tensor, ...]:
         out = X.clone()
-        out[:, self.ml_mass_feature_idx] = self.ml_mass_value.to(X.dtype)
+        out[:, self.column] = self.ml_mass_value.to(X.dtype)
         return self.inner(out, *Xs)
-
-
-def find_ml_mass_column_idx(flat_columns: Sequence[str]) -> int | None:
-    """Return the global index of the `mlmass` column inside the concatenated flat X tensor.
-
-    Matches case-insensitive substring `"mlmass"` so column names like
-    `mlmass`, `MLmass`, `mlmass_GeV` all resolve. Returns ``None`` when no
-    flat column contains the substring.
-    """
-    for i, name in enumerate(flat_columns):
-        if "mlmass" in name.lower():
-            return i
-    return None

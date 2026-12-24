@@ -21,6 +21,9 @@ from tests.training.test_e2e_pipeline import _experiment_cfg
 from tests.training.test_pretrained import _FIELD_FUSER, _config, _with_jets_like_objects, _with_objects
 from tests.training.test_tthcc_signal_training import _CLASSES, _sources_config
 
+# the test data has no fields of whole jets, so these event fields take the place of the `objects` fields
+_OBJECT_FIELDS = {"jet_energy": "met", "jet_pt": "mll", "jet_eta": "nbjets", "jet_phi": "metphi", "jet_mass": "ncjets"}
+
 
 def _training(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     training: dict[str, Any] = {
@@ -70,6 +73,19 @@ def _full_cfg(
     return OmegaConf.create(cfg)
 
 
+def _pretrained_cfg(root_data_dir: Path) -> DictConfig:
+    """The training of the pretrained model, with the `objects` embedder declared first."""
+    model_cfg = _with_objects(_config())
+    for field in model_cfg["embedders"]["objects"]["fields"]:
+        field["name"] = _OBJECT_FIELDS[field["name"]]
+
+    cfg = _full_cfg(root_data_dir, model_cfg, run_name="pretrained")
+    for source in cfg.dataset_config.sources:
+        source.collate.modalities.objects = list(_OBJECT_FIELDS.values())
+
+    return cfg
+
+
 def _latest_ckpt(ckpt_dir: Path) -> Path:
     ckpts = sorted(ckpt_dir.glob("*.ckpt"))
     assert ckpts, f"no .ckpt files under {ckpt_dir}"
@@ -113,9 +129,8 @@ def test_finetune_train_resume_and_guard(
     root_data_dir = Path(tthcc_2l.root_data_dir)
     args = argparse.Namespace()
 
-    # 1. the pretrained model: a jet-level `objects` embedder declared first, plain training
-    pretrained_cfg = _with_objects(_config())
-    _train_run(_full_cfg(root_data_dir, pretrained_cfg, run_name="pretrained"), args)
+    # 1. the pretrained model, plain training
+    _train_run(_pretrained_cfg(root_data_dir), args)
     pretrained_ckpt = _latest_ckpt(models_dir / "checkpoints" / "pretrained")
     pretrained_state = _state(pretrained_ckpt)
 
@@ -131,7 +146,12 @@ def test_finetune_train_resume_and_guard(
     pretrained = {
         "path": str(pretrained_ckpt),
         "transfer": ["main_encoder", "pool", "query_combiner"],
-        "embedder_map": {"jets": {"from": "objects", "fields": {"jet_e": "jet_energy"}}},
+        "embedder_map": {
+            "jets": {
+                "from": "objects",
+                "fields": {"jet_e": "met", "jet_pt": "mll", "jet_eta": "nbjets", "jet_phi": "metphi"},
+            }
+        },
     }
     finetune_training = {
         "optimizer": {"optimizer_name": "AdamW", "optimizer_params": {"lr": 1.0e-3, "no_decay_1d": True}},
@@ -174,7 +194,7 @@ def test_finetune_train_resume_and_guard(
     assert not _equal_under(pretrained_state, state, "model.heads.")
     # the mapped row and encoder came along, and were free to move at their scale
     assert state["model.composer.embedders.jets.field_embed.encoders.jet_e.weight"].shape == (
-        pretrained_state["model.composer.embedders.objects.field_embed.encoders.jet_energy.weight"].shape
+        pretrained_state["model.composer.embedders.objects.field_embed.encoders.met.weight"].shape
     )
 
     # 3. resuming the finetune run keeps `pretrained` in the config and does not apply it again

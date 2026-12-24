@@ -152,7 +152,7 @@ def resolve_z_per_source_class(
 ) -> tuple[list[str], list[list[float]], list[list[bool]]]:
     """Resolve `Z_sk = E[W|source=s,K=k]` without pooling sources.
 
-    Rows follow yaml-order unique source names, matching the `source_name_indices`
+    Rows follow yaml-order unique source names, matching the `source_index`
     convention. A source may omit classes: those elements get the neutral placeholder
     `1.0` and `False` in the validity mask. Observed elements must be finite and `> 0`.
     """

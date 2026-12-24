@@ -3,11 +3,9 @@ import math
 import torch
 from torch import nn
 
-from seesawml.models.components.activations import get_activation
-
 
 class StackedLinear(nn.Module):
-    def __init__(self, in_features: int, out_features: int, channels: int, expand_first: bool = False) -> None:
+    def __init__(self, in_features: int, out_features: int, channels: int) -> None:
         """Efficient implementation of linear layers for ensembles of networks.
 
         Parameters
@@ -18,8 +16,6 @@ class StackedLinear(nn.Module):
             Number of output features.
         channels : int
             Number of linear layers (channels) to stack.
-        expand_first : bool, optional
-            Whether to expand the input tensor along the first dimension, by default False.
 
         References
         ----------
@@ -30,7 +26,6 @@ class StackedLinear(nn.Module):
         self.in_features = in_features
         self.out_features = out_features
         self.channels = channels
-        self.expand_first = expand_first
 
         self.weight = nn.Parameter(torch.empty((channels, out_features, in_features)))
         self.bias = nn.Parameter(torch.empty((channels, out_features)))
@@ -49,9 +44,6 @@ class StackedLinear(nn.Module):
         return f"in_features={self.in_features}, out_features={self.out_features}, channels={self.channels}"
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.expand_first:
-            x = x.unsqueeze(0).expand(self.channels, -1, -1)
-
         ensemble = torch.baddbmm(self.bias[:, None, :], x, self.weight.transpose(1, 2))
 
         return ensemble  # (channels, batch, out)
@@ -110,48 +102,3 @@ class StackedLayerNorm(nn.Module):
             return x
 
         return x * self.weight + self.bias
-
-
-class StackedLinearBlock(nn.Module):
-    def __init__(
-        self,
-        in_features: int,
-        out_features: int,
-        channels: int,
-        act: str | None,
-        dropout: float = 0.0,
-        use_layernorm: bool = False,
-        residual: bool = False,
-    ) -> None:
-        super().__init__()
-        self.linear = StackedLinear(in_features, out_features, channels)
-        self.act = get_activation(act)
-
-        self.use_dropout = dropout > 0.0
-        if self.use_dropout:
-            self.dropout = nn.Dropout(dropout)
-
-        self.use_layernorm = use_layernorm
-
-        if self.use_layernorm:
-            self.norm = StackedLayerNorm(in_features, channels)
-
-        self.residual = residual and (in_features == out_features)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.residual:
-            identity = x
-
-        if self.use_layernorm:
-            x = self.norm(x)
-
-        x = self.linear(x)
-        x = self.act(x)
-
-        if self.use_dropout:
-            x = self.dropout(x)
-
-        if self.residual:
-            x = x + identity
-
-        return x

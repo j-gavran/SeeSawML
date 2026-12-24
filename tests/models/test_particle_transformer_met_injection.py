@@ -1,8 +1,8 @@
 """MET token-injection path: unit + integration tests.
 
 Covers `METFeatureEmbedder` and `METInjector` plus the
-`ParticleTransformer._inject_met` wiring on the dense (non-varlen)
-path, configured via the standalone `particle_attention.met_injection`
+`ParticleTransformer._inject_met` wiring on the packed stream,
+configured via the standalone `particle_attention.met_injection`
 block. The pairwise-channel path is exercised separately in
 `test_particle_transformer_met_varlen.py`.
 """
@@ -27,12 +27,15 @@ from seesawml.models.attention.particle_attention.met import (
     METParticleFeatureCalculator,
 )
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.training.batch import ModelInputs
 
-CAPS = {"jets": 4, "electrons": 2, "muons": 2}
+from tests.models.test_particle_transformer_varlen import _make_varlen_batch
+
 FIELDS_PER_OBJ = {"jets": "jet", "electrons": "el", "muons": "mu"}
 
 
@@ -95,23 +98,6 @@ def test_met_feature_embedder_shape() -> None:
     assert torch.isfinite(out).all()
 
 
-def test_met_feature_embedder_with_padding_mask() -> None:
-    """Padded slots are excluded from BN statistics but the forward
-    still produces valid outputs at all positions."""
-    emb = METFeatureEmbedder(input_dim=3, embed_dims=(8, 8), output_dim=4).train()
-    features = torch.randn(2, 5, 3)
-    mask = torch.tensor(
-        [
-            [False, False, False, True, True],  # 3 valid, 2 padded
-            [False, False, True, True, True],  # 2 valid, 3 padded
-        ],
-        dtype=torch.bool,
-    )
-    out = emb(features, mask=mask)
-    assert out.shape == (2, 5, 4)
-    assert torch.isfinite(out).all()
-
-
 def test_met_feature_embedder_always_ends_with_linear() -> None:
     """The trunk ends on a `Linear`, even when `embed_dims[-1] == output_dim`.
 
@@ -132,7 +118,7 @@ def test_met_feature_embedder_always_ends_with_linear() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Integration: ParticleTransformer with MET token injection (dense path)
+# Integration: ParticleTransformer with MET token injection
 # ---------------------------------------------------------------------------
 
 
@@ -160,14 +146,7 @@ def _make_model(*, injection_mode: str | None, dim: int = 16) -> ParticleTransfo
     }
     embedders["events"] = _make_events_embedder(dim)
 
-    composer = Composer(
-        embedders=embedders,
-        dim=dim,
-        expected_max_tokens=dict(CAPS),
-        add_cls=True,
-        n_registers=0,
-        needs_kinematics=False,
-    )
+    composer = Composer(embedders=embedders, dim=dim, add_cls=False)
 
     specs = [
         ParticleFeatureSpec(
@@ -207,8 +186,6 @@ def _make_model(*, injection_mode: str | None, dim: int = 16) -> ParticleTransfo
         ff_block_variant="SwiGLU",
         norm_type="RMSNorm",
         qk_norm_type="RMSNorm",
-        talking_heads=False,
-        sdp_backend={"enable_math": True},
     )
     attn_config = AttentionEncoderConfig(block=attn_block, depth=1)
 
@@ -219,40 +196,17 @@ def _make_model(*, injection_mode: str | None, dim: int = 16) -> ParticleTransfo
         tasks=[task],
         model_config=model_config,
         composer=composer,
-        stream_fuser=None,
-        use_varlen=False,
+        pooling_config=PoolingConfig(kind="cross"),  # its logits read the particles
     ).eval()
 
 
-def _make_dense_batch(seed: int = 0, B: int = 2) -> dict[str, dict[str, torch.Tensor]]:
-    torch.manual_seed(seed)
-    batch: dict[str, dict[str, torch.Tensor]] = {}
-    for name, short in FIELDS_PER_OBJ.items():
-        cap = CAPS[name]
-        pt = torch.rand(B, cap) * 100.0 + 1.0
-        eta = torch.randn(B, cap) * 2.0
-        phi = torch.rand(B, cap) * 2.0 * math.pi - math.pi
-        energy = pt * torch.cosh(eta)
-        # All slots valid so the test exercises real differences post-injection.
-        valid = torch.ones(B, cap, dtype=torch.bool)
-        batch[name] = {
-            f"{short}_pt": pt,
-            f"{short}_eta": eta,
-            f"{short}_phi": phi,
-            f"{short}_e": energy,
-            "valid": valid,
-        }
-    batch["events"] = {
-        "met": torch.rand(B) * 100.0,
-        "metphi": torch.rand(B) * 2.0 * math.pi - math.pi,
-    }
-    return batch
+def _make_batch(seed: int = 0, B: int = 2) -> ModelInputs:
+    return _make_varlen_batch(jet_lens=[4] * B, el_lens=[2] * B, mu_lens=[2] * B, seed=seed, with_events=True)
 
 
 def test_met_injection_disabled_constructs() -> None:
-    """No `met_injection` block keeps token-injection off; flag is set."""
+    """No `met_injection` block keeps token-injection off."""
     model = _make_model(injection_mode=None)
-    assert model._inject_met_enabled is False
     assert not hasattr(model, "met_embedder")
     assert not hasattr(model, "met_injector")
     assert not hasattr(model, "met_injection_calculator")
@@ -262,7 +216,6 @@ def test_met_injection_disabled_constructs() -> None:
 def test_met_injection_enabled_constructs(mode: str) -> None:
     """`mode in {add, gate}` instantiates the calculator + embedder + injector."""
     model = _make_model(injection_mode=mode)
-    assert model._inject_met_enabled is True
     assert hasattr(model, "met_injection_calculator")
     assert hasattr(model, "met_embedder")
     assert hasattr(model, "met_injector")
@@ -271,9 +224,9 @@ def test_met_injection_enabled_constructs(mode: str) -> None:
 
 @pytest.mark.parametrize("mode", ["add", "gate"])
 def test_met_injection_forward_runs_and_is_finite(mode: str) -> None:
-    """Full dense forward with MET injection enabled produces finite logits."""
+    """Full forward with MET injection enabled produces finite logits."""
     model = _make_model(injection_mode=mode)
-    batch = _make_dense_batch(seed=1)
+    batch = _make_batch(seed=1)
     with torch.no_grad():
         out = model(batch)
     primary = next(iter(out))
@@ -283,24 +236,20 @@ def test_met_injection_forward_runs_and_is_finite(mode: str) -> None:
 
 
 def test_met_injection_modifies_main_tokens_at_participating_positions() -> None:
-    """`_inject_met` must replace main tokens at participating positions
-    with `original + (gated) met_embedding`. Test by intercepting the
-    pre/post-injection token tensors and asserting the participating
-    positions change while the rest are untouched.
-
-    This is a wiring test: it does not depend on whether CLS pooling sees
-    the modified tokens (which requires a StreamFuser the test does not
-    configure). The end-to-end-finite test covers the full forward.
+    """`_inject_met` must replace every particle token with
+    `original + (gated) met_embedding`. Test by intercepting the
+    pre/post-injection token tensors and asserting each packed token
+    changes: every modality participates and nothing is prepended.
     """
     model = _make_model(injection_mode="add")
-    batch = _make_dense_batch(seed=2)
+    batch = _make_batch(seed=2)
 
     captured: dict[str, torch.Tensor] = {}
     original_inject = model._inject_met
 
-    def spy(stream, kin, met_features, scatter_index=None):
+    def spy(stream, *args):
         captured["pre"] = stream.tokens.clone()
-        new_stream = original_inject(stream, kin, met_features, scatter_index)
+        new_stream = original_inject(stream, *args)
         captured["post"] = new_stream.tokens.clone()
         return new_stream
 
@@ -309,53 +258,20 @@ def test_met_injection_modifies_main_tokens_at_participating_positions() -> None
         model(batch)
 
     pre, post = captured["pre"], captured["post"]
-    diff = (post - pre).abs()
-    # At participating positions (`_scatter_index`) tokens must change.
-    idx = model._scatter_index
-    assert diff[:, idx, :].max().item() > 1e-5, "MET injection did not modify participating tokens"
-    # Non-participating positions (anything outside `idx`) must be unchanged.
-    mask = torch.ones(pre.shape[1], dtype=torch.bool)
-    mask[idx] = False
-    if mask.any():
-        assert diff[:, mask, :].max().item() == 0.0, "MET injection touched non-participating positions"
+    diff = (post - pre).abs()  # (T, D)
+    assert (diff.amax(dim=-1) > 1e-5).all(), "MET injection did not modify every particle token"
 
 
 def test_met_injection_gradients_flow() -> None:
-    """Backward through `_inject_met` populates met_embedder + met_injector grads.
+    """A loss on the logits gives every parameter of `met_embedder` and `met_injector` a finite gradient."""
+    model = _make_model(injection_mode="gate").train()
+    logits = next(iter(model(_make_batch(seed=3)).values()))
+    logits.square().sum().backward()
 
-    Capture the dense stream produced by `_inject_met` and compute a loss
-    directly on its tokens - the default CLS pooling in this test fixture
-    reads the side CLS only, which never sees the main-token injection
-    (StreamFuser is unconfigured), so a loss on the final logits would
-    have zero gradient through the injection path.
-    """
-    model = _make_model(injection_mode="gate")
-    model.train()
-    batch = _make_dense_batch(seed=3)
-
-    captured: dict[str, torch.Tensor] = {}
-    original_inject = model._inject_met
-
-    def grad_spy(stream, kin, met_features, scatter_index=None):
-        new_stream = original_inject(stream, kin, met_features, scatter_index)
-        captured["tokens"] = new_stream.tokens
-        return new_stream
-
-    model._inject_met = grad_spy  # type: ignore[method-assign]
-    model(batch)  # populates captured["tokens"] with the post-injection tokens
-
-    loss = captured["tokens"].sum()
-    loss.backward()
-
-    for pname, p in model.met_embedder.named_parameters():
-        if p.requires_grad:
-            assert p.grad is not None, f"no grad on met_embedder.{pname}"
-            assert torch.isfinite(p.grad).all()
-
-    for pname, p in model.met_injector.named_parameters():
-        if p.requires_grad:
-            assert p.grad is not None, f"no grad on met_injector.{pname}"
-            assert torch.isfinite(p.grad).all()
+    for module in (model.met_embedder, model.met_injector):
+        for name, parameter in module.named_parameters():
+            assert parameter.grad is not None, f"no gradient on {name}"
+            assert torch.isfinite(parameter.grad).all()
 
 
 def test_met_feature_calculator_dim_matches_embedder_input() -> None:

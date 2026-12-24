@@ -26,7 +26,7 @@ Positional `key=value` arguments after the command override any config field wit
 
 !!! example "Override config values"
     ```shell
-    seesawml train model_config.training.max_epochs=50
+    seesawml train training_config.training.max_epochs=50
     seesawml train +experiment_config.run_name=my_run
     seesawml train ~experiment_config.comet_api_key
     ```
@@ -56,7 +56,7 @@ Reads the HDF5 files (or ROOT files if using direct loading) and writes per-sour
 
 Calculate quantile bins for each source.
 
-Required when any field uses a `piecewise` transform. Writes per-source bin arrays alongside the scalers.
+Required when a field uses the `quantile_piecewise` transform. Writes per-source bin arrays alongside the scalers.
 
 ### `seesawml weights`
 
@@ -118,7 +118,7 @@ The display is one panel, redrawn in place. Three of the entries are rates, and 
 |---|---|---|
 | `Speed` | Optimizer steps per second (`it/s`). | Nothing on its own. One step is one batch, so this number changes when you change `batch_size` even though the machine is doing exactly the same work. |
 | `Objects/s` | Samples per second: one per event. | Epoch time. An epoch is a fixed number of objects, so this is the number that tells you how long it will take. |
-| `Tokens/s` | Real tokens per second: the particles, jets, leptons the attention actually runs over. | Throughput. This is the only one that stays comparable across batch sizes, across datasets whose multiplicity differs, and across a padded and a packed run of the same data. |
+| `Tokens/s` | Tokens per second: the particles, jets, leptons the attention runs over. | Throughput. This is the only one that stays comparable across batch sizes and across datasets whose multiplicity differs. |
 
 They convert into each other through the mean number of tokens per object, which is a property of the
 dataset rather than of the run:
@@ -290,7 +290,7 @@ The positional `checkpoint_dir` is the run directory holding the top-k `*.ckpt` 
 
 The ensemble checkpoint is inference-only. `validate` and `test` detect it and rebuild the ensemble automatically when it is set as `backbone_config.checkpoint.load`, and `plot` when it is in `analysis_config.plot.checkpoints`.
 
-`onnx-export` also consumes the ensemble checkpoint directly. The exported graph runs all members and combines them exactly like the Python model, so the C++ side needs no changes.
+`onnx-export` also consumes the ensemble checkpoint directly. The exported graph runs all members and combines them exactly like the Python model, so the C++ side needs no changes. An ensemble cannot be exported with `inference.weight_task`.
 
 !!! note "Averaging is cheap, ensembling is not"
     The averaged model costs the same as a single model at inference. The ensemble runs every member per event, so an ensemble of 5 checkpoints is 5x slower and 5x larger. Try the average first and reach for the ensemble only if it wins in validation.
@@ -320,7 +320,7 @@ of a k-fold training:
 
 ```bash
 seesawml --config-name typeIIseesaw_multiclass_2L onnx-export \
-    --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_2L_fold*"
+    --checkpoints "$ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_2L_fold[0-9]"
 ```
 
 The export uses the `backbone_config.inference` block of the config for all checkpoints, so export one channel at a time.
@@ -342,7 +342,7 @@ its runs, and optionally its ONNX files with their metadata files. Set up rucio 
     setupATLAS && lsetup "rucio 35.6.0"
     seesawml rucio-model-upload --tag TypeII.v4 --revision 1 --rse SIGNET_LOCALGROUPDISK --dry-run \
         --onnx $ANALYSIS_ML_MODELS_DIR/onnx/typeIIseesaw_multiclass_*.onnx \
-        --checkpoints $ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_*_fold*
+        --checkpoints $ANALYSIS_ML_MODELS_DIR/checkpoints/typeIIseesaw_multiclass_*_fold[0-9]
     ```
 
     The tag becomes a container with one container for each model. Each revision of a model is a dataset in it:
@@ -427,7 +427,7 @@ its runs, and optionally its ONNX files with their metadata files. Set up rucio 
 Fill histograms of any inputs and of the model scores, and draw them. The command reads ROOT files,
 HDF5 piles and the other supported formats, and runs one event loop for each stage and each input of the
 [`analysis_config.plot`](../config/analysis.md#plot) block. With checkpoints, it scores the events with the training forward of the checkpoints,
-on the varlen or padded batches of the training. The command reads no other config group: the model, its inputs and
+on batches collated as in the training. The command reads no other config group: the model, its inputs and
 its training split come from the checkpoints.
 
 | Flag | Default | Description |

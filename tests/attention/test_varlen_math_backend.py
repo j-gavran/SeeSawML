@@ -1,0 +1,216 @@
+"""Tests for the plain-torch `math` varlen kernel: pad each sequence, run SDPA with the bias, unpad.
+
+It is the reference kernel, and every backend runs it off CUDA, such as on a CPU and in the ONNX
+export. So it must match a per-sample SDPA loop on every layout a pack can take.
+"""
+
+import pytest
+import torch
+import torch.nn.functional as F
+from seesawml.models.attention.attend import (
+    VARLEN_BACKENDS,
+    _flash_attn_kernel,
+    math_varlen_attention,
+    varlen_attention,
+)
+from seesawml.models.attention.layers import VarlenAttention
+
+H, DIM_HEAD, DIM = 3, 8, 24
+
+requires_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="the triton kernel requires CUDA")
+
+# (query lengths, key lengths, extra bias rows and columns)
+LAYOUTS = [
+    ([3, 0, 4], [3, 0, 4], 0),
+    ([2, 2, 2], [3, 0, 5], 0),
+    ([5], [5], 0),
+    ([5], [5], 2),
+    ([3, 1], [3, 1], 3),
+    ([0], [0], 0),
+    ([2], [0], 0),
+    ([0, 0], [0, 0], 0),
+    ([1, 2], [0, 0], 0),
+]
+LAYOUT_IDS = [
+    "empty-sequence",
+    "cross-without-keys",
+    "one-sequence",
+    "one-sequence-wide-bias",
+    "wide-bias",
+    "one-empty-sequence",
+    "one-sequence-without-keys",
+    "no-tokens",
+    "no-keys",
+]
+
+
+def _cu_seqlens(lengths: list[int], device: torch.device | str = "cpu") -> torch.Tensor:
+    cu = torch.zeros(len(lengths) + 1, dtype=torch.int32, device=device)
+    cu[1:] = torch.tensor(lengths, dtype=torch.int32, device=device).cumsum(0)
+    return cu
+
+
+def _make_inputs(
+    lengths_q: list[int],
+    lengths_k: list[int],
+    extra: int,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Make `q`, `k`, `v` and a bias `extra` rows and columns wider than the longest sequences."""
+    torch.manual_seed(sum(lengths_q) + 3 * sum(lengths_k) + extra)
+    q = torch.randn(sum(lengths_q), H, DIM_HEAD, dtype=dtype, device=device, requires_grad=True)
+    k = torch.randn(sum(lengths_k), H, DIM_HEAD, dtype=dtype, device=device, requires_grad=True)
+    v = torch.randn(sum(lengths_k), H, DIM_HEAD, dtype=dtype, device=device, requires_grad=True)
+    shape = (len(lengths_q), H, max(lengths_q) + extra, max(lengths_k) + extra)
+    bias = torch.randn(shape, dtype=dtype, device=device, requires_grad=True)
+    return q, k, v, bias
+
+
+def _per_sample_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    cu_seqlens_k: torch.Tensor,
+    bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """Run SDPA on each sequence by itself, with zeros for a sequence without keys."""
+    out = q * 0  # keeps the autograd graph when no sequence has keys
+    for b in range(cu_seqlens_q.shape[0] - 1):
+        start_q, stop_q = int(cu_seqlens_q[b]), int(cu_seqlens_q[b + 1])
+        start_k, stop_k = int(cu_seqlens_k[b]), int(cu_seqlens_k[b + 1])
+        if stop_q == start_q or stop_k == start_k:
+            continue
+
+        mask = None if bias is None else bias[b : b + 1, :, : stop_q - start_q, : stop_k - start_k]
+        sample = F.scaled_dot_product_attention(
+            q[start_q:stop_q].transpose(0, 1).unsqueeze(0),
+            k[start_k:stop_k].transpose(0, 1).unsqueeze(0),
+            v[start_k:stop_k].transpose(0, 1).unsqueeze(0),
+            attn_mask=mask,
+            scale=DIM_HEAD**-0.5,
+        )
+        out[start_q:stop_q] = sample[0].transpose(0, 1)
+
+    return out
+
+
+def _gradients(out: torch.Tensor, inputs: list[torch.Tensor], weight: torch.Tensor) -> list[torch.Tensor]:
+    """Return the gradients of `(out * weight).sum()`, with zeros for an input it does not read."""
+    grads = torch.autograd.grad((out * weight).sum(), inputs, allow_unused=True)
+    result = []
+    for grad, tensor in zip(grads, inputs, strict=True):
+        result.append(torch.zeros_like(tensor) if grad is None else grad)
+    return result
+
+
+@pytest.mark.parametrize("with_bias", [False, True], ids=["no-bias", "bias"])
+@pytest.mark.parametrize(("lengths_q", "lengths_k", "extra"), LAYOUTS, ids=LAYOUT_IDS)
+def test_math_kernel_matches_a_per_sample_loop(
+    lengths_q: list[int], lengths_k: list[int], extra: int, with_bias: bool
+) -> None:
+    """The output and the gradients equal SDPA run on each sequence alone, and stay finite."""
+    q, k, v, bias = _make_inputs(lengths_q, lengths_k, extra)
+    cu_q, cu_k = _cu_seqlens(lengths_q), _cu_seqlens(lengths_k)
+    used_bias = bias if with_bias else None
+
+    out = math_varlen_attention(q, k, v, cu_q, cu_k, max(lengths_q), max(lengths_k), DIM_HEAD**-0.5, bias=used_bias)
+    ref = _per_sample_attention(q, k, v, cu_q, cu_k, used_bias)
+    torch.testing.assert_close(out, ref, atol=1e-12, rtol=0)
+
+    inputs = [q, k, v, bias] if with_bias else [q, k, v]
+    weight = torch.randn_like(out)
+    for grad, ref_grad in zip(_gradients(out, inputs, weight), _gradients(ref, inputs, weight), strict=True):
+        assert torch.isfinite(grad).all()
+        torch.testing.assert_close(grad, ref_grad, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("backend", VARLEN_BACKENDS)
+def test_every_backend_runs_the_math_kernel_off_cuda(backend: str) -> None:
+    """Off CUDA no other kernel can run, so every backend gives the `math` result, bias included."""
+    q, k, v, bias = _make_inputs([3, 0, 4], [3, 0, 4], 0, dtype=torch.float32)
+    cu = _cu_seqlens([3, 0, 4])
+
+    out = varlen_attention(q, k, v, cu, cu, 4, 4, DIM_HEAD**-0.5, backend, bias=bias)
+    ref = math_varlen_attention(q, k, v, cu, cu, 4, 4, DIM_HEAD**-0.5, bias=bias)
+    torch.testing.assert_close(out, ref, atol=0, rtol=0)
+
+
+@requires_cuda
+@pytest.mark.parametrize(("lengths_q", "lengths_k"), [([3, 0, 4, 1], [3, 0, 4, 1]), ([2, 2, 2], [3, 0, 5])])
+def test_math_kernel_matches_triton_on_cuda(lengths_q: list[int], lengths_k: list[int]) -> None:
+    """On CUDA the `math` kernel gives the output and the gradients of the triton kernel."""
+    q, k, v, bias = _make_inputs(lengths_q, lengths_k, 1, dtype=torch.float32, device="cuda")
+    cu_q, cu_k = _cu_seqlens(lengths_q, "cuda"), _cu_seqlens(lengths_k, "cuda")
+    args = (q, k, v, cu_q, cu_k, max(lengths_q), max(lengths_k), DIM_HEAD**-0.5)
+
+    out_math = varlen_attention(*args, "math", bias=bias)
+    out_triton = varlen_attention(*args, "triton", bias=bias)
+    torch.testing.assert_close(out_math, out_triton, atol=1e-4, rtol=1e-4)
+
+    weight = torch.randn_like(out_math)
+    grads_math = _gradients(out_math, [q, k, v, bias], weight)
+    grads_triton = _gradients(out_triton, [q, k, v, bias], weight)
+    for grad_math, grad_triton in zip(grads_math, grads_triton, strict=True):
+        assert torch.isfinite(grad_math).all()
+        torch.testing.assert_close(grad_math, grad_triton, atol=1e-4, rtol=1e-4)
+
+
+@requires_cuda
+def test_math_kernel_compiles_in_one_graph() -> None:
+    """A layer on the `math` kernel compiles with `fullgraph` and matches eager on several packs and one sequence."""
+    layer = VarlenAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend="math").cuda()
+
+    torch._dynamo.reset()
+    compiled = torch.compile(layer, fullgraph=True, dynamic=True)
+
+    for lengths in ([3, 0, 4, 1], [2, 5], [6]):
+        torch.manual_seed(len(lengths))
+        x = torch.randn(sum(lengths), DIM, device="cuda")
+        bias = torch.randn(len(lengths), H, max(lengths), max(lengths), device="cuda")
+        cu = _cu_seqlens(lengths, "cuda")
+        torch.testing.assert_close(compiled(x, cu, max(lengths), bias=bias), layer(x, cu, max(lengths), bias=bias))
+
+
+@pytest.mark.parametrize("cross", [False, True], ids=["self", "cross"])
+@pytest.mark.parametrize("backend", [name for name in VARLEN_BACKENDS if name != "cudnn"])
+def test_no_kernel_reads_the_padding_after_the_last_sequence(backend: str, cross: bool) -> None:
+    """A pack with rows after its last sequence gives the output and the gradients of the pack without them.
+
+    Without `cudnn`, which hangs or is missing on some GPUs.
+    """
+    if backend != "math" and not torch.cuda.is_available():
+        pytest.skip("the kernel requires CUDA")
+    if backend == "kernels":
+        try:
+            _flash_attn_kernel()
+        except Exception as err:  # noqa: BLE001 - hub unreachable or no matching build
+            pytest.skip(f"kernels-community/flash-attn2 unavailable: {err}")
+
+    device = "cpu" if backend == "math" else "cuda"
+    dtype = torch.float32 if backend in ("math", "mem_efficient") else torch.bfloat16
+    lengths_k = [3, 1, 4]
+    lengths_q = [2, 2, 2] if cross else lengths_k
+    q, k, v, _ = _make_inputs(lengths_q, lengths_k, 0, dtype, device)
+    cu_q, cu_k = _cu_seqlens(lengths_q, device), _cu_seqlens(lengths_k, device)
+    sizes = (cu_q, cu_k, max(lengths_q), max(lengths_k), DIM_HEAD**-0.5, backend)
+
+    out = varlen_attention(q, k, v, *sizes)
+    weight = torch.randn_like(out)
+    grads = _gradients(out, [q, k, v], weight)
+
+    # values that would show in every output
+    padded = [
+        torch.cat([x.detach(), torch.full_like(x[:1], 1e3).expand(7, -1, -1)]).requires_grad_() for x in (q, k, v)
+    ]
+    q_padded, k_padded, v_padded = padded
+    out_padded = varlen_attention(q_padded, k_padded, v_padded, *sizes)
+    assert out_padded.shape == q_padded.shape and torch.isfinite(out_padded).all()
+    torch.testing.assert_close(out_padded[: len(out)], out)
+
+    # the layers after it give the padding no gradient
+    weight = torch.cat([weight, torch.zeros_like(q_padded[len(out) :])])
+    for grad, exact in zip(_gradients(out_padded, padded, weight), grads, strict=True):
+        torch.testing.assert_close(grad[: len(exact)], exact)
+        assert (grad[len(exact) :] == 0).all()

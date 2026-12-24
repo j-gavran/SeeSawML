@@ -112,7 +112,7 @@ class _FixedLogitsModel(nn.Module):
         self.logits = logits
         self.dummy = nn.Parameter(torch.zeros(1))
 
-    def forward(self, batch, source_ids=None, source_name=None):
+    def forward(self, batch):
         return {task: values.clone() for task, values in self.logits.items()}
 
 

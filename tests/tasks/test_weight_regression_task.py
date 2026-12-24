@@ -15,19 +15,10 @@ import math
 import pytest
 import torch
 from omegaconf import OmegaConf
-from seesawml.models.tasks.base import TASK_REGISTRY, HeadConfig, build_task
+from seesawml.models.tasks.base import TASK_REGISTRY, HeadConfig, TasksBuilder
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 
-
-class _View:
-    """Minimal stand-in for ``SourceBatchView`` exposing ``y`` (long) and ``w`` (float)."""
-
-    def __init__(self, y: torch.Tensor, w: torch.Tensor, source_name_index: int = 0) -> None:
-        self.y = y.long()
-        self.w = w.float()
-        self.inputs: dict = {}
-        self.source_name_indices = torch.full_like(self.y, source_name_index, dtype=torch.long)
-
+from tests.views import make_view
 
 # --------------------------------------------------------------------------------------
 # Registration / basic contract
@@ -121,7 +112,7 @@ def test_loss_is_mse_on_true_class_column_no_standardize() -> None:
     """
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     logits = torch.tensor([[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]])
-    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([1.0, 2.0, 3.0]))
+    view = make_view(y=torch.tensor([0, 1, 0]), w=torch.tensor([1.0, 2.0, 3.0]))
 
     expected = (81.0 + 1444.0 + 2209.0) / 3.0
     loss = task.loss(logits, view)
@@ -140,7 +131,7 @@ def test_loss_is_mse_on_true_class_column_with_standardize() -> None:
     """
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[2.0, 5.0])
     logits = torch.tensor([[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]])
-    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([4.0, 10.0, 6.0]))
+    view = make_view(y=torch.tensor([0, 1, 0]), w=torch.tensor([4.0, 10.0, 6.0]))
 
     expected = (64.0 + 1444.0 + 2209.0) / 3.0
     loss = task.loss(logits, view)
@@ -157,7 +148,7 @@ def test_loss_selects_per_source_z_row() -> None:
         z_source_names=["srcA", "srcB"],
     )
     logits = torch.zeros(2, 2)
-    view = _View(y=torch.tensor([0, 1]), w=torch.tensor([8.0, 20.0]), source_name_index=1)
+    view = make_view(y=torch.tensor([0, 1]), w=torch.tensor([8.0, 20.0]), source_index=1)
     # Source row 1 gives targets [8/4, 20/10] = [2,2], hence MSE from zero = 4.
     assert task.loss(logits, view).item() == pytest.approx(4.0)
 
@@ -175,7 +166,7 @@ def test_per_source_z_loss_and_metrics_do_not_wait_for_the_device(binned_mean: b
         w_bins=[[0.0, 1.0, 2.0, 4.0], [0.0, 1.0, 2.0, 4.0]] if binned_mean else None,
     ).cuda()
     logits = torch.zeros(3, task.output_dim, device="cuda")
-    view = _View(y=torch.tensor([0, 1, 1]).cuda(), w=torch.tensor([8.0, 20.0, 5.0]).cuda(), source_name_index=1)
+    view = make_view(y=torch.tensor([0, 1, 1]).cuda(), w=torch.tensor([8.0, 20.0, 5.0]).cuda(), source_index=1)
 
     mode = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")  # an implicit sync raises
@@ -196,7 +187,7 @@ def test_loss_matches_torch_mse_loss_directly() -> None:
     logits = torch.randn(7, 3)
     y = torch.tensor([0, 1, 2, 1, 0, 2, 1])
     w = torch.randn(7)
-    view = _View(y=y, w=w)
+    view = make_view(y=y, w=w)
 
     pred = logits.gather(1, y.view(-1, 1)).squeeze(1)
     expected = torch.nn.functional.mse_loss(pred, w)
@@ -210,7 +201,7 @@ def test_loss_is_zero_on_perfect_prediction() -> None:
     y = torch.tensor([0, 1, 0])
     # Put the target on the true-class column; other columns arbitrary.
     logits = torch.tensor([[1.5, 99.0], [99.0, -2.5], [7.0, 99.0]])
-    view = _View(y=y, w=w)
+    view = make_view(y=y, w=w)
     assert task.loss(logits, view).item() == pytest.approx(0.0, abs=1e-12)
 
 
@@ -220,7 +211,7 @@ def test_other_columns_get_no_gradient() -> None:
     task = MeanWeightRegressionTask(n_classes=3, standardize_by_z=False)
     logits = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], requires_grad=True)
     # y = [0, 2] -> only columns (0,0) and (1,2) are true-class columns.
-    view = _View(y=torch.tensor([0, 2]), w=torch.tensor([10.0, 20.0]))
+    view = make_view(y=torch.tensor([0, 2]), w=torch.tensor([10.0, 20.0]))
     task.loss(logits, view).backward()
 
     grad = logits.grad
@@ -249,7 +240,7 @@ def test_negative_weights_give_finite_nonnegative_loss() -> None:
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     logits = torch.tensor([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]])
     # Large-magnitude negative weights.
-    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([-1000.0, -5.0, -250.0]))
+    view = make_view(y=torch.tensor([0, 1, 0]), w=torch.tensor([-1000.0, -5.0, -250.0]))
     loss = task.loss(logits, view)
     assert torch.isfinite(loss)
     assert loss.item() >= 0.0
@@ -260,7 +251,7 @@ def test_negative_weights_give_finite_nonnegative_loss() -> None:
 def test_negative_weights_gradient_is_finite() -> None:
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     logits = torch.randn(8, 2, requires_grad=True)
-    view = _View(y=torch.randint(0, 2, (8,)), w=torch.tensor([-3.0, 2.0, -7.0, 1.0, -9.0, 0.5, -4.0, 8.0]))
+    view = make_view(y=torch.randint(0, 2, (8,)), w=torch.tensor([-3.0, 2.0, -7.0, 1.0, -9.0, 0.5, -4.0, 8.0]))
     loss = task.loss(logits, view)
     loss.backward()
     assert logits.grad is not None
@@ -272,7 +263,7 @@ def test_gradient_flows_through_head() -> None:
     head = task.build_head(embedding_dim=8)
     repr_ = torch.randn(5, 8, requires_grad=True)
     pred = head(repr_)
-    view = _View(y=torch.tensor([0, 1, 2, 1, 0]), w=torch.tensor([1.0, -2.0, 3.0, -4.0, 5.0]))
+    view = make_view(y=torch.tensor([0, 1, 2, 1, 0]), w=torch.tensor([1.0, -2.0, 3.0, -4.0, 5.0]))
     task.loss(pred, view).backward()
     assert repr_.grad is not None
     assert repr_.grad.abs().sum().item() > 0.0
@@ -400,7 +391,8 @@ def test_from_config_default_standardize_is_true() -> None:
 
 
 def test_from_config_via_registry() -> None:
-    task = build_task({"name": "mean_weight_regression", "n_classes": 2, "standardize_by_z": False})
+    config = {"name": "mean_weight_regression", "n_classes": 2, "standardize_by_z": False}
+    task = TasksBuilder([config]).build()[0]
     assert isinstance(task, MeanWeightRegressionTask)
 
 
@@ -428,7 +420,7 @@ def test_from_config_omegaconf_z_list() -> None:
 def test_metrics_return_finite_scalars() -> None:
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     logits = torch.randn(16, 2)
-    view = _View(y=torch.randint(0, 2, (16,)), w=torch.randn(16))
+    view = make_view(y=torch.randint(0, 2, (16,)), w=torch.randn(16))
     metrics = task.metrics(logits, view)
     for key in ("mae", "pred_mean", "target_mean"):
         assert key in metrics
@@ -441,7 +433,7 @@ def test_metrics_mae_zero_on_perfect_prediction() -> None:
     y = torch.tensor([0, 1, 0])
     w = torch.tensor([1.0, 2.0, 3.0])
     logits = torch.tensor([[1.0, 99.0], [99.0, 2.0], [3.0, 99.0]])
-    view = _View(y=y, w=w)
+    view = make_view(y=y, w=w)
     metrics = task.metrics(logits, view)
     assert metrics["mae"].item() == pytest.approx(0.0, abs=1e-12)
 
@@ -458,7 +450,7 @@ def test_metrics_pred_mean_destandardized_matches_w_units() -> None:
     # true-class W/Z column values 3, 1, 4
     logits = torch.tensor([[3.0, -9.0], [-9.0, 1.0], [4.0, -9.0]])
     w = torch.tensor([6.0, 5.0, 8.0])  # == pred_phys
-    view = _View(y=y, w=w)
+    view = make_view(y=y, w=w)
     metrics = task.metrics(logits, view)
     assert metrics["pred_mean"].item() == pytest.approx(19.0 / 3.0, rel=1e-6)
     assert metrics["target_mean"].item() == pytest.approx(19.0 / 3.0, rel=1e-6)
@@ -472,7 +464,7 @@ def test_metrics_pred_mean_destandardized_matches_w_units() -> None:
 def test_loss_float64_inputs() -> None:
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=True, z_per_class=[2.0, 4.0])
     logits = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=torch.float64)
-    view = _View(y=torch.tensor([0, 1]), w=torch.tensor([2.0, 8.0]))
+    view = make_view(y=torch.tensor([0, 1]), w=torch.tensor([2.0, 8.0]))
     loss = task.loss(logits, view)
     # loss() now ALWAYS computes the MSE in float32, independent of logits.dtype, to protect
     # the bf16-mixed path (F.mse_loss is on autocast's lower-precision list and the heavy-tailed
@@ -526,7 +518,7 @@ def test_exp_mean_loss_is_mse_against_the_exponentiated_column() -> None:
     MSE = mean((1-2)^2, (2-2)^2, (0.5-3)^2) = (1 + 0 + 6.25)/3.
     """
     task = _exp_task(exp_mean=True)
-    view = _View(y=_EXP_Y, w=_EXP_W)
+    view = make_view(y=_EXP_Y, w=_EXP_W)
 
     loss = task.loss(_EXP_LOGITS, view)
     assert loss.item() == pytest.approx((1.0 + 0.0 + 6.25) / 3.0, rel=1e-6)
@@ -539,7 +531,7 @@ def test_exp_mean_every_readout_uses_the_same_parameterization() -> None:
     as a linear mean, which is silent at every stage except the physics.
     """
     task = _exp_task(exp_mean=True)
-    view = _View(y=_EXP_Y, w=_EXP_W)
+    view = make_view(y=_EXP_Y, w=_EXP_W)
     z_event = torch.tensor([_EXP_Z[k] for k in _EXP_Y.tolist()])
 
     pred = task.predicted_weight(_EXP_LOGITS, view)
@@ -592,7 +584,7 @@ def test_exp_mean_gradient_matches_the_chain_rule() -> None:
     """
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, exp_mean=True)
     logits = torch.tensor([[math.log(3.0), 0.0]], requires_grad=True)
-    view = _View(y=torch.tensor([0]), w=torch.tensor([1.0]))
+    view = make_view(y=torch.tensor([0]), w=torch.tensor([1.0]))
 
     task.loss(logits, view).backward()
     assert logits.grad is not None
@@ -604,7 +596,7 @@ def test_exp_mean_leaves_the_nll_variance_block_alone() -> None:
     """In `nll` mode only the K means are exponentiated; `log Var` is already a logarithm."""
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, exp_mean=True)
     logits = torch.tensor([[math.log(2.0), math.log(3.0), 0.0, math.log(4.0)]])
-    view = _View(y=torch.tensor([0]), w=torch.tensor([1.5]))
+    view = make_view(y=torch.tensor([0]), w=torch.tensor([1.5]))
 
     assert torch.allclose(task.predicted_weight_all(logits, 0), torch.tensor([[2.0, 3.0]]))
     assert torch.isfinite(task.loss(logits, view))
@@ -621,7 +613,7 @@ def test_true_class_mean_rejects_an_out_of_range_class() -> None:
     """
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True)
     logits = torch.zeros(1, 4)
-    view = _View(y=torch.tensor([2]), w=torch.tensor([1.0]))
+    view = make_view(y=torch.tensor([2]), w=torch.tensor([1.0]))
 
     with pytest.raises(RuntimeError):
         task.loss(logits, view)
@@ -647,14 +639,14 @@ def test_from_config_rejects_unknown_keys() -> None:
 def test_max_weight_ratio_caps_the_target_at_both_signs() -> None:
     """Z = [2, 5], r = 3: the targets [40/2, -30/5, 4/2] = [20, -6, 2] become [3, -3, 2]."""
     task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], max_weight_ratio=3.0)
-    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
+    view = make_view(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
 
     assert task.loss(torch.zeros(3, 2), view).item() == pytest.approx((9.0 + 9.0 + 4.0) / 3.0)
 
 
 def test_max_weight_ratio_defaults_off() -> None:
     task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0])
-    view = _View(y=torch.tensor([0]), w=torch.tensor([40.0]))
+    view = make_view(y=torch.tensor([0]), w=torch.tensor([40.0]))
 
     assert task.max_weight_ratio is None
     assert task.loss(torch.zeros(1, 2), view).item() == pytest.approx(400.0)
@@ -681,14 +673,14 @@ def test_from_config_parses_max_weight_ratio() -> None:
 def test_target_weight_is_the_capped_weight_in_physical_units() -> None:
     """Z = [2, 5], r = 3: |W| is capped at [6, 15], so W = [40, -30, 4] trains towards [6, -15, 4]."""
     task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0], max_weight_ratio=3.0)
-    view = _View(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
+    view = make_view(y=torch.tensor([0, 1, 0]), w=torch.tensor([40.0, -30.0, 4.0]))
 
     assert torch.allclose(task.target_weight(view), torch.tensor([6.0, -15.0, 4.0]))
 
 
 def test_target_weight_without_a_cap_is_the_weight() -> None:
     task = MeanWeightRegressionTask(n_classes=2, z_per_class=[2.0, 5.0])
-    view = _View(y=torch.tensor([0, 1]), w=torch.tensor([40.0, -30.0]))
+    view = make_view(y=torch.tensor([0, 1]), w=torch.tensor([40.0, -30.0]))
 
     assert torch.equal(task.target_weight(view), view.w)
 
@@ -719,7 +711,7 @@ def test_twohot_loss_and_mean_use_the_bins_of_the_true_class() -> None:
     logits = torch.zeros(1, 2, 12)
     logits[:, 1] = torch.log(twohot + 1e-12)
     logits = logits.reshape(1, -1)
-    view = _View(y=torch.tensor([1]), w=torch.tensor([45.0]))
+    view = make_view(y=torch.tensor([1]), w=torch.tensor([45.0]))
 
     entropy = -(twohot * torch.log(twohot + 1e-12)).sum()
     assert task.loss(logits, view).item() == pytest.approx(entropy.item(), abs=1e-6)

@@ -29,7 +29,7 @@ sources:
       modalities:
         events: [ptl1, etal1, phil1, met, metphi, njets]
       modalities_metadata:
-        events: [y, w, source_id]
+        events: [y, w]
 
     # The piles already hold the label `y` and the weight `w`, and the fold directories split the stages
     processors:

@@ -87,22 +87,13 @@ class QuantilePiecewiseEncodingLayer(nn.Module):
         self.projection = nn.Linear(self.n_bins, embedding_dim, bias=False) if embedding_dim is not None else None
         self.act = get_activation(act) if act is not None else None
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        invalid: torch.Tensor | None = None,
-        source_name: str | None = None,  # accepted for API symmetry - ignored
-    ) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Shape-agnostic forward: `(...)` -> `(..., n_bins)` (or `(..., embedding_dim)`).
 
-        Invalid inputs (NaN, +-inf, or flagged via `invalid`) get the
-        garbage encoding `[0, ..., 0, 1]`; valid inputs get the ramp
-        encoding with the garbage slot = 0.
+        Invalid inputs (NaN, +-inf) get the garbage encoding `[0, ..., 0, 1]`;
+        valid inputs get the ramp encoding with the garbage slot = 0.
         """
         bad = ~torch.isfinite(x)
-        if invalid is not None:
-            bad = bad | invalid
-
         x_safe = torch.where(bad, torch.zeros_like(x), x)
 
         bin_lower = self._finite_bins[:-1]
@@ -168,12 +159,7 @@ class PerSourceQuantilePiecewiseEncodingLayer(nn.Module):
 
         self._source_keys: list[str] = sorted(bins_per_source.keys())
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        invalid: torch.Tensor | None = None,
-        source_name: str | None = None,
-    ) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, source_name: str | None = None) -> torch.Tensor:
         if source_name is None:
             raise RuntimeError(
                 f"Field '{self.field_name}': PLE was built per source ({self._source_keys}), "
@@ -185,7 +171,7 @@ class PerSourceQuantilePiecewiseEncodingLayer(nn.Module):
                 f"Field '{self.field_name}': no PLE bins for source {source_name!r} (known: {self._source_keys})."
             )
 
-        z = self.layers[source_name](x, invalid=invalid)  # (..., n_bins)
+        z = self.layers[source_name](x)  # (..., n_bins)
 
         if self.projection is not None:
             z = self.projection(z)
@@ -235,19 +221,15 @@ class LearnablePiecewiseEncodingLayer(nn.Module):
         self.projection = nn.Linear(self.n_bins, embedding_dim, bias=False) if embedding_dim is not None else None
         self.act = get_activation(act) if act is not None else None
 
-    def forward(self, x: torch.Tensor, invalid: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Shape-agnostic forward: `(...,)` -> `(..., n_bins)` (or `(..., embedding_dim)`).
 
-        Invalid inputs (NaN, +-inf, or flagged via the optional `invalid`
-        mask) get the garbage encoding `[0, ..., 0, 1]`; valid inputs get
-        the ramp encoding with the garbage slot = 0.
+        Invalid inputs (NaN, +-inf) get the garbage encoding `[0, ..., 0, 1]`;
+        valid inputs get the ramp encoding with the garbage slot = 0.
         """
         sorted_bins = torch.sort(self.bin_boundaries)[0] if self.learn_bins else self.bin_boundaries
 
         bad = ~torch.isfinite(x)
-        if invalid is not None:
-            bad = bad | invalid
-
         x_safe = torch.where(bad, torch.zeros_like(x), x)
 
         ramps = _compute_bin_fractions(x_safe, sorted_bins[:-1], sorted_bins[1:])

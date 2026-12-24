@@ -16,7 +16,7 @@ from seesawml.monitoring.weight_regression_plotting import (
     plot_weight_yield,
 )
 from seesawml.registry import register_tracker
-from seesawml.utils.constants import LAYOUT_KEYS, METADATA_MODALITY
+from seesawml.training.batch import SourceBatchView
 
 
 class _LogRatioTracker(TrackerTask):
@@ -214,12 +214,12 @@ class LogRatioLinearityTrackerTask(_LogRatioTracker):
         exp_shape = (self.n_sources, len(self.group_names), self.log_odds_bins + 2)
         self.add_state("_background_exp", default=torch.zeros(exp_shape, dtype=torch.float64), dist_reduce_fx="sum")
 
-    def update(self, logits: torch.Tensor, view: Any) -> None:
+    def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
         self._check_bound()
 
         target = view.y.detach().long()
         weights = _batch_weights(view, target, self.weighted)
-        source = view.source_name_indices.detach().long()
+        source = view.source_index
         histogram = self._histogram.view(-1)
         n_bins = self.log_odds_bins + 2
 
@@ -373,7 +373,8 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
     few events to stand in for it. `D` is a function of the event, so the test holds inside any window.
 
     A field is looked up in the event metadata (for example a flat field added to
-    `collate.modalities_metadata.events`), then in the model inputs. An object field fills once per object.
+    `collate.modalities_metadata.events`), then in the model inputs. An object field fills once per object. A source
+    without the field has no plot of it.
 
     YAML
     ----
@@ -444,9 +445,9 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
         self.d_low = None if d_range[0] is None else float(d_range[0])
         self.d_high = None if d_range[1] is None else float(d_range[1])
 
-        # field -> state name, and the modality each field was found in (`None` for the event metadata)
+        # field -> state name, and the sources that lack the field
         self._state_names: dict[str, str] = {}
-        self._field_modality: dict[str, str | None] = {}
+        self._sources_without: dict[str, set[int]] = {field: set() for field in self.histograms}
 
         # (source, group label) -> plot pages
         self._cached: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -467,62 +468,41 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
             self.add_state(state, default=torch.zeros(shape, dtype=torch.float64), dist_reduce_fx="sum")
             self._state_names[field] = state
 
-    def _find_field(self, field: str, view: Any) -> str | None:
-        """The modality that holds `field`, `None` for the event metadata."""
+    def _field_values(self, field: str, view: SourceBatchView) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """The values of `field` and the event each value belongs to, `(N,)` each. `None` if the source lacks it."""
+        events = torch.arange(view.y.shape[0], device=view.y.device)
         if field in view.metadata:
+            return view.metadata[field].detach().view(-1), events
+
+        for modality in view.inputs.modalities.values():
+            if field in modality.columns:
+                values = modality.columns[field].detach().view(-1)
+                if modality.cu_seqlens is not None:
+                    # an object field: one value per object, the event of each object from the packed offsets
+                    events = torch.repeat_interleave(events, modality.cu_seqlens.diff().long())
+
+                return values[: events.shape[0]], events  # without the filler rows after the last event
+
+        return None
+
+    def _mark_missing(self, field: str, view: SourceBatchView) -> None:
+        """Remember that the source of the batch lacks `field`. Raise if no source has it."""
+        self._sources_without[field].add(view.source_index)
+        if len(self._sources_without[field]) < self.n_sources:
             return None
 
         available = sorted(view.metadata)
-        for modality, columns in view.inputs.items():
-            if modality == METADATA_MODALITY:
-                continue
+        for modality in view.inputs.modalities.values():
+            available.extend(modality.columns)
 
-            if field in columns and field not in LAYOUT_KEYS:
-                return modality
+        raise KeyError(f"{self.task_name}: no source has the histogram field {field!r}, the fields are {available}.")
 
-            for column in columns:
-                if column not in LAYOUT_KEYS:
-                    available.append(column)
-
-        raise KeyError(f"{self.task_name}: histogram field {field!r} is not in the batch, the fields are {available}.")
-
-    def _field_values(self, field: str, view: Any, n_events: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """The values of `field` and the event each value belongs to, `(N,)` each."""
-        if field not in self._field_modality:
-            self._field_modality[field] = self._find_field(field, view)
-
-        modality = self._field_modality[field]
-        if modality is None:
-            values = view.metadata[field].detach().view(-1)
-            return values, torch.arange(n_events, device=values.device)
-
-        columns = view.inputs[modality]
-        values = columns[field].detach()
-
-        # an object field of the padded layout, `[B, N]`: the valid objects, the event of each from its row
-        if "valid" in columns:
-            valid = columns["valid"].bool()
-            events = torch.arange(n_events, device=values.device).unsqueeze(1).expand_as(valid)
-            return values[valid], events[valid]
-
-        values = values.view(-1)
-        if "cu_seqlens" not in columns:
-            return values, torch.arange(n_events, device=values.device)
-
-        # an object field: one value per object, the event of each object from the packed offsets
-        counts = columns["cu_seqlens"].diff().long()
-        events = torch.repeat_interleave(
-            torch.arange(n_events, device=values.device), counts, output_size=values.shape[0]
-        )
-        return values, events
-
-    def update(self, logits: torch.Tensor, view: Any) -> None:
+    def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
         self._check_bound()
 
         target = view.y.detach().long()
         weights = view.w.detach().to(torch.float64)
-        source = view.source_name_indices.detach().long()
-        n_events = target.shape[0]
+        source = view.source_index
         n_l_bins = self.log_odds_bins + 2
 
         for g, group in enumerate(self.group_names):
@@ -546,7 +526,12 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
             signal_log_odds.index_add_(0, signal_index + n_l_bins, signal_weights.square())
 
             for field, spec in self.histograms.items():
-                values, events = self._field_values(field, view, n_events)
+                field_values = self._field_values(field, view)
+                if field_values is None:
+                    self._mark_missing(field, view)
+                    continue
+
+                values, events = field_values
                 values = values.to(torch.float64) * spec["unit_factor"]
 
                 # an undefined value (for example -inf in the ntuples) fills nothing
@@ -602,6 +587,9 @@ class LogRatioReweightingTrackerTask(_LogRatioTracker):
 
                 pages: list[dict[str, Any]] = []
                 for field, spec in self.histograms.items():
+                    if s in self._sources_without[field]:
+                        continue
+
                     # [side, sum, field bin, L bin] -> (side, sum, field bin) inside the D window
                     in_window = histograms[field][s, g][:, :, 1:-1, window].sum(axis=-1)
                     pages.append(
@@ -704,13 +692,13 @@ class WeightPullTrackerTask(TrackerTask):
         shape = (self.n_sources, self.n_classes, 5)
         self.add_state("_sums", default=torch.zeros(shape, dtype=torch.float64), dist_reduce_fx="sum")
 
-    def update(self, logits: torch.Tensor, view: Any) -> None:
+    def update(self, logits: torch.Tensor, view: SourceBatchView) -> None:
         """`logits` are the outputs of the weight head."""
         if self._head is None or self.n_sources == 0:
             raise RuntimeError(f"{self.task_name}: bind_tasks and bind_source_names must run before update.")
 
         target = view.y.detach().long().view(-1)
-        source = view.source_name_indices.detach().long().view(-1)
+        source = view.source_index
 
         w_bar_all = self._head.predicted_weight_all(logits.detach(), source)  # (B, K)
         w_bar = w_bar_all.gather(1, target.unsqueeze(1)).squeeze(1).double()

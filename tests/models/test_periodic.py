@@ -3,13 +3,13 @@
 The module implements Gorishniy-style periodic features
 ``P(x) = [sin(2pi c_i x), cos(2pi c_i x)]`` with optional learnable
 frequencies, followed by an optional dense projection that also carries a
-garbage bit for NaN/+-inf/invalid-flagged inputs.
+garbage bit for NaN and +-inf inputs.
 
 These tests pin down:
   * the sin/cos arithmetic for known frequencies (closed-form)
   * frequencies init (Parameter vs buffer; sigma_init scaling)
   * shape-agnostic forward
-  * the garbage encoding through the projected wrapper (NaN, +-inf, mask)
+  * the garbage encoding through the projected wrapper (NaN, +-inf)
   * NaN safety on backward (no NaN gradients)
   * the factory `build_periodic_encoder`
 """
@@ -230,9 +230,11 @@ def test_wrapper_nan_produces_garbage_projection() -> None:
     """
     torch.manual_seed(0)
     layer = LearnablePeriodicEncodingLayer(dim=8, n_frequencies=4)
-    out = layer(torch.tensor([float("nan")]))
+    out = layer(torch.tensor([float("nan"), 1.0]))
     expected = layer.projection.weight[:, -1]  # column corresponding to garbage bit
-    torch.testing.assert_close(out.squeeze(0), expected, atol=1e-6, rtol=0.0)
+    torch.testing.assert_close(out[0], expected, atol=1e-6, rtol=0.0)
+    # the finite row should differ from the garbage projection
+    assert not torch.allclose(out[1], expected)
 
 
 def test_wrapper_inf_produces_garbage_projection() -> None:
@@ -243,31 +245,6 @@ def test_wrapper_inf_produces_garbage_projection() -> None:
     expected = layer.projection.weight[:, -1]
     torch.testing.assert_close(out_pinf.squeeze(0), expected, atol=1e-6, rtol=0.0)
     torch.testing.assert_close(out_ninf.squeeze(0), expected, atol=1e-6, rtol=0.0)
-
-
-def test_wrapper_invalid_mask_produces_garbage_projection() -> None:
-    torch.manual_seed(0)
-    layer = LearnablePeriodicEncodingLayer(dim=8, n_frequencies=4)
-    x = torch.tensor([0.5, 1.0])
-    invalid = torch.tensor([True, False])
-    out = layer(x, invalid=invalid)
-    expected_garbage = layer.projection.weight[:, -1]
-    torch.testing.assert_close(out[0], expected_garbage, atol=1e-6, rtol=0.0)
-    # the valid row should differ from the garbage projection
-    assert not torch.allclose(out[1], expected_garbage)
-
-
-def test_wrapper_nan_and_invalid_mask_combine() -> None:
-    """bad = ~isfinite(x) | invalid - either trigger is sufficient."""
-    torch.manual_seed(0)
-    layer = LearnablePeriodicEncodingLayer(dim=4, n_frequencies=2)
-    x = torch.tensor([float("nan"), 0.5, 0.5])
-    invalid = torch.tensor([False, True, False])
-    out = layer(x, invalid=invalid)
-    garbage = layer.projection.weight[:, -1]
-    torch.testing.assert_close(out[0], garbage, atol=1e-6, rtol=0.0)  # NaN
-    torch.testing.assert_close(out[1], garbage, atol=1e-6, rtol=0.0)  # mask
-    assert not torch.allclose(out[2], garbage)  # valid
 
 
 def test_wrapper_nan_input_does_not_leak_into_output() -> None:
@@ -314,33 +291,14 @@ def test_wrapper_grad_flows_through_finite_inputs() -> None:
     assert layer.periodic.frequencies.grad.abs().sum().item() > 0.0
 
 
-def test_wrapper_all_invalid_rows_share_identical_projection() -> None:
-    """All garbage-flagged rows must produce the SAME output - the garbage
-    encoding ``[0, ..., 0, 1]`` is canonical, independent of the original x.
-    """
+def test_wrapper_finite_rows_do_not_depend_on_the_others() -> None:
+    """A NaN or inf must not smear into the other rows."""
     torch.manual_seed(0)
     layer = LearnablePeriodicEncodingLayer(dim=8, n_frequencies=4)
-    x = torch.tensor([1.0, -7.0, 1234.5])
-    invalid = torch.ones(3, dtype=torch.bool)
-    out = layer(x, invalid=invalid)
-    torch.testing.assert_close(out[0], out[1], atol=1e-6, rtol=0.0)
-    torch.testing.assert_close(out[1], out[2], atol=1e-6, rtol=0.0)
-
-
-def test_wrapper_valid_rows_independent_of_padded_garbage() -> None:
-    """Changing the value at invalid positions must not affect valid rows'
-    outputs (proves the masking + safe-sentinel doesn't smear across rows).
-    """
-    torch.manual_seed(0)
-    layer = LearnablePeriodicEncodingLayer(dim=8, n_frequencies=4)
-
-    x_a = torch.tensor([0.3, 0.7])
-    x_b = torch.tensor([0.3, 99.0])  # change the second entry
-    invalid = torch.tensor([False, True])
-
-    out_a = layer(x_a, invalid=invalid)
-    out_b = layer(x_b, invalid=invalid)
-    torch.testing.assert_close(out_a, out_b, atol=1e-6, rtol=0.0)
+    expected = layer(torch.tensor([0.3]))
+    for other in (0.7, float("nan"), float("inf")):
+        out = layer(torch.tensor([0.3, other]))
+        torch.testing.assert_close(out[:1], expected, atol=1e-6, rtol=0.0)
 
 
 # -----------------------------------------------------------------------------
@@ -538,17 +496,3 @@ def test_periodic_layer_high_rank_input() -> None:
     x = torch.randn(2, 4, 6)
     out = layer(x)
     assert out.shape == (2, 4, 6, 6)
-
-
-def test_wrapper_changing_invalid_position_value_does_not_affect_output() -> None:
-    """Invalid positions get zeroed pre-projection; changing their original x
-    must not change the wrapper's output anywhere.
-    """
-    torch.manual_seed(0)
-    layer = LearnablePeriodicEncodingLayer(dim=4, n_frequencies=4)
-    layer.eval()
-    invalid = torch.tensor([True, False])
-
-    out_a = layer(torch.tensor([0.5, 1.5]), invalid=invalid)
-    out_b = layer(torch.tensor([99.0, 1.5]), invalid=invalid)
-    torch.testing.assert_close(out_a, out_b, atol=1e-6, rtol=0.0)

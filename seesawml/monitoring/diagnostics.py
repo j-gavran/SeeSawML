@@ -1,12 +1,9 @@
 """Diagnostics that the Lightning module logs next to the losses and the trackers."""
 
-from collections.abc import Iterator
-
 import lightning as L
 import torch
 from torch import nn
 
-from seesawml.models.components.moe import MoEFFN
 from seesawml.models.embeddings.embedders import FieldEmbedder
 
 
@@ -34,7 +31,7 @@ class RunningLoss:
         Parameters
         ----------
         stage : str
-            The stage of the step, `train` or `val`.
+            The stage of the step.
         loss : torch.Tensor
             Mean loss of the step, a scalar.
         n_events : int
@@ -91,101 +88,6 @@ def log_rel_gen_gap(module: L.LightningModule, running_loss: RunningLoss) -> Non
         sync_dist=False,
         rank_zero_only=True,
     )
-
-
-def _moe_modules(model: nn.Module) -> Iterator[tuple[str, MoEFFN]]:
-    """Iterate over the MoE blocks of a model.
-
-    Parameters
-    ----------
-    model : nn.Module
-        The model to search.
-
-    Yields
-    ------
-    tuple[str, MoEFFN]
-        The name of the block in `model.named_modules()` and the block.
-    """
-    for name, module in model.named_modules():
-        if isinstance(module, MoEFFN):
-            yield name, module
-
-
-def log_moe_block_metrics(module: L.LightningModule, model: nn.Module, stage: str) -> None:
-    """Log the running aux loss and the expert utilization of every MoE block, then reset them.
-
-    A block that saw no batch since its last reset is not logged.
-
-    Parameters
-    ----------
-    module : L.LightningModule
-        The module that logs the values, under `<stage>_moe/L<block>_...`.
-    model : nn.Module
-        The model with the MoE blocks.
-    stage : str
-        The stage that the blocks just ran, `train` or `val`.
-    """
-    for name, moe in _moe_modules(model):
-        if int(moe._aux_loss_count.item()) == 0:
-            continue
-
-        parts = name.split(".")
-        if "layers" in parts:
-            pos = parts.index("layers") + 1
-            idx_str = parts[pos]
-        else:
-            idx_str = name.replace(".", "_")
-
-        tag = f"L{idx_str}"
-
-        module.log(
-            f"{stage}_moe/{tag}_aux_loss",
-            moe.get_aux_loss().detach(),
-            on_epoch=True,
-            sync_dist=False,
-            rank_zero_only=True,
-        )
-
-        util = moe.get_expert_utilization().detach()
-
-        # quick collapse-detection summaries
-        module.log(
-            f"{stage}_moe/{tag}_util_max",
-            util.max().detach(),
-            on_epoch=True,
-            sync_dist=False,
-            rank_zero_only=True,
-        )
-        module.log(
-            f"{stage}_moe/{tag}_util_min",
-            util.min().detach(),
-            on_epoch=True,
-            sync_dist=False,
-            rank_zero_only=True,
-        )
-
-        # per-source per-expert utilization (diagnostic)
-        util_ps = moe.get_expert_utilization_per_source().detach()
-        if util_ps.numel() > 0:
-            for source_idx in range(util_ps.shape[0]):
-                row = util_ps[source_idx]
-                module.log(
-                    f"{stage}_moe/{tag}_src{source_idx}_util_max",
-                    row.max().detach(),
-                    on_epoch=True,
-                    sync_dist=False,
-                    rank_zero_only=True,
-                )
-                module.log(
-                    f"{stage}_moe/{tag}_src{source_idx}_util_min",
-                    row.min().detach(),
-                    on_epoch=True,
-                    sync_dist=False,
-                    rank_zero_only=True,
-                )
-
-    for _, moe in _moe_modules(model):
-        moe.reset_aux()
 
 
 def log_field_embedder_alphas(module: L.LightningModule, model: nn.Module, stage: str) -> None:

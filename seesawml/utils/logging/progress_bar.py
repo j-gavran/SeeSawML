@@ -10,7 +10,7 @@ from lightning.pytorch.trainer import Trainer
 from rich.console import RenderableType
 from rich.progress import TaskID
 
-from seesawml.training.batch import iter_combined_batch
+from seesawml.training.batch import LoaderBatch
 from seesawml.utils.constants import METADATA_MODALITY
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.columns import ThroughputColumn
@@ -58,23 +58,21 @@ class CustomRichProgressBar(RichProgressBar):
         self.epoch_start_time = time.time()
 
     @staticmethod
-    def count_real_tokens(batch: Any) -> torch.Tensor:
-        """Return the number of real object tokens in one batch, never counting padding."""
+    def count_tokens(batch: LoaderBatch) -> torch.Tensor:
+        """Return the number of object tokens in one batch."""
         counts: list[torch.Tensor] = []
-        for _, source_batch in iter_combined_batch(batch):
+        for source_batch in batch.values():
+            if source_batch is None:
+                continue
+
             modalities, _ = source_batch
             for name, item in modalities.items():
                 if name == METADATA_MODALITY:
                     continue
 
-                layout = item[1]
-                if not layout:
-                    continue
-
-                if "cu_seqlens" in layout:
+                layout: dict[str, Any] = item[1]
+                if layout:
                     counts.append(layout["cu_seqlens"][-1])
-                elif "valid" in layout:
-                    counts.append(layout["valid"].sum())
 
         if not counts:
             return torch.zeros((), dtype=torch.long)
@@ -82,32 +80,28 @@ class CustomRichProgressBar(RichProgressBar):
         return torch.stack([count.reshape(()).to(torch.long) for count in counts]).sum()
 
     @staticmethod
-    def count_objects(batch: Any) -> int:
+    def count_objects(batch: LoaderBatch) -> int:
         """Return the number of objects in one batch: one per sample of a main modality."""
         total = 0
-        for _, source_batch in iter_combined_batch(batch):
+        for source_batch in batch.values():
+            if source_batch is None:
+                continue
+
             modalities, _ = source_batch
             for name, item in modalities.items():
                 if name == METADATA_MODALITY:
                     continue
 
-                layout = item[1]
-                if not layout:
-                    continue
-
-                if "cu_seqlens" in layout:
+                layout: dict[str, Any] = item[1]
+                if layout:
                     total += layout["cu_seqlens"].shape[0] - 1
-                    break
-
-                if "valid" in layout:
-                    total += layout["valid"].shape[0]
                     break
 
         return total
 
-    def _record_batch(self, batch: Any) -> None:
+    def _record_batch(self, batch: LoaderBatch) -> None:
         """Add one batch to the two rate windows, reading the counts once every sample interval."""
-        self._pending_tokens.append(self.count_real_tokens(batch))
+        self._pending_tokens.append(self.count_tokens(batch))
         self._pending_objects += self.count_objects(batch)
 
         if len(self._pending_tokens) < self.tokens_sample_every:

@@ -19,12 +19,7 @@ import pytest
 import torch
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 
-
-class _View:
-    def __init__(self, y: torch.Tensor, w: torch.Tensor) -> None:
-        self.y = y.long()
-        self.w = w.float()
-        self.inputs: dict = {}
+from tests.views import make_view
 
 
 @pytest.mark.parametrize(
@@ -81,7 +76,7 @@ def test_beta_nll_loss_and_both_output_blocks_have_finite_gradients() -> None:
     k = 3
     batch_size = 48
     task = MeanWeightRegressionTask(n_classes=k, standardize_by_z=False, nll=True, beta=0.5)
-    view = _View(torch.arange(batch_size) % k, torch.randn(batch_size) * 2.0 - 0.4)
+    view = make_view(torch.arange(batch_size) % k, torch.randn(batch_size) * 2.0 - 0.4)
     logits = torch.randn(batch_size, 2 * k, requires_grad=True)
 
     loss = task.loss(logits, view)
@@ -97,7 +92,7 @@ def test_beta_nll_loss_and_both_output_blocks_have_finite_gradients() -> None:
 @pytest.mark.parametrize("beta", [0.0, 0.5, 1.0])
 def test_beta_nll_matches_the_stop_gradient_weighted_objective(beta: float) -> None:
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, beta=beta)
-    view = _View(torch.tensor([0, 1, 0]), torch.tensor([0.0, -1.0, 3.0]))
+    view = make_view(torch.tensor([0, 1, 0]), torch.tensor([0.0, -1.0, 3.0]))
     logits = torch.tensor(
         [
             [1.0, 8.0, math.log(2.0), -4.0],
@@ -125,7 +120,7 @@ def test_beta_nll_matches_the_stop_gradient_weighted_objective(beta: float) -> N
 def test_only_beta_one_has_exact_aggregate_mean_stationarity(beta: float, expected_gradient: float) -> None:
     """At the empirical mean, varying variances cancel the bias gradient only for beta=1."""
     task = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False, nll=True, beta=beta)
-    view = _View(torch.zeros(2, dtype=torch.long), torch.tensor([0.0, 2.0]))
+    view = make_view(torch.zeros(2, dtype=torch.long), torch.tensor([0.0, 2.0]))
     shared_mean = torch.tensor(1.0, requires_grad=True)  # exactly mean(view.w)
     mean_block = torch.stack((shared_mean.expand(2), torch.zeros(2)), dim=1)
     log_variance_block = torch.tensor([[0.0, 0.0], [math.log(4.0), 0.0]])
@@ -150,11 +145,10 @@ def test_variance_readout_is_in_physical_weight_squared_units() -> None:
     standardized_variance = torch.tensor([[1.5, 2.0], [3.0, 4.0]])
     logits = torch.cat((torch.randn(2, 2), standardized_variance.log()), dim=1)
 
-    got = task.predicted_weight_variance_all(logits, torch.tensor([0, 1]))
-    physical_scales = torch.tensor([[2.0, 3.0], [4.0, 5.0]])
-
-    assert got is not None
-    assert torch.allclose(got, standardized_variance * physical_scales.square(), atol=1e-6)
+    for source_index, physical_scales in enumerate(([2.0, 3.0], [4.0, 5.0])):
+        got = task.predicted_weight_variance_all(logits, source_index)
+        assert got is not None
+        assert torch.allclose(got, standardized_variance * torch.tensor(physical_scales).square(), atol=1e-6)
 
     plain = MeanWeightRegressionTask(n_classes=2, standardize_by_z=False)
     assert plain.predicted_weight_variance_all(torch.zeros(2, 2), 0) is None
@@ -170,7 +164,7 @@ def test_variance_readout_is_in_physical_weight_squared_units() -> None:
 )
 def test_nll_readouts_and_loss_reject_malformed_layouts(bad_logits: torch.Tensor) -> None:
     task = MeanWeightRegressionTask(n_classes=3, standardize_by_z=False, nll=True)
-    view = _View(torch.tensor([0, 1, 2]), torch.ones(3))
+    view = make_view(torch.tensor([0, 1, 2]), torch.ones(3))
 
     with pytest.raises(ValueError, match="expected logits with shape"):
         task.predicted_weight_all(bad_logits, 0)

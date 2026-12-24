@@ -73,7 +73,7 @@ The body of the embedder has these parts:
     y_{ijc} = \gamma_c\, \frac{x_{ijc} - \mu_c}{\sqrt{\sigma^2_c + \epsilon}} + \beta_c
     $$
 
-    The mean $\mu_c$ and the variance $\sigma^2_c$ run over the pairs that count for that channel: a padded pair never enters them, and neither does a pair whose modalities leave the channel inactive (see the gating note below). The norm then learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel, as any batch norm with an affine does.
+    The mean $\mu_c$ and the variance $\sigma^2_c$ run over the pairs that count for that channel: a pair whose modalities leave the channel inactive never enters them (see the gating note below). The norm then learns one scale $\gamma_c$ and one offset $\beta_c$ for each channel, as any batch norm with an affine does.
 
     The channels need this because they sit on very different scales.
 
@@ -152,21 +152,21 @@ Events do not all contain the same number of particles. There are two ways to pu
 
 The four events in the diagram hold 30 particles in total. The padded batch keeps 40 token positions, because the longest event has 10 particles. 10 of those positions are pad tokens, and the model does work on them that it then throws away. The packed batch keeps only the 30 real tokens.
 
-Set `collate.layout: varlen` in the dataset config to select the packed layout. The model then keeps the pack from the first layer to the last one. The embedders, the attention, the MET injection, and the pooling all work on the packed tokens. The model does not add the padding again.
+SeeSawML packs every batch, and the model keeps the pack from the first layer to the last one. The embedders, the attention, the MET injection, and the pooling all work on the packed tokens. In a training, some filler rows follow the last event, about 5% of the pack. They give all batches the same sizes, see [Filler rows](../config/backbone.md#filler-rows).
 
-The pairwise features are computed for the pairs of real particles only. The collate counts those pairs on the CPU and ships the number as `combined_num_pairs` (part of the `combine_varlen_objects` metadata), so the model never has to ask the GPU how many pairs there are. This keeps every shape static under `torch.compile`.
+The pairwise features are computed for the pairs of real particles only. The collate counts those pairs on the CPU and ships the number as `combined_num_pairs` (part of the `combine_varlen_objects` metadata), so the model never has to ask the GPU how many pairs there are, and no tensor size depends on a value on the GPU.
 
 ### The Attention Kernel
 
-Attention on the packed layout runs through the kernel named by [`backbone.attention.varlen_backend`](../config/backbone.md#backboneattentionvarlen_backend). The default `triton` backend is an in-house flash-attention kernel. It is the only backend that accepts the trainable additive pairwise bias. If the bias is not used, all backends are available.
+Attention on the packed layout runs through the kernel named by [`backbone.attention.varlen_backend`](../config/backbone.md#backboneattentionvarlen_backend). The default `triton` backend is an in-house flash-attention kernel. It and the slow plain-torch `math` backend are the only ones that accept the trainable additive pairwise bias. If the bias is not used, all backends are available. Off CUDA, such as on a CPU or in the ONNX export, every backend runs `math`.
 
 !!! warning "Limitations of the packed layout"
     The packed layout has some limitations. The table below lists the known ones and what to do about them.
 
     | Limit | What to do |
     |-------|------------|
-    | `talking_heads` does not run on the pack. | Keep the key `false`. |
+    | `talking_heads` does not run on the pack. | Keep the key `false`. The [field attention pool](../config/features.md#field-attention-pool) can use its own `talking_heads`, because it works on the fields of one object. |
     | `torch.compile` cannot hold the `kernels` and SDPA varlen backends in the graph. | Use the `triton` backend (a custom op, `fullgraph=true` works), or set `fullgraph=false`. Always set `dynamic=true`. |
 
-!!! note "Same weights, both layouts"
-    The dense and varlen paths share the same modules and parameters, so a checkpoint trained on the varlen layout runs unchanged on the dense path. This is what [ONNX export](../config/onnx.md) relies on: training uses the packed Triton kernel, the exported graph uses dense SDPA.
+!!! note "The same modules in the ONNX graph"
+    The [ONNX export](../config/onnx.md) runs the packed modules of the training on one event. Off CUDA every varlen backend runs the PyTorch math path, so the graph needs no Triton kernel.

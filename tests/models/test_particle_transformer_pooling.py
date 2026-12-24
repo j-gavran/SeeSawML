@@ -1,4 +1,4 @@
-"""Pooling-mode coverage for `ParticleTransformer` (dense path).
+"""Pooling-mode coverage for `ParticleTransformer`.
 
 Exercises the cross-attention pooling modes: `shared`, `per_task`, and the
 `multi_query` mode that combines a small set of learned pooling queries into
@@ -19,10 +19,13 @@ from seesawml.models.attention.particle_attention.particle_transformer import Pa
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.stream_fuser import StreamFuser
 from seesawml.models.embeddings.composer import Composer
-from seesawml.models.embeddings.config import DenseTokenStream, FieldSpec, VarlenTokenStream
+from seesawml.models.embeddings.config import FieldSpec, VarlenTokenStream
 from seesawml.models.embeddings.embedders import ParticleEmbedder
 from seesawml.models.tasks.base import Task
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.training.batch import ModelInputs
+
+from tests.models.test_particle_transformer_varlen import _make_varlen_batch
 
 DIM = 32
 HEADS = 2
@@ -48,7 +51,6 @@ def _build_pt(
         embedders={"jets": _emb()},
         dim=DIM,
         add_cls=False,  # cross pooling replaces the CLS token
-        expected_max_tokens={"jets": N_JETS},
     )
     specs = [
         ParticleFeatureSpec(
@@ -70,22 +72,13 @@ def _build_pt(
         model_config=model_config,
         composer=composer,
         pooling_config=pooling_config,
-        use_varlen=False,
     )
     model.eval()
     return model
 
 
-def _make_batch(batch: int = 3) -> dict[str, dict[str, torch.Tensor]]:
-    return {
-        "jets": {
-            "jet_pt": torch.rand(batch, N_JETS) * 100,
-            "jet_eta": torch.randn(batch, N_JETS) * 2,
-            "jet_phi": torch.rand(batch, N_JETS) * 6.28 - 3.14,
-            "jet_e": torch.rand(batch, N_JETS) * 200 + 50,
-            "valid": torch.ones(batch, N_JETS, dtype=torch.bool),
-        }
-    }
+def _make_batch(batch: int = 3) -> ModelInputs:
+    return _make_varlen_batch(jet_lens=[N_JETS] * batch, el_lens=[0] * batch, mu_lens=[0] * batch)
 
 
 @pytest.mark.parametrize("combine", ["concat", "mean"])
@@ -190,7 +183,7 @@ def test_per_task_still_works() -> None:
 def _build_global_token_pt(group: str = "cls") -> ParticleTransformer:
     """A ParT whose CLS token is prepended onto the main stream and read out directly.
 
-    `pre_backbone_groups=["cls"]` with no class-attention tail is the L-GATr
+    A group in `pre_backbone_groups` with no class-attention tail is the L-GATr
     readout: the token attends with the particles in every encoder layer, and
     `pooling.kind='class'` reads it afterwards instead of building a pool.
     """
@@ -199,7 +192,6 @@ def _build_global_token_pt(group: str = "cls") -> ParticleTransformer:
         dim=DIM,
         add_cls=True,
         n_registers=1,  # a second side group, to prove `group` selects one
-        expected_max_tokens={"jets": N_JETS},
     )
     specs = [
         ParticleFeatureSpec(
@@ -219,21 +211,20 @@ def _build_global_token_pt(group: str = "cls") -> ParticleTransformer:
         model_config=model_config,
         composer=composer,
         pooling_config=PoolingConfig(kind="class", mode="shared", group=group),
-        stream_fuser=StreamFuser(dim=DIM, pre_backbone_groups=["cls"], class_attn_groups=[]),
-        use_varlen=False,
+        stream_fuser=StreamFuser(dim=DIM, pre_backbone_groups=["cls", "registers"], class_attn_groups=[]),
     )
     model.eval()
     return model
 
 
 def _capture_readout(
-    model: ParticleTransformer, batch: dict[str, dict[str, torch.Tensor]]
-) -> tuple[dict[str, torch.Tensor], torch.Tensor, DenseTokenStream | VarlenTokenStream]:
+    model: ParticleTransformer, batch: ModelInputs
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, VarlenTokenStream]:
     """One forward, returning the logits, the vector `_pool_cls` produced and the stream it read."""
-    captured: list[tuple[torch.Tensor, DenseTokenStream | VarlenTokenStream]] = []
+    captured: list[tuple[torch.Tensor, VarlenTokenStream]] = []
     original = model._pool_cls
 
-    def spy(stream: DenseTokenStream | VarlenTokenStream) -> torch.Tensor:
+    def spy(stream: VarlenTokenStream) -> torch.Tensor:
         pooled = original(stream)
         captured.append((pooled, stream))
         return pooled
@@ -251,7 +242,6 @@ def test_global_token_readout_reads_the_prepended_group() -> None:
     """The pooled vector is the CLS side token after the encoder, and no pool module is built."""
     model = _build_global_token_pt()
     assert model.pool is None
-    assert model._n_pre == 1  # the CLS token joins the main stream
 
     logits, pooled, stream = _capture_readout(model, _make_batch(batch=3))
 
@@ -261,9 +251,7 @@ def test_global_token_readout_reads_the_prepended_group() -> None:
     torch.testing.assert_close(pooled, stream.side.tokens[:, start:stop].mean(dim=1))
 
     # the token came back changed, so it really travelled through the encoder
-    composer = model.composer
-    assert composer is not None
-    cls_param = composer.cls
+    cls_param = model.composer.cls
     assert cls_param is not None
     assert not torch.allclose(pooled[0], cls_param[0, 0])
 
@@ -281,9 +269,16 @@ def test_the_group_selects_which_side_tokens_are_read() -> None:
     assert not torch.allclose(pooled_cls, pooled_reg)
 
 
+def test_a_group_that_never_sees_the_particles_raises() -> None:
+    """Without the stream fuser a side group is the same for every event, and so are the logits it gives."""
+    with pytest.raises(ValueError, match=r"pooling\.kind='class' needs 'events'"):
+        _build_global_token_pt(group="events")
+
+
 def test_a_missing_group_names_what_is_available() -> None:
-    model = _build_global_token_pt(group="events")
-    with pytest.raises(RuntimeError, match=r"pooling.group='events' is not a side-token group"):
+    model = _build_global_token_pt()
+    model.composer.cls = None  # as with `add_cls: false`
+    with pytest.raises(RuntimeError, match=r"pooling.group='cls' is not a side-token group. Have \['registers'\]"):
         model(_make_batch(batch=2))
 
 
@@ -294,4 +289,4 @@ def test_a_float32_model_warns_about_its_pair_masses(kinematics_dtype: str, capl
         PoolingConfig(kind="cross", mode="shared"), ClassificationTask(n_classes=3, task_name="t"), kinematics_dtype
     )
 
-    assert ("kinematics_dtype is set to float32" in caplog.text) == (kinematics_dtype == "float32")
+    assert ("recommended to use float64" in caplog.text) == (kinematics_dtype == "float32")

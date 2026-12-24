@@ -27,10 +27,4 @@ DEFAULT_HIGGS_MASS_GEV: float = 125.0
 
 EPS: float = 1e-8
 
-LAYOUT_KEYS: frozenset[str] = frozenset({"cu_seqlens", "max_seqlen", "valid"})
-
-RESERVED_MODALITY_KEYS: frozenset[str] = frozenset({"events", "metadata"})
-
 METADATA_MODALITY: str = "metadata"
-
-EVENTS_MODALITY: str = "events"

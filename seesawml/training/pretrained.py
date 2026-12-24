@@ -12,6 +12,7 @@ from seesawml.configuration import Configuration
 from seesawml.models.attention.particle_attention.config import ParticleAttentionConfig, build_particle_attention
 from seesawml.models.backbone import Backbone
 from seesawml.models.embeddings.composer import Composer
+from seesawml.models.embeddings.scaler import collect_categorical_columns
 from seesawml.training.unified import UnifiedLightningModule
 from seesawml.utils.logging import logger
 
@@ -48,12 +49,38 @@ _EMBEDDER_ARCHITECTURE_KEYS = (
 _SOURCE_TABLE_KEY = "model.token_conditioning.source_table.weight"
 _MODALITY_TABLE_KEY = "model.token_conditioning.modality_table.weight"
 
+# the bins of a `quantile_piecewise` field, fitted to the data of one source
+_QUANTILE_BINS_SUFFIX = "._finite_bins"
+
+# the only part of a block that `transfer` can copy on its own, because `composer` needs the same sources
+_CLS_PREFIX = "composer.cls"
+
 
 def _as_container(conf: Any) -> dict[str, Any]:
     if OmegaConf.is_config(conf):
         return OmegaConf.to_container(conf, resolve=True)  # type: ignore[return-value]
 
     return dict(conf)
+
+
+def _table_rows(
+    state: Mapping[str, torch.Tensor], embedders: Mapping[str, Any], modality: str, field: str
+) -> dict[float, int]:
+    """The row of each category in the table of `field`, as fitted for the source with the most categories.
+
+    The fit numbers the categories that it finds in the data. If all events have at least two jets, the first row of
+    `njets` stands for 2 jets, otherwise for 0.
+    """
+    column = collect_categorical_columns(embedders)[modality].index(field)
+
+    longest: list[float] = []
+    for key, fitted in state.items():
+        if key.startswith("model.composer.nn_scalers.") and key.endswith(f".categ_scalers.{modality}.category_keys"):
+            categories = fitted[column]
+            categories = categories[~categories.isnan()]  # the end of a shorter column is filled with NaN
+            longest = max(longest, categories.tolist(), key=len)
+
+    return {category: row for row, category in enumerate(longest)}
 
 
 def _log_changes(what: str, changes: list[str]) -> None:
@@ -86,7 +113,8 @@ class PretrainedConfig:
         Absolute path of the pretrained `.ckpt`. A checkpoint ensemble is refused.
     transfer : tuple[str, ...]
         Top-level blocks of the model copied whole, by attribute name (`main_encoder`,
-        `pool`, ...). Every tensor of a block must exist with the same shape on both sides.
+        `pool`, ...), and `composer.cls` for the class token alone. Every tensor of a block must
+        exist with the same shape on both sides.
     embedder_maps : tuple[EmbedderMap, ...]
         Pretrained embedders reused for modalities of the current run, fields matched by name.
         Together with `transfer` these decide which architecture keys the checkpoint dictates.
@@ -311,9 +339,6 @@ class TargetModel:
 
         return particle_attention
 
-    def keys_under(self, head: str) -> list[str]:
-        return [key for key in self.state if key.startswith(head)]
-
     def copy_tensor(self, source: Mapping[str, torch.Tensor], source_key: str, target_key: str, hint: str) -> int:
         """Copy one checkpoint tensor in place, returning its element count."""
         if target_key not in self.state:
@@ -331,6 +356,30 @@ class TargetModel:
 
         return target.numel()
 
+    def copy_modality_row(self, source: Mapping[str, torch.Tensor], source_row: int, target_row: int) -> int:
+        """Copy the role of a token, its row in the modality table, returning the element count."""
+        row = source[_MODALITY_TABLE_KEY][source_row]
+        with torch.no_grad():
+            self.state[_MODALITY_TABLE_KEY][target_row].copy_(row)
+
+        return row.numel()
+
+    def copy_table(
+        self, table: torch.Tensor, rows: Mapping[float, int], target_key: str, target_rows: Mapping[float, int]
+    ) -> int:
+        """Copy a categorical table row by row, each category to its own row, returning the element count."""
+        # the last row is the one of the invalid values
+        copied, written = [-1], [-1]
+        for category, row in target_rows.items():
+            if category in rows:
+                copied.append(rows[category])
+                written.append(row)
+
+        with torch.no_grad():
+            self.state[target_key][written] = table[copied]
+
+        return table[copied].numel()
+
 
 class BlockTransfer:
     """One entry of `pretrained.transfer`: a top-level block of the model copied whole from the checkpoint.
@@ -338,8 +387,9 @@ class BlockTransfer:
     Parameters
     ----------
     prefix : str
-        The block, an attribute of the backbone such as `main_encoder` or `pool`. Its tensors
-        are the keys `model.<prefix>.*` of the state dict.
+        The block, an attribute of the backbone such as `main_encoder` or `pool`, or the class
+        token `composer.cls`. Its tensors are the keys `model.<prefix>.*` of the state dict, the
+        class token is the tensor `model.composer.cls`.
     checkpoint : PretrainedCheckpoint
         The checkpoint the tensors come from, with the config it was trained with.
     """
@@ -347,15 +397,20 @@ class BlockTransfer:
     def __init__(self, prefix: str, checkpoint: PretrainedCheckpoint) -> None:
         self.prefix = prefix
         self.checkpoint = checkpoint
-        self.head = f"model.{prefix}."
+        self.head = f"model.{prefix}"
         self.hint = f"transfer block {prefix!r}"
+
+    def _keys(self, state: Mapping[str, torch.Tensor]) -> list[str]:
+        """The tensors of the block in `state`."""
+        return [key for key in state if key == self.head or key.startswith(f"{self.head}.")]
 
     def check(self, target: TargetModel) -> None:
         """Refuse the blocks whose tensors keep their shape but change their meaning with the data."""
-        if self.prefix not in target.blocks:
+        blocks = [*target.blocks, _CLS_PREFIX]
+        if self.prefix not in blocks:
             raise ValueError(
                 f"backbone_config.pretrained.transfer: {self.prefix!r} is not a block of the model. "
-                f"Blocks: {sorted(target.blocks)}."
+                f"Blocks: {sorted(blocks)}."
             )
 
         if self.prefix == "composer" and self.checkpoint.config.embedder_maps:
@@ -412,7 +467,7 @@ class BlockTransfer:
     def copy(self, target: TargetModel) -> int:
         """Copy every checkpoint tensor under the block, both sides must hold the same keys."""
         source = self.checkpoint.state_dict
-        source_keys = [key for key in source if key.startswith(self.head)]
+        source_keys = self._keys(source)
         if not source_keys:
             raise ValueError(
                 f"backbone_config.pretrained: the checkpoint has no tensors under {self.head!r}. "
@@ -430,7 +485,7 @@ class BlockTransfer:
             written.add(key)
 
         missing: list[str] = []
-        for key in target.keys_under(self.head):
+        for key in self._keys(target.state):
             if key not in written and key != _SOURCE_TABLE_KEY:
                 missing.append(key)
 
@@ -439,6 +494,9 @@ class BlockTransfer:
                 f"backbone_config.pretrained ({self.hint}): the model has tensors the checkpoint lacks: {missing}. "
                 "Match the pretrained architecture keys or drop the block from `transfer`."
             )
+
+        if self.prefix == _CLS_PREFIX:
+            n_params += target.copy_modality_row(source, Composer.CLS_ID, Composer.CLS_ID)
 
         logger.info(f"Pretrained transfer: block {self.prefix!r}, {len(written)} tensors, {n_params} parameters.")
         return n_params
@@ -485,6 +543,16 @@ class EmbedderTransfer:
         return merged
 
     @staticmethod
+    def _learned_keys(state: Mapping[str, torch.Tensor], head: str) -> list[str]:
+        """The tensors under `head`, without the quantile bins: a copied embedder uses the bins of the current run."""
+        keys: list[str] = []
+        for key in state:
+            if key.startswith(head) and not key.endswith(_QUANTILE_BINS_SUFFIX):
+                keys.append(key[len(head) :])
+
+        return keys
+
+    @staticmethod
     def _is_field_key(key: str, field: str | None = None) -> bool:
         """Whether a `field_embed` tensor key belongs to a per-field encoder or norm (of `field`, when given)."""
         for group in ("encoders", "per_field_norm", "per_field_weight"):
@@ -500,7 +568,11 @@ class EmbedderTransfer:
         return f"{group}.{field}.{rest[len(pretrained_field) + 1 :]}"
 
     def copy(self, source: Mapping[str, torch.Tensor], target: TargetModel) -> int:
-        """Copy the pretrained embedder's fuser, its field encoders by name, and its modality-table row."""
+        """Copy the pretrained embedder's fuser, its field encoders by name, and its modality-table row.
+
+        The fits to the data stay those of the current run: it keeps its quantile bins, and the rows of a categorical
+        table are copied by category.
+        """
         emap = self.emap
         registry = target.composer.modality_registry
         if emap.target not in registry:
@@ -512,8 +584,8 @@ class EmbedderTransfer:
         pretrained_head = f"model.composer.embedders.{emap.source}.field_embed."
         target_head = f"model.composer.embedders.{emap.target}.field_embed."
 
-        pretrained_keys = [key[len(pretrained_head) :] for key in source if key.startswith(pretrained_head)]
-        target_keys = [key[len(target_head) :] for key in target.keys_under(target_head)]
+        pretrained_keys = self._learned_keys(source, pretrained_head)
+        target_keys = self._learned_keys(target.state, target_head)
         if not pretrained_keys:
             raise ValueError(
                 f"backbone_config.pretrained ({self.hint}): the checkpoint has no tensors under {pretrained_head!r}."
@@ -557,9 +629,17 @@ class EmbedderTransfer:
                 )
 
             for source_key, target_key in zip(pretrained_field_keys, renamed, strict=True):
-                n_params += target.copy_tensor(
-                    source, pretrained_head + source_key, target_head + target_key, self.hint
-                )
+                if target_key == f"encoders.{field}.table.weight":
+                    rows = _table_rows(source, self.pretrained_embedders, emap.source, pretrained_field)
+                    target_rows = _table_rows(target.state, target.model_conf["embedders"], emap.target, field)
+                    table = source[pretrained_head + source_key]
+                    n_params += target.copy_table(table, rows, target_head + target_key, target_rows)
+                    fresh.extend(f"{field}={category:g}" for category in target_rows if category not in rows)
+                else:
+                    n_params += target.copy_tensor(
+                        source, pretrained_head + source_key, target_head + target_key, self.hint
+                    )
+
                 n_tensors += 1
 
             reused.append(field)
@@ -571,11 +651,8 @@ class EmbedderTransfer:
         pretrained_registry = {name: index for index, name in enumerate(self.pretrained_embedders)}
         pretrained_row = pretrained_registry[emap.source]
         target_row = registry[emap.target]
-        with torch.no_grad():
-            target.state[_MODALITY_TABLE_KEY][target_row].copy_(source[_MODALITY_TABLE_KEY][pretrained_row])
-
+        n_params += target.copy_modality_row(source, pretrained_row, target_row)
         n_tensors += 1
-        n_params += target.state[_MODALITY_TABLE_KEY][target_row].numel()
 
         logger.info(
             f"Pretrained transfer: {self.hint}, fields reused {reused}, fresh {fresh}, pretrained fields dropped "
@@ -719,6 +796,7 @@ class PretrainedCheckpoint:
 
         Everything else keeps its fresh initialisation. Every copied tensor must
         exist with the same shape on both sides, so nothing is silently left fresh.
+        Only the tables of an embedder may differ in size, the log lists their fresh rows.
         """
         logger.info(f"Loading pretrained weights from {self.config.path}.")
         target = TargetModel(module)
@@ -736,6 +814,6 @@ class PretrainedCheckpoint:
             transfer = EmbedderTransfer(emap, self.model_conf["embedders"])
             copied[f"composer.embedders.{emap.target}"] = transfer.copy(self.state_dict, target)
 
-        fresh = sorted(name for name in target.blocks if name not in self.config.transfer)
-        logger.info(f"Pretrained transfer done: {sum(copied.values())} parameters copied, fresh blocks {fresh}.")
+        rest = sorted(name for name in target.blocks if name not in self.config.transfer)
+        logger.info(f"Pretrained transfer done: {sum(copied.values())} parameters copied. Not copied whole: {rest}.")
         return copied
