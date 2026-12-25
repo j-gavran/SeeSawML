@@ -59,8 +59,8 @@ def test_transform_subsets_are_disjoint() -> None:
 
 
 def test_nn_scaler_transforms_set() -> None:
-    """Exactly the four NN-scaler-backed transforms (sanity-pin)."""
-    assert NN_SCALER_TRANSFORMS == frozenset({"standard", "minmax", "logit", "standard_logit"})
+    """Exactly the NN-scaler-backed transforms (sanity-pin)."""
+    assert NN_SCALER_TRANSFORMS == frozenset({"standard", "log_standard", "minmax", "logit", "standard_logit"})
 
 
 # -----------------------------------------------------------------------------

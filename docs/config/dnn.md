@@ -34,7 +34,7 @@ The z-score learns its statistics during the training, so it needs no fitting st
 
 Each modality in `collate.modalities` must have an embedder, and the DNN reads only one embedder. Thus each source collates only the flat modality. The metadata (`modalities_metadata`) stays as for the other backbones.
 
-A categorical field needs the number of its categories, and `seesawml scale` counts them. Set `feature_scaling.categ_scaler_type` for each source that has a categorical field. Set `feature_scaling.numer_scaler_type` when a field uses `standard`, `minmax`, `logit`, or `standard_logit`. See [Feature Scaling](dataset.md#feature-scaling).
+A categorical field needs the number of its categories, and `seesawml scale` counts them. Set `feature_scaling.categ_scaler_type` for each source that has a categorical field. Set `feature_scaling.numer_scaler_type` when a field uses `standard`, `log_standard`, `minmax`, `logit`, or `standard_logit`. See [Feature Scaling](dataset.md#feature-scaling).
 
 ## Features Config
 
@@ -47,7 +47,7 @@ The DNN reads exactly one embedder. The embedder must have `kind: event` and `n_
 | `skip_embedder` | How the fields reach the body | Continuous fields | Categorical fields |
 |---|---|---|---|
 | `false` (default) | Each field has its own encoder to `composer.dim`, and the encoded fields are combined into one vector. See [Combining the Fields](#combining-the-fields). | All the [transforms](features.md#transforms), also the learned `quantile_piecewise`, `learnable_piecewise`, and `learnable_periodic`. These are later combined. | `transform: none` or `table`, a learned table for each field. |
-| `true` | There are no per-field encoders. The transformed values go side by side into one linear layer to `composer.dim`. | Only the fixed transforms: `none`, `log`, `log1p`, `tanh`, `periodic`, `standard`, `minmax`, `logit`, `standard_logit`. | Only `transform: onehot`. |
+| `true` | There are no per-field encoders. The transformed values go side by side into one linear layer to `composer.dim`. | Only the fixed transforms: `none`, `log`, `log1p`, `tanh`, `periodic`, `standard`, `log_standard`, `minmax`, `logit`, `standard_logit`. | Only `transform: onehot`. |
 
 !!! warning "Only the one-hot works for categorical fields with `skip_embedder: true`"
     With `skip_embedder: true`, and so with `standardize_continuous: true`, a categorical field must use `transform: onehot`. A categorical field with `transform: none` or `table`, a learned continuous transform, or a `vector` field stops the run with an error. See [Skipping the Per-Field Embedder](features.md#skipping-the-per-field-embedder).
@@ -95,7 +95,7 @@ Leave the `stream_fuser` block out. It routes side tokens around a token backbon
 
 Some transforms need a fitting step before `seesawml train`:
 
-- `seesawml scale` fits `standard`, `minmax`, `logit`, and `standard_logit`, and counts the categories of the categorical fields.
+- `seesawml scale` fits `standard`, `log_standard`, `minmax`, `logit`, and `standard_logit`, and counts the categories of the categorical fields.
 - `seesawml quantiles` fits the bins of `quantile_piecewise`.
 
 `seesawml prepare` runs both steps, and the weights step. See the [Command Reference](../start/run.md).

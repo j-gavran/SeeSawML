@@ -18,6 +18,7 @@ TransformKind = Literal[
     "log1p",
     "tanh",
     "standard",
+    "log_standard",
     "minmax",
     "logit",
     "standard_logit",
@@ -30,7 +31,7 @@ TransformKind = Literal[
 
 VARIABLE_KINDS: frozenset[str] = frozenset(get_args(VariableKind))
 TRANSFORMS: frozenset[str] = frozenset(get_args(TransformKind))
-NN_SCALER_TRANSFORMS: frozenset[str] = frozenset({"standard", "minmax", "logit", "standard_logit"})
+NN_SCALER_TRANSFORMS: frozenset[str] = frozenset({"standard", "log_standard", "minmax", "logit", "standard_logit"})
 PIECEWISE_TRANSFORMS: frozenset[str] = frozenset({"quantile_piecewise", "learnable_piecewise"})
 PERIODIC_TRANSFORMS: frozenset[str] = frozenset({"learnable_periodic"})
 

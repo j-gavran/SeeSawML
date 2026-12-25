@@ -7,8 +7,11 @@ import lightning as L
 import pytest
 import torch
 from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.utilities.types import OptimizerLRScheduler
 from seesawml.models.components.masked_batchnorm import MaskedBatchNorm1d
 from seesawml.training.ema import EMACallback
+from seesawml.training.lr_plateau import LRPlateauTrigger
+from seesawml.training.lr_schedulers import WSDScheduler
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
@@ -306,6 +309,83 @@ class TestSWACheckpointIntegration:
         _fit(tmp_path, resumed, max_steps=4, ckpt_path=tmp_path / "epoch=0-step=2.ckpt")
 
         assert _n_averaged(resumed) == 2
+
+
+class _DecayModule(L.LightningModule):
+    """One weight that moves by -0.2 per step at the stable learning rate, and a validation loss that never improves."""
+
+    def __init__(self, decay_start_step: int | None = None) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.zeros(()))
+        self.decay_start_step = decay_start_step
+        self.trained: list[float] = []  # the weight at the start of every training step
+        self.validated: list[float] = []  # the weight in every validation
+
+    def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
+        self.trained.append(self.weight.item())
+        return 2.0 * self.weight
+
+    def validation_step(self, batch: torch.Tensor, batch_idx: int) -> None:
+        self.validated.append(self.weight.item())
+        self.log("val_metrics/loss", torch.tensor(1.0))
+
+    def configure_optimizers(self) -> OptimizerLRScheduler:
+        optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+        scheduler = WSDScheduler(
+            optimizer, warmup_steps=0, max_lr=0.1, decay_steps=4, decay_start_step=self.decay_start_step
+        )
+        return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+
+def _fit_decay(
+    path: Path, module: _DecayModule, extra: list[L.Callback] | None = None, ckpt_path: Path | None = None
+) -> None:
+    """Train for 8 steps with a validation and a checkpoint every 2."""
+    ema = EMACallback(decay=0.5, until_decay=True)
+    checkpoint = ModelCheckpoint(dirpath=path, every_n_train_steps=2, save_top_k=-1)
+    trainer = L.Trainer(
+        max_steps=8,
+        accelerator="cpu",
+        devices=1,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        num_sanity_val_steps=0,
+        val_check_interval=2,
+        callbacks=[ema, *(extra or []), checkpoint],
+    )
+    trainer.fit(module, DataLoader(_Data(), batch_size=2), DataLoader(_Data(), batch_size=16), ckpt_path=ckpt_path)
+
+
+class TestUntilDecay:
+    def test_a_triggered_decay_starts_from_the_average(self, tmp_path: Path) -> None:
+        module = _DecayModule()
+        _fit_decay(tmp_path, module, [LRPlateauTrigger(mode="cooldown", patience=1)])
+
+        # the decay is triggered at step 4, where the live weight is -0.8 and the average -0.625
+        assert module.trained[3:5] == pytest.approx([-0.6, -0.625])
+        # the stable phase validates the average, the decay phase the live weight
+        assert module.validated[:3] == pytest.approx([-0.3, -0.625, module.trained[6]])
+
+        stable = torch.load(tmp_path / "epoch=0-step=2.ckpt", weights_only=False)
+        assert stable["state_dict"]["weight"].item() == pytest.approx(-0.3)
+        decayed = torch.load(tmp_path / "epoch=0-step=8.ckpt", weights_only=False)
+        assert "averaging_state" not in decayed
+        assert decayed["state_dict"]["weight"] == module.weight
+
+    @pytest.mark.parametrize("step", [2, 4, 6])
+    def test_a_resumed_run_takes_the_same_steps(self, tmp_path: Path, step: int) -> None:
+        # resumed in the stable phase, right where the decay starts, and inside the decay phase
+        whole, resumed = _DecayModule(decay_start_step=4), _DecayModule(decay_start_step=4)
+        _fit_decay(tmp_path, whole)
+        _fit_decay(tmp_path / "resumed", resumed, ckpt_path=tmp_path / f"epoch=0-step={step}.ckpt")
+
+        assert len(whole.trained) == 8
+        assert resumed.trained == pytest.approx(whole.trained[step:])
+
+    def test_needs_the_wsd_scheduler(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="WSD"):
+            _fit(tmp_path, EMACallback(decay=0.9, until_decay=True), max_steps=2)
 
 
 class _HeadsModel(nn.Module):

@@ -49,8 +49,8 @@ def test_modality_postfix_format() -> None:
 
 
 def test_numer_nn_scalers_registry() -> None:
-    """All four NN-scaler transforms have a class in the registry."""
-    assert set(NUMER_NN_SCALERS) == {"standard", "minmax", "logit", "standard_logit"}
+    """Every NN-scaler transform has a class in the registry."""
+    assert set(NUMER_NN_SCALERS) == {"standard", "log_standard", "minmax", "logit", "standard_logit"}
 
 
 def test_get_quantile_bins_path_format() -> None:

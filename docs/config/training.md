@@ -19,7 +19,7 @@
 | `gradient_clip_val` | `null` | Gradient norm clip value. `null` disables. |
 | `accumulate_grad_batches` | `1` | Number of batches to accumulate before one optimizer step. Use it to train with a large effective batch on a small GPU. |
 | `loss` | `null` | Default loss block for the tasks. A task without its own `loss` block uses this one. Same shape as the task-level [`loss`](tasks.md#loss). |
-| `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. |
+| `source_weights` | `null` | Per-source loss reweighting. `auto` uses power-scaled inverse-frequency, or an explicit `{source_idx: weight}` dict. The logged loss of each task uses the same weights. |
 | `source_weight_power` | `1.0` | Exponent for `auto` mode. `1.0` = inverse frequency, `0.0` = uniform. |
 
 !!! warning "`save_weights_only` removes the EMA state"
@@ -344,6 +344,7 @@ rule is the one of [arxiv:1703.01780](https://arxiv.org/abs/1703.01780).
 | `decay` | `null` | The decay itself, in (0, 1). Set exactly one of `decay` or `window_steps`. |
 | `start_at_step` | `null` | Global step of the first update. Until then validation, checkpoints and the end of training use the live weights. `null` averages from the first step. A uniform `swa` average needs it, or everything before the SWA phase lands in the average. |
 | `tasks` | `null` | Average only the heads of these tasks (the `name` or `task_name` of each). Every other parameter stays live in validation, checkpoints and at the end of training. Use it for a head whose loss is much noisier than the rest of the model. `null` averages the whole model. |
+| `until_decay` | `false` | Average in the stable phase of the `WSD` scheduler only. The decay phase then starts from the averaged weights, and from there on validation, checkpoints and the end of training use the live weights. |
 
 !!! example "EMA config"
     ```yaml
@@ -356,6 +357,15 @@ rule is the one of [arxiv:1703.01780](https://arxiv.org/abs/1703.01780).
     ema:
       window_steps: 1000
       tasks: [weight_reg]
+    ```
+
+!!! example "EMA of the stable phase, then a cooldown from it"
+    [`lr_plateau`](#traininglr_plateau) then watches the validation loss of the averaged weights, which is less noisy.
+
+    ```yaml
+    ema:
+      window_steps: 1000
+      until_decay: true
     ```
 
 !!! example "Uniform SWA average"

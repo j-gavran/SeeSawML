@@ -11,6 +11,7 @@ from f9columnar.ml.nn_scalers import (
     NNCategoricalScaler,
     NNFeatureScaler,
     NNLogitScaler,
+    NNLogStandardScaler,
     NNMinMaxScaler,
     NNStandardLogitScaler,
     NNStandardScaler,
@@ -27,6 +28,7 @@ from seesawml.utils.logging import logger
 
 NUMER_NN_SCALERS: dict[str, type[NNFeatureScaler]] = {
     "standard": NNStandardScaler,
+    "log_standard": NNLogStandardScaler,
     "minmax": NNMinMaxScaler,
     "logit": NNLogitScaler,
     "standard_logit": NNStandardLogitScaler,

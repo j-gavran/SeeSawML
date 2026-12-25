@@ -133,7 +133,7 @@ Each entry in `fields` defines one input feature.
 
 #### Field Kinds
 
-- `continuous` - one float for each token. The field goes through its [transform](#transforms), then through one encoder. The plain transforms (`none`, `log`, `log1p`, `tanh`, `standard`, `minmax`, `logit`, `standard_logit`, and `periodic`) use one linear layer. The piecewise and the learnable-periodic transforms bring their own learned encoder.
+- `continuous` - one float for each token. The field goes through its [transform](#transforms), then through one encoder. The plain transforms (`none`, `log`, `log1p`, `tanh`, `standard`, `log_standard`, `minmax`, `logit`, `standard_logit`, and `periodic`) use one linear layer. The piecewise and the learnable-periodic transforms bring their own learned encoder.
 - `vector` - a row of floats of a fixed length for each token, for example a 4-momentum. Set `dim` to the length of the row. One linear layer embeds the row. A transform does not apply to this kind.
 - `categorical` - one integer category ID for each token. With `transform: none` the field goes through a learned table that all sources share. The table has one row for each category that `seesawml scale` found in any source, so a category has the same row in all sources. A field must therefore mean the same in all sources. Give a field with another meaning its own name. With [`transform: onehot`](#transforms) the field gets one column for each category, plus one column for the invalid slot.
 
@@ -149,6 +149,7 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
 | `tanh` | no | $\tanh(x)$. Bounded squashing to $(-1, 1)$. Use for signed heavy-tailed features (e.g. transverse / longitudinal impact parameters in mm). |
 | `periodic` | no | Stack $[\sin(x), \cos(x)]$ - closed-form, no learnable parameters. Use for $\phi$ and other true angular features. |
 | `standard` | `seesawml scale` | Z-score normalization $(x - \mu) / \sigma$. |
+| `log_standard` | `seesawml scale` | Z-score normalization of the logarithm, $(\ln(\max(x, 10^{-6})) - \mu) / \sigma$. Use for strictly-positive heavy-tailed features (`pt`, `e`, `met`), whose tail would stretch the $\sigma$ of `standard`. |
 | `minmax` | `seesawml scale` | Min-max normalization to $[0, 1]$ from the same fitted scaler. |
 | `logit`, `standard_logit` | `seesawml scale` | Logit transform (with optional standardization), useful for features in $(0, 1)$. |
 | `quantile_piecewise` | `seesawml quantiles` | Quantile-binning + piecewise-linear ramps from pre-fitted edges. Adapted from [arxiv:2203.05556](https://arxiv.org/abs/2203.05556). |
@@ -160,7 +161,7 @@ Per-field preprocessing applied before the encoder. Some transforms need a fitti
     Plain `log` is a robust default for strictly-positive heavy-tailed features (`pt`, `e`, `met`). Use `periodic` for $\phi$ and any other genuinely angular feature. Reach for `quantile_piecewise` when a feature's distribution has multiple modes or sharp tails - the encoder gets one ramp per quantile bin and can learn an arbitrary monotone-or-not mapping. `learnable_periodic` is useful when a feature carries multiscale structure (e.g. $\eta$).
 
 !!! warning "Fitted transforms need scaler pickles"
-    `standard`, `minmax`, `logit`, `standard_logit`, and `quantile_piecewise` all read pre-fitted state from disk at composer build time. The composer raises at startup with a clear error if the corresponding `seesawml scale` / `seesawml quantiles` run is missing for any source.
+    `standard`, `log_standard`, `minmax`, `logit`, `standard_logit`, and `quantile_piecewise` all read pre-fitted state from disk at composer build time. The composer raises at startup with a clear error if the corresponding `seesawml scale` / `seesawml quantiles` run is missing for any source.
 
 #### Piecewise Options
 

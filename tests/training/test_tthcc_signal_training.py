@@ -948,9 +948,14 @@ def test_source_weighted_loss_through_pipeline(sources_cfg: dict) -> None:
     n_run3 = _view(payload, "2L_Run3").y.shape[0]
     assert n_run2 != n_run3
 
+    logged: dict[str, float] = {}
+    classifier.log = lambda name, value, **kwargs: logged.update({name: value.item()})  # type: ignore[method-assign]
     loss = classifier.training_step(payload, batch_idx=0)
     expected = (n_run2 * run2_loss + 4.0 * n_run3 * run3_loss) / (n_run2 + 4.0 * n_run3)
     torch.testing.assert_close(loss, expected)
+
+    # the only task has the same weights in its logged loss
+    assert logged["train_metrics/total_classification_loss"] == pytest.approx(loss.item())
 
     # sources with the weight zero give no loss instead of NaN
     classifier.source_loss.weights.zero_()

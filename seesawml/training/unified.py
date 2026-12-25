@@ -191,22 +191,21 @@ class UnifiedLightningModule(L.LightningModule):
             batch_size = view.y.shape[0]
             logits = self.forward(view.inputs)
 
+            weight = view.y.new_full((), batch_size, dtype=torch.float32)
+            if self.source_loss is not None:
+                weight = weight * self.source_loss.weights[view.source_index]
+
             terms: list[torch.Tensor] = []
             for task in self.tasks:
                 term = task.loss(logits[task.name], view, stage=stage)
-                task_losses[task.name].append(term.detach() * batch_size)
+                task_losses[task.name].append(term.detach() * weight)
 
                 if task.log_sigma_sq is not None:
                     term = torch.exp(-task.log_sigma_sq) * term + 0.5 * task.log_sigma_sq
 
                 terms.append(task.loss_lambda * term)
 
-            loss = torch.stack(terms).sum()
-            weight = loss.new_full((), batch_size)
-            if self.source_loss is not None:
-                weight = weight * self.source_loss.weights[view.source_index]
-
-            losses.append(loss * weight)
+            losses.append(torch.stack(terms).sum() * weight)
             weights.append(weight)
             n_events += batch_size
 
@@ -220,13 +219,14 @@ class UnifiedLightningModule(L.LightningModule):
                     self.tracker_runner.update(logits, view)
 
         # without the minimum, a step whose sources all have the weight zero would give NaN
-        step_loss = torch.stack(losses).sum() / torch.stack(weights).sum().clamp_min(1.0e-7)
+        total_weight = torch.stack(weights).sum().clamp_min(1.0e-7)
+        step_loss = torch.stack(losses).sum() / total_weight
         self._epoch_loss.add(stage, step_loss, n_events)
 
         # once per step and not per source, a call of `self.log` takes 0.2 ms
         self._log_mean(f"{stage}_metrics/loss", step_loss.detach(), n_events, prog_bar=stage != "test")
         for task in self.tasks:
-            task_loss = torch.stack(task_losses[task.name]).sum() / n_events
+            task_loss = torch.stack(task_losses[task.name]).sum() / total_weight
             self._log_mean(f"{stage}_metrics/total_{task.name}_loss", task_loss, n_events)
 
             if task.log_sigma_sq is not None and stage == "train":

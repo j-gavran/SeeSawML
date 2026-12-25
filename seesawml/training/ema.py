@@ -8,6 +8,7 @@ from lightning.pytorch.callbacks import WeightAveraging
 from torch import nn
 from torch.optim.swa_utils import AveragedModel
 
+from seesawml.training.lr_schedulers import WSDScheduler
 from seesawml.utils.logging import logger
 
 
@@ -39,6 +40,9 @@ class EMACallback(WeightAveraging):
         Global step of the first update. `None` averages from the first step.
     tasks : list[str] | None
         Average only the heads of these tasks, `model.heads[task]`. `None` averages the whole model.
+    until_decay : bool
+        Average in the stable phase of the WSD schedule only. The decay phase then starts from the
+        averaged weights, and from there on the live weights are used everywhere.
     """
 
     def __init__(
@@ -48,6 +52,7 @@ class EMACallback(WeightAveraging):
         window_steps: float | None = None,
         start_at_step: int | None = None,
         tasks: list[str] | None = None,
+        until_decay: bool = False,
     ) -> None:
         if average not in ("ema", "swa"):
             raise ValueError(f"average must be ema or swa, got {average!r}.")
@@ -87,6 +92,10 @@ class EMACallback(WeightAveraging):
         self.tasks = None if tasks is None else [str(task) for task in tasks]
         if self.tasks is not None and not self.tasks:
             raise ValueError("tasks is empty, name at least one task head or set null to average the whole model.")
+
+        self.until_decay = bool(until_decay)
+        self._scheduler: WSDScheduler | None = None
+        self._ended = False
 
         # the parameters that take the average: their names, their averaged copies and the live ones, see `setup`
         self._names: list[str] = []
@@ -140,7 +149,7 @@ class EMACallback(WeightAveraging):
 
     def should_update(self, step_idx: int | None = None, epoch_idx: int | None = None) -> bool:
         # `step_idx` is zero-based, `start_at_step` is the global step (one-based)
-        if step_idx is None:
+        if step_idx is None or self._ended:
             return False
 
         return self.start_at_step is None or step_idx + 1 >= self.start_at_step
@@ -150,6 +159,36 @@ class EMACallback(WeightAveraging):
         self._averaged.to(pl_module.device)
         # the counter stays on the CPU, so reading it does not wait for the GPU
         self._averaged.n_averaged = self._averaged.n_averaged.cpu()
+
+    def on_train_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        if not self.until_decay:
+            return None
+
+        configs = trainer.lr_scheduler_configs
+        scheduler = configs[0].scheduler if configs else None
+        if not isinstance(scheduler, WSDScheduler):
+            raise ValueError("`training.ema.until_decay` needs the WSD scheduler.")
+
+        self._scheduler = scheduler
+
+    def on_train_batch_start(
+        self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int
+    ) -> None:
+        """With `until_decay`, start the decay phase from the average and stop averaging."""
+        if self._scheduler is None or self._ended:
+            return None
+
+        decay_start_step = self._scheduler.decay_start_step
+        if decay_start_step is None or trainer.global_step < decay_start_step:
+            return None
+
+        # a run that resumes inside the decay phase has no average anymore
+        if self._started():
+            self._copy_average_to_current(pl_module)
+            logger.info(f"EMA: the decay phase starts from the averaged weights at step {trainer.global_step}.")
+
+        self._averaged.n_averaged.zero_()  # nothing averaged: validation and checkpoints use the live weights
+        self._ended = True
 
     @torch.no_grad()
     def on_train_batch_end(

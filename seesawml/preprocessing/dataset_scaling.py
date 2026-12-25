@@ -7,7 +7,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.models.embeddings.scaler import check_source_fields, collect_field_kinds
+from seesawml.models.embeddings.scaler import check_source_fields, collect_field_kinds, collect_field_scaler_types
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import (
     add_merge_source_ids_arg,
@@ -50,7 +50,27 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         field_kinds=field_kinds,
     )
 
-    if not resolve_merge_source_ids(args, sources_yaml):  # type: ignore[arg-type]
+    merge = resolve_merge_source_ids(args, sources_yaml)  # type: ignore[arg-type]
+
+    # a fit has one type of numerical scaler, so every type that the fields need is one pass over the events
+    types_per_modality = collect_field_scaler_types(embedders_cfg).values()  # type: ignore[arg-type]
+    needed: list[str | None] = [*sorted({t for fields in types_per_modality for t in fields.values()})]
+    for scaler_type in needed or [None]:
+        for source in ms_scaler.sources_config.sources:
+            scaling = source.feature_scaling
+            if scaler_type is not None and scaling is not None and scaling.numer_scaler_type is not None:
+                scaling.numer_scaler_type = scaler_type
+
+        _fit_scalers(ms_scaler, merge, extra_hash, field_kinds)
+
+
+def _fit_scalers(
+    ms_scaler: MultiSourceDatasetScaler,
+    merge: bool,
+    extra_hash: str,
+    field_kinds: dict[str, tuple[list[str], list[str]]],
+) -> None:
+    if not merge:
         # default per-source path: one DatasetScaler per source name.
         logger.info("Fitting per-source scalers.")
         ms_scaler.feature_scale()

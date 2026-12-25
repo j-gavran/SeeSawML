@@ -86,7 +86,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `data.prefetch_factor` | `null` | Batches to prefetch per worker. Forwarded to the DataLoader only when `num_workers > 0`. |
 | `data.step_size` | `null` | Events per read step from disk (HDF5 / uproot iterate chunk size). |
 | `data.shuffle` | `false` | Shuffle events within each step. |
-| `data.drop_last` | `false` | Drop the final partial batch from each source. |
+| `data.drop_last` | `false` | Drop the final partial batch from each source. With `weight_strategy: proportional_to_size` also the last batches of the epoch that miss a source. Training only. |
 | `data.<dataloader_kwargs>` | - | Any other key under `data:` is forwarded straight to the PyTorch [`DataLoader`](https://docs.pytorch.org/docs/stable/data.html#torch.utils.data.DataLoader) constructor. Common ones: `pin_memory`, `persistent_workers`, `timeout`, `multiprocessing_context`. |
 | <code style="color:#f44336">collate</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Collation settings (see [Collate](#collate){ style="color:#f44336" }).</span> |
 | <code style="color:#f44336">partitioned</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Partition settings (see [Partitioned loader](#partitioned-loader){ style="color:#f44336" }).</span> |
@@ -466,7 +466,7 @@ Computes one common set of jet and constituent branches, the `JetFeaturesLayout`
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `minmax`, `null`. `null` scales no continuous feature. |
+| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `log_standard` (z-score of the logarithm), `minmax`, `null`. `null` scales no continuous feature. If the [transforms](features.md#transforms) of the fields name other types, `seesawml scale` fits those, one pass over the events per type. |
 | `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
 | `quantile_bins` | `null` | Number of quantile bins of the `quantile_piecewise` transform. `seesawml quantiles` stops with an error when this key is not set. |
 | `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
@@ -611,7 +611,7 @@ The four `weight_strategy` values resolve to different per-source batch sizes:
 | `uniform` | $b_i = B / n$ | Equal split across $n$ sources. |
 | `user_specified` | $b_i$ = each source's `sampling.batch_size` | `total_batch_size` is ignored. Full manual control. |
 
-Here $B$ is `mixing.total_batch_size` and $b_i$ is the batch size used by source $i$. Floor-rounding remainders are distributed to sources with the largest fractional parts so $\sum_i b_i = B$ exactly.
+Here $B$ is `mixing.total_batch_size` and $b_i$ is the batch size used by source $i$. Floor-rounding remainders are distributed to sources with the largest fractional parts so $\sum_i b_i = B$ exactly. With `proportional_to_size` the sizes stay rounded down, so that no source ends early.
 
 ### Partitioning and Mixing
 
@@ -634,7 +634,7 @@ Each layer accepts the same three values with the same meaning. They can be set 
     With several GPUs (DDP) the ranks can hold different numbers of batches. Training stops every rank when the shortest one runs out, because each training step syncs the gradients of all ranks. Validation and test have no such step, so every rank reads all of its events and none are dropped from the metrics.
 
 !!! tip "Recommended training defaults"
-    For training on class-imbalanced data, use `partition_mode: max_size_cycle` so minority classes are repeated within each epoch. For source-imbalanced datasets, either use `combined_mode: max_size_cycle` to repeat smaller sources, or use `weight_strategy: proportional_to_size` with `combined_mode: max_size` so larger sources get larger batches and all sources finish together.
+    For training on class-imbalanced data, use `partition_mode: max_size_cycle` so minority classes are repeated within each epoch. For source-imbalanced datasets, either use `combined_mode: max_size_cycle` to repeat smaller sources, or use `weight_strategy: proportional_to_size` with `combined_mode: max_size` so larger sources get larger batches and all sources finish at almost the same time. With `drop_last: true` in every source the epoch then stops at the first source that ends, so that every batch holds all sources.
 
 ## Weights
 

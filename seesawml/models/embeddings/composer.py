@@ -333,8 +333,8 @@ def _build_composer(
         - name: str
           kind: "continuous" | "categorical" | "vector"
           dim: int              # required for kind=vector
-          transform: "none" | "log" | "log1p" | "tanh" | "standard" | "minmax"
-                     | "logit" | "standard_logit" | "periodic"
+          transform: "none" | "log" | "log1p" | "tanh" | "standard" | "log_standard"
+                     | "minmax" | "logit" | "standard_logit" | "periodic"
                      | "quantile_piecewise" | "learnable_piecewise"
                      | "learnable_periodic" | "onehot"
         ...
