@@ -63,10 +63,13 @@ def _build_module_and_dm(
     run_name = config.experiment_config.get("run_name", None)
     plot_dir = config.experiment_config.get("tracker_path", None)
 
+    # resolved as in a checkpoint, because mlflow refuses a resumed run whose hyperparameters look different
+    dataset_conf = DictConfig(OmegaConf.to_container(config.dataset_config, resolve=True))
+
     model = build_unified_module(
         model_conf=unified,
         sources_conf=OmegaConf.to_container(config.dataset_config, resolve=True),  # type: ignore[arg-type]
-        dataset_conf=config.dataset_config,
+        dataset_conf=dataset_conf,
         run_name=run_name,
         plot_dir=plot_dir,
         check_metrics_n_epoch=config.experiment_config.get("check_metrics_n_epoch", 1),

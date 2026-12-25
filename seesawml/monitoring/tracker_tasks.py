@@ -551,7 +551,8 @@ class MulticlassAUROCTrackerTask(TrackerTask):
             self._plot_cache = (y_pred, y_true, w)
 
         # a short eval (e.g. the sanity check) can miss a class, or sum a class to a weight <= 0
-        if bool((_class_totals(torch.log(probs), target, weights) <= 0.0).any()):
+        totals = _class_totals(torch.log(probs), target, weights)
+        if len(torch.unique(target)) < 2 or bool((totals <= 0.0).any()):
             logger.warning(f"{self.task_name}: a class has no events or a summed weight <= 0, skipping the AUROC.")
             return {}
 
@@ -806,9 +807,10 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
             # a source can miss a class, or sum a class to a weight <= 0
             logits = torch.log(probs.double())
             totals = _class_totals(logits, target, weights)
+            present = torch.unique(target)
             if not self.remove_priors:
-                totals = totals[torch.unique(target)]  # the AUROC is the mean over the classes with events
-            complete = bool((totals > 0.0).all())
+                totals = totals[present]  # the AUROC is the mean over the classes with events
+            complete = len(present) > 1 and bool((totals > 0.0).all())
             if not complete:
                 logger.warning(f"{self.task_name}: source {key!r} has a class without a positive weight, skipping it.")
 

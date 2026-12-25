@@ -306,7 +306,7 @@ class MeanWeightRegressionTask(WeightHead):
     def floor_scale_rows(self) -> torch.Tensor | None:
         """`WeightHead`: the `(S, K)` scales `Z_{sk} = E[W | s, k]`, 0 for a class without events in the source."""
         if self.z_per_source_class is not None and self.z_per_source_class_valid is not None:
-            return self.z_per_source_class * self.z_per_source_class_valid
+            return torch.where(self.z_per_source_class_valid, self.z_per_source_class, 0.0)
 
         if self.z_per_class is not None:
             return self.z_per_class.view(1, -1)

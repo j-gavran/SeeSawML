@@ -222,7 +222,9 @@ class WeightRegressionManager(nn.Module):
             z = torch.cat([torch.zeros_like(z), z], dim=-1)
 
         log_c = self.head.lookup_by_source(self.log_class_weight, source_index)
-        return z - log_c + torch.log(torch.clamp(w_bar, min=floor))
+        # the floor is 0 for a class that the source has no events of, where the head has not learned a mean
+        log_w = torch.where(floor > 0.0, torch.log(torch.clamp(w_bar, min=floor)), -torch.inf)
+        return z - log_c + log_w
 
     def forward(self, per_task_logits: dict[str, torch.Tensor], source_index: int) -> torch.Tensor:
         """Return the composed logits `(B, K)`, their softmax is the physical posterior."""

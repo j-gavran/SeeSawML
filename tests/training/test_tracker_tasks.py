@@ -925,6 +925,18 @@ def test_per_source_auroc_is_the_mean_over_the_classes_with_events() -> None:
     assert float(tracker.compute()["source_0"]) == pytest.approx(sum(aurocs) / 3)
 
 
+@pytest.mark.parametrize("remove_priors", [False, True])
+@pytest.mark.parametrize("tracker_cls", [MulticlassAUROCTrackerTask, PerSourceMulticlassAUROCTrackerTask])
+def test_no_auroc_for_events_of_a_single_class(tracker_cls: Any, remove_priors: bool) -> None:
+    """The composition removes the classes that a source does not have, here all but one."""
+    tracker = tracker_cls(n_classes=3)
+    tracker.remove_priors = remove_priors
+    logits = torch.tensor([[1.0, -torch.inf, -torch.inf]]).repeat(20, 1)
+    tracker.update(logits, make_view(y=torch.zeros(20, dtype=torch.long), w=torch.ones(20)))
+
+    assert tracker.compute() == {}
+
+
 @pytest.mark.parametrize(
     ("name", "extra_dir"),
     [("auroc", "per_source_one_vs_rest_corrected"), ("confmat", "per_source_multiclass_confmat_weighted_corrected")],

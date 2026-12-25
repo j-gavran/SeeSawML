@@ -57,9 +57,14 @@ def _full_cfg(
     if pretrained is not None:
         backbone_block["pretrained"] = pretrained
 
+    # the list of the sources holds references to their blocks, as in the configs of the analyses
+    dataset_cfg = _sources_config(root_data_dir, batch_size=8)
+    blocks = {f"source_{source['name']}": source for source in dataset_cfg["sources"]}
+    dataset_cfg |= blocks | {"sources": [f"${{dataset_config.{key}}}" for key in blocks]}
+
     cfg = {
         "experiment_config": _experiment_cfg(max_epochs=1, run_name=run_name),
-        "dataset_config": _sources_config(root_data_dir, batch_size=8),
+        "dataset_config": dataset_cfg,
         "backbone_config": backbone_block,
         "features_config": {
             "embedders": model_cfg["embedders"],

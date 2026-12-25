@@ -112,16 +112,18 @@ def test_manager_composes_a_single_logit_binary_classifier() -> None:
 
 
 _NO_BKG1 = [[True, True, True], [True, False, True]]
+_Z_NAN = [_Z[0], [0.6, float("nan"), 2.4]]  # the mean weight of a missing class can be anything
 
 
 @pytest.mark.parametrize(
     ("class_weights", "z"),
     [
         ([_PSCW[0], [1.0, 0.0, 2.0]], {"z_per_class": _Z[0]}),
-        (None, {"z_per_source_class": _Z, "z_per_source_class_valid": _NO_BKG1}),
+        (None, {"z_per_source_class": _Z_NAN, "z_per_source_class_valid": _NO_BKG1}),
+        (None, {"standardize_by_z": False, "z_per_source_class": _Z, "z_per_source_class_valid": _NO_BKG1}),
         ([_PSCW[0], [1.0, 0.0, 2.0]], {"z_per_source_class": _Z, "z_per_source_class_valid": _NO_BKG1}),
     ],
-    ids=["class weight", "mean weight", "both"],
+    ids=["class weight", "mean weight", "mean weight without standardize_by_z", "both"],
 )
 def test_a_class_without_events_in_a_source_has_the_posterior_zero(class_weights: Any, z: dict[str, Any]) -> None:
     """The other classes keep the posterior they have without this class, and the other sources keep it."""
