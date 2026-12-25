@@ -45,16 +45,22 @@ def _state_is_empty(state: Any) -> bool:
     return len(state) == 0
 
 
-def _remove_class_priors(
-    logits: torch.Tensor, target: torch.Tensor, weights: torch.Tensor, n_classes: int
-) -> torch.Tensor:
+def _class_totals(logits: torch.Tensor, target: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    """The summed weight `Y_k` of every true class `k`, `(K,)`.
+
+    1 for a class that the composition removed from every event, because the source has no events of it.
+    """
+    totals = torch.bincount(target, weights=weights.double(), minlength=logits.shape[-1])
+    return torch.where(torch.isneginf(logits).all(dim=0), 1.0, totals)
+
+
+def _remove_class_priors(logits: torch.Tensor, target: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
     """Subtract `log Y_k` from the logits, `Y_k` the summed weight of true class `k`, so they score `p(x|k)`.
 
     The composed posterior is `Y_k p(x|k)`. With very unequal class totals its argmax and its score
     shapes show the totals rather than the separation.
     """
-    totals = torch.zeros(n_classes, dtype=torch.float64, device=logits.device)
-    totals.index_add_(0, target.to(logits.device), weights.to(device=logits.device, dtype=torch.float64))
+    totals = _class_totals(logits, target.to(logits.device), weights.to(logits.device))
     if bool((totals <= 0.0).any()):
         raise ValueError(f"remove_priors needs a positive summed weight for every class, got {totals.tolist()}.")
 
@@ -69,21 +75,20 @@ def _batch_weights(view: SourceBatchView, target: torch.Tensor, weighted: bool) 
     return view.w.detach().to(torch.float64).view(-1)
 
 
-def _multiclass_auroc(
-    y_pred: np.ndarray, y_true: np.ndarray, weights: np.ndarray, n_classes: int, multi_class: str
-) -> float:
-    """Macro AUROC, one-vs-rest or over class pairs, every event counting with its weight."""
+def _multiclass_auroc(y_pred: np.ndarray, y_true: np.ndarray, weights: np.ndarray, multi_class: str) -> float:
+    """Macro AUROC of the classes with events, one-vs-rest or over pairs, every event counting with its weight."""
+    classes = np.unique(y_true)
     values = []
     if multi_class == "ovr":
-        for k in range(n_classes):
+        for k in classes:
             fpr, tpr = weighted_roc_curve(y_pred[:, k], y_true == k, weights)
             values.append(float(np.trapezoid(tpr, fpr)))
 
         return float(np.mean(values))
 
     # one-vs-one as in scikit-learn (Hand and Till): both orders of each pair, on the events of the pair
-    for a in range(n_classes):
-        for b in range(a + 1, n_classes):
+    for i, a in enumerate(classes):
+        for b in classes[i + 1 :]:
             pair = (y_true == a) | (y_true == b)
             fpr_a, tpr_a = weighted_roc_curve(y_pred[pair, a], y_true[pair] == a, weights[pair])
             fpr_b, tpr_b = weighted_roc_curve(y_pred[pair, b], y_true[pair] == b, weights[pair])
@@ -533,8 +538,7 @@ class MulticlassAUROCTrackerTask(TrackerTask):
         weights = dim_zero_cat(self._weight_chunks).detach()
 
         if self.remove_priors:
-            prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, self.n_classes)
-            probs = torch.softmax(prior_free, dim=-1)
+            probs = torch.softmax(_remove_class_priors(torch.log(probs.double()), target, weights), dim=-1)
 
         if not self.weighted:
             weights = torch.ones_like(weights)
@@ -547,12 +551,11 @@ class MulticlassAUROCTrackerTask(TrackerTask):
             self._plot_cache = (y_pred, y_true, w)
 
         # a short eval (e.g. the sanity check) can miss a class, or sum a class to a weight <= 0
-        totals = np.bincount(y_true, weights=w, minlength=self.n_classes)
-        if bool((totals <= 0.0).any()):
+        if bool((_class_totals(torch.log(probs), target, weights) <= 0.0).any()):
             logger.warning(f"{self.task_name}: a class has no events or a summed weight <= 0, skipping the AUROC.")
             return {}
 
-        value = _multiclass_auroc(y_pred, y_true, w, self.n_classes, self.multi_class)
+        value = _multiclass_auroc(y_pred, y_true, w, self.multi_class)
         return {"auroc": torch.tensor(value)}
 
     def reset(self) -> None:
@@ -687,7 +690,7 @@ class MulticlassConfusionMatrixTrackerTask(TrackerTask):
 
         valid = (target >= 0) & (target < self.n_classes)
         logits, target, weights = logits[valid], target[valid], weights[valid]
-        preds = _remove_class_priors(logits, target, weights, self.n_classes).argmax(dim=-1)
+        preds = _remove_class_priors(logits, target, weights).argmax(dim=-1)
 
         # built here, after the gather, so each rank holds the full matrices and nothing is summed twice
         counts = torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64, device=logits.device)
@@ -801,7 +804,10 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
             probs, target, weights = probs_all[mask], target_all[mask], weights_all[mask]
 
             # a source can miss a class, or sum a class to a weight <= 0
-            totals = torch.bincount(target, weights=weights, minlength=self.n_classes)
+            logits = torch.log(probs.double())
+            totals = _class_totals(logits, target, weights)
+            if not self.remove_priors:
+                totals = totals[torch.unique(target)]  # the AUROC is the mean over the classes with events
             complete = bool((totals > 0.0).all())
             if not complete:
                 logger.warning(f"{self.task_name}: source {key!r} has a class without a positive weight, skipping it.")
@@ -810,8 +816,7 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
             if self.remove_priors:
                 if not complete:
                     continue
-                prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, self.n_classes)
-                probs = torch.softmax(prior_free, dim=-1)
+                probs = torch.softmax(_remove_class_priors(logits, target, weights), dim=-1)
 
             if not self.weighted:
                 weights = torch.ones_like(weights)
@@ -823,7 +828,7 @@ class PerSourceMulticlassAUROCTrackerTask(TrackerTask):
             if not complete:
                 continue
 
-            out[key] = torch.tensor(_multiclass_auroc(y_pred, y_true, w, self.n_classes, "ovr"))
+            out[key] = torch.tensor(_multiclass_auroc(y_pred, y_true, w, "ovr"))
 
         if self.plot_enabled:
             self._plot_cache = plot_cache
@@ -977,12 +982,11 @@ class PerSourceMulticlassConfusionMatrixTrackerTask(TrackerTask):
         logits, target, weights = logits[valid], target[valid], weights[valid]
 
         # a source can miss a class, or sum a class to a weight <= 0, then it has no yields to remove
-        totals = torch.bincount(target, weights=weights, minlength=self.n_classes)
-        if bool((totals <= 0.0).any()):
+        if bool((_class_totals(logits, target, weights) <= 0.0).any()):
             logger.warning(f"{self.task_name}: source {key!r} has a class without a positive weight, skipping it.")
             return None
 
-        preds = _remove_class_priors(logits, target, weights, self.n_classes).argmax(dim=-1)
+        preds = _remove_class_priors(logits, target, weights).argmax(dim=-1)
 
         counts = torch.zeros(self.n_classes, self.n_classes, dtype=torch.float64, device=logits.device)
         counts.index_put_((target, preds), torch.ones_like(weights), accumulate=True)
@@ -1363,8 +1367,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
         weights = dim_zero_cat(self._weight_chunks).detach()
 
         if self.remove_priors:
-            prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, probs.shape[-1])
-            probs = torch.softmax(prior_free, dim=-1)
+            probs = torch.softmax(_remove_class_priors(torch.log(probs.double()), target, weights), dim=-1)
 
         if not self.weighted:
             weights = torch.ones_like(weights)
@@ -1478,16 +1481,14 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
             # each source removes its own class yields, the sources hold the classes in different shares
             if self.remove_priors:
-                n_classes = probs.shape[-1]
-                totals = torch.bincount(target, weights=weights, minlength=n_classes)
-                if bool((totals <= 0.0).any()):
+                logits = torch.log(probs.double())
+                if bool((_class_totals(logits, target, weights) <= 0.0).any()):
                     logger.warning(
                         f"{self.task_name}: source {label!r} has a class without a positive weight, skipping it."
                     )
                     continue
 
-                prior_free = _remove_class_priors(torch.log(probs.double()), target, weights, n_classes)
-                probs = torch.softmax(prior_free, dim=-1)
+                probs = torch.softmax(_remove_class_priors(logits, target, weights), dim=-1)
 
             if not self.weighted:
                 weights = torch.ones_like(weights)

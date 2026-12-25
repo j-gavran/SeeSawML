@@ -182,19 +182,17 @@ def test_auto_class_weight_tilt_is_accepted() -> None:
     InferenceWrapper(_TwoHeadBackbone(), _config())
 
 
-def test_zero_class_weight_for_the_pinned_source_raises() -> None:
-    """`class_weights: auto` writes 0 for a class the source has no events of, and `log 0` breaks the posterior.
-
-    Only the pinned source counts: a zero in another source must not block its export.
-    """
+def test_a_class_without_events_in_the_pinned_source_has_the_score_zero() -> None:
+    """`class_weights: auto` writes 0 for a class the source has no events of. Only the pinned source counts."""
     backbone = _TwoHeadBackbone()
     backbone.tasks[0] = ClassificationTask(n_classes=_K, per_source_class_weight=[[2.0, 0.0, 1.0], [4.0, 0.25, 1.0]])
     X = torch.tensor([[1.0]])
     with torch.no_grad():
-        with pytest.raises(ValueError, match="undefined"):
-            InferenceWrapper(backbone, _config(source_name="srcA")).eval().scores(X)
+        scores = _scores(InferenceWrapper(backbone, _config(source_name="srcA")).eval(), X)
+        assert (scores > 0.0).tolist() == [[True, False, True]]
+        assert float(scores.sum()) == pytest.approx(1.0)
 
-        assert torch.isfinite(InferenceWrapper(backbone, _config(source_name="srcB")).eval().scores(X)).all()
+        assert bool((_scores(InferenceWrapper(backbone, _config(source_name="srcB")).eval(), X) > 0.0).all())
 
 
 def test_event_weighted_classifier_raises() -> None:

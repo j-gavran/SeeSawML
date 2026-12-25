@@ -221,7 +221,7 @@ class ONNXExporter:
     def _source_z_per_class(self) -> dict[str, float] | None:
         """The `Z_sk = E[W | s, k]` of each class of the exported source, which the graph multiplies into the head.
 
-        `None` without a composition.
+        A class that the source has no training events of is left out. `None` without a composition.
         """
         manager = self.wrapper.wbar_manager
         if manager is None:
@@ -232,11 +232,12 @@ class ONNXExporter:
             raise RuntimeError(f"weight_task={self.inference_cfg.weight_task!r} carries no resolved Z.")
 
         # the row that the graph reads for the pinned source
-        row = WeightHead.lookup_by_source(rows, self.wrapper._source_index, manager.head.floor_scale_valid_rows())
+        row = WeightHead.lookup_by_source(rows, self.wrapper._source_index)[0].tolist()
 
         z_per_class: dict[str, float] = {}
         for name, index in self.class_labels.items():
-            z_per_class[name] = float(row[0, index])
+            if row[index] > 0.0:
+                z_per_class[name] = row[index]
 
         return z_per_class
 

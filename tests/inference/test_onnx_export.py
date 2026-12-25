@@ -93,17 +93,22 @@ def _classifier(n_classes: int) -> list[Task]:
     return [ClassificationTask(n_classes=n_classes, task_name=_TASK)]
 
 
-def _composed() -> list[Task]:
-    """Return a classifier with the class weights of each source, and the mean weight head that corrects it."""
+def _composed(diboson_events: bool = True) -> list[Task]:
+    """Return a classifier with the class weights of each source, and the mean weight head that corrects it.
+
+    Without `diboson_events`, the exported source has no training events of this class.
+    """
     classifier = ClassificationTask(
-        n_classes=3, task_name=_TASK, per_source_class_weight=[[1.0, 1.0, 1.0], [1.5, 0.7, 2.2]]
+        n_classes=3,
+        task_name=_TASK,
+        per_source_class_weight=[[1.0, 1.0, 1.0], [1.5, 0.7 if diboson_events else 0.0, 2.2]],
     )
     weight = MeanWeightRegressionTask(
         n_classes=3,
         task_name="weight_reg",
         standardize_by_z=True,
         z_per_source_class=_Z_ROWS,
-        z_per_source_class_valid=[[True] * 3, [True] * 3],
+        z_per_source_class_valid=[[True] * 3, [True, diboson_events, True]],
         z_source_names=["src0", _SOURCE],
     )
     return [classifier, weight]
@@ -416,12 +421,13 @@ def _graph_feed(cfg: InferenceConfig, columns: dict[str, list[np.ndarray]], even
 
 def _assert_parity(
     tmp_path: Path, backbone: nn.Module, cfg: InferenceConfig, caps: dict[str, int] | None = None
-) -> None:
+) -> np.ndarray:
     """Check that the graph gives each event the score that the model gives it inside a batch, as in training.
 
     The batch comes from the F9Columnar varlen collate, and the model scores it as the analysis does, see `BatchModel`.
     Each object count runs from 0 to two beyond its cap with one object of each other modality, then come an event
     without objects, one without the objects of each modality with the others at their caps, and one beyond every cap.
+    Returns the scores of the graph, one row per event.
     """
     exporter = ONNXExporter(
         backbone,
@@ -435,9 +441,13 @@ def _assert_parity(
     counts = _event_counts(cfg)
     columns = _random_columns(cfg, counts)
     expected = _batch_scores(backbone, cfg, columns, counts)
+    scores = []
     for event, objects in enumerate(counts):
         served = np.stack(session.run(None, _graph_feed(cfg, columns, event)))
         np.testing.assert_allclose(served, expected[event], rtol=0.0, atol=1e-6, err_msg=f"objects {objects}")
+        scores.append(served)
+
+    return np.stack(scores)
 
 
 _MODELS: dict[str, tuple[Callable[[], nn.Module], InferenceConfig]] = {
@@ -478,6 +488,18 @@ def test_the_graph_gives_each_event_its_score_in_a_collated_batch(tmp_path: Path
     torch.manual_seed(1)
     factory, cfg = _MODELS[name]
     _assert_parity(tmp_path, factory(), cfg)
+
+
+def test_a_class_without_events_in_the_source_has_the_score_zero(tmp_path: Path) -> None:
+    """Another source of the training has the class. The metadata holds no mean weight for it."""
+    torch.manual_seed(1)
+    backbone = _type_ii_model(_composed(diboson_events=False))
+    scores = _assert_parity(tmp_path, backbone, _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS, weight_task="weight_reg"))
+    assert (scores[:, 1] == 0.0).all()
+    np.testing.assert_allclose(scores.sum(axis=1), 1.0, rtol=1e-6)
+
+    metadata = json.loads((tmp_path / "model_metadata.json").read_text())
+    assert metadata["z_per_class"] == pytest.approx({"signal": 0.4, "top": 3.0})
 
 
 @pytest.mark.parametrize("mode", CheckpointEnsemble.MODES)

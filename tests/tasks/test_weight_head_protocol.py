@@ -140,14 +140,6 @@ def test_source_row_selection_rejects_an_index_outside_the_table(source_index: i
         WeightHead.lookup_by_source(torch.ones(2, _K), source_index)
 
 
-def test_source_row_selection_rejects_an_incomplete_all_class_row() -> None:
-    rows = torch.ones(2, _K)
-    valid = torch.tensor([[True, True, True], [True, False, True]])
-    assert torch.equal(WeightHead.lookup_by_source(rows, 0, valid_rows=valid), rows[:1])
-    with pytest.raises(ValueError, match=r"undefined for the classes \[1\] of the source 1"):
-        WeightHead.lookup_by_source(rows, 1, valid_rows=valid)
-
-
 # --------------------------------------------------------------------------------------
 # 2. the estimand
 # --------------------------------------------------------------------------------------

@@ -95,7 +95,7 @@ absent.
 | `task_name` | `str` | The task of the graph, from `inference.task`. |
 | `class_labels` | `dict[str, int]` | The index of each class. The outputs of the graph follow this order, and TNAnalysis reads the class names from them. |
 | `training_yields` | `dict[str, float]` | The MC yield (sum of weights) of each class in the training events of the source. Only for a classification task with yields. |
-| `z_per_class` | `dict[str, float]` | The mean MC weight of each class in the source, $Z_{sk} = \mathbb{E}[W \mid s, k]$. The graph multiplies it into the weight head, so `output[k] / z_per_class[k]` weights each class by its number of training events instead of its yield. Only for a graph with the [composed posterior](inference.md#composed-posterior). |
+| `z_per_class` | `dict[str, float]` | The mean MC weight of each class in the source, $Z_{sk} = \mathbb{E}[W \mid s, k]$. The graph multiplies it into the weight head, so `output[k] / z_per_class[k]` weights each class by its number of training events instead of its yield. A class that the source has no training events of is left out, the graph gives it the posterior 0. Only for a graph with the [composed posterior](inference.md#composed-posterior). |
 | `fold`, `n_folds` | `int` | The fold that the checkpoint held out of its training, and the number of folds. Only for a k-fold training. |
 | `commit_hash` | `str` | The commit of the SeeSawML checkout that made the export. |
 

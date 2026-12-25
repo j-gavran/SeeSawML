@@ -111,17 +111,36 @@ def test_manager_composes_a_single_logit_binary_classifier() -> None:
     assert bool((high[:, 1] > low[:, 1]).all())
 
 
-def test_manager_rejects_a_zero_class_weight() -> None:
-    """log() of a zero class weight would poison the composed posterior with -inf."""
+_NO_BKG1 = [[True, True, True], [True, False, True]]
+
+
+@pytest.mark.parametrize(
+    ("class_weights", "z"),
+    [
+        ([_PSCW[0], [1.0, 0.0, 2.0]], {"z_per_class": _Z[0]}),
+        (None, {"z_per_source_class": _Z, "z_per_source_class_valid": _NO_BKG1}),
+        ([_PSCW[0], [1.0, 0.0, 2.0]], {"z_per_source_class": _Z, "z_per_source_class_valid": _NO_BKG1}),
+    ],
+    ids=["class weight", "mean weight", "both"],
+)
+def test_a_class_without_events_in_a_source_has_the_posterior_zero(class_weights: Any, z: dict[str, Any]) -> None:
+    """The other classes keep the posterior they have without this class, and the other sources keep it."""
     tasks = [
-        ClassificationTask(n_classes=_K, per_source_class_weight=[[1.0, 0.0, 2.0]]),
-        MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", z_per_class=_Z[0]),
+        ClassificationTask(n_classes=_K, per_source_class_weight=class_weights),
+        MeanWeightRegressionTask(n_classes=_K, task_name="weight_reg", **z),
     ]
     manager = WeightRegressionManager(tasks, "classification", "weight_reg", 1.0e-4)
-    logits = {"classification": torch.zeros(2, _K), "weight_reg": torch.zeros(2, _K)}
+    logits = {"classification": torch.randn(5, _K), "weight_reg": torch.randn(5, _K)}
 
-    with pytest.raises(ValueError, match="undefined"):
-        manager(logits, 0)
+    assert bool(torch.isfinite(manager(logits, 0)).all())
+
+    composed = manager(logits, 1)
+    assert bool(torch.isneginf(composed[:, 1]).all())
+    assert bool(torch.isfinite(composed[:, [0, 2]]).all())
+
+    posterior = torch.softmax(composed, dim=-1)
+    assert torch.equal(posterior[:, 1], torch.zeros(5))
+    assert torch.allclose(posterior[:, [0, 2]], torch.softmax(composed[:, [0, 2]], dim=-1))
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
@@ -738,6 +757,30 @@ def test_weight_pull_finds_a_biased_head() -> None:
         assert row["yield_share"] == pytest.approx(excess[-1] / total, rel=1e-6)
 
     assert out["weight_yield_error_Run2"].item() == pytest.approx(sum(abs(e) for e in excess) / total, rel=1e-6)
+
+
+def test_weight_pull_of_a_source_without_a_class() -> None:
+    config = {"weight_pull": {"kind": "WeightPull", "task": "weight_reg", "classes": list(_CLASSES)}}
+    tracker: Any = TrackerBuilder(config).build()[0]
+    valid = [[True, False, True]]
+    tracker.bind_tasks(
+        [
+            MeanWeightRegressionTask(
+                n_classes=_K, z_per_source_class=_Z[:1], z_per_source_class_valid=valid, task_name="weight_reg"
+            )
+        ]
+    )
+    tracker.bind_source_names({0: "Run2"})
+
+    _, view = _weight_toy(100, seed=3)
+    keep = view.y != 1
+    tracker.update(torch.ones(200, _K), make_view(y=view.y[keep], w=view.w[keep]))
+    tracker.compute()
+
+    assert [(row["label"], round(row["learned"], 6)) for row in tracker._cached["Run2"]] == [
+        ("sig", 0.5),
+        ("bkg2", 2.0),
+    ]
 
 
 def test_weight_pull_per_source_and_plots(tmp_path) -> None:

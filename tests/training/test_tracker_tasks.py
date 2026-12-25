@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 import torch
@@ -876,6 +878,51 @@ def test_per_source_remove_priors_skips_a_source_without_a_class(name: str) -> N
     keys = set(tracker.compute())
     assert keys
     assert not any(key.endswith("source_1") for key in keys)
+
+
+@pytest.mark.parametrize(
+    ("make_tracker", "metric"),
+    [
+        (lambda n, c, g: MulticlassAUROCTrackerTask(n_classes=n, classes=c), "auroc"),
+        (lambda n, c, g: MulticlassAUROCTrackerTask(n_classes=n, classes=c, multi_class="ovo"), "auroc"),
+        (lambda n, c, g: PerSourceMulticlassAUROCTrackerTask(n_classes=n, classes=c), "source_0"),
+        (lambda n, c, g: PerSourceMulticlassConfusionMatrixTrackerTask(n_classes=n, classes=c), "accuracy_source_0"),
+        (
+            lambda n, c, g: PerSourceBackgroundRejectionTrackerTask(signal_groups=g, classes=c),
+            "rej_eff50_grp_source_0",
+        ),
+    ],
+    ids=["auroc", "auroc ovo", "auroc per source", "confmat per source", "rejection per source"],
+)
+def test_remove_priors_leaves_out_a_class_that_the_source_does_not_have(make_tracker: Any, metric: str) -> None:
+    """The composition gives the class `-inf` there, the metric is the one of a model without this class."""
+    generator = torch.Generator().manual_seed(1)
+    y = torch.randint(0, 3, (600,), generator=generator)
+    logits = torch.randn(600, 3, generator=generator) + 1.5 * torch.nn.functional.one_hot(y, 3)
+    w = torch.rand(600, generator=generator)
+
+    values = {}
+    for n_classes, classes in ((3, ["sig", "bkg1", "bkg2"]), (4, ["sig", "bkg1", "bkg2", "missing"])):
+        tracker = make_tracker(n_classes, classes, {"grp": {"signal": ["sig"], "background": classes[1:]}})
+        tracker.remove_priors = True
+        shown = torch.cat([logits, torch.full((600, n_classes - 3), float("-inf"))], dim=1)
+        tracker.update(shown, make_view(y=y, w=w))
+        values[n_classes] = float(tracker.compute()[metric])
+
+    assert values[4] == pytest.approx(values[3])
+
+
+def test_per_source_auroc_is_the_mean_over_the_classes_with_events() -> None:
+    """Without `remove_priors`, a class that the source does not have only drops out of the mean."""
+    generator = torch.Generator().manual_seed(1)
+    y = torch.randint(0, 3, (600,), generator=generator)
+    logits = torch.randn(600, 4, generator=generator) + 1.5 * torch.nn.functional.one_hot(y, 4)
+    tracker = PerSourceMulticlassAUROCTrackerTask(n_classes=4, classes=["sig", "bkg1", "bkg2", "missing"])
+    tracker.update(logits, make_view(y=y, w=torch.ones(600)))
+
+    probs = torch.softmax(logits, dim=-1)
+    aurocs = [roc_auc_score(y == k, probs[:, k]) for k in range(3)]
+    assert float(tracker.compute()["source_0"]) == pytest.approx(sum(aurocs) / 3)
 
 
 @pytest.mark.parametrize(

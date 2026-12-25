@@ -304,9 +304,9 @@ class MeanWeightRegressionTask(WeightHead):
         return self._mean_block(logits).gather(1, y).squeeze(1)
 
     def floor_scale_rows(self) -> torch.Tensor | None:
-        """`WeightHead`: the `(S, K)` scales `Z_{sk} = E[W | s, k]`."""
-        if self.z_per_source_class is not None:
-            return self.z_per_source_class
+        """`WeightHead`: the `(S, K)` scales `Z_{sk} = E[W | s, k]`, 0 for a class without events in the source."""
+        if self.z_per_source_class is not None and self.z_per_source_class_valid is not None:
+            return self.z_per_source_class * self.z_per_source_class_valid
 
         if self.z_per_class is not None:
             return self.z_per_class.view(1, -1)
@@ -332,12 +332,7 @@ class MeanWeightRegressionTask(WeightHead):
         if rows is None:
             raise ValueError("MeanWeightRegressionTask: standardize_by_z=True but no Z is resolved.")
 
-        rows = rows.to(device=like.device, dtype=like.dtype)
-        valid_rows = self.floor_scale_valid_rows()
-        if valid_rows is not None:
-            valid_rows = valid_rows.to(like.device)
-
-        return self.lookup_by_source(rows, source_index, valid_rows)
+        return self.lookup_by_source(rows.to(device=like.device, dtype=like.dtype), source_index)
 
     def target_weight(self, view: SourceBatchView) -> torch.Tensor:
         w = view.w

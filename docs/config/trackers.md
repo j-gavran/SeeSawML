@@ -50,6 +50,9 @@ because the sources hold the classes in different shares (for example the analys
 without a positive yield for every class gets no metric, with a warning. `PerSourceSignificance`
 takes `remove_priors` too, and keeps the yields of each source.
 
+A class that a source has no training events of has the posterior 0 there. The per-source trackers leave it out,
+so sources with different classes can be trained and tested together.
+
 !!! example "One tracker on the classifier, one corrected"
     ```yaml
     composition:

@@ -37,7 +37,10 @@ class WeightHead(Task):
 
     @abstractmethod
     def floor_scale_rows(self) -> torch.Tensor | None:
-        """Per-(source, class) composition-floor scale `f_sk`, `(S, K)`, or `None` when unresolved."""
+        """Per-(source, class) composition-floor scale `f_sk`, `(S, K)`, or `None` when unresolved.
+
+        0 for a class that the source has no events of.
+        """
 
     @abstractmethod
     def floor_scale_valid_rows(self) -> torch.Tensor | None:
@@ -90,25 +93,17 @@ class WeightHead(Task):
         return value
 
     @staticmethod
-    def lookup_by_source(rows: torch.Tensor, source_index: int, valid_rows: torch.Tensor | None = None) -> torch.Tensor:
+    def lookup_by_source(rows: torch.Tensor, source_index: int) -> torch.Tensor:
         """Look up the row of one source in an `(S, K)` table, `(1, K)`.
 
-        A table with a single row is the pooled representation, every source reads this row. A row with a `False`
-        validity element raises.
+        A table with a single row is the pooled representation, every source reads this row.
         """
         if rows.ndim != 2 or rows.shape[0] < 1:
             raise ValueError(f"Rows must have shape (S, K) with S >= 1, got {tuple(rows.shape)}.")
 
-        if valid_rows is not None and valid_rows.shape != rows.shape:
-            raise ValueError(f"Validity rows must match rows, got {tuple(valid_rows.shape)} vs {tuple(rows.shape)}.")
-
         row_index = 0 if rows.shape[0] == 1 else source_index
         if source_index < 0 or row_index >= rows.shape[0]:
             raise ValueError(f"source_index={source_index} is outside rows [0, {rows.shape[0]}).")
-
-        if valid_rows is not None and not bool(valid_rows[row_index].all()):
-            classes = torch.nonzero(~valid_rows[row_index]).view(-1).tolist()
-            raise ValueError(f"The table is undefined for the classes {classes} of the source {source_index}.")
 
         return rows[row_index].unsqueeze(0)
 
@@ -116,16 +111,14 @@ class WeightHead(Task):
 class WeightRegressionManager(nn.Module):
     """Compose the physical posterior from a classifier and a weight head.
 
-    `forward` returns `z - log(c_sk) + log(max(w_bar_k(x), eps * f_sk))`. Its softmax is the
-    physical posterior `pi(k|x) ~ w_bar_k(x) q(k|x)`. `c_sk` are the classifier's
-    `class_weights: auto` weights, removed exactly because the source is known.
+    `forward` returns `z - log(c_sk) + log(max(w_bar_k(x), eps * f_sk))`. Its softmax is the physical posterior
+    `pi(k|x) ~ w_bar_k(x) q(k|x)`. `c_sk` are the classifier's `class_weights: auto` weights, removed exactly because
+    the source is known. A class that the source has no events of has the posterior 0, its logit is `-inf`.
     `InferenceWrapper` runs it for one pinned source, the composed trackers for the source of each batch.
     """
 
     log_class_weight: torch.Tensor
-    log_class_weight_valid: torch.Tensor | None
     floor: torch.Tensor
-    floor_valid: torch.Tensor | None
 
     def __init__(self, tasks: Sequence[Task], classifier_task: str, weight_task: str, composition_eps: float) -> None:
         super().__init__()
@@ -144,21 +137,15 @@ class WeightRegressionManager(nn.Module):
                 f"Classifier has output_dim={self.classifier.output_dim}, the weight head has K={n_classes}."
             )
 
-        # `class_weights: auto` writes 0 for a class a source has no events of, so its
-        # `log` is -inf and that source row is marked undefined
+        # `class_weights: auto` writes 0 for a class a source has no events of, `inf` removes the class there
         pscw = getattr(self.classifier, "per_source_class_weight", None)
         if pscw is None:
             log_class_weight = torch.zeros(1, n_classes)
         else:
-            log_class_weight = torch.log(pscw.detach().to(dtype=torch.float32))
+            class_weight = pscw.detach().to(dtype=torch.float32)
+            log_class_weight = torch.where(class_weight > 0.0, torch.log(class_weight), float("inf"))
 
-        log_class_weight_valid = torch.isfinite(log_class_weight)
         self.register_buffer("log_class_weight", log_class_weight, persistent=False)
-        self.register_buffer(
-            "log_class_weight_valid",
-            None if bool(log_class_weight_valid.all()) else log_class_weight_valid,
-            persistent=False,
-        )
 
         rows = self.head.floor_scale_rows()
         if rows is None:
@@ -173,7 +160,6 @@ class WeightRegressionManager(nn.Module):
             raise ValueError(f"weight_task={weight_task!r} needs finite floor scales > 0, got {rows[~usable]}.")
 
         self.register_buffer("floor", float(composition_eps) * rows.detach().to(dtype=torch.float32), persistent=False)
-        self.register_buffer("floor_valid", floor_valid, persistent=False)
 
     @staticmethod
     def find_task(tasks: Sequence[Task], name: str) -> Task:
@@ -219,7 +205,7 @@ class WeightRegressionManager(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the conditional means `w_bar` `(B, K)` and their floor `eps * f_sk` `(1, K)`."""
         w_bar = self.head.predicted_weight_all(per_task_logits[self.head.name], source_index)
-        floor = self.head.lookup_by_source(self.floor, source_index, self.floor_valid)
+        floor = self.head.lookup_by_source(self.floor, source_index)
         return w_bar, floor
 
     def compose(
@@ -235,7 +221,7 @@ class WeightRegressionManager(nn.Module):
             # one BCE logit with `sigmoid(z) = p(class 1)` is the softmax form `[0, z]`
             z = torch.cat([torch.zeros_like(z), z], dim=-1)
 
-        log_c = self.head.lookup_by_source(self.log_class_weight, source_index, self.log_class_weight_valid)
+        log_c = self.head.lookup_by_source(self.log_class_weight, source_index)
         return z - log_c + torch.log(torch.clamp(w_bar, min=floor))
 
     def forward(self, per_task_logits: dict[str, torch.Tensor], source_index: int) -> torch.Tensor:
