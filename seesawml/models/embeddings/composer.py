@@ -311,7 +311,7 @@ def _build_composer(
     dim: int                     # shared token dim
     add_cls: bool = True
     n_registers: int = 0
-    expected_max_tokens:         # object cap per modality, which the model itself does not apply
+    expected_max_tokens:         # optional object cap per modality, which the model itself does not apply
       <name>: int
       ...
 

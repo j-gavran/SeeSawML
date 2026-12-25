@@ -414,7 +414,9 @@ def _graph_feed(cfg: InferenceConfig, columns: dict[str, list[np.ndarray]], even
     return feed
 
 
-def _assert_parity(tmp_path: Path, backbone: nn.Module, cfg: InferenceConfig) -> None:
+def _assert_parity(
+    tmp_path: Path, backbone: nn.Module, cfg: InferenceConfig, caps: dict[str, int] | None = None
+) -> None:
     """Check that the graph gives each event the score that the model gives it inside a batch, as in training.
 
     The batch comes from the F9Columnar varlen collate, and the model scores it as the analysis does, see `BatchModel`.
@@ -422,7 +424,11 @@ def _assert_parity(tmp_path: Path, backbone: nn.Module, cfg: InferenceConfig) ->
     without objects, one without the objects of each modality with the others at their caps, and one beyond every cap.
     """
     exporter = ONNXExporter(
-        backbone, cfg, tmp_path, composer_max_tokens=_CAPS, class_labels=_labels(int(cfg.num_classes or 0))
+        backbone,
+        cfg,
+        tmp_path,
+        composer_max_tokens=_CAPS if caps is None else caps,
+        class_labels=_labels(int(cfg.num_classes or 0)),
     )
     session = ort.InferenceSession(str(exporter.export("model")), providers=["CPUExecutionProvider"])
 
@@ -575,6 +581,12 @@ def test_the_graph_has_the_interface_of_a_salt_graph(tmp_path: Path) -> None:
     assert metadata["training_yields"] == yields[_SOURCE]
     # the Z row of the exported source, the one the graph multiplies into the weight head
     assert metadata["z_per_class"] == pytest.approx({"signal": 0.4, "diboson": 1.1, "top": 3.0})
+
+
+def test_an_export_without_caps_takes_any_number_of_objects(tmp_path: Path) -> None:
+    """The metadata has no `max_objects`, and the graph agrees with the model for more objects than it was traced with."""
+    _assert_parity(tmp_path, _type_ii_model(_classifier(3)), _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS), caps={})
+    assert "max_objects" not in json.loads((tmp_path / "model_metadata.json").read_text())
 
 
 def test_a_plain_export_lands_in_output_dir_with_only_its_own_metadata(tmp_path: Path) -> None:

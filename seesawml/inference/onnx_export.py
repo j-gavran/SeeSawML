@@ -142,7 +142,8 @@ class ONNXExporter:
         Per-modality object cap (`{modality: max_N}`), sourced from
         `model_conf.composer.expected_max_tokens` and written into the
         metadata as `max_objects`: TNAnalysis keeps at most this many
-        objects of each input. The CLI pulls this automatically from the
+        objects of each input. A modality without a cap gets all the
+        selected objects. The CLI pulls this automatically from the
         loaded checkpoint.
     class_labels : dict[str, int]
         The `{class_name: index}` map, written into the metadata. Its names, in index order, name the outputs.
@@ -184,11 +185,16 @@ class ONNXExporter:
         self.inputs = graph_inputs(inference_cfg)
 
         self.max_objects: dict[str, int] = {}
-        for modality in inference_cfg.jagged:
-            if modality.modality not in composer_max_tokens:
-                raise KeyError(f"`composer.expected_max_tokens` has no entry for {modality.modality!r}.")
 
-            self.max_objects[object_input_name(modality.modality)] = int(composer_max_tokens[modality.modality])
+        # the objects of the traced event, any number above one gives the same graph
+        self.traced_objects: dict[str, int] = {}
+        for modality in inference_cfg.jagged:
+            name = object_input_name(modality.modality)
+            cap = composer_max_tokens.get(modality.modality)
+            if cap is not None:
+                self.max_objects[name] = int(cap)
+
+            self.traced_objects[name] = 2 if cap is None else int(cap)
 
         self.class_labels = dict(class_labels or {})
         self.training_yields = training_yields
@@ -253,8 +259,8 @@ class ONNXExporter:
         self.graph.eval().cpu()
         _force_math_sdp_backend(self.graph)
 
-        # one event with every object input at its cap, the number of objects is the only dynamic axis
-        event = _event_inputs(self.inputs, self.max_objects, torch.Generator().manual_seed(0))
+        # the number of objects is the only dynamic axis
+        event = _event_inputs(self.inputs, self.traced_objects, torch.Generator().manual_seed(0))
         dynamic_axes: dict[str, dict[int, str]] = {}
         for modality in self.inference_cfg.jagged:
             dynamic_axes[object_input_name(modality.modality)] = {0: f"n_{modality.modality}"}
@@ -309,11 +315,10 @@ class ONNXExporter:
         if outputs != self.output_names:
             raise RuntimeError(f"The graph gives the outputs {outputs}, expected {self.output_names}.")
 
-        # no objects, every input full, and each input from 0 to its cap with one object in the others
-        events = [dict.fromkeys(self.max_objects, 0), self.max_objects]
-        for name, cap in self.max_objects.items():
-            for n in range(cap + 1):
-                events.append(dict.fromkeys(self.max_objects, 1) | {name: n})
+        events = [dict.fromkeys(self.traced_objects, 0), self.traced_objects]
+        for name, traced in self.traced_objects.items():
+            for n in range(traced + 1):
+                events.append(dict.fromkeys(self.traced_objects, 1) | {name: n})
 
         generator = torch.Generator().manual_seed(1)
         worst = 0.0

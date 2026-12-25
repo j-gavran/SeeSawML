@@ -31,9 +31,9 @@ outputs follow the index order of the classes. What the value is depends on the 
     Inputs: `event_features (1, 6)`, `jet_features (n_jet, 5)`, `el_features (n_el, 4)`, `mu_features (n_mu, 4)`
     and `tau_features (n_tau, 4)`. Outputs: `signal_500`, `signal_600`, ..., `ttbar` and `Zjets`, 20 floats.
 
-The graph does not cap the number of objects. The model trained on at most
-[`composer.expected_max_tokens`](features.md#composer) objects of each modality, and the metadata gives this number as
-`max_objects`. TNAnalysis feeds at most `max_objects` objects of each input.
+The graph does not cap the number of objects. To cap them, set
+[`composer.expected_max_tokens`](features.md#composer). The metadata then gives the cap of each input as `max_objects`.
+Without a cap, the graph gets all selected objects.
 
 ## Metadata
 
@@ -79,7 +79,7 @@ graph. The keys of `feature_names` and `max_objects` are the names of the graph 
 | `model_type` | `"jagged"` | The same for every backbone. Older TNAnalysis versions need it, newer ones do not read it. |
 | `output` | `"probabilities"`, `"physical_posterior"` or `"logits"` | What the outputs hold, see [the graph](#the-graph). TNAnalysis accepts `"probabilities"` and `"physical_posterior"`. |
 | `feature_names` | `dict[str, list[str]]` | The columns of each graph input, in the order of the graph. |
-| `max_objects` | `dict[str, int]` | The most objects that TNAnalysis feeds to each object input. Absent without object inputs. |
+| `max_objects` | `dict[str, int]` | The most objects that each object input gets. Only for the inputs with a cap, absent if there are none. |
 
 ### Source, Task and Training Fields
 
@@ -106,7 +106,7 @@ the shape, and finds the input's collection from the start of its name: `event`,
 event it then:
 
 1. fills `event_features` with the event quantities named in `feature_names["event_features"]`;
-2. fills each object input with the selected objects of its collection, at most `max_objects` of them: the jets of
+2. fills each object input with the selected objects of its collection, at most `max_objects` of them if set: the jets of
    `selectedJets()` and the leptons of `selected()`, Loose and Tight;
 3. runs the graph, and reads one float from each class output.
 

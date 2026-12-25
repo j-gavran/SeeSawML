@@ -194,7 +194,7 @@ The composer owns the shared token dim, joins per-modality streams, and handles 
 | `dim` | (required) | Shared token embedding dim. Typically `${backbone_config.embedding_dim}` so the composer and backbone agree. |
 | `add_cls` | `true` | Prepend a learned CLS side token. Required when the backbone uses `pooling.kind: class`. Set `false` when using `pooling.kind: cross`. |
 | `n_registers` | `0` | Number of learned register tokens added to the side stream (Darcet et al., "Vision Transformers Need Registers"). Useful as backbone scratchpads. |
-| `expected_max_tokens` | `null` | Map of modality name to the most objects of it in one event that the model sees in training, the [`max_length`](hdf5.md) of the piles. The model does not apply it. The [ONNX export](onnx.md) writes it as `max_objects`, and TNAnalysis feeds at most that many objects. |
+| `expected_max_tokens` | `null` | Map of modality name to the most objects of it in one event that the model sees in training, the [`max_length`](hdf5.md) of the piles. The model does not apply it. The [ONNX export](onnx.md) writes it as `max_objects`, the most objects that the graph gets at inference. A modality without an entry has no cap. |
 | `field_attention_pool` | `null` | Optional cross-attention block replacing the per-modality sum-over-fields. See [Field attention pool](#field-attention-pool). |
 
 !!! note "CLS, registers, and pooling"

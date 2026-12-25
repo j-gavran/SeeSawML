@@ -37,22 +37,22 @@ The probabilities are the softmax of the logits. A binary head gives one logit $
 reads it as the two logits $[0, z]$, so it gives two outputs. With `weight_task`, the graph takes the softmax of the $K$
 composed logits, so `num_classes` must have a value.
 
-The metadata file holds the class labels, the columns of each graph input, the most objects that TNAnalysis feeds to
-each object input, the resolved `source_name`, `source_id`, and `task_name`, the
+The metadata file holds the class labels, the columns of each graph input, the caps on the objects of the object
+inputs, if any, the resolved `source_name`, `source_id`, and `task_name`, the
 per-class training yields of that source, and the commit hash of the SeeSawML checkout.
 A composed export also holds `z_per_class`, the mean MC weight of each class in the source. See [the ONNX reference](onnx.md) for the inputs, the outputs and every field.
 
 !!! warning "What the export needs"
     - Without `--checkpoints`, `backbone_config.checkpoint.load` must name the checkpoint file, and `save_path` must find it.
     - The task needs its class names in `tasks_config`, because they name the outputs. Without them the export stops with an error.
-    - A model with particle modalities needs [`composer.expected_max_tokens`](features.md#composer). It gives `max_objects`, the most objects of each modality that TNAnalysis feeds, as many as the model saw in training. The export stops with an error when the block does not name a particle modality.
-    - The export reads the class names and `expected_max_tokens` from the checkpoint. Set them before the training, a later change of the YAML has no effect.
+    - The export reads the class names and [`composer.expected_max_tokens`](features.md#composer), the optional cap on the objects of each modality, from the checkpoint. Set them before the training, a later change of the YAML has no effect.
     - The training yields must hold the chosen source, when the task has yields at all. A task with yields for other sources but not for this one stops the export with an error. A task with no yields is permitted, and the metadata file then holds no `training_yields`.
 
 !!! note "The graph runs the model as in training"
     The graph lays the event out as the collate of the training does, and runs the trained model on it. Before
     it writes the files, the export checks that torch and onnxruntime give the same outputs: for each object input
-    every count from 0 to `max_objects`, then an event without objects and a full one.
+    every count from 0 to its `max_objects`, or 0, 1 and 2 objects without a cap, then an event without objects and a
+    full one.
 
 !!! tip "Command line flags"
     `--checkpoints` selects run directories or checkpoint files. Glob patterns are allowed.
