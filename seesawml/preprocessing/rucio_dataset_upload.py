@@ -1,4 +1,5 @@
 import argparse
+import glob
 from pathlib import Path
 
 from omegaconf import DictConfig
@@ -11,7 +12,8 @@ from seesawml.utils.rucio_utils import check_did_name, did_names, fill_dataset, 
 def flat_names(data_dir: Path, prefix: str) -> dict[str, Path]:
     """Name every HDF5 file below `data_dir` after its folders, `0L/fold_0/p0.hdf5` is `<prefix>.0L.fold_0.p0.hdf5`."""
     files: dict[str, Path] = {}
-    for path in sorted(data_dir.rglob("*.hdf5")):
+    # unlike `Path.rglob`, this also goes into linked folders
+    for path in sorted(map(Path, glob.glob(f"{glob.escape(str(data_dir))}/**/*.hdf5", recursive=True))):
         name = ".".join([prefix, *path.relative_to(data_dir).parts])
         check_did_name(name)
 

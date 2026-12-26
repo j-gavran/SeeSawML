@@ -17,7 +17,12 @@ from omegaconf import DictConfig, OmegaConf
 from seesawml.commands import COMMAND_REGISTRY, Command
 from seesawml.utils.helpers import load_config
 from seesawml.utils.logging import logger
-from seesawml.utils.submit.freeze import TRAINING_SUBCOMMANDS, freeze_resolved_config, inject_trainer_overrides
+from seesawml.utils.submit.freeze import (
+    TRAINING_SUBCOMMANDS,
+    check_sources_take_glob,
+    freeze_resolved_config,
+    inject_trainer_overrides,
+)
 
 _POLL_SECONDS = 2.0
 _TERMINATE_SECONDS = 20.0
@@ -133,7 +138,9 @@ def freeze_chain(chain: Chain, config_dir: str, frozen_dir: Path, tag: str, data
 
         runtime_overrides: list[str] = []
         if data_glob is not None:
-            for index in range(len(OmegaConf.load(path).dataset_config.sources)):
+            sources = OmegaConf.load(path).dataset_config.sources
+            check_sources_take_glob(sources)
+            for index in range(len(sources)):
                 runtime_overrides.append(f"++dataset_config.sources.{index}.data.paths=[{data_glob}]")
 
         # the run name is in the frozen config, the step would add it again from its own name

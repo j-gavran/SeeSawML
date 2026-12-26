@@ -2,7 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from omegaconf import DictConfig, open_dict
+from omegaconf import DictConfig, ListConfig, open_dict
 
 from seesawml.configuration import Configuration
 from seesawml.utils.helpers import load_config, write_resolved_config
@@ -34,6 +34,18 @@ def freeze_resolved_config(
             frozen_cfg.experiment_config.run_name = run_name
 
     return write_resolved_config(frozen_cfg, Path(frozen_dir) / f"{tag}.yaml")
+
+
+def check_sources_take_glob(sources: ListConfig) -> None:
+    """Raise at submit time what would only fail on the worker, after the wait in the queue."""
+    for index, source in enumerate(sources):
+        data = source.get("data", None) or {}
+        for key in ("stage_paths", "folds_path"):
+            if data.get(key, None) is not None:
+                raise ValueError(
+                    f"Source {index} sets data.{key}, so it cannot read one glob for all stages. "
+                    "Name the staged files in the config and pass --keep-data-paths."
+                )
 
 
 def recover_log_level_flag() -> list[str]:

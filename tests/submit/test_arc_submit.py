@@ -3,6 +3,7 @@ import shutil
 import subprocess
 
 import pytest
+from omegaconf import OmegaConf
 from seesawml.utils.submit import arc_submit
 from seesawml.utils.submit.arc_submit import (
     _build_payload,
@@ -15,6 +16,7 @@ from seesawml.utils.submit.arc_submit import (
     rucio_file_names,
     select_files,
 )
+from seesawml.utils.submit.freeze import check_sources_take_glob
 
 _RUCIO_OUTPUT = """\
 +------------------------------------+--------------------------------------+-------------+------------+
@@ -35,6 +37,7 @@ def _args(**overrides):
         gpus=1,
         max_resubmit=0,
         walltime="24 hours",
+        priority=100,
         file_list=None,
         did="user.jgavrano:piles",
         checkpoint=None,
@@ -51,6 +54,12 @@ def test_select_files_orders_piles_numerically_not_lexicographically():
     names = ["p10.hdf5", "p2.hdf5", "p1.hdf5"]
 
     assert select_files(names, 2) == ["p1.hdf5", "p2.hdf5"]
+
+
+def test_select_files_orders_the_names_of_a_rucio_upload_by_pile():
+    names = ["v1.fold_0.p10.hdf5", "v1.fold_1.p1.hdf5", "v1.fold_0.p2.hdf5", "v1.fold_0.p1.hdf5"]
+
+    assert select_files(names, 3) == ["v1.fold_0.p1.hdf5", "v1.fold_1.p1.hdf5", "v1.fold_0.p2.hdf5"]
 
 
 def test_select_files_without_a_limit_keeps_everything():
@@ -131,6 +140,12 @@ def test_bare_number_walltime_raises():
         _validate(_args(walltime="1440"))
 
 
+@pytest.mark.parametrize("priority", [0, 101])
+def test_priority_outside_the_range_of_arc_raises(priority):
+    with pytest.raises(ValueError, match="1 to 100"):
+        _validate(_args(priority=priority))
+
+
 def test_gpus_above_a_node_raises():
     with pytest.raises(ValueError, match="A100"):
         _validate(_args(gpus=8))
@@ -204,6 +219,14 @@ def test_data_paths_take_a_root_glob_just_as_well():
     overrides = _runtime_overrides(_args(), sources=1, glob="*.root")
 
     assert "++dataset_config.sources.0.data.paths=[*.root]" in overrides
+
+
+@pytest.mark.parametrize("key", ["stage_paths", "folds_path"])
+def test_a_source_with_stages_does_not_take_one_glob(key):
+    check_sources_take_glob(OmegaConf.create([{"data": {"paths": ["a"], key: None}}, {}]))
+
+    with pytest.raises(ValueError, match=f"Source 1 sets data.{key}.*--keep-data-paths"):
+        check_sources_take_glob(OmegaConf.create([{"data": {"paths": ["a"]}}, {"data": {key: "b"}}]))
 
 
 def test_keep_data_paths_leaves_the_config_alone():

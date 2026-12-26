@@ -66,6 +66,13 @@ def test_flat_names_hold_the_folders(data_dir):
     assert files["ttHcc.v4.r1.Run3.fold_1.p0.hdf5"] == data_dir / "Run3" / "fold_1" / "p0.hdf5"
 
 
+def test_flat_names_go_into_linked_folders(data_dir, tmp_path):
+    (data_dir / "Run2").rename(tmp_path / "elsewhere")
+    (data_dir / "Run2").symlink_to(tmp_path / "elsewhere")
+
+    assert "v1.Run2.fold_1.p0.hdf5" in flat_names(data_dir, "v1")
+
+
 def test_flat_names_refuses_two_files_with_one_name(data_dir):
     (data_dir / "Run2.fold_0.p0.hdf5").write_bytes(b"x")
 

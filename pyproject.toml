@@ -125,7 +125,7 @@ rocm-sdk-libraries = { index = "torch-rocm102" }
 rocm-sdk-device-gfx90a = { index = "torch-rocm102" }
 rocm-sdk-device-gfx942 = { index = "torch-rocm102" }
 rocm-sdk-device-gfx950 = { index = "torch-rocm102" }
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "60495b0535386fa845e1c4eac110c0f0c8f6c66f" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "b1c8223badfd5da1fca1b4c42250eaa49ae75c27" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

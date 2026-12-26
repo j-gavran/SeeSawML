@@ -128,6 +128,7 @@ Unlike `slurm` and `condor`, this submits the job. Use `--dry-run` to write the 
 | `-c`, `--cpus` | Slots. 32 gives one A100 and 32 cores, 64 asks for a whole node. |
 | `--walltime` | Always write a unit. A bare number means minutes. |
 | `--memory` | RAM per slot in MB. Default 8000. |
+| `--priority` | From 1 to 100. Slurm gets a nice value of 100 minus this, so the default of 100 is no penalty. Lower it for jobs that can wait. |
 | `--disk` | Session directory scratch in MB. Default is whatever the node offers. |
 | `--image-url` | Where the container image is staged from. Upload it once with `arccp`. |
 | `--image-cache` | `check` on the first job after uploading a rebuilt image, so the site restages it. |

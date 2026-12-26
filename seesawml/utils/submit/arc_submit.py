@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from omegaconf import DictConfig
+from omegaconf import DictConfig, ListConfig
 
 from seesawml.commands import Command
 from seesawml.utils.logging import logger
@@ -15,6 +15,7 @@ from seesawml.utils.submit.arc_handler import IMAGE_NAME, PREPARED_DIRS, PREPARE
 from seesawml.utils.submit.chain import add_steps_arg, freeze_chain, read_chain
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
+    check_sources_take_glob,
     cli_arguments,
     freeze_resolved_config,
     inject_trainer_overrides,
@@ -38,7 +39,8 @@ _SLOTS_WHOLE_NODE = 64
 _GPUS_PER_NODE = 4
 
 # pile files are p0.hdf5, p1.hdf5 and so on, so they need ordering by number
-_PILE_PATTERN = re.compile(r"p(\d+)\.hdf5")
+# an upload to rucio puts the folders in front, `0L_Run2.fold_0.p0.hdf5`
+_PILE_PATTERN = re.compile(r"(?:.*\.)?p(\d+)\.hdf5")
 
 
 def _arc_add_args(parser: argparse.ArgumentParser) -> None:
@@ -96,6 +98,13 @@ def _arc_add_args(parser: argparse.ArgumentParser) -> None:
         default=8000,
         type=int,
         help="RAM per slot in MB.",
+    )
+    parser.add_argument(
+        "--priority",
+        default=100,
+        type=int,
+        help="Priority from 1 to 100. ARC submits the job to Slurm with a nice value of 100 minus this. "
+        "Default: 100, no penalty. Without a priority ARC takes 50.",
     )
     parser.add_argument(
         "--disk",
@@ -437,6 +446,9 @@ def _validate(args: argparse.Namespace) -> None:
     if args.max_resubmit < 0:
         raise ValueError(f"--max-resubmit is {args.max_resubmit}, it cannot be negative.")
 
+    if not 1 <= args.priority <= 100:
+        raise ValueError(f"--priority is {args.priority}, but ARC takes 1 to 100.")
+
     if args.walltime.strip().isdigit():
         raise ValueError(
             f"--walltime {args.walltime!r} is a bare number, which xRSL reads as minutes. "
@@ -523,6 +535,7 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     handler["countpernode"] = slots
     handler["walltime"] = args.walltime
     handler["memory"] = args.memory
+    handler["priority"] = args.priority
     handler["disk"] = args.disk
 
     # NULL switches off the site container, which is a read-only CVMFS image the
@@ -577,8 +590,11 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     else:
         overrides = inject_trainer_overrides(args.subcommand, forwarded_args, devices=None, num_nodes=1)
         frozen_paths = [freeze_resolved_config(config_dir, config_name, overrides, frozen_dir, tag, run_name)]
-        number_of_sources = len(cfg.dataset_config.sources) if "dataset_config" in cfg else 0
-        overrides_on_worker = _runtime_overrides(args, number_of_sources, glob)
+        sources = cfg.dataset_config.sources if "dataset_config" in cfg else ListConfig([])
+        if not args.keep_data_paths:
+            check_sources_take_glob(sources)
+
+        overrides_on_worker = _runtime_overrides(args, len(sources), glob)
 
     for frozen_path in frozen_paths:
         handler.add_input(frozen_path.name, str(frozen_path))

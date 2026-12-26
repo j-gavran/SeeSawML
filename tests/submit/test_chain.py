@@ -4,6 +4,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -179,6 +180,14 @@ def test_keep_going_runs_the_steps_after_a_failed_one(runner, tmp_path):
     assert (tmp_path / "b").exists()
 
 
+def _is_running(pid):
+    try:
+        # a zombie has ended, nobody has collected it yet
+        return Path("/proc", pid, "stat").read_text().split()[2] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def test_the_workers_of_a_crashed_step_end_with_it(runner, tmp_path, monkeypatch):
     code = (
         "import pathlib, subprocess, sys; worker = subprocess.Popen(['sleep', '60']); "
@@ -189,9 +198,11 @@ def test_the_workers_of_a_crashed_step_end_with_it(runner, tmp_path, monkeypatch
     with pytest.raises(RuntimeError, match="Failed steps"):
         runner({"name": "a"}).run()
 
-    stat = Path("/proc", (tmp_path / "worker").read_text(), "stat")
-    # gone, or a zombie that nobody has collected yet
-    assert not stat.exists() or stat.read_text().split()[2] == "Z"
+    # a killed process needs a moment to end
+    deadline = time.monotonic() + 5
+    while _is_running((tmp_path / "worker").read_text()):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
 
 
 def test_a_terminated_chain_ends_its_steps(runner, tmp_path):

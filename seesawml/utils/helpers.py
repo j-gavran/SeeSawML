@@ -158,13 +158,20 @@ def write_resolved_config(cfg: DictConfig, file_path: str | Path) -> Path:
     return file_path
 
 
+def _copy_file(src: str, dst: str) -> None:
+    """Copy under a hidden name first, since `TmpStager` takes a file for complete once its name exists."""
+    partial = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.{os.getpid()}")
+    shutil.copy2(src, partial)
+    os.replace(partial, dst)
+
+
 def _copy_with_retry(src: str, dst: str, retries: int = 3, delay: float = 5.0) -> None:
     for attempt in range(retries):
         try:
             if os.path.isdir(src):
-                shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=shutil.copy2)
+                shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=_copy_file)
             else:
-                shutil.copy2(src, dst)
+                _copy_file(src, dst)
 
             return None
 
