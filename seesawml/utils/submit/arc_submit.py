@@ -12,6 +12,7 @@ from seesawml.commands import Command
 from seesawml.utils.logging import logger
 from seesawml.utils.setup.run_setup import forwarded_exports, plugin_dirs
 from seesawml.utils.submit.arc_handler import IMAGE_NAME, PREPARED_DIRS, PREPARED_NAME, ArcDriver, ArcHandler
+from seesawml.utils.submit.chain import add_steps_arg, freeze_chain, read_chain
 from seesawml.utils.submit.freeze import (
     TRAINING_SUBCOMMANDS,
     cli_arguments,
@@ -46,6 +47,7 @@ def _arc_add_args(parser: argparse.ArgumentParser) -> None:
         type=str,
         help="seesawml subcommand to run on the worker.",
     )
+    add_steps_arg(parser, required=False)
     parser.add_argument(
         "-t",
         "--tag",
@@ -379,11 +381,16 @@ def _build_payload(subcommand: str, tag: str, wheel_names: list[str], runtime_ov
 
     command += "python -m seesawml.utils.setup.run_setup\n\n"
 
-    command += 'if [ "${SEESAWML_NPROC}" -gt 1 ]; then\n'
-    command += '    LAUNCHER="torchrun --standalone --nproc-per-node=${SEESAWML_NPROC} -m seesawml.cli"\n'
-    command += "else\n"
-    command += '    LAUNCHER="python -m seesawml.cli"\n'
-    command += "fi\n\n"
+    if subcommand == "chain":
+        # one process, which gives every step a GPU
+        command += 'LAUNCHER="python -m seesawml.cli"\n\n'
+        quoted.append(f'--steps "${{WORK}}/{tag}.yaml"')
+    else:
+        command += 'if [ "${SEESAWML_NPROC}" -gt 1 ]; then\n'
+        command += '    LAUNCHER="torchrun --standalone --nproc-per-node=${SEESAWML_NPROC} -m seesawml.cli"\n'
+        command += "else\n"
+        command += '    LAUNCHER="python -m seesawml.cli"\n'
+        command += "fi\n\n"
 
     command += f'echo "Running seesawml {subcommand}"\n'
     command += f"${{LAUNCHER}} {cli_arguments(subcommand, tag, '${WORK}')} {' '.join(quoted)}".rstrip() + "\n"
@@ -435,6 +442,9 @@ def _validate(args: argparse.Namespace) -> None:
             f"--walltime {args.walltime!r} is a bare number, which xRSL reads as minutes. "
             "Write a unit, for example '24 hours' or 'PT24H'."
         )
+
+    if (args.subcommand == "chain") != (args.steps is not None):
+        raise ValueError("`arc chain` needs --steps, and no other subcommand takes it.")
 
     if args.file_list is not None and args.did is None:
         raise ValueError("--file-list needs --did as well, because the rucio URL is built from the scope.")
@@ -558,10 +568,20 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         raise ValueError("No dataset given, so the worker has nothing to point data.paths at.")
 
     forwarded_args: list[str] = list(getattr(args, "overrides", None) or [])
-    overrides = inject_trainer_overrides(args.subcommand, forwarded_args, devices=None, num_nodes=1)
+    glob = data_glob(staged_names, args.data_glob)
 
-    frozen_path = freeze_resolved_config(config_dir, config_name, overrides, frozen_dir, tag, run_name)
-    handler.add_input(frozen_path.name, str(frozen_path))
+    if args.subcommand == "chain":
+        chain = read_chain(args.steps, config_name, forwarded_args)
+        frozen_paths = freeze_chain(chain, config_dir, frozen_dir, tag, None if args.keep_data_paths else glob)
+        overrides_on_worker: list[str] = []
+    else:
+        overrides = inject_trainer_overrides(args.subcommand, forwarded_args, devices=None, num_nodes=1)
+        frozen_paths = [freeze_resolved_config(config_dir, config_name, overrides, frozen_dir, tag, run_name)]
+        number_of_sources = len(cfg.dataset_config.sources) if "dataset_config" in cfg else 0
+        overrides_on_worker = _runtime_overrides(args, number_of_sources, glob)
+
+    for frozen_path in frozen_paths:
+        handler.add_input(frozen_path.name, str(frozen_path))
 
     seesawml_dir = str(Path(os.path.dirname(os.path.abspath(__file__))).parents[2])
 
@@ -572,15 +592,12 @@ def _arc_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         handler.add_input(wheel_path.name, str(wheel_path))
         wheel_names.append(wheel_path.name)
 
-    number_of_sources = len(cfg.dataset_config.sources) if "dataset_config" in cfg else 0
-    glob = data_glob(staged_names, args.data_glob)
     if not args.keep_data_paths:
         check_data_glob(glob, staged_names, handler.staged_targets())
 
-    overrides_on_worker = _runtime_overrides(args, number_of_sources, glob)
     payload = _build_payload(args.subcommand, tag, wheel_names, overrides_on_worker)
 
-    logger.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_path})")
+    logger.info(f"Staging `{args.subcommand}` as tag {tag!r} (frozen config: {frozen_paths[0]})")
     xrsl_path = handler.send_job(payload, tag)
 
     joblist = batch_path / f"{tag}.joblist"

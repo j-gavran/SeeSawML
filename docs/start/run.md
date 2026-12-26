@@ -88,6 +88,39 @@ Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to th
 !!! note "A failing step does not stop the pipeline"
     If one step fails, the remaining steps still run. The command exits with an error at the end listing which steps failed.
 
+### `seesawml rucio-dataset-upload`
+
+Upload the HDF5 files of a directory to rucio as one dataset, for example to train on them [on the grid](arc.md).
+
+`seesawml convert` calls its files `p0.hdf5`, `p1.hdf5` and so on, in one folder per source and fold. In rucio every name
+is unique, and a job gets all files of a dataset in one directory. So the upload puts the tag, the revision and the
+folders into the name of each file. The local files keep their names:
+
+```text
+ml_data/0L_Run2/fold_0/p0.hdf5  ->  ttHcc.v4.r1.0L_Run2.fold_0.p0.hdf5
+```
+
+!!! Example "All sources and folds of a conversion"
+
+    ```shell
+    setupATLAS && lsetup "rucio 35.6.0"
+    seesawml rucio-dataset-upload --data-dir $ANALYSIS_ML_DATA_DIR --tag ttHcc.v4 --revision 1 \
+        --rse SIGNET_LOCALGROUPDISK --dry-run
+    ```
+
+    Without `--dry-run` this makes the dataset `user.<account>.ttHcc.v4.r1.hdf5`.
+
+If the upload stops, run the same command again. It continues with the files that the dataset does not hold yet. The
+dataset is closed when it holds all its files.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--data-dir DIR` | required | The directory of the HDF5 files, with all its subdirectories. |
+| `-t`, `--tag TAG` | required | The name of the data, for example `ttHcc.v4`. |
+| `-r`, `--revision N` | required | The revision of the data. A rucio name can not be used again, not even after the file is deleted, so upload changed files with a new revision. |
+| `--rse RSE` | required | The storage for the files, for example `SIGNET_LOCALGROUPDISK`. Your account needs a quota there. |
+| `--dry-run` | off | Show the dataset, the folders and the new file names, upload nothing. |
+
 ---
 
 ## Training
@@ -614,6 +647,46 @@ data:
   paths: ["p*"]
   stage_split_piles: {train: 1024, val: 1024, test: 1024}
 ```
+
+### `seesawml chain`
+
+Run the commands of a YAML file one after another, for example the trainings of a size scan.
+
+```yaml
+# sizes.yaml
+config_name: all_part_config
+overrides: [experiment_config.max_epochs=1]
+keep_going: true
+
+steps:
+  - {name: prepare, command: prepare, args: "--folds 0"}
+  - {name: part_128, vram: 5, overrides: [backbone_config.embedding_dim=128]}
+  - {name: part_256, vram: 7, overrides: [backbone_config.embedding_dim=256]}
+  - {name: part_1024, overrides: [backbone_config.embedding_dim=1024]}
+```
+
+```shell
+seesawml chain --steps sizes.yaml --dry-run    # check every config and show the commands
+seesawml chain --steps sizes.yaml
+```
+
+`command` (default `train`), `config_name` (default `--config-name`) and `overrides` at the top hold for every step. A step adds:
+
+| Key | Description |
+|---|---|
+| `name` | Required. Names the log `$ANALYSIS_ML_LOGS_DIR/chain/<name>.log`, and the run of a training that sets no `run_name`. |
+| `command`, `config_name` | Replace the ones at the top. |
+| `overrides` | Hydra overrides, after the ones at the top. |
+| `args` | Flags of the command, for example `"--folds 0"`. |
+| `vram` | GPU memory in GB. The step gets one GPU and starts next to the running steps if this much is left on it. Without `vram` it runs alone. |
+| `cpus` | CPUs that only this step uses. Set it for trainings that run at the same time, so that their dataloaders do not slow each other down. |
+
+The steps start in the order of the file. After a failed step no new one starts, unless `keep_going` is `true`. Every step is a process of its own, so its GPU memory is free again when it ends, also after a crash.
+
+!!! warning "The memory is not measured"
+    `vram` is only what you write. A training that takes more can run out of memory, and take the ones next to it down.
+
+[`seesawml arc chain`](arc.md#several-commands-in-one-job) sends a chain as one job.
 
 ### `seesawml arc`
 

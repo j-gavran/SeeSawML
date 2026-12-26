@@ -267,12 +267,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     cmd_args = cmd_parser.parse_args(cmd_argv)
 
+    # expose the config source so chain and the submit commands can re-compose
+    # and freeze the exact config seen here
+    config_dir = pre_args.config_dir or os.environ.get("ANALYSIS_ML_CONFIG_DIR", None)
+    cmd_args.config_dir = config_dir
+    cmd_args.config_name = pre_args.config_name
+
     # a command that does not need the config can run immediately
     if not cmd.needs_config:
         cmd.run(OmegaConf.create({}), cmd_args)
         return 0
 
-    config_dir = pre_args.config_dir or os.environ.get("ANALYSIS_ML_CONFIG_DIR", None)
     if not config_dir:
         cmd_parser.error(
             "--config-dir is required when ANALYSIS_ML_CONFIG_DIR is not set. "
@@ -316,11 +321,6 @@ def main(argv: list[str] | None = None) -> int:
     # the config's level wins when it sets one, and `--log-level` stands when it does not
     yaml_level = cfg.get("min_logging_level", pre_args.log_level) if isinstance(cfg, DictConfig) else pre_args.log_level
     setup_logger(yaml_level)
-
-    # expose the resolved config source so submit commands (condor/slurm) can
-    # re-compose and freeze the exact config seen here at submit time
-    cmd_args.config_dir = config_dir
-    cmd_args.config_name = pre_args.config_name
 
     cmd.run(cfg, cmd_args)
 

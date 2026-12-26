@@ -31,6 +31,7 @@ Total files : 3
 def _args(**overrides):
     defaults = dict(
         subcommand="train",
+        steps=None,
         gpus=1,
         max_resubmit=0,
         walltime="24 hours",
@@ -244,6 +245,20 @@ def test_payload_exits_with_the_training_status():
     assert lines[-3] == "RC=$?"
     assert lines[-1] == "exit ${RC}"
     assert lines[-4].startswith("${LAUNCHER}")
+
+
+def test_a_chain_is_one_process_that_reads_the_staged_steps():
+    payload = _build_payload("chain", "sizes", ["seesawml-1.0-py3-none-any.whl"], [])
+
+    # under torchrun every rank would run the whole chain
+    assert "torchrun" not in payload
+    assert payload.splitlines()[-4].endswith('chain --steps "${WORK}/sizes.yaml"')
+
+
+@pytest.mark.parametrize(("subcommand", "steps"), [("chain", None), ("train", "sizes.yaml")])
+def test_only_a_chain_takes_steps(subcommand, steps):
+    with pytest.raises(ValueError, match="needs --steps"):
+        _validate(_args(subcommand=subcommand, steps=steps))
 
 
 def test_image_cache_defaults_to_invariant_and_takes_check():

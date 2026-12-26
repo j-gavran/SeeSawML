@@ -26,23 +26,15 @@ Point `--image-url` at your own copy. The first job downloads it, later jobs reu
 
 ### 3. Upload the dataset
 
-Start by setting up `lsetup rucio` in an `el9` container. The dataset goes on `SIGNET_LOCALGROUPDISK`.
-
-The dataset name is yours to choose. Give it as the first argument, before the files, and rucio
-creates it and attaches everything you upload to it:
+[`seesawml rucio-dataset-upload`](run.md#seesawml-rucio-dataset-upload) uploads the HDF5 files of a directory as one
+dataset. Check the names with `--dry-run` first:
 
 ```shell
-rucio upload --rse SIGNET_LOCALGROUPDISK --scope user.<nickname> --register-after-upload user.<nickname>:<dataset> ml_data/p*.hdf5
+setupATLAS && lsetup "rucio 35.6.0"
+seesawml rucio-dataset-upload --data-dir $ANALYSIS_ML_DATA_DIR --tag ttHcc.v4 --revision 1 \
+    --rse SIGNET_LOCALGROUPDISK --dry-run
 ```
 
-!!! Example "Jetclass piles dataset example"
-    An example with my nickname and the jetclass piles:
-
-    ```shell
-    rucio upload --rse SIGNET_LOCALGROUPDISK --scope user.jgavrano --register-after-upload user.jgavrano:user.jgavrano.jetclass.hdf5.v1 jetclass/*
-    ```
-
-Without that argument the files are uploaded on their own and no dataset exists to submit against.
 Check what you got with:
 
 ```shell
@@ -52,6 +44,19 @@ rucio list-files user.<nickname>:<dataset>   # the files in one of them
 
 `user.<nickname>:<dataset>` is exactly what `--did` takes later. `seesawml arc` runs the same
 `rucio list-files` to turn it into one staged input per file.
+
+!!! warning "Several sources or folds"
+    By default the job points every source at all the staged HDF5 files. With more than one source, or with
+    [`k_folding`](../config/dataset.md#k-folding), give each source its files by name and submit with
+    `--keep-data-paths`. The files are in the working directory of the job, and their names hold the source and the
+    fold:
+
+    ```yaml
+    data:
+      folds_path: "ttHcc.v4.r1.0L_Run2.fold_{fold}.p*.hdf5"
+    ```
+
+    The rotation fills in `{fold}`, so `current_fold` chooses the files of every stage, as it does on your own machine.
 
 ### Removing a dataset
 
@@ -187,6 +192,21 @@ unaffected.
 
 Results come back as `<out-dir>/<arcid>/results.tar`, holding the whole `output` tree:
 checkpoints, metrics and logs. `run.out` is next to it.
+
+## Several commands in one job
+
+`seesawml arc chain` sends the steps of a [chain file](run.md#seesawml-chain) as one job, for example the small sizes of
+a scan, which would leave most of an A100 idle on their own:
+
+```shell
+seesawml --config-name all_part_config arc chain --steps sizes.yaml --did user.<nickname>:<dataset> \
+    --prepared --tag sizes --walltime "24 hours"
+```
+
+`--prepared` brings the scalers and weights you have already fitted, then the chain can leave out the `prepare` step.
+The config of every step is frozen when you submit. The walltime is for all steps together. With `--gpus 4` the steps
+with `vram` spread over the four cards, each on one of them. The log of every step comes back in `results.tar`, under
+`output/logs/chain`.
 
 ## More than one GPU
 

@@ -162,6 +162,21 @@ def test_folds_path_becomes_the_stage_paths():
     }
 
 
+def test_folds_path_with_the_fold_in_the_file_names():
+    """The files of a rucio dataset lie in one directory, with the fold in their names."""
+    cfg = _pile_config(current_fold=1, n_folds=4)
+    cfg.sources[0].data.folds_path = "ttHcc.v4.r1.2L.fold_{fold}.p*.hdf5"
+
+    KFoldingManager.from_config(cfg).apply(cfg, _experiment_config())
+
+    assert "folds_path" not in cfg.sources[0].data
+    assert OmegaConf.to_container(cfg.sources[0].data.stage_paths) == {
+        "train": ["ttHcc.v4.r1.2L.fold_0.p*.hdf5", "ttHcc.v4.r1.2L.fold_3.p*.hdf5"],
+        "val": ["ttHcc.v4.r1.2L.fold_2.p*.hdf5"],
+        "test": ["ttHcc.v4.r1.2L.fold_1.p*.hdf5"],
+    }
+
+
 def test_folds_path_is_removed_once_it_is_expanded():
     """A leftover key of a `data` block reaches the torch DataLoader, which has no `folds_path`."""
     cfg = _pile_config(current_fold=0, n_folds=3)

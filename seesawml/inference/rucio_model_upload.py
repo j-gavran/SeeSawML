@@ -1,12 +1,6 @@
 import argparse
 import json
-import os
 import re
-import shutil
-import subprocess
-import sys
-import sysconfig
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,9 +8,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.utils.logging import logger
-
-# the DID name pattern of the ATLAS rucio policy
-_DID_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,250}")
+from seesawml.utils.rucio_utils import check_did_name, did_names, fill_dataset, run_rucio, total_size, user_scope
 
 
 @dataclass
@@ -234,12 +226,6 @@ def collect_models(exports: list[OnnxExport], runs: list[TrainingRun]) -> dict[s
     return models
 
 
-def check_did_name(name: str) -> None:
-    """Raise if `name` is not a valid rucio name on ATLAS."""
-    if _DID_NAME_PATTERN.fullmatch(name) is None or len(name) > 240:
-        raise ValueError(f"{name!r} is not a valid rucio name.")
-
-
 def model_datasets(container: str, revision: int, models: dict[str, dict[str, Path]]) -> list[ModelDataset]:
     """Name the container of each model in the tag container, its dataset of this revision and its files."""
     check_did_name(container)
@@ -260,56 +246,6 @@ def model_datasets(container: str, revision: int, models: dict[str, dict[str, Pa
     return datasets
 
 
-def rucio_environment() -> dict[str, str] | None:
-    """Return the environment for `rucio`, with the gfal2 of the host python if `lsetup rucio` brings its own."""
-    if "/emi/" not in os.environ.get("LD_LIBRARY_PATH", ""):
-        return None
-
-    site_packages = Path(sysconfig.get_path("platlib", vars={"platbase": sys.base_prefix, "base": sys.base_prefix}))
-    if not any(site_packages.glob("gfal2*.so")):
-        return None
-
-    env = dict(os.environ)
-    for name in ("PYTHONPATH", "LD_LIBRARY_PATH"):
-        kept: list[str] = []
-        for entry in env.get(name, "").split(":"):
-            if "/emi/" not in entry and "/xrootd/" not in entry:
-                kept.append(entry)
-
-        env[name] = ":".join(kept)
-
-    env.pop("GFAL_PLUGIN_DIR", None)
-    env.pop("GFAL_CONFIG_DIR", None)
-    env["RUCIO_PYTHONBIN"] = f"{sys.base_prefix}/bin/python{sys.version_info.major}.{sys.version_info.minor}"
-
-    return env
-
-
-def run_rucio(*args: str) -> str:
-    """Run a `rucio` command and return what it prints."""
-    result = subprocess.run(
-        ["rucio", *args],
-        capture_output=True,
-        text=True,
-        timeout=300,
-        env=rucio_environment(),
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"`rucio {' '.join(args)}` exited {result.returncode}:\n{result.stderr}")
-
-    return result.stdout
-
-
-def did_names(output: str, scope: str) -> list[str]:
-    """Return the names of the `<scope>:<name>` DIDs that start the lines of a `--short` listing."""
-    names: list[str] = []
-    for line in output.splitlines():
-        if line.startswith(f"{scope}:"):
-            names.append(line.strip().removeprefix(f"{scope}:"))
-
-    return names
-
-
 def container_content(scope: str, name: str, existing: list[str]) -> list[str]:
     """Return the names in a container, and add the container if it does not exist yet."""
     if name not in existing:
@@ -319,66 +255,11 @@ def container_content(scope: str, name: str, existing: list[str]) -> list[str]:
     return did_names(run_rucio("list-content", "--short", f"{scope}:{name}"), scope)
 
 
-def did_is_open(did: str) -> bool:
-    """Return whether a dataset is open, from the `open:` line of `rucio stat`."""
-    match = re.search(r"^open:\s+(True|False)\s*$", run_rucio("stat", did), re.MULTILINE)
-    if match is None:
-        raise RuntimeError(f"`rucio stat {did}` prints no open: line.")
-
-    return match.group(1) == "True"
-
-
-def upload_files(scope: str, did: str, rse: str, files: dict[str, Path]) -> None:
-    """Upload files into a dataset under their DID names."""
-    with tempfile.TemporaryDirectory() as staging:
-        # rucio names a file after its path, `--name` takes only one file
-        links: list[str] = []
-        for name, path in files.items():
-            link = Path(staging) / name
-            link.symlink_to(path.resolve())
-            links.append(str(link))
-
-        command = ["rucio", "upload", "--rse", rse, "--scope", scope, "--register-after-upload", did, *links]
-        result = subprocess.run(
-            command,
-            check=False,
-            env=rucio_environment(),
-        )
-
-    if result.returncode != 0:
-        raise RuntimeError(f"`rucio upload` exited {result.returncode} for {did}. Run the command again to continue.")
-
-
 def upload_dataset(
     scope: str, container: str, dataset: ModelDataset, rse: str, existing: list[str], models: list[str]
 ) -> None:
     """Upload the files that a dataset does not hold yet, close it and attach it to the container of its model."""
-    did = f"{scope}:{dataset.name}"
-
-    # `rucio upload` fails on a file it already holds, and leaves a file it cannot attach to a closed dataset
-    # without a rule, so check what the dataset holds first
-    is_open = True
-    present: list[str] = []
-    if dataset.name in existing:
-        is_open = did_is_open(did)
-        present = did_names(run_rucio("list-content", "--short", did), scope)
-
-    missing: dict[str, Path] = {}
-    for name, path in dataset.files.items():
-        if name not in present:
-            missing[name] = path
-
-    if missing and not is_open:
-        raise RuntimeError(f"{did} is closed without {len(missing)} of its files. Use a new --revision.")
-
-    if missing:
-        logger.info(f"Uploading {len(missing)} of {len(dataset.files)} files to {did}.")
-        upload_files(scope, did, rse, missing)
-    else:
-        logger.info(f"{did} holds all its files.")
-
-    if is_open:
-        run_rucio("close", did)
+    fill_dataset(scope, dataset.name, dataset.files, rse, exists=dataset.name in existing)
 
     revisions = container_content(scope, dataset.container, existing)
     if dataset.container not in models:
@@ -386,7 +267,7 @@ def upload_dataset(
 
     # attached last, so the container of a model only lists complete revisions
     if dataset.name not in revisions:
-        run_rucio("attach", f"{scope}:{dataset.container}", did)
+        run_rucio("attach", f"{scope}:{dataset.container}", f"{scope}:{dataset.name}")
 
 
 def _rucio_model_upload_add_args(parser: argparse.ArgumentParser) -> None:
@@ -438,12 +319,7 @@ def _rucio_model_upload_add_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _rucio_model_upload_run(cfg: DictConfig, args: argparse.Namespace) -> None:
-    account = os.environ.get("RUCIO_ACCOUNT")
-    if not account:
-        raise RuntimeError("RUCIO_ACCOUNT is not set. Run `setupATLAS && lsetup rucio` with a valid grid proxy.")
-
-    if not args.dry_run and shutil.which("rucio") is None:
-        raise RuntimeError("rucio is not on PATH. Run `setupATLAS && lsetup rucio` with a valid grid proxy.")
+    scope = user_scope(args.dry_run)
 
     runs: list[TrainingRun] = []
     found = f"Found {len(args.checkpoints)} {args.checkpoint} checkpoints:"
@@ -458,18 +334,15 @@ def _rucio_model_upload_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     for path in args.onnx:
         exports.append(read_export(path))
 
-    scope = f"user.{account}"
     container = f"{scope}.SeeSawML.{args.tag}"
     datasets = model_datasets(container, args.revision, collect_models(exports, runs))
 
     logger.info(f"Container {scope}:{container}")
     for dataset in datasets:
-        size = 0
-        for path in dataset.files.values():
-            size += path.stat().st_size
-
         logger.info(f"Container {scope}:{dataset.container}")
-        logger.info(f"Dataset {scope}:{dataset.name}: {len(dataset.files)} files, {size / 1e6:.1f} MB")
+        logger.info(
+            f"Dataset {scope}:{dataset.name}: {len(dataset.files)} files, {total_size(dataset.files) / 1e6:.1f} MB"
+        )
 
         if args.dry_run:
             for name in dataset.files:

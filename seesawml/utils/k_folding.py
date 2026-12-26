@@ -108,8 +108,8 @@ class KFoldingManager:
     """Writes a `KFolding` into the config blocks that split the stages.
 
     A source splits either by event number, through a `StageSplitProcessor` in its chain, or by file,
-    through the `fold_{k}` directories of `data.folds_path`. This puts the fold into whichever one the
-    source uses.
+    through the `fold_{k}` directories of `data.folds_path`, or through the file names when it is a pattern
+    with `{fold}` in it. This puts the fold into whichever one the source uses.
     """
 
     def __init__(self, folding: KFolding) -> None:
@@ -177,7 +177,10 @@ class KFoldingManager:
         for stage, folds in self.folding.splits().items():
             globs = []
             for fold in folds:
-                globs.append(os.path.join(str(folds_path), f"fold_{fold}", "p*.hdf5"))
+                if "{fold}" in str(folds_path):
+                    globs.append(str(folds_path).replace("{fold}", str(fold)))
+                else:
+                    globs.append(os.path.join(str(folds_path), f"fold_{fold}", "p*.hdf5"))
 
             stage_paths[stage] = globs
 

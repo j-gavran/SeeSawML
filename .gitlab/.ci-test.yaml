@@ -91,10 +91,12 @@ test:
         - tests/dataset/test_hash_key.py
         - tests/dataset/test_renumber_piles.py
         - tests/dataset/test_k_folding.py
+        - tests/dataset/test_rucio_dataset_upload.py
 
         # submit tests
         - tests/submit/test_arc_handler.py
         - tests/submit/test_arc_submit.py
+        - tests/submit/test_chain.py
         # utils tests
         - tests/utils/test_first_time_setup.py
         # pipeline integration tests

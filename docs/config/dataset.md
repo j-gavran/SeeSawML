@@ -77,7 +77,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `id` | (required) | Integer source ID. Sources sharing the same `id` are treated as the same physics process for source conditioning. |
 | `data.paths` | (required) | List of glob patterns pointing to the input files (ROOT files, HDF5 piles, or the raw formats listed under `data.reader`). Give either this or `data.stage_paths`. |
 | `data.stage_paths` | (required) | The files of every stage, `{train: [...], val: [...], test: [...]}`, one glob list per stage, for a dataset whose splits live in their own directories (`.../train/*.root`) or in their file names (`.../*_train.parquet`). Replaces `data.paths` and makes the `StageSplitProcessor` unnecessary, see [Stage splitting](#stage-splitting). |
-| `data.folds_path` | `null` | HDF5 piles only, and only with [`k_folding`](#k-folding): the directory the folds were converted into, holding one `fold_{k}` subdirectory for each fold. It replaces `data.paths`, and the rotation writes `data.stage_paths` from it. |
+| `data.folds_path` | `null` | HDF5 piles only, and only with [`k_folding`](#k-folding): the directory the folds were converted into, holding one `fold_{k}` subdirectory for each fold. For files that hold the fold in their names, a glob pattern with `{fold}`, for example `ttHcc.v4.r1.2L.fold_{fold}.p*.hdf5`. It replaces `data.paths`, and the rotation writes `data.stage_paths` from it. |
 | `data.stage_split_piles` | `null` | HDF5 piles only: the piles of every stage, `{train: [0, 1], val: [2]}`, or how many piles each stage gets, `{train: 800, val: 100, test: 124}`. Also makes the `StageSplitProcessor` unnecessary. |
 | `data.key` | (required for `root`, `hdfstore`) | TTree key inside the ROOT file, e.g. `NOSYS/physics`, or the table key of a pandas HDFStore. Optional group path for `hdf5`, not allowed for `parquet` and `npz`. |
 | `data.reader` | (required) | `piles` for pre-converted HDF5 piles, `root` for direct ROOT loading, or one of `parquet`, `hdf5`, `hdfstore` and `npz` to read that format directly (see [Input formats](hdf5.md#input-formats)). Every reader works for both `seesawml convert` and training. |
@@ -554,7 +554,10 @@ the config changes:
   number as before. This works for every reader, and needs no reconversion.
 - A source that reads HDF5 piles converted with
   [`kfolds_modulo`](hdf5.md#pilewriterprocessor) names the output directory with `data.folds_path`,
-  and the rotation writes its `data.stage_paths` from the `fold_{k}` subdirectories.
+  and the rotation writes its `data.stage_paths` from the `fold_{k}` subdirectories. When the files lie
+  in one directory, as in a job on [the grid](../start/arc.md#3-upload-the-dataset), `data.folds_path` is a
+  pattern with `{fold}` in it instead.
+- `data.stage_paths` written in the config are fixed. They do not change with `current_fold`.
 
 !!! example "The same rotation, either way"
     ```yaml
