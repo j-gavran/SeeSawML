@@ -13,6 +13,8 @@ from seesawml.utils.logging import logger
 # the DID name pattern of the ATLAS rucio policy
 _DID_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,250}")
 
+_ATLAS_SETUP = Path("/cvmfs/atlas.cern.ch/repo/ATLASLocalRootBase")
+
 # `rucio upload` reads the checksums of all its files before it uploads the first one
 _FILES_PER_UPLOAD = 100
 
@@ -62,8 +64,14 @@ def rucio_environment() -> dict[str, str] | None:
 
 def run_rucio(*args: str) -> str:
     """Run a `rucio` command and return what it prints."""
+    command = ["rucio", *args]
+    if shutil.which("rucio") is None:
+        # in a shell of its own, because `lsetup` changes the paths of everything that runs after it
+        setup = f'export ATLAS_LOCAL_ROOT_BASE="{_ATLAS_SETUP}"; source "{_ATLAS_SETUP}/user/atlasLocalSetup.sh" -q'
+        command = ["bash", "-c", f'{setup}; lsetup -q rucio; rucio "$@"', *command]
+
     result = subprocess.run(
-        ["rucio", *args],
+        command,
         capture_output=True,
         text=True,
         timeout=300,

@@ -7,14 +7,9 @@ from omegaconf import DictConfig, open_dict
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.training.train import _train_run
-from seesawml.utils.k_folding import KFolding, add_folds_arg, parse_folds
+from seesawml.training.train import _fit
+from seesawml.utils.k_folding import KFolding, add_folds_arg, fold_run_name, parse_folds
 from seesawml.utils.logging import logger
-
-
-def fold_run_name(base_run_name: str, fold: int) -> str:
-    """The run name of one fold. It keeps the folds of one rotation apart on disk."""
-    return f"{base_run_name}_fold{fold}"
 
 
 def _fold_config(cfg: DictConfig, base_run_name: str, fold: int) -> DictConfig:
@@ -50,7 +45,7 @@ def _train_kfold_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         logger.info(f"Fold {fold} of {folding.n_folds}: run {fold_run_name(base_run_name, fold)}.")
 
         try:
-            _train_run(_fold_config(cfg, base_run_name, fold), args)
+            _fit(_fold_config(cfg, base_run_name, fold), args)
             trained.append(fold)
         except Exception as e:  # noqa: BLE001 - one fold failing must not cost the folds after it
             logger.exception(f"Fold {fold} failed: {e}")

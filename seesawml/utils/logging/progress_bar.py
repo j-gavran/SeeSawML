@@ -258,7 +258,9 @@ class CustomRichProgressBar(RichProgressBar):
         if source is None:
             return None
 
-        batch_size = source.sampling.batch_size or builder.config.mixing.total_batch_size
+        # the config gives the batch of all GPUs together, the loader the part of this one
+        partitioned = loader.dataset.partitioned_config
+        batch_size = loader.dataset.batch_size if partitioned is None else partitioned.partition_batch_size
         worker_events = self._worker_events(loader)
         if not batch_size or not worker_events:
             return None

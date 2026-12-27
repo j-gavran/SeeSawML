@@ -18,6 +18,7 @@ End-to-end coverage:
 import copy
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -960,6 +961,53 @@ def test_source_weighted_loss_through_pipeline(sources_cfg: dict) -> None:
     # sources with the weight zero give no loss instead of NaN
     classifier.source_loss.weights.zero_()
     assert classifier.training_step(payload, batch_idx=0).item() == 0.0
+
+
+@pytest.mark.usefixtures("compiler_settings")
+def test_a_compiled_training_step_is_one_call_for_all_sources(sources_cfg: dict) -> None:
+    """The model and the losses of all sources are one graph in training. In validation, every source has its call."""
+    calls: list[str] = []
+
+    def count_calls(graph: torch.fx.GraphModule, inputs: list[torch.Tensor]) -> Callable[..., Any]:
+        """Run the graph as it is and count its calls."""
+
+        def run(*args: Any) -> Any:
+            calls.append(stage)
+            return graph(*args)
+
+        return run
+
+    cfg = _model_config()
+    cfg["backbone"]["attention"]["varlen_backend"] = "math"
+    compiled_cfg = copy.deepcopy(cfg)
+    compiled_cfg["backbone"].update({"compile": True, "compile_kwargs": {"fullgraph": True, "backend": count_calls}})
+
+    eager, compiled = (
+        build_unified_module(OmegaConf.create(c, flags={"allow_objects": True}), sources_cfg, OmegaConf.create({}))
+        for c in (cfg, compiled_cfg)
+    )
+    compiled.load_state_dict(eager.state_dict())
+
+    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
+    payload, *_ = next(iter(dm._build_dataloader("train")))
+
+    stage = "train"
+    loss = compiled.training_step(payload, batch_idx=0)
+    expected = eager.training_step(payload, batch_idx=0)
+    torch.testing.assert_close(loss, expected)
+
+    loss.backward()
+    expected.backward()
+    for (name, p), q in zip(eager.named_parameters(), compiled.parameters(), strict=True):
+        assert (p.grad is None) == (q.grad is None), name
+        if p.grad is not None:
+            torch.testing.assert_close(q.grad, p.grad, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
+
+    stage = "val"
+    with torch.no_grad():
+        compiled.eval().validation_step(payload, batch_idx=0)
+
+    assert calls == ["train", "val", "val"]
 
 
 def test_learnable_task_weight(sources_cfg: dict) -> None:

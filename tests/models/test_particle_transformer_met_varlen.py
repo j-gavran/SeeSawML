@@ -27,7 +27,7 @@ from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.training.batch import ModalityInputs
+from seesawml.training.batch import ModalityInputs, SourceBatchView
 
 from tests.models.test_pairwise_features import all_pairs, pair_matrix
 from tests.models.test_particle_transformer_varlen import _make_varlen_batch
@@ -211,14 +211,14 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
         with_events=True,
     )
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
     B, N = kin.pt.shape
     assert B == 4
     assert N >= 1
 
     pa = model.particle_attention
     assert pa is not None and pa.met_config is not None
-    met_features = model._compute_met_features(batch, kin, pa.met_config, model.met_calculator)
+    met_features = model._compute_met_features([batch], kin, pa.met_config, model.met_calculator)
     assert met_features.shape == (B, N, model.met_calculator.feature_dim)
     assert torch.isfinite(met_features).all()
 
@@ -231,6 +231,24 @@ def test_met_varlen_pairwise_channels_run_and_are_finite() -> None:
     assert torch.isfinite(pair_features).all()
     # masked pairs contribute zero MET channels
     assert (pair_features.masked_fill(pair_mask.unsqueeze(-1), 0.0) == pair_features).all()
+
+
+def test_one_pass_over_all_sources_reads_the_met_of_each_event() -> None:
+    """With the MET pair channels, one pass over sources of different widths gives the logits of a pass per source."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = _make_model(with_met=True).to(device)
+
+    views: list[SourceBatchView] = []
+    for seed, lens in enumerate([([3, 1, 0], [1, 0, 2], [0, 2, 1]), ([2, 7], [0, 1], [1, 2])]):
+        batch = move_data_to_device(_make_varlen_batch(*lens, seed=seed, with_events=True), device)
+        y = torch.zeros(len(lens[0]), dtype=torch.long, device=device)
+        views.append(SourceBatchView(batch, {"y": y}, seed))
+
+    with torch.no_grad():
+        joint = model.forward_sources(views)
+        for view, got in zip(views, joint, strict=True):
+            for name, want in model(view.inputs).items():
+                torch.testing.assert_close(got[name], want, atol=1e-6, rtol=1e-6)
 
 
 def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:
@@ -247,15 +265,15 @@ def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:
     for model, model_batch in ((in_mev, batch_mev), (in_gev, batch)):
         pa = model.particle_attention
         assert pa is not None and pa.met_config is not None
-        kin = model._extract_kinematics(model_batch)
-        features.append(model._compute_met_features(model_batch, kin, pa.met_config, model.met_calculator))
+        kin = model._extract_kinematics([model_batch])
+        features.append(model._compute_met_features([model_batch], kin, pa.met_config, model.met_calculator))
 
     torch.testing.assert_close(features[1], features[0])
 
     # without `met_unit` the GeV column would give a smaller m_T, by sqrt(1000)
-    kin = in_mev._extract_kinematics(batch)
+    kin = in_mev._extract_kinematics([batch])
     assert in_mev.particle_attention is not None and in_mev.particle_attention.met_config is not None
-    unscaled = in_mev._compute_met_features(batch, kin, in_mev.particle_attention.met_config, in_mev.met_calculator)
+    unscaled = in_mev._compute_met_features([batch], kin, in_mev.particle_attention.met_config, in_mev.met_calculator)
     assert not torch.allclose(unscaled[..., -1], features[0][..., -1])
 
 
@@ -266,9 +284,9 @@ def test_met_calculator_takes_log_kind_and_kinematics_dtype() -> None:
     assert model.met_calculator.kinematics_dtype == torch.float64
 
     batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=3, with_events=True)
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
     assert model.particle_attention is not None and model.particle_attention.met_config is not None
-    features = model._compute_met_features(batch, kin, model.particle_attention.met_config, model.met_calculator)
+    features = model._compute_met_features([batch], kin, model.particle_attention.met_config, model.met_calculator)
     assert features.dtype == torch.float32
     assert torch.isfinite(features).all()
 
@@ -306,7 +324,7 @@ def test_partial_participation_varlen_kinematics_zeroes_non_participating() -> N
         with_events=True,
     )
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
     B, _N = kin.pt.shape
     assert B == 4
 
@@ -344,7 +362,7 @@ def test_partial_participation_varlen_pair_bias_zero_for_non_participating() -> 
         seed=7,
         with_events=True,
     )
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
 
     pair_features, pair_mask = pair_matrix(model.pairwise_calculator, kin.pt, kin.eta, kin.phi, kin.energy, kin.invalid)
 

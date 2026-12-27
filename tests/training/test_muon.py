@@ -409,7 +409,7 @@ def test_muon_train_and_resume(
     monkeypatch.setenv("ANALYSIS_ML_USE_TMP", "0")
 
     root_data_dir = Path(tthcc_2l.root_data_dir)
-    args = argparse.Namespace()
+    args = argparse.Namespace(resume=False)
 
     _train_run(_full_cfg(root_data_dir, _config(), run_name="muon", training_extra={"optimizer": _MUON}), args)
 

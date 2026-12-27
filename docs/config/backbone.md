@@ -41,7 +41,7 @@ Start a new run with the weights of another run's checkpoint. The model is built
 |-----|---------|-------------|
 | `model` | (required) | Backbone class. One of `DNN`, `DeepSets`, `ParticleTransformer`. |
 | `source_conditioning_mode` | `additive` | How the source ID is mixed into token features. `additive` adds a learned per-source vector. `null` disables. |
-| `compile` | `false` | Wrap the backbone with `torch.compile`. |
+| `compile` | `false` | Compile the backbone with `torch.compile`, and in training the losses with it. |
 | `compile_kwargs` | - | Arguments passed to `torch.compile`. See below. |
 | `recompile_limit` | `8` | Maximum number of times recompilation is allowed. |
 
@@ -49,6 +49,8 @@ Start a new run with the weights of another run's checkpoint. The model is built
     For `ParticleTransformer` and `DeepSets`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=true`. Both read packed objects. With `dynamic=false`, the model would compile again for every new batch size, up to the `recompile_limit`, so the builder overrides it with a warning. A training has a few sizes, but the batches of the plots can have any. A `DNN` reads flat fields only and takes the `compile_kwargs` as they are.
 
     The `triton` attention kernel is a custom op that stays inside the compiled graph, so `fullgraph=true` works with it and the whole step is one graph. Of the other backends only `math` does the same: for the rest the builder forces `fullgraph=false`.
+
+    In training, one call of this graph runs the model and the losses on the batches of all sources. Each call takes Python some milliseconds, forward and backward, so a call per source would keep the GPU waiting. The `ParticleTransformer` embeds each source on its own and then takes all their events through its layers in one pass, which also takes the GPU less time and compiles faster. Validation, test and plots call the model once per source.
 
     For more information on `torch.compile`, see [PyTorch compile](https://docs.pytorch.org/docs/stable/generated/torch.compile.html).
 
@@ -59,9 +61,9 @@ Start a new run with the weights of another run's checkpoint. The model is built
 
 ### Filler rows
 
-The objects of a batch are packed event after event. In a training, the dataloader adds filler rows after the last event, about 5% of the pack, so all batches of a source have the same sizes. The filler starts at the row `cu_seqlens[-1]`. No attention kernel reads it, and it changes no output and no gradient. SeeSawML switches it on by itself, with the option `fill` of the F9Columnar collate.
+The objects of a batch are packed event after event. In a training, the dataloader adds filler rows after the last event, so all batches of a source have the same sizes. With 4096 events these are about 6% of the pack, with fewer events more. For piles, it takes the sizes from the objects per event of about eight piles of the source, before the first batch. For other files the sizes grow in the first steps, and a compiled model is slow each time. The filler starts at the row `cu_seqlens[-1]`. No attention kernel reads it, and it changes no output and no gradient. SeeSawML switches it on by itself, with the option `fill` of the F9Columnar collate.
 
-A backbone, a task or a tracker of your own must leave these rows out of whatever it sums or averages over the objects. `real_rows` and `pad_sequences` in `seesawml.utils.varlen_ops` do this. For CUDA graphs, a backbone must also not read values back from the GPU, such as with `.item()` or `.tolist()`.
+A backbone, a task or a tracker of your own must leave these rows out of whatever it sums or averages over the objects. `real_rows` and `pad_sequences` in `seesawml.utils.varlen_ops` do this. For CUDA graphs, a backbone or a loss must also not read values back from the GPU, such as with `.item()` or `.tolist()`.
 
 ### `backbone.pooling`
 

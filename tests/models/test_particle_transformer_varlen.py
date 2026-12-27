@@ -43,7 +43,7 @@ from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.model_builder import compile_backbone
 from seesawml.models.tasks.base import HeadConfig
 from seesawml.models.tasks.classification import ClassificationTask
-from seesawml.training.batch import CombinedLayout, ModalityInputs, ModelInputs
+from seesawml.training.batch import CombinedLayout, ModalityInputs, ModelInputs, SourceBatchView
 from seesawml.utils.varlen_ops import varlen_seq_index
 from torch._dynamo.backends.distributed import DDPOptimizer
 
@@ -256,7 +256,7 @@ def test_varlen_extract_kinematics_matches_compact_layout() -> None:
     model = _make_model()
     batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=7)
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
 
     expected = _expected_compact_kin(batch, jet_lens, el_lens, mu_lens)
     B = len(jet_lens)
@@ -286,7 +286,7 @@ def test_varlen_extract_kinematics_in_float64(only_modalities: list[str] | None)
     model = _make_model(only_modalities=only_modalities, kinematics_dtype="float64")
     batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=7)
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
 
     assert kin.pt.dtype == torch.float64
     assert kin.energy.dtype == torch.float64
@@ -324,7 +324,7 @@ def test_varlen_pairwise_bias_scatter_into_stream_shape(n_pre: int) -> None:
     H = model.pairwise_embedder.output_dim
 
     with torch.no_grad():
-        kin = model._extract_kinematics(batch)
+        kin = model._extract_kinematics([batch])
         bias = model._build_pairwise_bias(kin, None, n_pre)
 
     assert isinstance(bias, torch.Tensor)
@@ -388,7 +388,7 @@ def test_varlen_partial_participation_constructs_and_runs_extract() -> None:
     assert [s.object_name for s in model._particle_attention_specs] == ["jets"]
 
     batch = _make_varlen_batch(jet_lens=[3, 4], el_lens=[1, 0], mu_lens=[0, 2], seed=99)
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
 
     # Every non-invalid position must be a jet (modality_index["jets"] == 0).
     jet_idx = model._modality_index["jets"]
@@ -415,7 +415,7 @@ def test_varlen_partial_participation_zeroes_nonparticipating_pairs() -> None:
     assert model.particle_attention is not None
     batch = _make_varlen_batch(jet_lens=[3, 1, 4, 2], el_lens=[1, 2, 0, 1], mu_lens=[0, 1, 2, 2], seed=3)
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
     batch_idx, row_idx, col_idx = enumerate_pairs(kin.lens, kin.num_pairs)
 
     # the fixture has to exercise the case, otherwise the assertions below are vacuous
@@ -552,6 +552,75 @@ def test_a_batch_gives_each_event_the_logits_it_gets_alone(make_model: Callable[
             alone = model(move_data_to_device(_event_batch(batch, b), device))
             for name, task_logits in logits.items():
                 torch.testing.assert_close(alone[name], task_logits[b : b + 1], atol=1e-6, rtol=0.0)
+
+
+@pytest.mark.parametrize(
+    "make_model",
+    [
+        partial(_make_model, only_modalities=["jets"], per_layer_affine=True),
+        partial(_make_class_attention_model, embedding_residual=True),
+        partial(_make_class_attention_model, prepend_events=True, met_injection=True),
+        partial(_make_class_attention_model, prepend_events=True, moe_config=MoEConfig(layers=[0, 1])),
+    ],
+    ids=["cross-pool", "embedding-residual", "met-injection", "modality-moe"],
+)
+def test_one_pass_over_all_sources_gives_what_each_gets_alone(make_model: Callable[..., ParticleTransformer]) -> None:
+    """The batches of all sources, each with its filler, give the logits and gradients of a pass per source."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    alone, joint = (make_model(kinematics_dtype="float64").to(device).eval() for _ in range(2))
+    joint.load_state_dict(alone.state_dict())
+
+    views: list[SourceBatchView] = []
+    for seed, lens in enumerate(
+        [
+            ([3, 1, 0, 2], [1, 0, 0, 1], [0, 2, 0, 1]),
+            ([2, 7], [0, 0], [0, 0]),
+            ([1, 1, 2], [0, 1, 0], [1, 0, 2]),
+        ]
+    ):
+        batch = _make_varlen_batch(*lens, seed=seed, with_events=True)
+        if not any(lens[1]):  # a source without leptons does not have their modalities
+            batch = ModelInputs({name: batch.modalities[name] for name in ("jets", "events")})
+
+        y = torch.zeros(len(lens[0]), dtype=torch.long, device=device)
+        views.append(SourceBatchView(move_data_to_device(FillerCollate()(batch), device), {"y": y}, seed))
+
+    logits_alone = [alone(view.inputs) for view in views]
+    logits_joint = joint.forward_sources(views)
+    for outputs in (logits_alone, logits_joint):
+        torch.cat([value.square().flatten() for output in outputs for value in output.values()]).sum().backward()
+
+    for got, want in zip(logits_joint, logits_alone, strict=True):
+        assert got.keys() == want.keys()
+        for name in want:
+            torch.testing.assert_close(got[name], want[name], atol=1e-6, rtol=1e-6)
+
+    for (name, p), q in zip(alone.named_parameters(), joint.parameters(), strict=True):
+        assert (p.grad is None) == (q.grad is None), name
+        if p.grad is not None:
+            torch.testing.assert_close(q.grad, p.grad, atol=1e-5, rtol=1e-5, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
+
+
+class _DoubledTransformer(ParticleTransformer):
+    """A model with a `forward` of its own, as a plugin can have."""
+
+    def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
+        pooled = self._pool_cross(self.encode(batch))[:, 0]
+        return {name: 2.0 * self._apply_head(name, head, pooled) for name, head in self.heads.items()}
+
+
+def test_a_subclass_with_its_own_forward_trains_with_it() -> None:
+    model = _make_model().eval()
+    batches = [_make_varlen_batch([3, 1], [1, 0], [0, 2], seed=seed) for seed in range(2)]
+    views = [SourceBatchView(batch, {"y": torch.zeros(2, dtype=torch.long)}, i) for i, batch in enumerate(batches)]
+
+    with torch.no_grad():
+        expected = model.forward_sources(views)
+        model.__class__ = _DoubledTransformer
+        got = model.forward_sources(views)
+
+    for want, output in zip(expected, got, strict=True):
+        torch.testing.assert_close(output["classification"], 2.0 * want["classification"])
 
 
 def test_talking_heads_raise_when_the_model_is_built() -> None:

@@ -253,7 +253,7 @@ def test_the_column_carries_its_label_but_renders_the_number_alone() -> None:
     assert "Objects/s" not in column.render(None).plain
 
 
-def _fake_loader(worker_events: list[int]) -> Any:
+def _fake_loader(worker_events: list[int], batch_size: int | None, partition_batch_size: int | None) -> Any:
     """A loader whose chunk plan hands `worker_events[i]` events to worker `i`, in two chunks each."""
     rows = []
     for worker_id, events in enumerate(worker_events):
@@ -261,27 +261,38 @@ def _fake_loader(worker_events: list[int]) -> Any:
         rows.append({"worker_id": worker_id, "start": 0, "stop": half})
         rows.append({"worker_id": worker_id, "start": half, "stop": events})
 
-    dataset = SimpleNamespace(worker_iterators_df=pd.DataFrame(rows))
+    partitioned = None
+    if partition_batch_size is not None:
+        partitioned = SimpleNamespace(partition_batch_size=partition_batch_size)
+
+    dataset = SimpleNamespace(
+        worker_iterators_df=pd.DataFrame(rows), batch_size=batch_size, partitioned_config=partitioned
+    )
     return SimpleNamespace(dataset=dataset)
 
 
-def _fake_builder(sizes: dict[str, int | list[int]], *, batch_size=None, total_batch_size=1024, drop_last=False) -> Any:
+def _fake_builder(
+    sizes: dict[str, int | list[int]],
+    *,
+    batch_size: int | None = 1024,
+    partition_batch_size: int | None = None,
+    drop_last: bool = False,
+) -> Any:
     """A built builder of one loader per entry, `sizes` giving its events or its per-worker events."""
     sources, loaders = [], {}
     for name, events in sizes.items():
         sources.append(
             SimpleNamespace(
                 name=name,
-                sampling=SimpleNamespace(batch_size=batch_size),
                 data=SimpleNamespace(drop_last=drop_last),
             )
         )
-        loaders[name] = _fake_loader(events if isinstance(events, list) else [events])
+        worker_events = events if isinstance(events, list) else [events]
+        loaders[name] = _fake_loader(worker_events, batch_size, partition_batch_size)
 
     return SimpleNamespace(
         dataloaders=loaders,
         sources=sources,
-        config=SimpleNamespace(mixing=SimpleNamespace(total_batch_size=total_batch_size)),
     )
 
 
@@ -316,28 +327,28 @@ def _bar_with(trainer: Any, *, enabled: bool = True) -> CustomRichProgressBar:
 
 def test_the_epoch_length_is_the_event_count_over_the_batch_size() -> None:
     """The plan holds exact counts, so this is arithmetic rather than an estimate."""
-    bar = _bar_with(_trainer_with(_fake_builder({"jetclass": 5_000_000}, total_batch_size=4096)))
+    bar = _bar_with(_trainer_with(_fake_builder({"jetclass": 5_000_000}, batch_size=4096)))
 
     assert bar._epoch_batches("train") == math.ceil(5_000_000 / 4096) == 1221
     assert bar.total_train_batches == 1221.0
 
 
 def test_a_dropped_last_batch_rounds_down() -> None:
-    bar = _bar_with(_trainer_with(_fake_builder({"a": 1000}, total_batch_size=256, drop_last=True)))
+    bar = _bar_with(_trainer_with(_fake_builder({"a": 1000}, batch_size=256, drop_last=True)))
     assert bar._epoch_batches("train") == 3
 
-    bar = _bar_with(_trainer_with(_fake_builder({"a": 1000}, total_batch_size=256, drop_last=False)))
+    bar = _bar_with(_trainer_with(_fake_builder({"a": 1000}, batch_size=256, drop_last=False)))
     assert bar._epoch_batches("train") == 4
 
 
-def test_a_per_source_batch_size_wins_over_the_mixing_total() -> None:
-    builder = _fake_builder({"a": 800}, batch_size=100, total_batch_size=4096)
+def test_a_partitioned_source_batches_its_partitions() -> None:
+    builder = _fake_builder({"a": 800}, batch_size=None, partition_batch_size=100)
     assert _bar_with(_trainer_with(builder))._epoch_batches("train") == 8
 
 
 def test_every_worker_ends_its_slice_with_a_short_batch() -> None:
     """A worker batches its own slice, so dividing the sum would be one batch per worker too low."""
-    builder = _fake_builder({"a": [100, 100, 100]}, total_batch_size=64)
+    builder = _fake_builder({"a": [100, 100, 100]}, batch_size=64)
 
     assert _bar_with(_trainer_with(builder))._epoch_batches("train") == 6
     assert math.ceil(300 / 64) == 5
@@ -345,13 +356,13 @@ def test_every_worker_ends_its_slice_with_a_short_batch() -> None:
 
 def test_the_plan_is_already_this_ranks_slice() -> None:
     """Lightning's world size must not be divided out again: the plan is cut before the build."""
-    builder = _fake_builder({"a": 1024}, total_batch_size=128)
+    builder = _fake_builder({"a": 1024}, batch_size=128)
     assert _bar_with(_trainer_with(builder))._epoch_batches("train") == 8
 
 
 def test_several_sources_leave_the_epoch_length_unknown() -> None:
     """The epoch then ends on the combine mode rather than on a sum, so the bar must not guess."""
-    bar = _bar_with(_trainer_with(_fake_builder({"a": 100, "b": 200}, total_batch_size=10)))
+    bar = _bar_with(_trainer_with(_fake_builder({"a": 100, "b": 200}, batch_size=10)))
 
     assert bar._epoch_batches("train") is None
     assert bar.total_train_batches == float("inf")
@@ -369,7 +380,7 @@ def test_an_unbuilt_loader_leaves_the_epoch_length_unknown() -> None:
 
 
 def test_a_loader_with_no_plan_leaves_the_epoch_length_unknown() -> None:
-    builder = _fake_builder({"a": 1000}, total_batch_size=100)
+    builder = _fake_builder({"a": 1000}, batch_size=100)
     builder.dataloaders["a"].dataset.worker_iterators_df = None
 
     assert _bar_with(_trainer_with(builder))._epoch_batches("train") is None
@@ -377,8 +388,8 @@ def test_a_loader_with_no_plan_leaves_the_epoch_length_unknown() -> None:
 
 def test_the_validation_bar_gets_its_length_from_the_val_loader() -> None:
     """Lightning has none to give it, and the val loader is a different length from the train one."""
-    train = _fake_builder({"a": 5_000_000}, total_batch_size=4096)
-    val = _fake_builder({"a": 500_000}, total_batch_size=4096)
+    train = _fake_builder({"a": 5_000_000}, batch_size=4096)
+    val = _fake_builder({"a": 500_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(train, val_builder=val))
 
     assert bar.total_val_batches_current_dataloader == float(math.ceil(500_000 / 4096))
@@ -387,14 +398,14 @@ def test_the_validation_bar_gets_its_length_from_the_val_loader() -> None:
 
 def test_lightning_wins_for_validation_too_when_it_knows_the_length() -> None:
     """`limit_val_batches` caps the loop, and that cap beats anything the loader reports."""
-    builder = _fake_builder({"a": 500_000}, total_batch_size=4096)
+    builder = _fake_builder({"a": 500_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(builder, num_val_batches=32.0))
 
     assert bar.total_val_batches_current_dataloader == 32.0
 
 
 def test_the_knob_off_leaves_the_validation_bar_to_lightning() -> None:
-    builder = _fake_builder({"a": 500_000}, total_batch_size=4096)
+    builder = _fake_builder({"a": 500_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(builder), enabled=False)
 
     assert bar.total_val_batches_current_dataloader == float("inf")
@@ -402,14 +413,14 @@ def test_the_knob_off_leaves_the_validation_bar_to_lightning() -> None:
 
 def test_the_sanity_check_keeps_the_length_lightning_gives_it() -> None:
     """It runs `num_sanity_val_steps` batches, not the whole loop, so the loader must not answer."""
-    builder = _fake_builder({"a": 500_000}, total_batch_size=4096)
+    builder = _fake_builder({"a": 500_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(builder, sanity_checking=True))
 
     assert bar.total_val_batches_current_dataloader == 2
 
 
 def test_each_stage_says_once_why_its_bar_is_open_ended() -> None:
-    bar = _bar_with(_trainer_with(_fake_builder({"a": 100, "b": 200}, total_batch_size=10)))
+    bar = _bar_with(_trainer_with(_fake_builder({"a": 100, "b": 200}, batch_size=10)))
 
     assert bar.total_train_batches == float("inf")
     assert bar.total_val_batches_current_dataloader == float("inf")
@@ -417,7 +428,7 @@ def test_each_stage_says_once_why_its_bar_is_open_ended() -> None:
 
 
 def test_the_knob_off_leaves_lightning_in_charge_of_the_train_bar() -> None:
-    builder = _fake_builder({"a": 5_000_000}, total_batch_size=4096)
+    builder = _fake_builder({"a": 5_000_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(builder), enabled=False)
 
     assert bar.total_train_batches == float("inf")
@@ -425,7 +436,7 @@ def test_the_knob_off_leaves_lightning_in_charge_of_the_train_bar() -> None:
 
 def test_lightning_wins_when_it_already_knows_the_length() -> None:
     """`limit_train_batches` caps the epoch, and that cap beats anything the sources report."""
-    builder = _fake_builder({"a": 5_000_000}, total_batch_size=4096)
+    builder = _fake_builder({"a": 5_000_000}, batch_size=4096)
     bar = _bar_with(_trainer_with(builder, num_training_batches=64.0))
 
     assert bar.total_train_batches == 64.0

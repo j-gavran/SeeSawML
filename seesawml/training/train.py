@@ -16,6 +16,7 @@ from seesawml.registry import PROCESSORS_REGISTRY, ensure_processors_registered
 from seesawml.training.pretrained import PretrainedCheckpoint, PretrainedConfig
 from seesawml.training.trainer_utils import get_callbacks, get_logger, get_trainer
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
+from seesawml.training.walltime import WalltimeCheckpoint
 from seesawml.utils.helpers import write_resolved_config
 from seesawml.utils.logging import logger
 
@@ -203,13 +204,34 @@ def _should_load_checkpoint(ckpt: str | None, resume_if_exists: bool) -> str | N
     return ckpt
 
 
-def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Callback] | None = None) -> L.Trainer:
+def _continue_last(config: Configuration) -> None:
+    """Continue from `last.ckpt` of this run. Without one the run starts as the config says."""
+    checkpoint = config.backbone_config.checkpoint
+    training = config.training_config.training
+
+    with open_dict(checkpoint), open_dict(training):
+        training.save_last = True
+
+        if (Path(checkpoint.save_path) / "last.ckpt").exists():
+            checkpoint.load = "last.ckpt"
+            checkpoint.continue_training = True
+
+
+def _fit(
+    cfg: DictConfig,
+    args: argparse.Namespace,
+    extra_callbacks: list[L.Callback] | None = None,
+    resume: bool = False,
+) -> L.Trainer:
     """Run one training job and return the fitted trainer.
 
     `tune` reads the monitored score off the returned trainer, `_train_run` is the CLI entry point.
     """
     config = Configuration.from_omegaconf(cfg)
     _prepare_config(config)  # _build_trainer reads run_name, must be set first
+
+    if resume:
+        _continue_last(config)
 
     resume_if_exists = bool(config.backbone_config.checkpoint.get("resume_if_exists", False))
     ckpt = _should_load_checkpoint(config.resolve_load_path(), resume_if_exists)
@@ -261,6 +283,13 @@ def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Call
 
     if ckpt and continue_training:
         logger.info(f"Resuming from checkpoint {ckpt}")
+
+        seed = config.experiment_config.get("seed", None)
+        if seed is not None:
+            # new random numbers for every start, the order of the events keeps the seed of the checkpoint
+            step = torch.load(ckpt, map_location="cpu", mmap=True, weights_only=False)["global_step"]
+            L.seed_everything(int(seed) + step, workers=True)
+
         trainer.fit(model, dm, ckpt_path=ckpt, weights_only=False)
     else:
         if ckpt:
@@ -277,8 +306,33 @@ def _fit(cfg: DictConfig, args: argparse.Namespace, extra_callbacks: list[L.Call
     return trainer
 
 
+def _train_add_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Continue from `last.ckpt` of the run `experiment_config.run_name`, or start it when there is none.",
+    )
+
+
 def _train_run(cfg: DictConfig, args: argparse.Namespace) -> None:
-    _fit(cfg, args)
+    if args.resume and (cfg.experiment_config.get("run_name", None) or "+").startswith("+"):
+        raise ValueError("--resume needs experiment_config.run_name, the name of the run to continue.")
+
+    walltime = WalltimeCheckpoint.from_environment()
+    if walltime is None:
+        _fit(cfg, args, resume=args.resume)
+        return None
+
+    try:
+        trainer = _fit(cfg, args, [walltime], resume=args.resume)
+    except RuntimeError as error:
+        if not walltime.stopped:
+            raise
+
+        logger.info(str(error))
+        return None
+
+    walltime.write_progress(trainer, "done")
 
 
 def _validate_or_test_run(cfg: DictConfig, *, mode: str) -> None:
@@ -323,6 +377,7 @@ train = Command(
         "  - continue_training=false  load weights only, start a fresh training run.\n"
         "  - load unset               fresh training run, no checkpoint loaded.\n"
         "  - resume_if_exists=true    if `load` is missing on disk, start fresh instead of erroring\n"
+        "  - --resume                 continue from `last.ckpt` of the same run_name, if there is one\n"
         "\n"
         "Finetuning (requires `backbone_config.pretrained`):\n"
         "  - pretrained.path set      read the architecture from that checkpoint into the config (every change\n"
@@ -331,6 +386,7 @@ train = Command(
         "  - with checkpoint.load     only together with continue_training=true (resume, the architecture still\n"
         "                             follows the pretrained checkpoint, no transfer).\n"
     ),
+    add_args=_train_add_args,
     run=_train_run,
 )
 

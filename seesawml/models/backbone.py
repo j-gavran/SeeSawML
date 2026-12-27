@@ -1,4 +1,6 @@
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from typing import Any
 
 import torch
 from torch import nn
@@ -12,7 +14,7 @@ from seesawml.models.embeddings.config import VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig, TokenConditioning
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.base import Task
-from seesawml.training.batch import ModelInputs
+from seesawml.training.batch import ModelInputs, SourceBatchView
 from seesawml.utils.varlen_ops import real_rows, varlen_seq_index
 
 
@@ -125,6 +127,8 @@ class Backbone(ABC, nn.Module):
         self.model_config = model_config
         self.moe_config = moe_config
 
+        self._compile_kwargs: dict[str, Any] | None = None
+
         task_list: list[Task] = [tasks] if isinstance(tasks, Task) else list(tasks)
         if not task_list:
             raise ValueError("Backbone requires at least one Task.")
@@ -178,6 +182,15 @@ class Backbone(ABC, nn.Module):
         # pooling
         self.pooling_config: PoolingConfig = pooling_config if pooling_config is not None else PoolingConfig()
 
+    @property
+    def compile_kwargs(self) -> dict[str, Any] | None:
+        """The arguments of `torch.compile`, `None` for a model that is not compiled."""
+        return self._compile_kwargs
+
+    def set_compile_kwargs(self, compile_kwargs: dict[str, Any]) -> None:
+        """Save the arguments that `compile_backbone` compiled the model with."""
+        self._compile_kwargs = compile_kwargs
+
     def _setup_composer_projection(self, composer: Composer | None, embedding_dim: int) -> None:
         if composer is None or composer.dim == embedding_dim:
             self._project_to_backbone = False
@@ -212,6 +225,26 @@ class Backbone(ABC, nn.Module):
     @abstractmethod
     def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         """Return `per_task_logits` keyed by `task.name`."""
+
+    def forward_sources(self, views: Sequence[SourceBatchView]) -> list[dict[str, torch.Tensor]]:
+        """Compute the logits of every source of a training step.
+
+        This runs `forward` one time for each source. A subclass can override it to run the events of all sources in
+        one pass, which takes the GPU less time. The output must stay the same.
+
+        Parameters
+        ----------
+        views : Sequence[SourceBatchView]
+            The batch of every source. The model reads only `view.inputs`.
+
+        Returns
+        -------
+        list[dict[str, torch.Tensor]]
+            One dict per source, in the order of `views`. Each dict is what `forward` returns for the batch of that
+            source: it maps `task.name` to the logits of the task, `(B, task.output_dim)`, with `B` the number of
+            events of that source.
+        """
+        return [self(view.inputs) for view in views]
 
     @staticmethod
     def _pool_embedding_stream(stream: VarlenTokenStream) -> torch.Tensor:

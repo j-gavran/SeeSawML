@@ -132,7 +132,7 @@ def test_finetune_train_resume_and_guard(
     monkeypatch.setenv("ANALYSIS_ML_USE_TMP", "0")
 
     root_data_dir = Path(tthcc_2l.root_data_dir)
-    args = argparse.Namespace()
+    args = argparse.Namespace(resume=False)
 
     # 1. the pretrained model, plain training
     _train_run(_pretrained_cfg(root_data_dir), args)

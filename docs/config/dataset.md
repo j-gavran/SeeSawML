@@ -94,7 +94,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | <code style="color:#f44336">feature_scaling</code> | <span style="color:#f44336">(required)</span> | <span style="color:#f44336">Scaler settings (see [Feature scaling](#feature-scaling){ style="color:#f44336" }).</span> |
 | `imbalanced_sampler` | `null` | Class resampling of each batch, for sources without a `partitioned` block (see [Imbalanced sampler](#imbalanced-sampler)). |
 | `sampling.weight` | `1.0` | Relative sampling weight when `mixing.weight_strategy: user_specified`. |
-| `sampling.batch_size` | (required) | Per-source batch size. |
+| `sampling.batch_size` | (required) | Events of the source in one batch, [over all GPUs](#mixing). |
 
 !!! tip "How many workers"
     One CPU thread launches the GPU work of the training, and busy workers slow it down when they share its last-level cache. An AMD Ryzen 9 or EPYC has several of these caches. If the cores outside the first cache are enough for the workers of all sources together, the workers run there and leave the first cache to the training. On a 16-core Ryzen 9 with two caches these are up to 8 workers. With more workers, the log shows a warning with the recommended number.
@@ -600,8 +600,11 @@ the config changes:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `combined_mode` | `min_size` | `max_size`, `max_size_cycle`, or `min_size`. Controls cross-source iteration. See [Partitioning and mixing](#partitioning-and-mixing). |
-| `total_batch_size` | (required) | Total batch size assembled from all source batches per step. Ignored when `weight_strategy: user_specified`. |
+| `total_batch_size` | (required) | Events of one batch, over all sources and all GPUs. Ignored when `weight_strategy: user_specified`. |
 | `weight_strategy` | `user_specified` | One of `proportional_to_size`, `proportional_to_weight`, `uniform`, `user_specified`. Sets how `total_batch_size` is split across sources. |
+
+!!! note "More than one GPU"
+    The GPUs divide the batch. With `total_batch_size: 4096`, each of four GPUs reads 1024 events per step, so the training takes the same steps as on one GPU. Only a `partition_batch_size` that you set is not divided. The log says how many events a GPU reads. This speeds up a large model. A small one can get slower, because the GPUs wait for each other in every step.
 
 ### Cross-Source Batch Allocation
 

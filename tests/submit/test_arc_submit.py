@@ -4,19 +4,22 @@ import subprocess
 
 import pytest
 from omegaconf import OmegaConf
+from seesawml.utils import rucio_utils
 from seesawml.utils.submit import arc_submit
+from seesawml.utils.submit.arc_handler import ArcHandler, WorkerSpec
 from seesawml.utils.submit.arc_submit import (
     _build_payload,
+    _dataset_files,
     _quote_override,
     _runtime_overrides,
+    _submit,
     _validate,
-    check_data_glob,
-    data_glob,
-    read_file_list,
+    _write_job,
     rucio_file_names,
-    select_files,
+    walltime_seconds,
 )
-from seesawml.utils.submit.freeze import check_sources_take_glob
+from seesawml.utils.submit.arc_submitter import ArcSubmitter
+from seesawml.utils.submit.freeze import data_path_overrides
 
 _RUCIO_OUTPUT = """\
 +------------------------------------+--------------------------------------+-------------+------------+
@@ -33,64 +36,21 @@ Total files : 3
 def _args(**overrides):
     defaults = dict(
         subcommand="train",
-        steps=None,
+        chain=None,
+        tag=None,
         gpus=1,
-        max_resubmit=0,
-        walltime="24 hours",
+        gpu_type="a100",
+        nodes=1,
+        cpus=None,
+        walltime="2 hours",
+        total=None,
         priority=100,
-        file_list=None,
         did="user.jgavrano:piles",
         checkpoint=None,
-        keep_data_paths=False,
-        max_files=None,
-        data_glob=None,
     )
     defaults.update(overrides)
 
     return argparse.Namespace(**defaults)
-
-
-def test_select_files_orders_piles_numerically_not_lexicographically():
-    names = ["p10.hdf5", "p2.hdf5", "p1.hdf5"]
-
-    assert select_files(names, 2) == ["p1.hdf5", "p2.hdf5"]
-
-
-def test_select_files_orders_the_names_of_a_rucio_upload_by_pile():
-    names = ["v1.fold_0.p10.hdf5", "v1.fold_1.p1.hdf5", "v1.fold_0.p2.hdf5", "v1.fold_0.p1.hdf5"]
-
-    assert select_files(names, 3) == ["v1.fold_0.p1.hdf5", "v1.fold_1.p1.hdf5", "v1.fold_0.p2.hdf5"]
-
-
-def test_select_files_without_a_limit_keeps_everything():
-    names = ["p1.hdf5", "p0.hdf5"]
-
-    assert select_files(names, None) == ["p0.hdf5", "p1.hdf5"]
-
-
-def test_select_files_orders_a_root_dataset_by_name():
-    names = ["b.tree.root", "a.tree.root", "c.tree.root"]
-
-    assert select_files(names, 2) == ["a.tree.root", "b.tree.root"]
-
-
-def test_select_files_falls_back_to_names_for_a_mixed_dataset():
-    names = ["p1.hdf5", "summary.root"]
-
-    assert select_files(names, None) == ["p1.hdf5", "summary.root"]
-
-
-def test_data_glob_follows_the_staged_extension():
-    assert data_glob(["p0.hdf5", "p1.hdf5"], None) == "*.hdf5"
-    assert data_glob(["a.tree.root", "b.tree.root"], None) == "*.root"
-
-
-def test_data_glob_falls_back_when_extensions_differ():
-    assert data_glob(["p0.hdf5", "summary.root"], None) == "*"
-
-
-def test_data_glob_respects_an_explicit_pattern():
-    assert data_glob(["p0.hdf5"], "p*.hdf5") == "p*.hdf5"
 
 
 def test_rucio_file_names_strips_the_scope_and_drops_duplicates(monkeypatch):
@@ -104,11 +64,14 @@ def test_rucio_file_names_strips_the_scope_and_drops_duplicates(monkeypatch):
     assert rucio_file_names("user.jgavrano:piles") == ["p0.hdf5", "p10.hdf5", "p2.hdf5"]
 
 
-def test_rucio_missing_points_at_the_file_list_escape_hatch(monkeypatch):
+def test_rucio_is_set_up_when_the_shell_has_none(tmp_path, monkeypatch):
+    setup = tmp_path / "user" / "atlasLocalSetup.sh"
+    setup.parent.mkdir()
+    setup.write_text('lsetup() { rucio() { echo "$2.p0.hdf5"; }; }\n')
+    monkeypatch.setattr(rucio_utils, "_ATLAS_SETUP", tmp_path)
     monkeypatch.setattr(shutil, "which", lambda name: None)
 
-    with pytest.raises(RuntimeError, match="--file-list"):
-        rucio_file_names("user.jgavrano:piles")
+    assert rucio_file_names("user.jgavrano:piles") == ["piles.p0.hdf5"]
 
 
 def test_did_without_a_scope_raises():
@@ -128,16 +91,21 @@ def test_rucio_listing_nothing_raises(monkeypatch):
         rucio_file_names("user.jgavrano:piles")
 
 
-def test_read_file_list_skips_blanks_and_comments(tmp_path):
-    path = tmp_path / "files.txt"
-    path.write_text("# piles\np0.hdf5\n\n  p1.hdf5  \n")
+def test_a_walltime_is_in_hours_or_has_its_unit():
+    walltimes = ("2", "0.5", "2 hours", "90 minutes", "PT24H", "1 day")
 
-    assert read_file_list(path) == ["p0.hdf5", "p1.hdf5"]
+    assert [walltime_seconds(text) for text in walltimes] == [7200, 1800, 7200, 5400, 86400, 86400]
 
 
-def test_bare_number_walltime_raises():
-    with pytest.raises(ValueError, match="minutes"):
-        _validate(_args(walltime="1440"))
+def test_a_walltime_without_time_to_run_raises():
+    with pytest.raises(ValueError, match="leaves no time"):
+        _validate(_args(walltime="5 minutes"))
+
+
+@pytest.mark.parametrize("subcommand", ["test", "tune"])
+def test_only_what_continues_takes_more_than_one_job(subcommand):
+    with pytest.raises(ValueError, match="train or train-kfold or chain"):
+        _validate(_args(subcommand=subcommand, total="24 hours"))
 
 
 @pytest.mark.parametrize("priority", [0, 101])
@@ -146,48 +114,23 @@ def test_priority_outside_the_range_of_arc_raises(priority):
         _validate(_args(priority=priority))
 
 
-def test_gpus_above_a_node_raises():
-    with pytest.raises(ValueError, match="A100"):
-        _validate(_args(gpus=8))
-
-
-def test_negative_gpus_raises():
-    with pytest.raises(ValueError, match="cannot be negative"):
-        _validate(_args(gpus=-1))
-
-
-def test_file_list_without_a_did_raises():
-    with pytest.raises(ValueError, match="scope"):
-        _validate(_args(file_list="files.txt", did=None))
-
-
-def test_data_glob_may_not_catch_the_jobs_own_files():
-    # ARC stages everything flat, so a wide glob reaches the image and the scripts
-    staged = ["p0.hdf5", "p1.hdf5", "arc_payload_job.sh", "seesawml.sif"]
-
-    with pytest.raises(ValueError, match="also matches"):
-        check_data_glob("*", ["p0.hdf5", "p1.hdf5"], staged)
-
-
-def test_data_glob_may_not_catch_a_staged_checkpoint():
-    # --checkpoint pretrained.ckpt sits next to the piles, and `p*` finds it
-    staged = ["p0.hdf5", "pretrained.ckpt", "arc_payload_job.sh"]
-
-    with pytest.raises(ValueError, match=r"pretrained.ckpt"):
-        check_data_glob("p*", ["p0.hdf5"], staged)
-
-
-def test_a_narrow_data_glob_is_accepted():
-    staged = ["p0.hdf5", "p1.hdf5", "arc_payload_job.sh", "arc_prepared.tar", "seesawml.sif"]
-
-    check_data_glob("*.hdf5", ["p0.hdf5", "p1.hdf5"], staged)
-
-
-def test_the_arc_prefix_keeps_a_pile_glob_safe():
-    # the job's own files are named so that even `p*` no longer reaches them
-    staged = ["p0.hdf5", "arc_payload_job.sh", "arc_prepared.tar", "arc_job.sh"]
-
-    check_data_glob("p*.hdf5", ["p0.hdf5"], staged)
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"gpus": -1}, "one of"),
+        ({"gpus": 8}, r"--gpu-type a100 it can be one of \[0, 1, 2, 3, 4\]"),
+        ({"gpu_type": "h100", "gpus": 3}, r"--gpu-type h100 it can be one of \[1, 2, 4\]"),
+        ({"gpu_type": "v100", "gpus": 0}, r"one of \[1, 2\]"),
+        # as many as a node with a V100 has
+        ({"gpu_type": "h100", "cpus": 24}, "could end up on other nodes"),
+        ({"nodes": 0}, "needs one or more"),
+        ({"nodes": 2, "subcommand": "plot"}, "runs on one node"),
+        ({"nodes": 2, "subcommand": "chain"}, "runs on one node"),
+    ],
+)
+def test_gpus_and_nodes_that_a_job_cannot_have_raise(values, message):
+    with pytest.raises(ValueError, match=message):
+        _validate(_args(**values))
 
 
 def test_quote_override_protects_a_glob():
@@ -197,48 +140,73 @@ def test_quote_override_protects_a_glob():
 
 def test_devices_is_resolved_on_the_worker():
     # the batch system only tells us how many GPUs we got once the job runs
-    overrides = _runtime_overrides(_args(), sources=1, glob="*.hdf5")
-
-    assert "++experiment_config.devices=${SEESAWML_NPROC}" in overrides
+    assert _runtime_overrides(_args()) == ["++experiment_config.devices=${SEESAWML_NPROC}"]
 
 
 def test_cpu_job_does_not_set_devices():
-    overrides = _runtime_overrides(_args(gpus=0), sources=1, glob="*.hdf5")
-
-    assert not any(o.startswith("++experiment_config.devices") for o in overrides)
+    assert _runtime_overrides(_args(gpus=0)) == []
 
 
-def test_data_paths_are_rewritten_per_source():
-    overrides = _runtime_overrides(_args(), sources=2, glob="*.hdf5")
-
-    assert "++dataset_config.sources.0.data.paths=[*.hdf5]" in overrides
-    assert "++dataset_config.sources.1.data.paths=[*.hdf5]" in overrides
+_UPLOADED = [f"v1.{source}.fold_{fold}.p{pile}.hdf5" for source in "ab" for fold in range(3) for pile in range(2)]
 
 
-def test_data_paths_take_a_root_glob_just_as_well():
-    overrides = _runtime_overrides(_args(), sources=1, glob="*.root")
-
-    assert "++dataset_config.sources.0.data.paths=[*.root]" in overrides
-
-
-@pytest.mark.parametrize("key", ["stage_paths", "folds_path"])
-def test_a_source_with_stages_does_not_take_one_glob(key):
-    check_sources_take_glob(OmegaConf.create([{"data": {"paths": ["a"], key: None}}, {}]))
-
-    with pytest.raises(ValueError, match=f"Source 1 sets data.{key}.*--keep-data-paths"):
-        check_sources_take_glob(OmegaConf.create([{"data": {"paths": ["a"]}}, {"data": {key: "b"}}]))
+def test_a_source_that_reads_a_directory_gets_the_staged_files():
+    for source in ({"data": {"paths": ["/data/a/*.hdf5"], "folds_path": None}}, {}):
+        overrides = data_path_overrides(OmegaConf.create([source]), _UPLOADED)
+        assert overrides == ["++dataset_config.sources.0.data.paths=[*.hdf5]"]
 
 
-def test_keep_data_paths_leaves_the_config_alone():
-    overrides = _runtime_overrides(_args(keep_data_paths=True), sources=2, glob="*.hdf5")
+def test_several_sources_have_to_name_their_files():
+    # each of them would read the files of all
+    sources = OmegaConf.create([{"data": {"paths": ["v1.a.*.hdf5"]}}, {"data": {"paths": ["/data/b/*.hdf5"]}}])
 
-    assert not any("data.paths" in o for o in overrides)
+    with pytest.raises(ValueError, match="Source 1 would also read the files of the other sources"):
+        data_path_overrides(sources, _UPLOADED)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"paths": ["v1.a.*.hdf5"]},
+        {"paths": "v1.a.*.hdf5"},
+        {"folds_path": "v1.a.fold_{fold}.p*.hdf5"},
+        {"stage_paths": {"train": ["v1.a.fold_0.*", "v1.a.fold_1.*"], "val": ["v1.a.fold_2.*"]}},
+    ],
+)
+def test_a_source_that_names_its_files_keeps_them(data):
+    sources = OmegaConf.create([{"data": data}, {"data": {"paths": ["v1.b.*.hdf5"]}}])
+
+    assert data_path_overrides(sources, _UPLOADED) == []
+    with pytest.raises(ValueError, match=r"Source 0 reads 'v1\.a\..* no such file"):
+        data_path_overrides(sources, ["v1.b.fold_0.p0.hdf5"])
+
+
+def test_a_source_that_reads_all_files_needs_one_extension():
+    sources = OmegaConf.create([{"data": {"paths": ["/data/a/*"]}}])
+
+    assert data_path_overrides(sources, ["a.tree.root", "b.tree.root"]) == [
+        "++dataset_config.sources.0.data.paths=[*.root]"
+    ]
+    with pytest.raises(ValueError, match=r"Source 0 would read all \.hdf5 and \.root files"):
+        data_path_overrides(sources, ["p0.hdf5", "summary.root"])
+
+
+@pytest.mark.parametrize("data", [{"folds_path": "/data/a"}, {"stage_paths": {"train": ["train/*.root"]}}])
+def test_stages_in_directories_cannot_read_one_pattern(data):
+    with pytest.raises(ValueError, match=f"Source 0 sets data.{next(iter(data))} with a directory"):
+        data_path_overrides(OmegaConf.create([{"data": data}]), _UPLOADED)
+
+
+def test_a_job_without_data_raises():
+    with pytest.raises(ValueError, match="--did"):
+        _dataset_files(_args(did=None))
+
+    assert _dataset_files(_args(did=None, subcommand="onnx-export")) == []
 
 
 def test_payload_single_quotes_the_glob_override():
-    payload = _build_payload(
-        "train", "job", ["seesawml-1.0-py3-none-any.whl"], _runtime_overrides(_args(), 1, "p*.hdf5")
-    )
+    overrides = ["++dataset_config.sources.0.data.paths=[p*.hdf5]"]
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], overrides)
 
     assert "'++dataset_config.sources.0.data.paths=[p*.hdf5]'" in payload
 
@@ -249,6 +217,8 @@ def test_payload_installs_the_wheel_and_picks_a_launcher():
     assert "seesawml-1.0-py3-none-any.whl" in payload
     assert "torchrun --standalone --nproc-per-node=${SEESAWML_NPROC}" in payload
     assert 'if [ "${SEESAWML_NPROC}" -gt 1 ]; then' in payload
+    # on a node with broken GPUs the command never runs
+    assert payload.index(WorkerSpec.broken_line) < payload.index("LAUNCHER")
     # sourcing setup.sh would try an editable install into the read-only image
     assert "setup.sh" not in payload
 
@@ -275,13 +245,47 @@ def test_a_chain_is_one_process_that_reads_the_staged_steps():
 
     # under torchrun every rank would run the whole chain
     assert "torchrun" not in payload
-    assert payload.splitlines()[-4].endswith('chain --steps "${WORK}/sizes.yaml"')
+    # so Lightning starts the ranks of a step, which it leaves to Slurm in any other job
+    assert "export SLURM_JOB_NAME=interactive" in payload
+    assert 'cp "${WORK}/sizes.yaml" "${WORK}/chain_config/"' in payload
+    assert payload.splitlines()[-4].endswith("chain --chain sizes --resume")
 
 
-@pytest.mark.parametrize(("subcommand", "steps"), [("chain", None), ("train", "sizes.yaml")])
-def test_only_a_chain_takes_steps(subcommand, steps):
-    with pytest.raises(ValueError, match="needs --steps"):
-        _validate(_args(subcommand=subcommand, steps=steps))
+def test_a_training_continues_in_the_next_job():
+    wheels = ["seesawml-1.0-py3-none-any.whl"]
+
+    assert _build_payload("train", "job", wheels, []).splitlines()[-4].endswith("train --resume")
+    assert "--resume" not in _build_payload("test", "job", wheels, [])
+
+
+def test_an_export_writes_into_the_results():
+    payload = _build_payload("onnx-export", "job", ["seesawml-1.0-py3-none-any.whl"], [])
+
+    # nothing else comes back, and its default is the directory of the checkpoint
+    assert payload.splitlines()[-4].endswith('onnx-export --output-dir "${ANALYSIS_ML_RESULTS_DIR}/onnx"')
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"subcommand": "chain"}, "needs --chain"),
+        ({"subcommand": "test", "chain": "sizes"}, "takes no --chain"),
+        ({"chain": "sizes", "tag": "a"}, "leave out --tag"),
+    ],
+)
+def test_chains_that_do_not_fit_raise(values, message):
+    with pytest.raises(ValueError, match=message):
+        _validate(_args(**values))
+
+
+@pytest.mark.parametrize("tag", ["a/b", None])
+def test_a_tag_that_is_no_file_name_raises(tmp_path, monkeypatch, tag):
+    monkeypatch.setattr(arc_submit, "load_config", lambda *args, **kwargs: OmegaConf.create({}))
+    # without --tag it is the run name
+    monkeypatch.setattr(arc_submit, "resolve_run_name", lambda cfg: "my run")
+
+    with pytest.raises(ValueError, match=f"{tag or 'my run'}' may only hold"):
+        _write_job(ArcSubmitter(tmp_path), _args(config_dir=""), tag, "config", [], [])
 
 
 def test_image_cache_defaults_to_invariant_and_takes_check():
@@ -292,18 +296,112 @@ def test_image_cache_defaults_to_invariant_and_takes_check():
     assert parser.parse_args(["train", "--image-cache", "check"]).image_cache == "check"
 
 
-def test_queue_follows_the_gpu_count():
+def test_prepared_files_go_along_by_default():
     parser = argparse.ArgumentParser()
     arc_submit._arc_add_args(parser)
 
-    # a CPU job on the gpu partition would wait for a GPU it never uses
-    assert parser.parse_args(["train"]).queue is None
-    assert parser.parse_args(["prepare", "--queue", "cpu"]).queue == "cpu"
+    assert parser.parse_args(["train"]).prepared
+    assert not parser.parse_args(["train", "--no-prepared"]).prepared
 
 
-def test_slot_defaults_follow_the_gpu_count():
-    assert arc_submit._SLOTS_ONE_GPU == 32
-    assert arc_submit._SLOTS_WHOLE_NODE == 64
+@pytest.mark.parametrize(("gpus", "queue"), [("1", "gpu"), ("2", "gpu"), ("0", "cpu")])
+def test_a_test_job_loads_the_checkpoint_that_goes_along(tmp_path, monkeypatch, gpus, queue):
+    (tmp_path / "config.yaml").write_text(
+        "dataset_config: {sources: [{data: {paths: [/data/*.hdf5]}}]}\n"
+        "backbone_config: {checkpoint: {load: null}}\n"
+        "experiment_config: {run_name: evaluation}\n"
+        "features_config: {}\ntasks_config: {}\ntrackers_config: {}\ntraining_config: {}\n"
+    )
+    checkpoint = tmp_path / "step=3_loss=1.5.ckpt"
+    checkpoint.touch()
+    monkeypatch.setattr(ArcHandler, "build_wheel", lambda self, source_dir: tmp_path / "seesawml.whl")
+
+    parser = argparse.ArgumentParser()
+    arc_submit._arc_add_args(parser)
+    argv = ["test", "--did", "me:data", "--no-prepared", "--gpus", gpus, "--checkpoint", str(checkpoint)]
+    args = parser.parse_args(argv, argparse.Namespace(config_dir=str(tmp_path)))
+    _write_job(ArcSubmitter(tmp_path), args, None, "config", [], ["p0.hdf5"])
+
+    batch = tmp_path / "evaluation/batch"
+    xrsl = (batch / "evaluation.xrsl").read_text()
+    assert f'("{checkpoint.name}" "{checkpoint}")' in xrsl
+    assert f'(queue="{queue}")' in xrsl
+    assert (f'(runtimeenvironment="ENV/GPU" "{gpus}")' in xrsl) is (gpus != "0")
+    assert "MULTIGPU" not in xrsl
+    assert OmegaConf.load(batch / "evaluation.yaml").backbone_config.checkpoint.load == f"/job/{checkpoint.name}"
+
+
+def test_every_fold_is_a_training_with_its_own_jobs(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text(
+        "dataset_config:\n"
+        "  sources: [{data: {folds_path: 'fold_{fold}.p*.hdf5'}}]\n"
+        "  k_folding: {current_fold: 0, n_folds: 3}\n"
+        "features_config: {}\ntasks_config: {}\ntrackers_config: {}\ntraining_config: {}\nbackbone_config: {}\n"
+        "experiment_config: {run_name: cv}\n"
+    )
+    monkeypatch.setattr(ArcHandler, "build_wheel", lambda self, source_dir: tmp_path / "seesawml.whl")
+    monkeypatch.setattr(arc_submit, "rucio_file_names", lambda did: [f"fold_{fold}.p0.hdf5" for fold in range(3)])
+
+    parser = argparse.ArgumentParser()
+    arc_submit._arc_add_args(parser)
+    argv = ["train-kfold", "--did", "me:data", "--no-prepared", "--walltime", "2", "--total", "24", "--dry-run"]
+    settings = argparse.Namespace(config_dir=str(tmp_path), config_name="config", overrides=[])
+    _submit(ArcSubmitter(tmp_path / "arc"), parser.parse_args(argv, settings))
+
+    for fold in range(3):
+        name = f"cv_fold{fold}"
+        batch = tmp_path / "arc" / name / "batch"
+        cfg = OmegaConf.load(batch / f"{name}.yaml")
+        assert (cfg.dataset_config.k_folding.current_fold, cfg.experiment_config.run_name) == (fold, name)
+        assert f"--config-name {name} train " in (batch / f"arc_payload_{name}.sh").read_text()
+
+
+@pytest.mark.parametrize(
+    ("flags", "site", "expected"),
+    [
+        ("", "arc01.vega.izum.si", ["(count=32)", '(runtimeenvironment="ENV/GPU" "1")', "/seesawml.sif"]),
+        ("--gpus 4", "arc01.vega.izum.si", ["(count=64)", '(runtimeenvironment="ENV/GPU" "4")']),
+        ("--gpu-type h100", "hpc.arnes.si", ["(count=26)", '(runtimeenvironment="ENV/GPU")', "/seesawml.sif"]),
+        ("--gpu-type h100 --gpus 2", "hpc.arnes.si", ["(count=32)", '(runtimeenvironment="ENV/MULTIGPU")']),
+        (
+            "--gpu-type h100 --gpus 4",
+            "hpc.arnes.si",
+            ["(count=96)", '(runtimeenvironment="ENV/MULTIGPU")', '(exclusiveexecution="yes")'],
+        ),
+        # the last environment sets the kind of node
+        (
+            "--gpu-type v100 --nodes 12",
+            "hpc.arnes.si",
+            [
+                "(count=96)\n(countpernode=8)",
+                '(runtimeenvironment="ENV/GPU")\n(runtimeenvironment="ENV/ZEN2")',
+                "/legacy_seesawml.sif",
+            ],
+        ),
+    ],
+)
+def test_a_job_asks_for_its_gpus_the_way_of_the_site(tmp_path, monkeypatch, flags, site, expected):
+    (tmp_path / "config.yaml").write_text(
+        "dataset_config: {sources: [{data: {paths: [/data/*.hdf5]}}]}\n"
+        "experiment_config: {run_name: training}\n"
+        "features_config: {}\ntasks_config: {}\ntrackers_config: {}\ntraining_config: {}\nbackbone_config: {}\n"
+    )
+    monkeypatch.setattr(ArcHandler, "build_wheel", lambda self, source_dir: tmp_path / "seesawml.whl")
+
+    parser = argparse.ArgumentParser()
+    arc_submit._arc_add_args(parser)
+    argv = ["train", "--did", "me:data", "--no-prepared", *flags.split()]
+    args = parser.parse_args(argv, argparse.Namespace(config_dir=str(tmp_path)))
+    _validate(args)
+    series = _write_job(ArcSubmitter(tmp_path), args, None, "config", [], ["p0.hdf5"])
+
+    xrsl = (tmp_path / "training/batch/training.xrsl").read_text()
+    assert series.clusters[0] == site
+    for text in expected:
+        assert text in xrsl
+
+    cfg = OmegaConf.load(tmp_path / "training/batch/training.yaml")
+    assert cfg.experiment_config.num_nodes == args.nodes
 
 
 def test_payload_forwards_the_allocator_config_when_set(monkeypatch):

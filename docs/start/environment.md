@@ -29,7 +29,7 @@ These five variables must be set. The setup script does not stop when one of the
 | `ANALYSIS_ML_NTUPLES_DIR` |  | Base directory used by `seesawml convert` to resolve relative paths in `hdf5_config.sources[*].data.paths`. Not needed if every source uses absolute paths. |
 | `ANALYSIS_ML_USE_TMP` | unset | Set to `"1"` to stage ROOT and HDF5 files to `/tmp` before processing. Useful when data lives on a slow remote filesystem such as EOS. |
 | `ANALYSIS_ML_PYTHON` | `3.14` | Python version passed to `uv`, e.g. `3.12`, `3.13`, or `3.14`. |
-| `ANALYSIS_ML_TORCH` | `cu132` | PyTorch variant: `cpu`, `cu132` for NVIDIA GPUs, or `rocm102` for AMD GPUs. `cu132` needs the NVIDIA driver 580 or newer and a GPU of the Turing generation or newer. |
+| `ANALYSIS_ML_TORCH` | `cu132` | PyTorch variant: `cpu`, `cu132` for NVIDIA GPUs, or `rocm102` for AMD GPUs. `cu132` needs the NVIDIA driver 580 or newer and a GPU of the Turing generation or newer. `cu126` is an older PyTorch for older NVIDIA GPUs, such as the V100. |
 | `ANALYSIS_COLUMNAR_DEV` |  | Path to a local [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) clone. Only needed for developing the columnar library. If unset, the version pinned in `pyproject.toml` is used. |
 | `ANALYSIS_PLUGIN_DIRS` |  | Space-separated paths of local SeeSawML plugin projects installed in editable mode without their dependencies on every setup. The `arc`, `condor` and `slurm` jobs install them too, so a job can load a checkpoint of a plugin model. |
 | `UV_CACHE_DIR` | uv default (`~/.cache/uv`) | Override the uv package cache location. Useful on shared clusters where the home directory has a small quota. |

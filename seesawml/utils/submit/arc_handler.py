@@ -1,56 +1,79 @@
-import os
 import shutil
 import subprocess
-import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from seesawml.utils.logging import logger
+from seesawml.utils.submit.progress import PROGRESS_DIR, PROGRESS_FILE_VARIABLE, STOP_TIME_VARIABLE
 
-# rootless build with `always use nv = no` and `use nvidia-container-cli = no`.
-APPTAINER = "/cvmfs/oasis.opensciencegrid.org/mis/apptainer/current/bin/apptainer"
 
-# the container has to see the filesystem the symlink points at
-CACHE_FILESYSTEMS = ("/cvmfs", "/exa5", "/ceph")
+@dataclass(frozen=True)
+class WorkerSpec:
+    """The names, directories and times that are the same in every job."""
 
-IMAGE_NAME = "seesawml.sif"
-RESULTS_NAME = "results.tar"
-PREPARED_NAME = "arc_prepared.tar"
+    # rootless build with `always use nv = no` and `use nvidia-container-cli = no`
+    apptainer: str = "/cvmfs/oasis.opensciencegrid.org/mis/apptainer/current/bin/apptainer"
 
-# what `seesawml prepare` leaves in ANALYSIS_ML_RESULTS_DIR and training reads back
-PREPARED_DIRS = ("scalers", "class_weights", "mc_class_weights")
+    # the container has to see the filesystem the symlink points at
+    cache_filesystems: tuple[str, ...] = ("/cvmfs", "/exa5", "/ceph")
+
+    # the session directory has another path in every job, but a training continues only with the same data paths
+    job_dir: str = "/job"
+
+    image_name: str = "seesawml.sif"
+    results_name: str = "results.tar"
+
+    # the results of the job before, for one that continues it
+    previous_name: str = "arc_previous.tar"
+    # the code PyTorch compiled, which goes to the next job with the results because compiling takes minutes
+    compiled_name: str = "compiled"
+
+    # what `seesawml prepare` leaves in ANALYSIS_ML_RESULTS_DIR and training reads back
+    prepared_name: str = "arc_prepared.tar"
+    prepared_dirs: tuple[str, ...] = ("scalers", "class_weights", "mc_class_weights")
+
+    # what a job needs after its training stopped, to pack the results and copy them back from the node
+    pack_seconds: int = 300
+    # a command that did not stop by then is ended, because a job that reaches its walltime loses everything
+    end_seconds: int = 150
+
+    # the first word of the lines in which a job prints its progress files
+    progress_line: str = "PROGRESS"
+    # the first words of the line in which a job says that its node cannot run it
+    broken_line: str = "BROKEN NODE"
 
 
 class ArcHandler:
     def __init__(
         self,
         batch_path: str,
-        log_path: str,
-        base_dir: str,
+        walltime: int,
         gpus: int = 1,
-        binds: list[tuple[str, str]] | None = None,
+        nodes: int = 1,
+        needs_all_gpus: bool = False,
     ) -> None:
         """A class to describe batch jobs for a NorduGrid ARC computing element.
 
         Attributes
         ----------
         batch_path : Path
-            Path where the xRSL and the two shell scripts which are created will
-            be stored.
-        log_path : Path
-            Path where the downloaded job logs will be stored.
-        base_dir : Path
-            Directory the submitting side stages from. The job itself always
-            runs in the session directory ARC gives it.
+            Path where the job descriptions and the two shell scripts which are
+            created will be stored.
+        walltime : int
+            Seconds the job may take. The worker script stops it in time.
         gpus : int
-            GPUs the job asks for. Shapes the generated bash, not the xRSL.
-        binds : list of (source, destination)
-            Extra paths to bind into the container.
+            GPUs the job asks for on a node. Shapes the generated bash, not the xRSL.
+        nodes : int
+            Nodes the job asks for, which all run the payload. Also only for the bash.
+        needs_all_gpus : bool
+            End the job when the node gives fewer GPUs than asked for.
 
         Methods
         -------
-        send_job(command: str, tag: str = "ml_job"):
-            Write the worker script, the payload script and the xRSL.
+        send_job(command: str, previous: Path, tag: str = "ml_job"):
+            Write the worker script, the payload script, and the job
+            descriptions of the first job and of one that continues it.
 
         References
         ----------
@@ -59,13 +82,14 @@ class ArcHandler:
 
         """
         self.batch_path = Path(batch_path)
-        self.log_path = Path(log_path)
-        self.base_dir = Path(base_dir) if base_dir else Path.cwd()
+        self.walltime = walltime
         self.gpus = gpus
-        self.binds = binds or []
+        self.nodes = nodes
+        self.needs_all_gpus = needs_all_gpus
+        self.worker_spec = WorkerSpec()
         self._tag = "ml_job"
 
-        self._xrsl_options: dict[str, Any] = {}
+        self._xrsl_options: dict[str, Any] = {"walltime": f"{walltime // 60} minutes"}
         self._input_files: dict[str, tuple[str, str | None]] = {}
         self._output_files: dict[str, str] = {}
         self._runtime_environments: list[tuple[str, str | None]] = []
@@ -87,10 +111,6 @@ class ArcHandler:
             raise ValueError("Two sources cannot share one flat name.")
 
         self._input_files[target] = (source, cache)
-
-    def staged_targets(self) -> list[str]:
-        """The names the job stages, in the flat session directory."""
-        return list(self._input_files)
 
     def add_output(self, source: str, destination: str = "") -> None:
         """Bring `source` back from the session directory. An empty destination
@@ -115,9 +135,9 @@ class ArcHandler:
         """Path of the payload script written for `tag`, run inside the container."""
         return self.batch_path / f"arc_payload_{tag}.sh"
 
-    def xrsl_file_path(self, tag: str) -> Path:
-        """Path of the job description written for `tag`."""
-        return self.batch_path / f"{tag}.xrsl"
+    def xrsl_file_path(self, tag: str, continues: bool = False) -> Path:
+        """Path of the job description written for `tag`, for the first job or for one that continues it."""
+        return self.batch_path / (f"{tag}_continue.xrsl" if continues else f"{tag}.xrsl")
 
     def build_wheel(self, source_dir: str) -> Path:
         """Build a SeeSawML wheel and return its path."""
@@ -144,7 +164,7 @@ class ArcHandler:
     def build_prepared_archive(self, results_dir: str, tag: str) -> Path | None:
         """Pack the prepared inputs `seesawml prepare` left in `results_dir` into a tarball."""
         present: list[str] = []
-        for name in PREPARED_DIRS:
+        for name in self.worker_spec.prepared_dirs:
             if (Path(results_dir) / name).is_dir():
                 present.append(name)
 
@@ -202,18 +222,14 @@ class ArcHandler:
         return "\n".join(lines)
 
     def _bind_block(self) -> str:
-        lines = ['BINDS=(--bind "${WORK}:${WORK}")']
-
         # the staged inputs are symlinks into the ARC cache, so the filesystem
         # they point at has to be visible inside the container
-        lines.append(f"for mount in {' '.join(CACHE_FILESYSTEMS)}; do")
+        lines = ["BINDS=()"]
+        lines.append(f"for mount in {' '.join(self.worker_spec.cache_filesystems)}; do")
         lines.append('    if [ -d "${mount}" ]; then')
         lines.append('        BINDS+=(--bind "${mount}")')
         lines.append("    fi")
         lines.append("done")
-
-        for source, destination in self.binds:
-            lines.append(f'BINDS+=(--bind "{source}:{destination}")')
 
         return "\n".join(lines)
 
@@ -228,17 +244,25 @@ class ArcHandler:
 # {self._tag} ARC worker script
 set -uo pipefail
 
-APPTAINER={APPTAINER}
-IMAGE={IMAGE_NAME}
-export WORK=$(pwd)
+APPTAINER={self.worker_spec.apptainer}
+IMAGE={self.worker_spec.image_name}
+SESSION=$(pwd)
+
+# the session directory inside the container
+export WORK={self.worker_spec.job_dir}
+
+# the site counts the time before this script too, so its own number comes first
+JOB_END="${{SLURM_JOB_END_TIME:-$(($(date +%s) + {self.walltime}))}}"
+export {STOP_TIME_VARIABLE}=$((JOB_END - {self.worker_spec.pack_seconds}))
 
 echo "Hostname:    $(hostname)"
-echo "Session dir: ${{WORK}}"
+echo "Session dir: ${{SESSION}}"
+echo "Job ends at: $(date -d "@${{JOB_END}}")"
 echo "CUDA_VISIBLE_DEVICES: ${{CUDA_VISIBLE_DEVICES:-<none>}}"
 ls -la
 
 if [ ! -x "${{APPTAINER}}" ]; then
-    echo "FATAL: ${{APPTAINER}} is missing, CVMFS is not mounted on this node"
+    echo "{self.worker_spec.broken_line}: ${{APPTAINER}} is missing, CVMFS is not mounted on $(hostname)"
     exit 1
 fi
 if [ ! -f "${{IMAGE}}" ]; then
@@ -249,8 +273,8 @@ fi
 # the site sets these for its own container and they would leak into ours
 unset APPTAINER_BIND SINGULARITY_BIND APPTAINER_CONTAINER SINGULARITY_CONTAINER
 unset APPTAINER_NAME SINGULARITY_NAME APPTAINER_ENVIRONMENT SINGULARITY_ENVIRONMENT
-export APPTAINER_TMPDIR="${{WORK}}/apptainer_tmp"
-export APPTAINER_CACHEDIR="${{WORK}}/apptainer_cache"
+export APPTAINER_TMPDIR="${{SESSION}}/apptainer_tmp"
+export APPTAINER_CACHEDIR="${{SESSION}}/apptainer_cache"
 
 # matplotlib and uv write into home, which for a grid pool account is a path on
 # a read-only filesystem. Keep their caches in the session directory.
@@ -265,40 +289,71 @@ export ANALYSIS_ML_OUTPUT_DIR="${{WORK}}/output"
 export ANALYSIS_ML_RESULTS_DIR="${{ANALYSIS_ML_OUTPUT_DIR}}/results"
 export ANALYSIS_ML_MODELS_DIR="${{ANALYSIS_ML_OUTPUT_DIR}}/models"
 export ANALYSIS_ML_LOGS_DIR="${{ANALYSIS_ML_OUTPUT_DIR}}/logs"
+export TORCHINDUCTOR_CACHE_DIR="${{WORK}}/{self.worker_spec.compiled_name}"
+
+PROGRESS_DIR="output/logs/{PROGRESS_DIR}/{self._tag}"
+export {PROGRESS_FILE_VARIABLE}="${{WORK}}/${{PROGRESS_DIR}}/{self._tag}.json"
 
 # TmpStager copies the parent directory of every source and dereferences
 # symlinks, which would pull the whole dataset off the cache onto this node
 unset ANALYSIS_ML_USE_TMP
 
-export TMPDIR="${{WORK}}/tmp"
 export OMP_NUM_THREADS=1
 export COLUMNS=200
 export PYTHONFAULTHANDLER=1
 
-mkdir -p "${{APPTAINER_TMPDIR}}" "${{APPTAINER_CACHEDIR}}" "${{TMPDIR}}" \\
-    "${{ANALYSIS_ML_RESULTS_DIR}}" "${{ANALYSIS_ML_MODELS_DIR}}" "${{ANALYSIS_ML_LOGS_DIR}}" \\
-    "${{MPLCONFIGDIR}}" "${{XDG_CACHE_HOME}}"
+mkdir -p "${{APPTAINER_TMPDIR}}" "${{APPTAINER_CACHEDIR}}" tmp/matplotlib tmp/cache \\
+    output/results output/models "${{PROGRESS_DIR}}" {self.worker_spec.compiled_name}
 
 # scalers and class weights fitted elsewhere, see --prepared
-if [ -f {PREPARED_NAME} ]; then
+if [ -f {self.worker_spec.prepared_name} ]; then
     echo "Unpacking prepared inputs into ${{ANALYSIS_ML_RESULTS_DIR}}"
-    tar -xf {PREPARED_NAME} -C "${{ANALYSIS_ML_RESULTS_DIR}}"
-    ls "${{ANALYSIS_ML_RESULTS_DIR}}"
+    tar -xf {self.worker_spec.prepared_name} -C output/results
+    ls output/results
+fi
+
+if [ -f {self.worker_spec.previous_name} ]; then
+    echo "Continuing from the results of the job before"
+    if ! tar -xf {self.worker_spec.previous_name}; then
+        # without its checkpoint a training would start again, and replace the good results
+        echo "FATAL: could not unpack {self.worker_spec.previous_name}"
+        exit 1
+    fi
+    tar -xf {self.worker_spec.compiled_name}.tar.gz
+    rm {self.worker_spec.previous_name}
 fi
 
 {self._bind_block()}
 
 {self._nproc_block()}
 
-"${{APPTAINER}}" exec {nv_flag}--home "${{WORK}}" "${{BINDS[@]}}" --pwd "${{WORK}}" \\
-    "${{IMAGE}}" /bin/bash "./{payload_name}"
+{self._nodes_block()}
+
+# only this output can be read while the job runs, `seesawml arc status` takes the progress from it
+print_progress() {{
+    for file in "${{PROGRESS_DIR}}"/*.json; do
+        [ -f "${{file}}" ] && echo "{self.worker_spec.progress_line} $(basename "${{file}}" .json) $(cat "${{file}}")"
+    done
+}}
+# a sleep that outlives this script must not keep its output open
+(while sleep 60 &> /dev/null; do print_progress; done) &
+PRINTER=$!
+
+# the container has a TMPDIR of its own, the one of the node belongs to the site
+timeout --kill-after=30 $((JOB_END - {self.worker_spec.end_seconds} - $(date +%s))) "${{ON_ALL_NODES[@]}}" \\
+    "${{APPTAINER}}" exec {nv_flag}--home "${{SESSION}}:${{WORK}}" "${{BINDS[@]}}" --pwd "${{WORK}}" \\
+    --env TMPDIR="${{WORK}}/tmp" "${{IMAGE}}" /bin/bash "./{payload_name}"
 RC=$?
 echo "Payload exit code: ${{RC}}"
 
-cp "{self._tag}.yaml" "${{ANALYSIS_ML_OUTPUT_DIR}}/" 2> /dev/null
+kill "${{PRINTER}}"
+print_progress
+
+cp "{self._tag}.yaml" output/ 2> /dev/null
 echo "Creating the results archive..."
-tar -cf {RESULTS_NAME} -C "${{WORK}}" output
-ls -lh {RESULTS_NAME}
+tar -I "gzip -1" -cf {self.worker_spec.compiled_name}.tar.gz {self.worker_spec.compiled_name}
+tar -cf {self.worker_spec.results_name} output {self.worker_spec.compiled_name}.tar.gz
+ls -lh {self.worker_spec.results_name}
 
 exit ${{RC}}
 """
@@ -311,12 +366,19 @@ exit ${{RC}}
     def _nproc_block(self) -> str:
         """Bash that counts the GPUs the batch system really gave us.
 
-        ENV/MULTIGPU is marked installednotverified by the site, so a job that
-        asks for four can still be given one. Counting on the node keeps that
-        case running instead of failing in Lightning.
+        A job that is given fewer than it asked for runs on those, instead of
+        failing in Lightning.
         """
         if self.gpus < 1:
             return "export SEESAWML_NPROC=0"
+
+        check = ""
+        if self.needs_all_gpus:
+            check = """if [ "${SEESAWML_NPROC}" -lt "${REQUESTED_GPUS}" ]; then
+    echo "FATAL: a training continues only on as many GPUs as it started on"
+    exit 1
+fi
+"""
 
         return f"""REQUESTED_GPUS={self.gpus}
 VISIBLE_GPUS="${{SLURM_GPUS_ON_NODE:-}}"
@@ -332,7 +394,19 @@ else
     export SEESAWML_NPROC="${{VISIBLE_GPUS}}"
 fi
 echo "Asked for ${{REQUESTED_GPUS}} GPU(s), the node gave ${{VISIBLE_GPUS}}, running ${{SEESAWML_NPROC}} rank(s)."
-export NCCL_DEBUG=INFO"""
+{check}export NCCL_DEBUG=INFO"""
+
+    def _nodes_block(self) -> str:
+        """Bash for what starts the payload on every node, nothing for a job on one.
+
+        The site runs a job with several nodes in a directory that all of them share.
+        """
+        if self.nodes == 1:
+            return "ON_ALL_NODES=()"
+
+        return f"""export MASTER_ADDR=$(hostname)
+# srun would leave out the environment as the site does, and start one payload per slot
+ON_ALL_NODES=(srun --export=ALL --nodes={self.nodes} --ntasks={self.nodes} --ntasks-per-node=1 --kill-on-bad-exit=1)"""
 
     def _make_payload_script(self, command: str) -> Path:
         payload_file = self.payload_file_path(self._tag)
@@ -351,8 +425,8 @@ set -uo pipefail
 
         return payload_file
 
-    def _make_xrsl(self, worker_file: Path) -> Path:
-        xrsl_file = self.xrsl_file_path(self._tag)
+    def _make_xrsl(self, worker_file: Path, continues: bool = False) -> Path:
+        xrsl_file = self.xrsl_file_path(self._tag, continues)
 
         lines = ["&", f'(executable="{worker_file.name}")']
         for key, value in self._xrsl_options.items():
@@ -375,7 +449,11 @@ set -uo pipefail
 
         return xrsl_file
 
-    def send_job(self, command: str, tag: str = "ml_job") -> Path:
+    def send_job(self, command: str, previous: Path, tag: str = "ml_job") -> Path:
+        """Write the job files and return the description of the first job.
+
+        A job that continues it takes `previous`, the results archive of the job before.
+        """
         self._tag = tag
 
         payload_file = self._make_payload_script(command)
@@ -383,186 +461,13 @@ set -uo pipefail
 
         self.add_input(worker_file.name, str(worker_file))
         self.add_input(payload_file.name, str(payload_file))
-        self.add_output(RESULTS_NAME)
+        self.add_output(self.worker_spec.results_name)
 
         xrsl_file = self._make_xrsl(worker_file)
+
+        self.add_input(self.worker_spec.previous_name, str(previous))
+        self._make_xrsl(worker_file, continues=True)
 
         logger.info("Generated job files successfully.")
 
         return xrsl_file
-
-
-class ArcDriver:
-    def __init__(
-        self,
-        clusters: list[str],
-        out_dir: str,
-        joblist: str,
-        max_resubmit: int = 0,
-        poll_interval: int = 60,
-    ) -> None:
-        """Submit an xRSL job to one of `clusters`, follow it, and download its results."""
-        self.clusters = clusters
-        self.out_dir = Path(out_dir)
-        self.joblist = Path(joblist)
-        self.ids_file = self.joblist.with_suffix(".ids")
-        self.max_resubmit = max_resubmit
-        self.poll_interval = poll_interval
-
-        self.arc_dir, self.arc_env = self._resolve_arc_client()
-
-    def _resolve_arc_client(self, system_dir: str = "/usr/bin") -> tuple[str, dict[str, str] | None]:
-        """Where to run the `arc*` clients from, and the environment to give them."""
-        library_path = os.environ.get("LD_LIBRARY_PATH", "")
-        if "/emi/" not in library_path:
-            return "", None
-
-        if not Path(system_dir, "arcsub").exists():
-            return "", None
-
-        kept: list[str] = []
-        for entry in library_path.split(":"):
-            if "/emi/" not in entry:
-                kept.append(entry)
-
-        env = dict(os.environ)
-        env["LD_LIBRARY_PATH"] = ":".join(kept)
-
-        logger.info(f"Arc commands from `lsetup rucio` cannot run in this environment, using {system_dir} instead.")
-
-        return system_dir, env
-
-    def _run_arc(self, argv: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
-        if self.arc_dir:
-            argv = [str(Path(self.arc_dir, argv[0])), *argv[1:]]
-
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=self.arc_env)
-
-    def _known_ids(self) -> list[str]:
-        if not self.ids_file.exists():
-            return []
-
-        ids: list[str] = []
-        for line in self.ids_file.read_text().splitlines():
-            stripped = line.strip()
-            if stripped:
-                ids.append(stripped)
-
-        return ids
-
-    def submit(self, xrsl_path: Path) -> str:
-        """Submit `xrsl_path` and return the new job id."""
-        before = len(self._known_ids())
-
-        argv = ["arcsub"]
-        for cluster in self.clusters:
-            argv += ["-C", cluster]
-
-        argv += ["-j", str(self.joblist), "-o", str(self.ids_file), str(xrsl_path)]
-
-        result = self._run_arc(argv)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"arcsub exited {result.returncode} for {xrsl_path}:\n{result.stderr}\n"
-                f"Check your proxy with `arcproxy -I`, and the job description with "
-                f"`arcsub -x -C {self.clusters[0]} {xrsl_path}`."
-            )
-
-        after = self._known_ids()
-        if len(after) <= before:
-            raise RuntimeError(
-                f"arcsub exited 0 but appended no job id to {self.ids_file}. Its output was:\n{result.stdout}"
-            )
-
-        return after[-1]
-
-    def select(self, job_ids: list[str], state: str) -> list[str]:
-        """Job ids that are in the ARC general state `state`."""
-        result = self._run_arc(["arcstat", "-j", str(self.joblist), "-s", state, "-p", *job_ids])
-
-        selected: list[str] = []
-        for line in result.stdout.splitlines():
-            stripped = line.strip()
-            if stripped in job_ids:
-                selected.append(stripped)
-
-        return selected
-
-    def status_text(self, job_ids: list[str]) -> str:
-        """The human-readable status block for `job_ids`."""
-        return self._run_arc(["arcstat", "-j", str(self.joblist), *job_ids]).stdout.strip()
-
-    def tail(self, job_id: str, lines: int = 60) -> str:
-        """The last `lines` of a job's standard output, while it is still on the site."""
-        result = self._run_arc(["arccat", "-j", str(self.joblist), job_id])
-
-        return "\n".join(result.stdout.splitlines()[-lines:])
-
-    def collect(self, job_ids: list[str]) -> list[Path]:
-        """Download `job_ids` into the output directory and return the new directories."""
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        before = set(self.out_dir.iterdir())
-
-        result = self._run_arc(
-            ["arcget", "-j", str(self.joblist), "-D", str(self.out_dir), *job_ids],
-            timeout=3600,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"arcget exited {result.returncode}:\n{result.stderr}")
-
-        downloaded: list[Path] = []
-        for path in sorted(self.out_dir.iterdir()):
-            if path not in before:
-                downloaded.append(path)
-
-        return downloaded
-
-    def clean(self, job_ids: list[str]) -> None:
-        """Remove `job_ids` from the site. There is no `arcresub` in ARC 7, so a
-        resubmission is a clean followed by a fresh submit.
-        """
-        self._run_arc(["arcclean", "-j", str(self.joblist), *job_ids])
-
-    def run(self, xrsl_path: Path) -> Path:
-        """Submit, follow, and download. Returns the downloaded job directory."""
-        job_ids = [self.submit(xrsl_path)]
-        logger.info(f"Submitted {job_ids[0]}")
-        self.log_follow_commands(job_ids[0])
-
-        resubmits = 0
-        while True:
-            logger.info(self.status_text(job_ids))
-
-            finished = self.select(job_ids, "Finished")
-            if finished:
-                downloaded = self.collect(finished)
-                logger.info(f"Results in {downloaded[0]}")
-
-                return downloaded[0]
-
-            failed = self.select(job_ids, "Failed") + self.select(job_ids, "Killed")
-            if failed:
-                logger.info(f"Last lines of {failed[0]}:\n{self.tail(failed[0])}")
-
-                if resubmits >= self.max_resubmit:
-                    raise RuntimeError(
-                        f"Job {failed[0]} failed {resubmits + 1} time(s). Its last lines are above and "
-                        f"the full log is under {self.out_dir}. Raise --max-resubmit to keep trying."
-                    )
-
-                self.clean(failed)
-                job_ids = [self.submit(xrsl_path)]
-                resubmits += 1
-                logger.info(f"Resubmitted as {job_ids[0]} ({resubmits}/{self.max_resubmit})")
-                continue
-
-            time.sleep(self.poll_interval)
-
-    def log_follow_commands(self, job_id: str) -> None:
-        """Print the commands that follow the job by hand."""
-        logger.opt(colors=True).info(f"Follow it with:  <bold>arcstat -j {self.joblist} {job_id}</bold>")
-        logger.opt(colors=True).info(f"Read it with:    <bold>arccat -j {self.joblist} {job_id}</bold>")
-        logger.opt(colors=True).info(
-            f"Download it:     <bold>arcget -j {self.joblist} -D {self.out_dir} {job_id}</bold>"
-        )
-        logger.opt(colors=True).info(f"Stop it with:    <bold>arckill -j {self.joblist} {job_id}</bold>")

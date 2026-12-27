@@ -13,8 +13,10 @@ from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.callbacks.lr_monitor import LearningRateMonitor
 from lightning.pytorch.loggers import CometLogger, Logger, MLFlowLogger
+from lightning.pytorch.loggers.logger import DummyLogger
 from lightning.pytorch.plugins.io import AsyncCheckpointIO
 from lightning.pytorch.strategies import DDPStrategy
+from lightning.pytorch.utilities import rank_zero_only
 from mlflow.system_metrics.system_metrics_monitor import SystemMetricsMonitor
 from omegaconf import DictConfig
 
@@ -24,6 +26,19 @@ from seesawml.training.model_summary import FilteredModelSummary
 from seesawml.utils.helpers import log_device_info
 from seesawml.utils.logging import logger
 from seesawml.utils.logging.progress_bar import CustomRichProgressBar
+
+
+class PeriodicCheckpoint(ModelCheckpoint):
+    """A `ModelCheckpoint` that looks at the clock only every `log_every_n_steps` steps.
+
+    With several GPUs, all ranks wait for the answer of rank zero whenever it does.
+    """
+
+    def on_train_batch_end(
+        self, trainer: L.Trainer, pl_module: L.LightningModule, outputs: Any, batch: Any, batch_idx: int
+    ) -> None:
+        if self._train_time_interval is None or trainer.global_step % trainer.log_every_n_steps == 0:  # type: ignore[attr-defined]
+            super().on_train_batch_end(trainer, pl_module, outputs, batch, batch_idx)
 
 
 def _build_periodic_checkpoint(
@@ -50,7 +65,7 @@ def _build_periodic_checkpoint(
     )
     logger.info(f"Periodic checkpoint enabled: refreshing last.ckpt {ref} (full state).")
 
-    return ModelCheckpoint(
+    return PeriodicCheckpoint(
         dirpath=model_save_path,
         save_top_k=0,  # rolling last.ckpt only - no monitored top-k, so no "metric not found" path
         save_last=True,
@@ -225,6 +240,10 @@ def get_logger(
     mlflow_tracking_uri: str | None = None,
     resume_state_path: Path | None = None,
 ) -> Logger:
+    # only rank 0 logs, the others would create the same database and write the same ids at the same time
+    if rank_zero_only.rank > 0:  # type: ignore[attr-defined]
+        return DummyLogger()
+
     state = _load_logger_state(resume_state_path)
 
     if comet_api_key is not None:
@@ -464,6 +483,10 @@ def get_trainer(
     log_device_info()
 
     precision = experiment_conf.get("precision", "32-true")
+    if precision == "bf16-mixed" and torch.cuda.is_available():
+        if not torch.cuda.is_bf16_supported(including_emulation=False):
+            logger.warning("This GPU has no bf16, training with 16-mixed instead of bf16-mixed.")
+            precision = "16-mixed"
 
     float32_matmul_precision = experiment_conf.get("float32_matmul_precision", "high")
     torch.set_float32_matmul_precision(float32_matmul_precision)
@@ -480,11 +503,7 @@ def get_trainer(
         # count the interval within each epoch, so every epoch gets the same validations
         check_val_every_n_epoch = 1
 
-    # `experiment_config.profiler` (optional) selects a Lightning profiler:
-    #   - "simple"   per-action wallclock summary (recommended for first cut)
-    #   - "advanced" per-function cProfile dump
-    #   - "pytorch"  PyTorch profiler (CUDA + CPU traces)
-    #   - null/none  no profiling (default)
+    # `experiment_config.profiler` (optional) selects a Lightning profiler
     profiler = experiment_conf.get("profiler", None)
     if profiler is not None and str(profiler).lower() in ("none", "null", ""):
         profiler = None
@@ -534,5 +553,15 @@ def get_trainer(
 
     if val_check_interval is not None:
         validate_at_epoch_end(trainer)
+
+    # with several GPUs, Lightning's SIGTERM check makes the CPU wait for the GPU at every step
+    epoch_loop = trainer.fit_loop.epoch_loop
+    ask_rank_zero = epoch_loop._broadcast_sigterm_tensor
+
+    def ask_rank_zero_at_logged_steps() -> None:
+        if trainer.global_step % trainer.log_every_n_steps == 0:  # type: ignore[attr-defined]
+            ask_rank_zero()
+
+    epoch_loop._broadcast_sigterm_tensor = ask_rank_zero_at_logged_steps  # type: ignore[method-assign]
 
     return trainer

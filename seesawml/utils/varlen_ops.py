@@ -1,6 +1,8 @@
+from collections.abc import Sequence
+
 import torch
 
-from seesawml.models.embeddings.config import VarlenTokenStream
+from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream
 
 
 def varlen_seq_index(cu_seqlens: torch.Tensor, t_total: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -165,6 +167,46 @@ def split_prepended_stream(
         side=stream.side,
     )
     return pre_tokens, main
+
+
+def join_streams(streams: Sequence[VarlenTokenStream]) -> VarlenTokenStream:
+    """Return one stream with the samples of all streams, one stream after the other, and all filler at the end.
+
+    The streams need the same groups of side tokens.
+    """
+    if len(streams) == 1:
+        return streams[0]
+
+    tokens = torch.cat([stream.tokens for stream in streams])
+    position = torch.arange(tokens.shape[0], device=tokens.device)
+
+    rows = position
+    cu_seqlens = [streams[0].cu_seqlens[:1]]
+    for stream in streams:
+        cu_seqlens.append(stream.cu_seqlens[1:] + cu_seqlens[-1][-1])
+        # the rows after this stream come from behind its filler
+        n_filler = stream.tokens.shape[0] - stream.cu_seqlens[-1]
+        rows = rows + torch.where(position >= cu_seqlens[-1][-1], n_filler, 0)
+
+    # past the last sample, where nothing reads them, they all repeat the last row
+    rows = rows.clamp(max=tokens.shape[0] - 1)
+
+    side: SideTokens | None = None
+    sides = [stream.side for stream in streams if stream.side is not None]
+    if sides:
+        side = SideTokens(
+            tokens=torch.cat([s.tokens for s in sides]),
+            modality_ids=torch.cat([s.modality_ids for s in sides]),
+            slices=sides[0].slices,
+        )
+
+    return VarlenTokenStream(
+        tokens=tokens[rows],
+        cu_seqlens=torch.cat(cu_seqlens),
+        max_seqlen=max(stream.max_seqlen for stream in streams),
+        modality_ids=torch.cat([stream.modality_ids for stream in streams])[rows],
+        side=side,
+    )
 
 
 def pad_stream_to_dense(stream: VarlenTokenStream) -> tuple[torch.Tensor, torch.Tensor]:

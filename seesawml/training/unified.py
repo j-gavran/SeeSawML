@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Any, cast
 
 import lightning as L
@@ -30,12 +31,32 @@ from seesawml.training.source_weights import add_source_weights
 from seesawml.training.z_per_class import add_z_per_class
 
 
+@dataclass(slots=True)
+class StepLosses:
+    """Hold the losses of one step, and the logits they come from.
+
+    Attributes
+    ----------
+    loss : torch.Tensor
+        The mean loss over the sources, weighted by their events and by the source weights. A scalar.
+    task_losses : dict[str, torch.Tensor]
+        The same mean for every task, detached and keyed by `task.name`.
+    source_logits : list[dict[str, torch.Tensor]]
+        The detached logits of every source, keyed by `task.name`. Empty in training, which does not need them.
+    """
+
+    loss: torch.Tensor
+    task_losses: dict[str, torch.Tensor]
+    source_logits: list[dict[str, torch.Tensor]]
+
+
 class UnifiedLightningModule(L.LightningModule):
     """Train, validate and test one backbone with several tasks on the batches of several sources.
 
-    A step gets one batch per source and runs the model once per source. Every task gives a loss from its own
-    head. The loss of a source is the sum of its task losses, each times the weight of its task. The loss of the
-    step is the mean over the sources, weighted by their events and by the source weights.
+    A step gets one batch per source. In training, the backbone can run the events of all sources in one pass, see
+    `Backbone.forward_sources`. Every task gives a loss from its own head. The loss of a source is the sum of its
+    task losses, each times the weight of its task. The loss of the step is the mean over the sources, weighted by
+    their events and by the source weights.
 
     Validation and test also log the metrics of the tasks and hand the logits to the trackers, which are logged
     and plotted at the end of the evaluation. The optimizer and the scheduler come from the `training` block of
@@ -126,6 +147,11 @@ class UnifiedLightningModule(L.LightningModule):
         self.model: nn.Module = backbone
         self.source_name_to_index = backbone.source_name_to_index
 
+        # one compiled call for all sources, only in training: in evaluation the sources end at different steps
+        self._train_losses = self._losses
+        if backbone.compile_kwargs is not None:
+            self._train_losses = torch.compile(self._losses, **backbone.compile_kwargs)
+
         # per-block learning-rate scales of a finetune run
         self._finetune_schedule: FinetuneSchedule | None = None
         finetune_cfg = self.training_conf.get("finetune", None)
@@ -162,8 +188,8 @@ class UnifiedLightningModule(L.LightningModule):
         """Log a value of `n_events` events, for its mean over all events of the epoch."""
         self.log(name, value, on_step=False, on_epoch=True, batch_size=n_events, sync_dist=True, prog_bar=prog_bar)
 
-    def _shared_step(self, views: list[SourceBatchView], stage: str, track: bool = False) -> torch.Tensor:
-        """Run the model on the batch of every source, log the losses and the metrics, and return the loss.
+    def _losses(self, views: list[SourceBatchView], stage: str) -> StepLosses:
+        """Run the model on the batch of every source.
 
         A task with `learnable_weight` uses the uncertainty weighting, its loss becomes
         `exp(-s) * loss + 0.5 * s`, where `s = log(sigma^2)` is a learnable scalar of the task.
@@ -174,24 +200,24 @@ class UnifiedLightningModule(L.LightningModule):
             The batch of every source, see `source_views`.
         stage : str
             The stage of the step: `train`, `val` or `test`.
-        track : bool
-            Whether the trackers read the logits.
 
         Returns
         -------
-        torch.Tensor
-            The mean loss over the sources, weighted by their events and by the source weights. A scalar.
+        StepLosses
+            The losses of the step and the logits of every source.
         """
         losses: list[torch.Tensor] = []
         weights: list[torch.Tensor] = []
         task_losses: dict[str, list[torch.Tensor]] = {task.name: [] for task in self.tasks}
-        n_events = 0
+        source_logits: list[dict[str, torch.Tensor]] = []
 
-        for view in views:
-            batch_size = view.y.shape[0]
-            logits = self.forward(view.inputs)
+        if stage == "train":
+            outputs = self.model.forward_sources(views)  # type: ignore[operator]
+        else:
+            outputs = [self.forward(view.inputs) for view in views]
 
-            weight = view.y.new_full((), batch_size, dtype=torch.float32)
+        for view, logits in zip(views, outputs, strict=True):
+            weight = view.y.new_full((), view.y.shape[0], dtype=torch.float32)
             if self.source_loss is not None:
                 weight = weight * self.source_loss.weights[view.source_index]
 
@@ -207,34 +233,61 @@ class UnifiedLightningModule(L.LightningModule):
 
             losses.append(torch.stack(terms).sum() * weight)
             weights.append(weight)
-            n_events += batch_size
-
             if stage != "train":
-                logits = {name: value.detach() for name, value in logits.items()}
+                source_logits.append({name: value.detach() for name, value in logits.items()})
+
+        # without the minimum, a step whose sources all have the weight zero would give NaN
+        total_weight = torch.stack(weights).sum().clamp_min(1.0e-7)
+
+        return StepLosses(
+            loss=torch.stack(losses).sum() / total_weight,
+            task_losses={name: torch.stack(values).sum() / total_weight for name, values in task_losses.items()},
+            source_logits=source_logits,
+        )
+
+    def _shared_step(self, views: list[SourceBatchView], stage: str, track: bool = False) -> torch.Tensor:
+        """Run the model on the batch of every source, log the losses and the metrics, and return the loss.
+
+        Parameters
+        ----------
+        views : list[SourceBatchView]
+            The batch of every source, see `source_views`.
+        stage : str
+            The stage of the step: `train`, `val` or `test`.
+        track : bool
+            Whether the trackers read the logits.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss of the step, see `_losses`. A scalar.
+        """
+        compute = self._train_losses if stage == "train" else self._losses
+        step = compute(views, stage)
+
+        if stage != "train":
+            for view, logits in zip(views, step.source_logits, strict=True):
                 for task in self.tasks:
                     for name, value in task.metrics(logits[task.name], view).items():
-                        self._log_mean(f"{stage}_metrics/{name}", value, batch_size)
+                        self._log_mean(f"{stage}_metrics/{name}", value, view.y.shape[0])
 
                 if track:
                     self.tracker_runner.update(logits, view)
 
-        # without the minimum, a step whose sources all have the weight zero would give NaN
-        total_weight = torch.stack(weights).sum().clamp_min(1.0e-7)
-        step_loss = torch.stack(losses).sum() / total_weight
-        self._epoch_loss.add(stage, step_loss, n_events)
+        n_events = sum(view.y.shape[0] for view in views)
+        self._epoch_loss.add(stage, step.loss, n_events)
 
         # once per step and not per source, a call of `self.log` takes 0.2 ms
-        self._log_mean(f"{stage}_metrics/loss", step_loss.detach(), n_events, prog_bar=stage != "test")
+        self._log_mean(f"{stage}_metrics/loss", step.loss.detach(), n_events, prog_bar=stage != "test")
         for task in self.tasks:
-            task_loss = torch.stack(task_losses[task.name]).sum() / total_weight
-            self._log_mean(f"{stage}_metrics/total_{task.name}_loss", task_loss, n_events)
+            self._log_mean(f"{stage}_metrics/total_{task.name}_loss", step.task_losses[task.name], n_events)
 
             if task.log_sigma_sq is not None and stage == "train":
                 s = task.log_sigma_sq.detach()
                 self._log_mean(f"train_metrics/{task.name}_log_sigma_sq", s, n_events)
                 self._log_mean(f"train_metrics/{task.name}_effective_weight", torch.exp(-s), n_events)
 
-        return step_loss
+        return step.loss
 
     def training_step(self, batch: LoaderBatch, batch_idx: int) -> torch.Tensor:
         return self._shared_step(source_views(batch, self.source_name_to_index), "train")

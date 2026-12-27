@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -37,9 +38,9 @@ from seesawml.models.embeddings.config import VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
 from seesawml.models.model_config import ModelConfig
 from seesawml.registry import register_backbone
-from seesawml.training.batch import ModelInputs
+from seesawml.training.batch import CombinedLayout, ModelInputs, SourceBatchView
 from seesawml.utils.logging import logger
-from seesawml.utils.varlen_ops import pad_sequences, varlen_seq_index
+from seesawml.utils.varlen_ops import join_streams, pad_sequences, varlen_seq_index
 
 if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
@@ -346,7 +347,34 @@ class ParticleTransformer(Backbone):
         return None
 
     def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
-        stream = self.encode(batch)
+        return self._forward([batch])
+
+    def forward_sources(self, views: Sequence[SourceBatchView]) -> list[dict[str, torch.Tensor]]:
+        """Return what `forward` gives for the batch of every source, from one pass over all their events."""
+        # the pass knows nothing about the `forward` of a subclass
+        if type(self).forward is not ParticleTransformer.forward:
+            return super().forward_sources(views)
+
+        # side tokens fit together only when every source has the same side modalities
+        for name in self.composer.side_names:
+            present = [name in view.inputs.modalities for view in views]
+            if any(present) and not all(present):
+                return super().forward_sources(views)
+
+        task_logits = self._forward([view.inputs for view in views])  # run the model once
+
+        # split the logits of every task back into those of each source
+        n_events = [view.y.shape[0] for view in views]
+        source_logits: list[dict[str, torch.Tensor]] = [{} for _ in views]
+        for task_name, logits in task_logits.items():
+            for i, part in enumerate(logits.split(n_events)):
+                source_logits[i][task_name] = part
+
+        return source_logits
+
+    def _forward(self, batches: Sequence[ModelInputs]) -> dict[str, torch.Tensor]:
+        """Run the model on the events of all `batches`, one batch after the other."""
+        stream = self._encode(batches)
 
         # 8. Pool once: one `(B, D)` slot every task reads, or one slot per task
         if self.pooling_config.kind == "class":
@@ -367,11 +395,8 @@ class ParticleTransformer(Backbone):
 
         return per_task_logits
 
-    def encode(self, batch: ModelInputs) -> VarlenTokenStream:
-        """Run the model up to the pooling: the token stream out of the main encoder and its hooks.
-
-        `forward` pools this stream and applies the task heads.
-        """
+    def _embed(self, batch: ModelInputs) -> VarlenTokenStream:
+        """Embed the batch of one source, whose scalers, bins and conditioning differ from those of other sources."""
         # 1. Composer -> VarlenTokenStream, which checks the combined layout of the batch
         stream = self.composer(batch)
 
@@ -382,7 +407,18 @@ class ParticleTransformer(Backbone):
                 stream.side.tokens = self.composer_projection(stream.side.tokens)
 
         # 3. Add per-token modality (+ optional source) conditioning
-        stream = self.token_conditioning(stream, batch.source_name)
+        return self.token_conditioning(stream, batch.source_name)
+
+    def encode(self, batch: ModelInputs) -> VarlenTokenStream:
+        """Run the model up to the pooling: the token stream out of the main encoder and its hooks.
+
+        `forward` pools this stream and applies the task heads.
+        """
+        return self._encode([batch])
+
+    def _encode(self, batches: Sequence[ModelInputs]) -> VarlenTokenStream:
+        """Run `encode` on the events of all `batches`, one batch after the other."""
+        stream = join_streams([self._embed(batch) for batch in batches])
 
         # 4. StreamFuser pre-backbone: prepend side groups (e.g. `event`) to the main tokens
         fusion_ctx = FusionContext()
@@ -398,19 +434,19 @@ class ParticleTransformer(Backbone):
         # 5. Optional pairwise bias from the kinematic, MET and ftag pair channels
         bias: torch.Tensor | list[torch.Tensor] | None = None
         if self.particle_attention is not None:
-            kin = self._extract_kinematics(batch)
+            kin = self._extract_kinematics(batches)
 
             met_features = None
             met_cfg = self.particle_attention.met_config
             if met_cfg is not None:
-                met_features = self._compute_met_features(batch, kin, met_cfg, self.met_calculator)
+                met_features = self._compute_met_features(batches, kin, met_cfg, self.met_calculator)
 
             bias = self._build_pairwise_bias(kin, met_features, fusion_ctx.n_pre)
 
             # 5a. MET token-injection (opt-in via `particle_attention.met_injection`)
             inj_cfg = self.particle_attention.met_injection
             if inj_cfg is not None:
-                inj_features = self._compute_met_features(batch, kin, inj_cfg, self.met_injection_calculator)
+                inj_features = self._compute_met_features(batches, kin, inj_cfg, self.met_injection_calculator)
                 stream = self._inject_met(stream, kin, inj_features, fusion_ctx.n_pre)
 
         # 6. Main self-attention encoder with the pairwise bias
@@ -439,12 +475,44 @@ class ParticleTransformer(Backbone):
 
         return self.pool(stream)  # [B, num_queries, D]
 
-    def _extract_kinematics(self, batch: ModelInputs) -> Kinematics:
-        """Return the kinematics of the particles in a `(B, N)` layout, in the order of the packed stream."""
-        combined = batch.combined
-        if combined is None:
-            raise RuntimeError("The pair features need the combined layout of the batch!")
+    def _extract_kinematics(self, batches: Sequence[ModelInputs]) -> Kinematics:
+        """Return the kinematics of all `batches` in one `(B, N)` layout, in the order of the packed stream."""
+        orders: list[CombinedLayout] = []
+        for batch in batches:
+            if batch.combined is None:
+                raise RuntimeError("The pair features need the combined layout of the batch!")
 
+            orders.append(batch.combined)
+
+        # one width for all batches, padding each to its own first would take many more operations
+        n_max = max(order.max_seqlen for order in orders)
+
+        layouts: list[torch.Tensor] = []
+        lens: list[torch.Tensor] = []
+        for batch, order in zip(batches, orders, strict=True):
+            packed = self._kinematic_columns(batch)[order.perm]  # (T_i, C)
+            padded, _ = pad_sequences(packed, order.cu_seqlens, n_max)  # (B_i, N, C)
+            layouts.append(padded)
+
+            starts = order.cu_seqlens.long()
+            lens.append(starts[1:] - starts[:-1])
+
+        layout = torch.cat(layouts)  # (B, N, C)
+
+        return Kinematics(
+            pt=layout[..., 0],
+            eta=layout[..., 1],
+            phi=layout[..., 2],
+            energy=layout[..., 3],
+            invalid=layout[..., 4] == 0,
+            modality_ids=layout[..., 5].long(),
+            flavor=layout[..., 6] if self._has_ftag else None,
+            lens=torch.cat(lens),
+            num_pairs=sum(order.num_pairs for order in orders),
+        )
+
+    def _kinematic_columns(self, batch: ModelInputs) -> torch.Tensor:
+        """Return the columns of `Kinematics` for the particles of one batch, `(T, C)`, one modality after the other."""
         dtype = self._kinematics_dtype
         n_columns = 7 if self._has_ftag else 6
 
@@ -477,46 +545,35 @@ class ParticleTransformer(Backbone):
 
             rows.append(torch.stack([column.to(dtype) for column in columns], dim=-1))  # (T_m, C)
 
-        packed = torch.cat(rows, dim=0)[combined.perm]  # (T, C)
-        layout, _ = pad_sequences(packed, combined.cu_seqlens, combined.max_seqlen)  # (B, N, C)
-        starts = combined.cu_seqlens.long()
-
-        return Kinematics(
-            pt=layout[..., 0],
-            eta=layout[..., 1],
-            phi=layout[..., 2],
-            energy=layout[..., 3],
-            invalid=layout[..., 4] == 0,
-            modality_ids=layout[..., 5].long(),
-            flavor=layout[..., 6] if self._has_ftag else None,
-            lens=starts[1:] - starts[:-1],
-            num_pairs=combined.num_pairs,
-        )
+        return torch.cat(rows)  # (T, C)
 
     def _compute_met_features(
         self,
-        batch: ModelInputs,
+        batches: Sequence[ModelInputs],
         kin: Kinematics,
         met_cfg: METConfig | METInjectionConfig,
         calculator: METParticleFeatureCalculator,
     ) -> torch.Tensor:
-        """Compute per-particle MET-relationship features for the given MET block."""
-        if met_cfg.event_modality not in batch.modalities:
-            raise RuntimeError(f"MET requires the modality {met_cfg.event_modality!r} in the batch.")
+        """Compute the MET features of every particle, `(B, N, C)`, where `kin` has the events of all `batches`."""
+        met_pts: list[torch.Tensor] = []
+        met_phis: list[torch.Tensor] = []
 
-        met_events = batch.modalities[met_cfg.event_modality].columns
-        if met_cfg.pt not in met_events or met_cfg.phi not in met_events:
-            raise RuntimeError(
-                f"MET requires {met_cfg.pt!r} and {met_cfg.phi!r} columns in the modality "
-                f"{met_cfg.event_modality!r}. Add them to the `embedders.{met_cfg.event_modality}` config."
-            )
+        for batch in batches:
+            if met_cfg.event_modality not in batch.modalities:
+                raise RuntimeError(f"MET requires the modality {met_cfg.event_modality!r} in the batch.")
 
-        met_pt = met_events[met_cfg.pt]
+            met_events = batch.modalities[met_cfg.event_modality].columns
+            if met_cfg.pt not in met_events or met_cfg.phi not in met_events:
+                raise RuntimeError(f"MET requires {met_cfg.pt!r} and {met_cfg.phi!r} in {met_cfg.event_modality!r}.")
+
+            met_pts.append(met_events[met_cfg.pt])
+            met_phis.append(met_events[met_cfg.phi])
+
+        met_pt = torch.cat(met_pts)  # (B,)
         if self._met_scale != 1.0:
             met_pt = met_pt * self._met_scale
-        met_phi = met_events[met_cfg.phi]
 
-        return calculator(kin.pt, kin.phi, met_pt, met_phi)
+        return calculator(kin.pt, kin.phi, met_pt, torch.cat(met_phis))  # (B, N, C)
 
     def _inject_met(
         self, stream: VarlenTokenStream, kin: Kinematics, met_features: torch.Tensor, n_pre: int
@@ -573,10 +630,15 @@ class ParticleTransformer(Backbone):
         index = (row_idx + n_pre, col_idx + n_pre)
         n_tokens = n_pre + kin.pt.shape[1]
 
-        if real is None:
-            return self.pairwise_embedder(pair_raw, pair_mask, batch_idx, *index, n_events, n_tokens, channel_gate=gate)
+        n_rows = n_events
+        if real is not None:
+            # mask the entries past the last pair, so their bias is zero
+            pair_mask = pair_mask | ~real
 
-        # these entries are masked, and their zeros go to one more event, which is cut off
-        pair_mask, batch_idx = pair_mask | ~real, torch.where(real, batch_idx, n_events)
-        bias = self.pairwise_embedder(pair_raw, pair_mask, batch_idx, *index, n_events + 1, n_tokens, channel_gate=gate)
+            # write these zeros to an extra event at the end, which is cut off below
+            batch_idx = torch.where(real, batch_idx, n_events)
+            n_rows = n_events + 1
+
+        bias = self.pairwise_embedder(pair_raw, pair_mask, batch_idx, *index, n_rows, n_tokens, channel_gate=gate)
+
         return [b[:n_events] for b in bias] if isinstance(bias, list) else bias[:n_events]

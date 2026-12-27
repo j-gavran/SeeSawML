@@ -66,7 +66,7 @@ The [command reference](start/run.md) lists all commands and their flags.
 
 -   :material-server-network:{ .lg .middle } **Running on a cluster?**
 
-    Submit jobs with HTCondor on lxplus, Slurm on NERSC Perlmutter, or ARC on the Vega HPC.
+    Submit jobs with HTCondor on lxplus, Slurm on NERSC Perlmutter, or ARC on the Vega and Arnes HPCs.
 
     [lxplus](start/lxplus.md) · [Slurm](start/slurm.md) · [ARC](start/arc.md)
 

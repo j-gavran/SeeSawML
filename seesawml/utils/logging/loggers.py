@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 from loguru import logger
 
+CONSOLE = Console(stderr=True, soft_wrap=True)
+
 
 class MessageHighlighter(ReprHighlighter):
     highlights = [rule for rule in ReprHighlighter.highlights if "tag_start" not in rule]  # noqa: RUF012 - rich declares it as a plain list
@@ -119,7 +121,7 @@ class LoggerBuilder:
                 f"Log level {min_level!r} is not one of {', '.join(name.lower() for name in self.settings.levels)}."
             )
 
-        self.console = Console(stderr=True, soft_wrap=True)
+        self.console = CONSOLE
         self.highlighter = MessageHighlighter()
 
         self.ignore_lightning_warnings = bool(ignore_lightning_warnings)

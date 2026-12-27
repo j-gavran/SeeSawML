@@ -82,7 +82,7 @@ And that is it! You are now ready to use SeeSawML in your analysis.
 
 The Docker image is based on NVIDIA CUDA image with cuDNN on Ubuntu, pulled from CERN's registry mirror. It provides a GPU-ready environment with Python, system dependencies, and all Python packages installed system-wide via `uv`. PyTorch is installed with CUDA wheel support. The image sets `SEESAWML_DOCKER=1` so that downstream scripts can detect they are running inside a container.
 
-Images are built in GitLab CI using Buildah (defined in `.ci-build.yaml`) and pushed to the CERN container registry tagged with both the commit SHA and latest. The build job only triggers when `Dockerfile`, `pyproject.toml`, or `uv.lock` change, and is restricted to the official project namespace.
+Images are built in GitLab CI using Buildah (defined in `.ci-build.yaml`) and pushed to the CERN container registry tagged with both the commit SHA and latest. A second image, tagged `legacy_latest`, has an older PyTorch for GPUs that the current one no longer supports, such as the V100. The build jobs only trigger when `Dockerfile`, `pyproject.toml`, or `uv.lock` change, and is restricted to the official project namespace.
 
 !!! Note "Using the Container"
     The container includes only the dependencies. The repository must still be cloned and the environment variables configured as described above. The `setup.sh` script handles this automatically and should be sourced from within the container (it will also install the package itself with `uv`). This separation allows the source code to evolve independently of the image, avoiding the need to rebuild the container for every code change.
@@ -124,6 +124,7 @@ To build a local SIF file for offline use:
 
 ```shell
 singularity pull seesawml.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:latest
+singularity pull legacy_seesawml.sif docker://gitlab-registry.cern.ch/ijs-f9-ljubljana/seesawml:legacy_latest   # for a V100
 ```
 
 By default Singularity stores its cache in your home directory, which can quickly exhaust quota. Redirect it before pulling:

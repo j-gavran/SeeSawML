@@ -64,7 +64,7 @@ Use `--` to separate the Slurm-side flags from the Hydra config overrides that a
 | `-n` / `--n-resubmit` | `0` | Stitch `N` short jobs into one training run (train only). See [Self-resubmitting chains](#self-resubmitting-chains). |
 
 !!! note "How GPU jobs are launched"
-    A Perlmutter GPU node has 4x A100 GPUs and 128 logical CPUs. GPU jobs run one `podman-hpc` container per node (`--ntasks-per-node=1`) and use `torchrun --nproc-per-node=<gpus>` to fork one rank per GPU inside that container - the ranks share a network namespace so the DDP rendezvous works over localhost. For a full-node run use `--gpus-per-node 4`; `experiment_config.devices`/`num_nodes` are injected to match for `train`/`validate`/`test`. Multi-node (`-N > 1`) uses `torchrun`'s `c10d` rendezvous at `$MASTER_ADDR:$MASTER_PORT`.
+    A Perlmutter GPU node has 4x A100 GPUs and 128 logical CPUs. GPU jobs run one `podman-hpc` container per node (`--ntasks-per-node=1`) and use `torchrun --nproc-per-node=<gpus>` to fork one rank per GPU inside that container - the ranks share a network namespace so the DDP rendezvous works over localhost. For a full-node run use `--gpus-per-node 4`; `experiment_config.devices`/`num_nodes` are injected to match for `train`/`validate`/`test`. The ranks [divide the batch](../config/dataset.md#mixing), so the config needs no other batch size. Multi-node (`-N > 1`) uses `torchrun`'s `c10d` rendezvous at `$MASTER_ADDR:$MASTER_PORT`.
 
 ### QOS / Queues
 

@@ -526,7 +526,7 @@ def test_extraction_reads_flavor_from_modality_spec() -> None:
     batch = _make_varlen_batch(jet_lens=[5, 3], el_lens=[2, 0], mu_lens=[1, 2])
     batch.modalities["jets"].columns["jet_ftag_quantile"] = torch.full((8,), 3.0)  # gated -> read
 
-    kin = model._extract_kinematics(batch)
+    kin = model._extract_kinematics([batch])
     assert kin.flavor is not None
     jet_idx = model._modality_index["jets"]
     is_jet = (kin.modality_ids == jet_idx) & ~kin.invalid

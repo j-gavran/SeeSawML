@@ -65,9 +65,9 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
         particle_phi : torch.Tensor
             Particle azimuthal angle, shape (B, N).
         met_pt : torch.Tensor
-            MET magnitude, shape (B,) or (B, 1).
+            MET magnitude, shape (B,).
         met_phi : torch.Tensor
-            MET azimuthal angle, shape (B,) or (B, 1).
+            MET azimuthal angle, shape (B,).
 
         Returns
         -------
@@ -77,13 +77,8 @@ class METParticleFeatureCalculator(ParticleFeatureCalculator):
         with torch.amp.autocast(device_type=particle_pt.device.type, enabled=False):
             particle_pt = particle_pt.float()
             particle_phi = particle_phi.float()
-            met_pt = met_pt.float()
-            met_phi = met_phi.float()
-
-            if met_pt.dim() == 1:
-                met_pt = met_pt.unsqueeze(1)
-            if met_phi.dim() == 1:
-                met_phi = met_phi.unsqueeze(1)
+            met_pt = met_pt.float().unsqueeze(1)  # (B, 1)
+            met_phi = met_phi.float().unsqueeze(1)  # (B, 1)
 
             # dphi wrapped to [-pi, pi] (sign preserved)
             delta_phi = self._wrap_delta_phi(particle_phi - met_phi)

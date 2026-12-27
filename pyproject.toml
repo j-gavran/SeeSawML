@@ -15,7 +15,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.16.0,<2.17.0",
+    "torch>=2.14.1,<2.17.0",
     "lightning>=2.5.3,<3",
     "mlflow==3.19.0",
     "comet_ml>=3.49.9,<4",
@@ -63,6 +63,11 @@ url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]
+name = "torch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[[tool.uv.index]]
 name = "torch-rocm102"
 url = "https://download.pytorch.org/whl/rocm10.2"
 explicit = true
@@ -70,6 +75,8 @@ explicit = true
 [project.optional-dependencies]
 torch-cpu = ["torch>=2.16.0,<2.17.0"]
 torch-cu132 = ["torch>=2.16.0,<2.17.0"]
+# the last PyTorch for GPUs before Turing, such as the V100
+torch-cu126 = ["torch>=2.14.1,<2.15.0"]
 torch-rocm102 = [
     "torch>=2.16.0,<2.17.0",
     "triton-rocm",
@@ -108,6 +115,7 @@ conflicts = [
     [
         { extra = "torch-cpu" },
         { extra = "torch-cu132" },
+        { extra = "torch-cu126" },
         { extra = "torch-rocm102" },
     ],
 ]
@@ -116,6 +124,7 @@ conflicts = [
 torch = [
     { index = "torch-cpu", extra = "torch-cpu" },
     { index = "torch-cu132", extra = "torch-cu132" },
+    { index = "torch-cu126", extra = "torch-cu126" },
     { index = "torch-rocm102", extra = "torch-rocm102" },
 ]
 triton-rocm = { index = "torch-rocm102" }
@@ -125,7 +134,7 @@ rocm-sdk-libraries = { index = "torch-rocm102" }
 rocm-sdk-device-gfx90a = { index = "torch-rocm102" }
 rocm-sdk-device-gfx942 = { index = "torch-rocm102" }
 rocm-sdk-device-gfx950 = { index = "torch-rocm102" }
-f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "b1c8223badfd5da1fca1b4c42250eaa49ae75c27" }
+f9columnar = { git = "https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar.git", rev = "e3b49dedbe5594d8501f27546facedf0f5a2884c" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

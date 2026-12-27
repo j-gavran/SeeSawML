@@ -143,6 +143,9 @@ Checkpoint behaviour is controlled by `backbone_config.checkpoint`:
 Checkpoints are saved to `ANALYSIS_ML_MODELS_DIR`. Logs go to `ANALYSIS_ML_LOGS_DIR`. At the end of the training, the
 run directory also gets `metrics.csv`: every value that the run logged to mlflow or comet.
 
+`seesawml train --resume` keeps a `last.ckpt` and continues from it when the run directory of `experiment_config.run_name`
+has one. The same command can then be repeated until the training is done.
+
 #### Reading the progress panel
 
 The display is one panel, redrawn in place. Three of the entries are rates, and they measure different things:
@@ -184,23 +187,16 @@ seesawml train-kfold --folds 2          # just fold 2, after it failed
 `current_fold` in the config is ignored, since the command sets it for each fold in turn. Use
 `seesawml train` for a single fold.
 
-!!! note "Submitted, it is one job"
-    `seesawml arc|slurm|condor train-kfold` sends one job that trains the folds one after the
+!!! note "On a batch system"
+    `seesawml arc train-kfold` sends every fold as a training with its own GPU and its own
+    [jobs](arc.md#long-trainings-as-short-jobs).
+
+    `seesawml slurm|condor train-kfold` sends one job that trains the folds one after the
     other, so give it the walltime of all of them together.
 
     To spread the folds over jobs instead, submit `seesawml train` once per fold and name the fold
     with a Hydra override. The `run_name` keeps the folds apart, since the checkpoints and the job
     files are named after it.
-
-    `arc` submits by itself, and `--no-wait` stops it following each job to the end:
-
-    ```bash
-    for k in $(seq 0 9); do
-        seesawml arc train --no-wait --did user.<nickname>:<dataset> -- \
-            dataset_config.k_folding.current_fold=$k \
-            experiment_config.run_name=cv_2L_fold$k
-    done
-    ```
 
     `slurm` writes `sbatch_<run_name>.sh` and prints the `sbatch` line rather than running it, so
     submit the file the loop just wrote:
@@ -650,12 +646,12 @@ data:
 
 ### `seesawml chain`
 
-Run the commands of a YAML file one after another, for example the trainings of a size scan.
+Run the commands of a YAML file one after another, for example the trainings of a size scan. The file is in the directory `chain_config` of `ANALYSIS_ML_CONFIG_DIR`, and `--chain` takes its name without `.yaml`.
 
 ```yaml
-# sizes.yaml
+# chain_config/sizes.yaml
 config_name: all_part_config
-overrides: [experiment_config.max_epochs=1]
+overrides: [training_config.training.max_epochs=1]
 keep_going: true
 
 steps:
@@ -666,22 +662,24 @@ steps:
 ```
 
 ```shell
-seesawml chain --steps sizes.yaml --dry-run    # check every config and show the commands
-seesawml chain --steps sizes.yaml
+seesawml chain --chain sizes --dry-run    # check every config and show the commands
+seesawml chain --chain sizes
 ```
 
 `command` (default `train`), `config_name` (default `--config-name`) and `overrides` at the top hold for every step. A step adds:
 
 | Key | Description |
 |---|---|
-| `name` | Required. Names the log `$ANALYSIS_ML_LOGS_DIR/chain/<name>.log`, and the run of a training that sets no `run_name`. |
+| `name` | Required. Names the log `$ANALYSIS_ML_LOGS_DIR/chain/<name>.log`, and the run of a training that sets no `run_name`. Two trainings cannot have the same run name, because it is the directory of their checkpoints. |
 | `command`, `config_name` | Replace the ones at the top. |
 | `overrides` | Hydra overrides, after the ones at the top. |
 | `args` | Flags of the command, for example `"--folds 0"`. |
-| `vram` | GPU memory in GB. The step gets one GPU and starts next to the running steps if this much is left on it. Without `vram` it runs alone. |
+| `vram` | GPU memory in GB. The step gets one GPU and starts next to the running steps if this much is left on it. Without `vram` it runs alone, and can use all GPUs. |
 | `cpus` | CPUs that only this step uses. Set it for trainings that run at the same time, so that their dataloaders do not slow each other down. |
 
 The steps start in the order of the file. After a failed step no new one starts, unless `keep_going` is `true`. Every step is a process of its own, so its GPU memory is free again when it ends, also after a crash.
+
+`--resume` goes on after a crash or a reboot: the steps that are done are skipped, and the `train` steps continue from their `last.ckpt`. All other commands, also `train-kfold`, start again. Use it from the start, a training without it may not keep a `last.ckpt`.
 
 !!! warning "The memory is not measured"
     `vram` is only what you write. A training that takes more can run out of memory, and take the ones next to it down.
@@ -690,7 +688,7 @@ The steps start in the order of the file. After a failed step no new one starts,
 
 ### `seesawml arc`
 
-Submit any `seesawml` subcommand as an ARC job on the Vega GPU partition. Unlike `condor` and `slurm` this submits the job, use `--dry-run` to only write the files. See the [ARC guide](arc.md) for the full flag reference, the container and staging rules, and how to ask for more than one GPU.
+Submit any `seesawml` subcommand as an ARC job on the GPUs of Vega or Arnes, or a long training as [one short job after another](arc.md#long-trainings-as-short-jobs). Unlike `condor` and `slurm` this submits the job, use `--dry-run` to only write the files. `seesawml arc status`, `track`, `kill` and `clean` handle the jobs that were sent before. See the [ARC guide](arc.md) for the full flag reference, the container and staging rules, and how to ask for more than one GPU.
 
 ### `seesawml condor`
 

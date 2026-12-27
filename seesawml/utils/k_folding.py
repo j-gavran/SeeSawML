@@ -277,6 +277,11 @@ def per_fold(run: RunFn) -> RunFn:
     return run_every_fold
 
 
+def fold_run_name(base_run_name: str, fold: int) -> str:
+    """The run name of one fold. It keeps the folds of one rotation apart on disk."""
+    return f"{base_run_name}_fold{fold}"
+
+
 def add_folds_arg(parser: argparse.ArgumentParser) -> None:
     """Wire the `--folds` flag onto a CLI subparser that runs once for each fold."""
     parser.add_argument(

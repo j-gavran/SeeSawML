@@ -269,7 +269,7 @@ def test_full_cli_pipeline_e2e(
     # ------------------------------------------------------------------
     from seesawml.training.train import _train_run
 
-    _train_run(cfg, args)
+    _train_run(cfg, argparse.Namespace(resume=False))
 
     ckpt_dir = models_dir / "checkpoints" / "e2e"
     assert ckpt_dir.is_dir(), f"train stage: checkpoint dir missing {ckpt_dir}"

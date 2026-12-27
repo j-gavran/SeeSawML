@@ -23,7 +23,7 @@ export ANALYSIS_ML_LOGS_DIR="${ANALYSIS_ML_RESULTS_DIR}/logs"
 # Python version (default: 3.12)
 export ANALYSIS_ML_PYTHON="3.12"
 
-# Torch variant: cpu, cu132 (default), rocm102
+# Torch variant: cpu, cu132 (default), cu126 (older GPUs such as the V100), rocm102
 export ANALYSIS_ML_TORCH="cu132"
 
 # uv cache directory, see: https://docs.astral.sh/uv/concepts/cache/#cache-directory

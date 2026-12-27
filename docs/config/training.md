@@ -59,7 +59,7 @@ With [`save_last`](#training) on, `last.ckpt` is written by the monitored checkp
 | Key | Default | Description |
 |-----|---------|-------------|
 | `periodic_checkpointing.every_n_train_steps` | `null` | Refresh `last.ckpt` every N optimizer steps. |
-| `periodic_checkpointing.train_time_interval_minutes` | `null` | Refresh `last.ckpt` at the first batch past every N minutes. |
+| `periodic_checkpointing.train_time_interval_minutes` | `null` | Refresh `last.ckpt` at the first logged step (`experiment_config.log_every_n_steps`) past every N minutes. |
 
 ```yaml
 training:
@@ -68,7 +68,7 @@ training:
     train_time_interval_minutes: 20
 ```
 
-This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmitting-chains) usable for long epochs. Each chain link then resumes from the most recent step rather than the last completed epoch.
+This is what makes [self-resubmitting chains](../start/slurm.md#self-resubmitting-chains) usable for long epochs. Each chain link then resumes from the most recent step rather than the last completed epoch. A job of [`seesawml arc`](../start/arc.md#long-trainings-as-short-jobs) saves `last.ckpt` before it ends, so there it limits what a crash loses.
 
 ## `training.optimizer`
 

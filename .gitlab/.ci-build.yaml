@@ -5,6 +5,7 @@ build-image:
   variables:
     DOCKER_IMAGE: $CI_REGISTRY_IMAGE:latest
     DOCKER_IMAGE_TAG: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    BUILD_ARGS: ""
     STORAGE_DRIVER: vfs
     BUILDAH_FORMAT: docker
     BUILDAH_ISOLATION: chroot
@@ -15,7 +16,7 @@ build-image:
     - dnf -y install skopeo
   script:
     # Commit straight to the registry,
-    - buildah bud -t docker://$DOCKER_IMAGE_TAG .
+    - buildah bud $BUILD_ARGS -t docker://$DOCKER_IMAGE_TAG .
     # Add the latest tag in the registry
     - skopeo copy --src-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" --dest-creds "$CI_REGISTRY_USER:$CI_REGISTRY_PASSWORD" docker://$DOCKER_IMAGE_TAG docker://$DOCKER_IMAGE
   rules:
@@ -35,3 +36,11 @@ build-image:
         - docker/**/*
         - pyproject.toml
         - uv.lock
+
+# The same image with the last PyTorch that runs on GPUs before Turing, such as the V100
+build-legacy-image:
+  extends: build-image
+  variables:
+    DOCKER_IMAGE: $CI_REGISTRY_IMAGE:legacy_latest
+    DOCKER_IMAGE_TAG: $CI_REGISTRY_IMAGE:legacy_$CI_COMMIT_SHORT_SHA
+    BUILD_ARGS: --build-arg CUDA_VERSION=12.6.3 --build-arg TORCH_EXTRA=torch-cu126

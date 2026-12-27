@@ -12,6 +12,7 @@ from mlflow.tracking import MlflowClient
 from omegaconf import OmegaConf
 from seesawml.utils.submit import chain as chain_module
 from seesawml.utils.submit.chain import Chain, ChainRunner, Step, create_mlflow_experiment, freeze_chain, read_chain
+from seesawml.utils.submit.progress import PROGRESS_FILE_VARIABLE, STOP_TIME_VARIABLE, read_progress
 
 _SIZES = """
 command: train
@@ -25,15 +26,17 @@ steps:
 """
 
 
-def _write(tmp_path, text):
-    path = tmp_path / "chain.yaml"
+def _write(config_dir, text):
+    """Write the chain `sizes` and return the config directory."""
+    path = config_dir / "chain_config/sizes.yaml"
+    path.parent.mkdir()
     path.write_text(text)
 
-    return path
+    return config_dir
 
 
 def test_steps_take_the_defaults_and_their_own_overrides(tmp_path):
-    chain = read_chain(_write(tmp_path, _SIZES), "config", ["a=1"])
+    chain = read_chain(_write(tmp_path, _SIZES), "sizes", "config", ["a=1"])
     prepare, part_128, part_192 = chain.steps
 
     assert chain.keep_going
@@ -54,16 +57,16 @@ def test_steps_take_the_defaults_and_their_own_overrides(tmp_path):
 def test_the_worker_can_run_a_chain(tmp_path):
     """A job runs `python -m seesawml.cli`, where importing `seesawml.cli` again would register its commands twice."""
     (tmp_path / "config.yaml").write_text("a: 1")
-    path = _write(tmp_path, "steps: [{name: a, command: scale}, {name: b, command: trian}]")
+    _write(tmp_path, "steps: [{name: a, command: scale}, {name: b, command: trian}]")
 
-    argv = [sys.executable, "-m", "seesawml.cli", "--config-dir", str(tmp_path), "chain", "--steps", str(path)]
+    argv = [sys.executable, "-m", "seesawml.cli", "--config-dir", str(tmp_path), "chain", "--chain", "sizes"]
     result = subprocess.run([*argv, "--dry-run"], capture_output=True, text=True, timeout=120)
 
     assert "Step b has the unknown command 'trian'" in result.stderr
 
 
 def test_the_config_name_of_the_command_line_is_the_default(tmp_path):
-    chain = read_chain(_write(tmp_path, "steps: [{name: a}]"), "from_cli", [])
+    chain = read_chain(_write(tmp_path, "steps: [{name: a}]"), "sizes", "from_cli", [])
 
     assert chain.steps[0].config_name == "from_cli"
 
@@ -75,38 +78,50 @@ def test_the_config_name_of_the_command_line_is_the_default(tmp_path):
         ("step: []\nsteps: [{name: a}]", "unknown key"),
         ("steps: [{name: a, gpu: 1}]", "unknown key"),
         ("steps: [{command: train}]", "no name"),
-        ("steps: [{name: a}, {name: a}]", "not unique"),
+        ("steps: [{name: a}, {name: a}]", "step names .* not unique"),
+        ("{overrides: [experiment_config.run_name=x], steps: [{name: a}, {name: b}]}", "run names .* not unique"),
+        ("steps: [{name: a}, {name: b, overrides: [+experiment_config.run_name=a]}]", "run names .* not unique"),
         ("steps: [{name: a/b}]", "may only hold"),
     ],
 )
 def test_a_wrong_chain_file_raises(tmp_path, text, message):
     with pytest.raises(ValueError, match=message):
-        read_chain(_write(tmp_path, text), "config", [])
+        read_chain(_write(tmp_path, text), "sizes", "config", [])
 
 
 def test_freezing_gives_every_step_its_config(tmp_path, monkeypatch):
     def freeze(config_dir, config_name, overrides, frozen_dir, tag):
         path = frozen_dir / f"{tag}.yaml"
-        config = {"dataset_config": {"sources": [{}, {}]}, "experiment_config": {"run_name": "a"}, "used": overrides}
+        run_name = tag.removeprefix("job_")
+        config = {
+            "dataset_config": {"sources": [{}]},
+            "experiment_config": {"run_name": run_name},
+            "used": overrides,
+        }
         path.write_text(json.dumps(config))
         return path
 
     monkeypatch.setattr(chain_module, "freeze_resolved_config", freeze)
-    chain = read_chain(_write(tmp_path, "steps: [{name: a, vram: 4}, {name: b, command: scale}]"), "part", [])
+    text = "steps: [{name: a, vram: 4}, {name: b, command: scale}, {name: c}]"
+    chain = read_chain(_write(tmp_path, text), "sizes", "part", [])
 
-    paths = freeze_chain(chain, "/configs", tmp_path, "job", "*.hdf5")
+    paths = freeze_chain(chain, "/configs", tmp_path, "job", ["p0.hdf5"])
 
-    assert [path.name for path in paths] == ["job.yaml", "job_a.yaml", "job_b.yaml"]
+    assert [path.name for path in paths] == ["job.yaml", "job_a.yaml", "job_b.yaml", "job_c.yaml"]
     assert "++experiment_config.devices=1" in OmegaConf.load(paths[1]).used
+    # it runs alone, so it gets all GPUs
+    assert "++experiment_config.devices=auto" in OmegaConf.load(paths[3]).used
 
     # the worker reads the staged file like any other chain
-    staged = read_chain(paths[0], "config", [])
-    assert [step.config_name for step in staged.steps] == ["job_a", "job_b"]
+    paths[0].rename(tmp_path / "chain_config/job.yaml")
+    staged = read_chain(tmp_path, "job", "config", [])
+    assert [step.config_name for step in staged.steps] == ["job_a", "job_b", "job_c"]
     assert staged.steps[0].overrides == [
         "++dataset_config.sources.0.data.paths=[*.hdf5]",
-        "++dataset_config.sources.1.data.paths=[*.hdf5]",
         "++experiment_config.run_name=a",
     ]
+    # not a training, so it has no run name
+    assert staged.steps[1].overrides == staged.steps[0].overrides[:1]
     assert staged.steps[0].vram == 4
 
 
@@ -136,9 +151,9 @@ def runner(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
 
-    def build(*steps, keep_going=False):
-        steps = [Step(command="train", config_name="config", **step) for step in steps]
-        return ChainRunner(Chain(steps, keep_going), "/configs", tmp_path / "logs")
+    def build(*steps, keep_going=False, resume=False):
+        steps = [Step(**{"command": "train", "config_name": "config", **step}) for step in steps]
+        return ChainRunner(Chain(steps, keep_going), "/configs", tmp_path / "logs", tmp_path / "progress", resume)
 
     return build
 
@@ -223,3 +238,75 @@ def test_a_terminated_chain_ends_its_steps(runner, tmp_path):
 def test_a_step_that_can_never_fit_raises_before_the_start(runner):
     with pytest.raises(ValueError, match="no GPU has that much free"):
         runner({"name": "a", "vram": 1}, {"name": "b", "vram": 11})
+
+
+def _states(tmp_path):
+    return {path.stem: read_progress(path)["state"] for path in (tmp_path / "progress").glob("*.json")}
+
+
+def test_a_chain_continues_in_the_next_job(runner, tmp_path, monkeypatch):
+    # only a training ends at the stop time and says so
+    code = (
+        "import json, os, pathlib, sys, time; path = pathlib.Path(os.environ['PROGRESS']); "
+        "stop = float(os.environ['STOP']) if sys.argv[2] == 'train' else float('inf'); "
+        "needed = float(sys.argv[1]); saved = json.loads(path.read_text()); "
+        "left = needed - saved.get('ran', 0); wait = min(left, max(stop - time.time(), 0)); time.sleep(wait); "
+        "state = 'stopped' if wait < left else saved['state']; "
+        "path.write_text(json.dumps({'state': state, 'ran': needed - left + wait}))"
+    )
+    code = code.replace("PROGRESS", PROGRESS_FILE_VARIABLE).replace("STOP", STOP_TIME_VARIABLE)
+    monkeypatch.setattr(Step, "argv", lambda self, _: [sys.executable, "-c", code, self.args, self.command])
+    monkeypatch.setattr(chain_module, "_LAST_START_SECONDS", 0.5)
+
+    steps = [
+        {"name": "short", "vram": 5, "args": "0.1"},
+        {"name": "long", "vram": 5, "args": "2.5"},
+        {"name": "test", "vram": 5, "args": "2.5", "command": "test"},
+        {"name": "alone", "args": "0.1"},
+    ]
+
+    monkeypatch.setenv(STOP_TIME_VARIABLE, str(time.time() + 1.5))
+    first = runner(*steps)
+    first.run()
+
+    assert _states(tmp_path) == {"short": "done", "long": "stopped", "test": "waiting", "alone": "waiting"}
+    assert sorted(first.stopped) == ["long", "test"]
+
+    monkeypatch.setenv(STOP_TIME_VARIABLE, str(time.time() + 20))
+    runner(*steps, resume=True).run()
+
+    assert set(_states(tmp_path).values()) == {"done"}
+    # it went on where it was, so both jobs together ran for as long as it needs
+    assert read_progress(tmp_path / "progress" / "long.json")["ran"] == pytest.approx(2.5)
+
+
+def test_no_step_starts_after_a_training_that_ran_out_of_time(runner, tmp_path, monkeypatch):
+    # it stops long before the end of the job when a validation would not fit in any more
+    code = f"import os; open(os.environ['{PROGRESS_FILE_VARIABLE}'], 'w').write('{{\"state\": \"stopped\"}}')"
+    monkeypatch.setattr(Step, "argv", lambda self, _: [sys.executable, "-c", code])
+    monkeypatch.setenv(STOP_TIME_VARIABLE, str(time.time() + 3600))
+    runner({"name": "a"}, {"name": "b"}).run()
+
+    assert _states(tmp_path) == {"a": "stopped", "b": "waiting"}
+
+
+def test_a_failed_step_is_tried_again(runner, tmp_path):
+    with pytest.raises(RuntimeError, match="Failed steps"):
+        runner({"name": "a"}, {"name": "b", "args": "3"}).run()
+
+    assert _states(tmp_path) == {"a": "done", "b": "failed"}
+    (tmp_path / "a").unlink()
+
+    runner({"name": "a"}, {"name": "b"}, resume=True).run()
+
+    assert _states(tmp_path) == {"a": "done", "b": "done"}
+    assert not (tmp_path / "a").exists()
+
+
+def test_a_new_chain_forgets_the_progress_of_the_last_one(runner, tmp_path):
+    runner({"name": "a"}).run()
+    (tmp_path / "a").unlink()
+
+    runner({"name": "a"}).run()
+
+    assert (tmp_path / "a").exists()

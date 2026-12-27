@@ -1,10 +1,13 @@
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import lightning as L
 import pytest
 import torch
-from omegaconf import OmegaConf
+from lightning.pytorch.loops.training_epoch_loop import _TrainingEpochLoop
+from omegaconf import DictConfig, OmegaConf
+from seesawml.training import trainer_utils
 from seesawml.training.trainer_utils import get_trainer
 from torch.utils.data import DataLoader, IterableDataset
 
@@ -33,6 +36,10 @@ class _Module(L.LightningModule):
         # for every validation: the epoch, the training batches done in it, and whether the epoch loop is at its end
         self.validations: list[tuple[int, int, bool]] = []
 
+    def on_train_batch_start(self, batch: torch.Tensor, batch_idx: int) -> None:
+        # with several ranks, Lightning itself calls this before every batch
+        self.trainer.fit_loop.epoch_loop._broadcast_sigterm_tensor()
+
     def training_step(self, batch: torch.Tensor, batch_idx: int) -> torch.Tensor:
         return (self.weight * batch).sum()
 
@@ -49,27 +56,48 @@ class _Module(L.LightningModule):
         return torch.optim.SGD(self.parameters(), lr=0.1)
 
 
-def _fit(val_check_interval: int | None) -> list[tuple[int, int, bool]]:
-    """Fit two epochs of 7 batches with the trainer of `get_trainer` and return its validations."""
-    experiment_conf = OmegaConf.create(
+def _experiment(val_check_interval: int | None, precision: str = "32-true", log_every_n_steps: int = 1) -> DictConfig:
+    return OmegaConf.create(
         {
             "accelerator": "cpu",
             "devices": 1,
-            "precision": "32-true",
-            "log_every_n_steps": 1,
+            "precision": precision,
+            "log_every_n_steps": log_every_n_steps,
             "num_sanity_val_steps": 0,
             "check_eval_n_epoch": 1,
             "val_check_interval": val_check_interval,
             "async_checkpointing": False,
         }
     )
+
+
+def _fit(val_check_interval: int | None, log_every_n_steps: int = 1) -> list[tuple[int, int, bool]]:
+    """Fit two epochs of 7 batches with the trainer of `get_trainer` and return its validations."""
     training_conf = OmegaConf.create({"max_epochs": 2})
+    experiment_conf = _experiment(val_check_interval, log_every_n_steps=log_every_n_steps)
     trainer = get_trainer(experiment_conf, training_conf, experiment_logger=False, callbacks=[])  # type: ignore[arg-type]
 
     module = _Module()
     trainer.fit(module, DataLoader(_Batches(7), batch_size=None), DataLoader(_Batches(2), batch_size=None))
 
     return module.validations
+
+
+@pytest.mark.parametrize(
+    ("precision", "has_bf16", "expected"),
+    [("bf16-mixed", True, "bf16-mixed"), ("bf16-mixed", False, "16-mixed"), ("32-true", False, "32-true")],
+)
+def test_a_gpu_without_bf16_trains_with_16_mixed(
+    monkeypatch: pytest.MonkeyPatch, precision: str, has_bf16: bool, expected: str
+) -> None:
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda including_emulation: has_bf16)
+    monkeypatch.setattr(trainer_utils, "log_device_info", lambda: None)
+    trainer = MagicMock()
+    monkeypatch.setattr(L, "Trainer", trainer)
+
+    get_trainer(_experiment(None, precision), OmegaConf.create({}), False, [])  # type: ignore[arg-type]
+    assert trainer.call_args.kwargs["precision"] == expected
 
 
 def test_without_an_interval_every_epoch_validates_at_its_end() -> None:
@@ -94,3 +122,13 @@ def test_an_interval_on_the_last_batch_validates_once() -> None:
 
 def test_an_interval_longer_than_the_epoch_validates_at_its_end() -> None:
     assert _fit(val_check_interval=10) == [(0, 7, True), (1, 7, True)]
+
+
+def test_the_ranks_ask_for_a_sigterm_only_at_logged_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(
+        _TrainingEpochLoop, "_broadcast_sigterm_tensor", lambda loop: asked.append(loop.trainer.global_step)
+    )
+    _fit(val_check_interval=None, log_every_n_steps=5)
+
+    assert asked == [0, 5, 10]

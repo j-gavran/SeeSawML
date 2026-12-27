@@ -1,5 +1,11 @@
+# CI also builds the legacy image, with the values of an older PyTorch for older GPUs
+ARG CUDA_VERSION=13.3.0
+
 # Use NVIDIA CUDA base image with Python for PyTorch GPU support
-FROM registry.cern.ch/docker.io/nvidia/cuda:13.3.0-base-ubuntu24.04
+FROM registry.cern.ch/docker.io/nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04
+
+# The PyTorch extra of pyproject.toml
+ARG TORCH_EXTRA=torch-cu132
 
 # Set working directory
 WORKDIR /app
@@ -39,7 +45,7 @@ COPY uv.lock .
 # Install the exact versions of uv.lock into the system Python instead of a venv
 RUN UV_PROJECT_ENVIRONMENT=$(python -c "import sys; print(sys.prefix)") \
     uv sync --frozen --no-install-project --no-cache \
-    --extra torch-cu132 --extra f9columnar --extra jupyter --group dev --group docs
+    --extra ${TORCH_EXTRA} --extra f9columnar --extra jupyter --group dev --group docs
 
 # Set Python to run in unbuffered mode
 ENV PYTHONUNBUFFERED=1

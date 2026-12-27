@@ -434,7 +434,7 @@ def log_device_info() -> None:
         else:
             cudnn = "n/a"
 
-        bf16 = "on" if torch.cuda.is_bf16_supported() else "off"
+        bf16 = "on" if torch.cuda.is_bf16_supported(including_emulation=False) else "off"
 
         buffer = io.StringIO()
         console = Console(file=buffer, width=120, no_color=True)

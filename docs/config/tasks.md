@@ -36,7 +36,7 @@ These keys are accepted on every task entry.
 | `task_name` | `null` | Per-instance label. Use this when the same task kind appears more than once (e.g. two `resonance_regression` heads), so checkpoints, logged metrics, and head names stay distinguishable. Defaults to the class's `name` attribute. |
 | `lambda` | `1.0` | Per-task loss weight applied at multi-task aggregation. |
 | `learnable_weight` | `false` | Learn per-task uncertainty weighting, `lambda` stays a factor on top. Supported by `classification`. Adapted from [arxiv:1705.07115](https://arxiv.org/abs/1705.07115). |
-| `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. |
+| `compile` | `false` | Wrap the task's `loss(...)` callable with `torch.compile`. In training, a compiled [backbone](backbone.md#backbone) compiles the losses anyway. |
 | `compile_kwargs` | `{}` | Extra kwargs forwarded to `torch.compile` (e.g. `fullgraph: true`). Ignored unless `compile: true`. |
 | `head` | `null` | Per-task projection head block. See [`head`](#head). When `null`, defaults are used. |
 

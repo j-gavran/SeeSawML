@@ -490,6 +490,9 @@ class StubBackbone(torch.nn.Module):
         self.source_names = ["toy"]
         self.source_name_to_index = {"toy": 0}
 
+    def set_compile_kwargs(self, compile_kwargs: dict[str, Any]) -> None:
+        self.compile_kwargs = compile_kwargs
+
     def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         el = batch.modalities["el"]
         assert el.cu_seqlens is not None

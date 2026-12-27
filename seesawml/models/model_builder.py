@@ -171,3 +171,4 @@ def compile_backbone(backbone: Backbone, compile_kwargs: dict[str, Any], recompi
 
     logger.info(f"Compiling backbone with torch.compile (kwargs={compile_kwargs}).")
     backbone.compile(**compile_kwargs)
+    backbone.set_compile_kwargs(compile_kwargs)

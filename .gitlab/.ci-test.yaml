@@ -76,6 +76,7 @@ test:
         - tests/training/test_losses.py
         - tests/training/test_tune.py
         - tests/training/test_tuning.py
+        - tests/training/test_walltime.py
         - tests/training/test_z_per_class.py
         # dataset tests
         - tests/dataset/test_label_processor.py
@@ -96,6 +97,7 @@ test:
         # submit tests
         - tests/submit/test_arc_handler.py
         - tests/submit/test_arc_submit.py
+        - tests/submit/test_arc_submitter.py
         - tests/submit/test_chain.py
         # utils tests
         - tests/utils/test_first_time_setup.py
