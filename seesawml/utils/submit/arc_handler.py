@@ -42,6 +42,12 @@ class WorkerSpec:
     progress_line: str = "PROGRESS"
     # the first words of the line in which a job says that its node cannot run it
     broken_line: str = "BROKEN NODE"
+    # the file in which it names the node
+    broken_name: str = "broken_nodes"
+    # the first words of the line in which it says that it waits for the next job, to keep that away from the node
+    holding_line: str = "HOLDING NODE"
+    # how long it waits, the site first has to stage the files of the next job
+    holding_seconds: int = 1200
 
 
 class ArcHandler:
@@ -261,8 +267,12 @@ echo "Job ends at: $(date -d "@${{JOB_END}}")"
 echo "CUDA_VISIBLE_DEVICES: ${{CUDA_VISIBLE_DEVICES:-<none>}}"
 ls -la
 
+{self._leave_node_block()}
+
 if [ ! -x "${{APPTAINER}}" ]; then
     echo "{self.worker_spec.broken_line}: ${{APPTAINER}} is missing, CVMFS is not mounted on $(hostname)"
+    hostname -s > {self.worker_spec.broken_name}
+    leave_node
     exit 1
 fi
 if [ ! -f "${{IMAGE}}" ]; then
@@ -349,6 +359,10 @@ echo "Payload exit code: ${{RC}}"
 kill "${{PRINTER}}"
 print_progress
 
+if [ -f {self.worker_spec.broken_name} ]; then
+    leave_node
+fi
+
 cp "{self._tag}.yaml" output/ 2> /dev/null
 echo "Creating the results archive..."
 tar -I "gzip -1" -cf {self.worker_spec.compiled_name}.tar.gz {self.worker_spec.compiled_name}
@@ -362,6 +376,48 @@ exit ${{RC}}
         logger.info(f"Created worker file {worker_file}")
 
         return worker_file
+
+    def _leave_node_block(self) -> str:
+        """Bash for a job on a broken node, which is always free and would get the next job as well.
+
+        Slurm can keep a waiting job away from a node, but ARC has no option for it. So the job on the broken node stays
+        until the next one with its name is in the queue, and does it for that one. The next one can also start at once,
+        and its node can be broken too. Then the first one still stays, until a job waits or has run for 3 minutes.
+        """
+        interval = 10
+        return f"""excluded_nodes() {{
+    scontrol show job "$1" | grep -oP 'ExcNodeList=\\K[^(\\s]\\S*'
+}}
+
+leave_node() {{
+    if ! command -v scontrol > /dev/null; then
+        echo "There is no scontrol here, the next job can get this node again"
+        return
+    fi
+
+    # with the nodes that this job was kept away from itself
+    NODES=$( (cat {self.worker_spec.broken_name}; excluded_nodes "${{SLURM_JOB_ID}}") | paste -sd,)
+    echo "{self.worker_spec.holding_line} until the next job is kept away from ${{NODES}}"
+
+    # under another name, so that this one is not taken for the next one
+    scontrol update JobId="${{SLURM_JOB_ID}}" JobName="broken_${{SLURM_JOB_NAME}}"
+    QUEUE=(squeue --noheader --user="$(id -un)" --name="${{SLURM_JOB_NAME}}")
+
+    for _ in $(seq {self.worker_spec.holding_seconds // interval}); do
+        for NEXT in $("${{QUEUE[@]}}" --states=PENDING --format=%i); do
+            ALL=$( (echo "${{NODES}}"; excluded_nodes "${{NEXT}}") | paste -sd,)
+            if scontrol update JobId="${{NEXT}}" ExcNodeList="${{ALL}}"; then
+                echo "Kept job ${{NEXT}} away from ${{ALL}}"
+                return
+            fi
+        done
+        if "${{QUEUE[@]}}" --states=RUNNING --format=%M | grep -qE '^([3-9]|[1-9][0-9]):|:..:'; then
+            echo "The next job has a node that works"
+            return
+        fi
+        sleep {interval}
+    done
+}}"""
 
     def _nproc_block(self) -> str:
         """Bash that counts the GPUs the batch system really gave us.

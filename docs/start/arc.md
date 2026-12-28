@@ -214,9 +214,14 @@ There is no command for the download. The results of every job come back when it
 the site.
 
 !!! note "Broken nodes"
-    ARC has no option to leave out a node. A job first checks that its GPUs work. If they do not, it ends with the line
-    `BROKEN NODE` in `run.out` and is sent again after 10 minutes, without counting as a failure. A broken node is
-    always free, so the next job can get it as well: report it to the support of the site.
+    ARC has no option to leave out a node, and a broken one is always free, so it would get one job after another. A
+    job therefore first checks its GPUs. If they do not work, it writes `BROKEN NODE` into `run.out`, and the next job
+    is sent at once. The first one waits until that is in the queue, keeps it away from the node with
+    `scontrol update ExcNodeList`, and ends. This takes a few minutes, at most 20, and does not count as a failure.
+    The next job is sent only after 10 minutes, and can get the same node again, if the site has no `scontrol` or if no
+    `seesawml arc track` runs at that time. After three broken nodes in a row it also waits 10 minutes, because then
+    it is more likely the image that does not work.
+    Report such a node to the support of the site.
 
 `$ANALYSIS_ML_OUTPUT_DIR/arc/<tag>` holds everything:
 

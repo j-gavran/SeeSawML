@@ -1,5 +1,6 @@
 import dataclasses
 import os
+import re
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -18,9 +19,17 @@ from seesawml.training.batch import model_inputs
 from seesawml.utils.logging import logger
 
 
-def sample_name(path: str) -> str:
-    """The sample of a file: its name up to the first dot."""
-    return os.path.basename(path).split(".")[0]
+def sample_name(path: str, pattern: str | None = None) -> str:
+    """The sample of a file: its name up to the first dot, or the group of the regular expression `pattern` in it."""
+    name = os.path.basename(path)
+    if pattern is None:
+        return name.split(".")[0]
+
+    match = re.search(pattern, name)
+    if match is None or not match.group(1):
+        raise ValueError(f"analysis_config.plot.sample_pattern {pattern!r} finds no sample in {name!r}.")
+
+    return match.group(1)
 
 
 def _check_fields(arrays: ak.Array, fields: list[str], processor: str) -> None:
@@ -855,8 +864,9 @@ class FakeFactorProcessor(Processor):
 
         self.loose_type = int(loose_type)
 
-        # the graph fills this from `global_attributes`, the attribute must exist
+        # the graph fills these from `global_attributes`, the attributes must exist
         self.inference_server: InferenceServer | None = None
+        self.sample_pattern: str | None = None
 
         models: dict[str, str] = {}
         for flavour, fake_factor in self.fake_factors.items():
@@ -916,7 +926,7 @@ class FakeFactorProcessor(Processor):
         return base
 
     def run(self, arrays: ak.Array) -> dict[str, ak.Array]:
-        sample = sample_name(self.reports["file"])
+        sample = sample_name(self.reports["file"], self.sample_pattern)
         is_data = sample.lower().startswith("data")
 
         product = np.ones(len(arrays))

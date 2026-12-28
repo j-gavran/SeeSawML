@@ -141,6 +141,7 @@ class PlotSettings:
         combine: bool = False,
         combined_com: float | str | None = None,
         meta_groups: list[str] | None = None,
+        sample_pattern: str | None = None,
         sample_datasets: dict[str, list[str]] | None = None,
         sample_labels: dict[str, str] | None = None,
         sample_colors: dict[str, str] | None = None,
@@ -193,6 +194,22 @@ class PlotSettings:
         # the centre-of-mass label of the `combined/` plots, for example `13+13.6`
         self.combined_com = None if combined_com is None else str(combined_com)
         self.meta_groups = [str(group) for group in meta_groups or []]
+
+        self.sample_pattern = None if sample_pattern is None else str(sample_pattern)
+        if self.sample_pattern is not None:
+            try:
+                n_groups = re.compile(self.sample_pattern).groups
+            except re.error as error:
+                raise ValueError(
+                    f"analysis_config.plot.sample_pattern {self.sample_pattern!r} is not a regular expression: {error}."
+                ) from error
+
+            if n_groups != 1:
+                raise ValueError(
+                    f"analysis_config.plot.sample_pattern is {self.sample_pattern!r}, "
+                    "give it one group (...) for the sample."
+                )
+
         self.per_signal_plots = bool(per_signal_plots)
         self.plot_sb = bool(plot_sb)
         self.plot_z = bool(plot_z)
@@ -479,6 +496,9 @@ class ObservableHistograms(HistogramProcessor):
         self.meta_groups = list(meta_groups or [])
         self.blind_regions = list(blind_regions or [])
 
+        # the graph fills this from `global_attributes`, the attribute must exist
+        self.sample_pattern: str | None = None
+
         for group in [*groups, *self.meta_groups]:
             for region in regions:
                 for name, base_conf in observables.items():
@@ -596,7 +616,7 @@ class ObservableHistograms(HistogramProcessor):
 
         arrays_rest = arrays[rest]
         if self.classes is None:
-            self._fill(sample_name(self.reports["file"]), arrays_rest)
+            self._fill(sample_name(self.reports["file"], self.sample_pattern), arrays_rest)
         else:
             y = ak.to_numpy(arrays_rest["y"])
             for label, group in self.classes.items():
@@ -1180,6 +1200,7 @@ def make_graph(
     source: SourceConfig,
     processors: list[Processor],
     server: InferenceServer | None,
+    sample_pattern: str | None,
 ) -> ProcessorsGraph:
     """The training processors of `source`, followed by `processors` in one chain."""
     graph = builder.processors_graph(source)
@@ -1193,18 +1214,19 @@ def make_graph(
         graph.connect([(last, processor.name)])
         last = processor.name
 
-    if server is not None:
-        graph.global_attributes = {"inference_server": server}
+    graph.global_attributes = {"inference_server": server, "sample_pattern": sample_pattern}
 
     return graph
 
 
-def plot_groups(source: SourceConfig, files: list[str]) -> tuple[list[str], dict[int, str] | None]:
+def plot_groups(
+    source: SourceConfig, files: list[str], sample_pattern: str | None
+) -> tuple[list[str], dict[int, str] | None]:
     """The groups of the plots and, for piles, the group of each class `y`."""
     if source.data.reader != "piles":
         groups = []
         for path in files:
-            sample = sample_name(path)
+            sample = sample_name(path, sample_pattern)
             if sample not in groups:
                 groups.append(sample)
 
@@ -1589,7 +1611,7 @@ def plot_source(
         source.data.stage_paths = None
 
     files = source.data.paths_for_stage()
-    groups, classes = plot_groups(source, files)
+    groups, classes = plot_groups(source, files, settings.sample_pattern)
 
     fields = settings.fields
     if classes is not None:
@@ -1614,7 +1636,7 @@ def plot_source(
         )
     )
 
-    graph = make_graph(builder, source, processors, server)
+    graph = make_graph(builder, source, processors, server, settings.sample_pattern)
 
     loader_kwargs: dict[str, Any] = {}
     if resolve_num_workers(source.data.num_workers, world_size=1) > 0:

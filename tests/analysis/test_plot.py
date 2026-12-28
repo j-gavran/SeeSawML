@@ -44,6 +44,7 @@ from seesawml.analysis.plot import (
     user_processors,
     z_scale,
 )
+from seesawml.analysis.processors import sample_name
 from seesawml.models.tasks.classification import ClassificationTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
@@ -197,6 +198,24 @@ def _expected_sum(group: str, observable: str, low_met: float | None = None) -> 
             total_sq += entries * weight**2
 
     return total, total_sq
+
+
+def test_sample_pattern_finds_the_sample_in_a_long_file_name(ntuples: Path, results_dir: Path) -> None:
+    (ntuples / "SLT" / "ttZ.Nominal.root").rename(ntuples / "SLT" / "user.name.v1.ttZ_processed.root")
+    (ntuples / "SLT" / "data.Nominal.root").rename(ntuples / "SLT" / "user.name.v1.data.root")
+
+    data = {**_root_data(ntuples), "paths": [str(ntuples / "SLT" / "user.*.root")]}
+    _run(_config(_plot_config(inputs={"toy": _input(data)}, sample_pattern=r"\.(\w+?)(?:_processed)?\.root$")))
+
+    store = load_pickle(str(results_dir / "plots" / "test" / "all" / "toy" / "hists.p"))
+    assert sorted(store) == ["data", "ttZ"]
+    assert store["ttZ"]["all"]["nominal"]["met"].sum(flow=True).value == 3.25
+
+
+@pytest.mark.parametrize("pattern", [r"\.(\w+)\.hdf5$", r"\.(\w+)?\.root$"])
+def test_sample_pattern_without_a_sample_raises(pattern: str) -> None:
+    with pytest.raises(ValueError, match=r"finds no sample in 'user\.\.root'"):
+        sample_name("ntuples/user..root", pattern)
 
 
 @pytest.mark.parametrize("num_workers", [0, 2])
@@ -666,12 +685,20 @@ FAKE_NTUPLES: dict[str, dict[str, list[Any]]] = {
 }
 
 
-@pytest.mark.parametrize("num_workers", [0, 2])
+@pytest.mark.parametrize(
+    ("num_workers", "prefix", "sample_pattern"),
+    [(0, "", None), (2, "", None), (2, "user.name.v1.", r"\.v1\.(\w+)\.")],
+)
 def test_the_fake_factor_models_run_on_the_server_of_the_plot(
-    tmp_path: Path, results_dir: Path, monkeypatch: pytest.MonkeyPatch, num_workers: int
+    tmp_path: Path,
+    results_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    num_workers: int,
+    prefix: str,
+    sample_pattern: str | None,
 ) -> None:
     for name, columns in FAKE_NTUPLES.items():
-        with uproot.recreate(tmp_path / name) as handle:
+        with uproot.recreate(tmp_path / f"{prefix}{name}") as handle:
             handle["physics"] = {
                 "eventNumber": np.arange(len(columns["met"]), dtype=np.int64),
                 "eventWeight": np.array(columns["eventWeight"], dtype=np.float64),
@@ -713,6 +740,7 @@ def test_the_fake_factor_models_run_on_the_server_of_the_plot(
         processors=processors,
         meta_groups=["fakes"],
         extra_fields=["el_type"],
+        sample_pattern=sample_pattern,
     )
 
     # no classifier: the server starts for the fake-factor model alone
@@ -1033,6 +1061,8 @@ def test_user_processors_must_be_one_chain() -> None:
         ({"region_histograms": {"all": {"met": {"var_name": "el_pt"}}}}, "`var_name` cannot change"),
         ({"region_histograms": {"all": {"met": {"edges": [0.0, 10.0]}}}}, "are not PlotConfig fields"),
         ({"region_histograms": {"all": {"met": {"hist_bins": 5, "hist_range": None}}}}, "give `hist_edges`"),
+        ({"sample_pattern": r"\w+\.root$"}, "one group"),
+        ({"sample_pattern": r"(\w+\.root$"}, "sample_pattern .* is not a regular expression"),
         ({"draw_workers": 0}, "draw_workers is 0"),
         ({"draw_workers": -2}, "draw_workers is -2"),
     ],

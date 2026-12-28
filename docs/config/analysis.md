@@ -265,7 +265,8 @@ quote a name with a placeholder there: `["signal_{mass}"]`.
 The groups are the entries of the stacked plots:
 
 - From ROOT files and the other file readers, a group is a sample: the file name up to the first dot. So
-  `ttZ.Nominal.root` gives the group `ttZ`, and the same sample in two directories is one group.
+  `ttZ.Nominal.root` gives the group `ttZ`, and the same sample in two directories is one group. For other file names
+  set `sample_pattern`.
 - From piles, a group is a class of the pile metadata, split by `y`. The piles mix all the samples.
 
 A group with no events gets no entry. A group whose name starts with `data` is drawn as data. A meta group of
@@ -275,6 +276,7 @@ A group with no events gets no entry. A group whose name starts with `data` is d
 
 | Key | Default | Description |
 |-----|---------|-------------|
+| `sample_pattern` | `null` | A regular expression with one group, the sample in the file name. For example `'\.(\w+)\.root$'` gives `ttZ` for `user.name.v1.ttZ.root`. `null` takes the file name up to the first dot. |
 | `sample_datasets` | `null` | Merge groups into one entry: `{entry: [group, ...]}`. Only the listed groups are drawn. An entry sums the groups of it that an input has, so a group that one input lacks, such as a sample of only one run, does not hide the entry. `null` draws each group as its own entry. For piles, keep `null` or list the class names. |
 | `plot_signals` | `null` | The groups that are drawn as signals, for example `signal_500`. A signal group is drawn on its own and not in its `sample_datasets` entry. |
 | `histogram_signals` | `null` | The signals of the pages of one histogram, in place of `plot_signals`: `{histogram: [signal, ...]}`. Use it when each signal has its own score, for example `classification_corrected_log_ratio_m{mass}: ["signal_{mass}"]` with [Copies for each value](#copies-for-each-value). A page shows no signal of other pages, so a signal is never stacked with the backgrounds. An entry set to `null` is dropped, as in [Histograms](#histograms). |

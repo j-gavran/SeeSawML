@@ -1,4 +1,5 @@
 import argparse
+import re
 import shutil
 import subprocess
 
@@ -223,6 +224,25 @@ def test_payload_installs_the_wheel_and_picks_a_launcher():
     assert "setup.sh" not in payload
 
 
+def test_payload_names_a_node_whose_gpus_do_not_work(tmp_path):
+    for name, script in (
+        ("uv", ""),
+        ("python", 'case "$2" in *torch.empty*) exit 1 ;; esac'),
+        ("hostname", "echo gwn09"),
+    ):
+        (tmp_path / name).write_text(f"#!/bin/bash\n{script}\n")
+        (tmp_path / name).chmod(0o755)
+
+    payload = _build_payload("train", "job", ["seesawml-1.0-py3-none-any.whl"], [])
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    result = subprocess.run(["bash", "-c", payload], cwd=tmp_path, capture_output=True, text=True, env=env)
+
+    # the worker script reads the file, and the command never runs
+    assert (tmp_path / WorkerSpec.broken_name).read_text() == "gwn09\n"
+    assert WorkerSpec.broken_line in result.stdout
+    assert result.returncode == 1 and "Running seesawml" not in result.stdout
+
+
 def test_payload_installs_the_plugin_wheels_with_seesawml():
     payload = _build_payload("plot", "job", ["seesawml-1.0-py3-none-any.whl", "nnsf-0.1.0-py3-none-any.whl"], [])
 
@@ -337,7 +357,7 @@ def test_every_fold_is_a_training_with_its_own_jobs(tmp_path, monkeypatch):
         "  sources: [{data: {folds_path: 'fold_{fold}.p*.hdf5'}}]\n"
         "  k_folding: {current_fold: 0, n_folds: 3}\n"
         "features_config: {}\ntasks_config: {}\ntrackers_config: {}\ntraining_config: {}\nbackbone_config: {}\n"
-        "experiment_config: {run_name: cv}\n"
+        "experiment_config: {run_name: cross_validation}\n"
     )
     monkeypatch.setattr(ArcHandler, "build_wheel", lambda self, source_dir: tmp_path / "seesawml.whl")
     monkeypatch.setattr(arc_submit, "rucio_file_names", lambda did: [f"fold_{fold}.p0.hdf5" for fold in range(3)])
@@ -348,12 +368,17 @@ def test_every_fold_is_a_training_with_its_own_jobs(tmp_path, monkeypatch):
     settings = argparse.Namespace(config_dir=str(tmp_path), config_name="config", overrides=[])
     _submit(ArcSubmitter(tmp_path / "arc"), parser.parse_args(argv, settings))
 
+    job_names = set()
     for fold in range(3):
-        name = f"cv_fold{fold}"
+        name = f"cross_validation_fold{fold}"
         batch = tmp_path / "arc" / name / "batch"
         cfg = OmegaConf.load(batch / f"{name}.yaml")
         assert (cfg.dataset_config.k_folding.current_fold, cfg.experiment_config.run_name) == (fold, name)
         assert f"--config-name {name} train " in (batch / f"arc_payload_{name}.sh").read_text()
+        # ARC keeps 15 characters, and a job on a broken node finds its next one by the name
+        job_names.add(re.search(r'\(jobname="(.*)"\)', (batch / f"{name}.xrsl").read_text()).group(1)[:15])
+
+    assert len(job_names) == 3
 
 
 @pytest.mark.parametrize(

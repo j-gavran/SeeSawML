@@ -40,6 +40,8 @@ class SubmitSpec:
     retry_seconds: int = 600
     # how many times in a row a job without progress is sent again
     max_resubmit: int = 2
+    # after so many broken nodes in a row it is more likely the image than the nodes
+    max_broken: int = 3
 
     # how much of the output of a failed job goes into the log
     last_lines: int = 40
@@ -59,8 +61,10 @@ class JobSeries:
     since: float = 0.0  # when `state` last changed, in seconds since the epoch
     job: int = 1  # which of the `jobs` it is at, the same one when a job is sent again
     tries: int = 0  # how many jobs in a row ended without progress
+    broken: int = 0  # how many jobs in a row made way on a broken node
     submitted: int = 0  # how many jobs were sent, with those that were sent again
     job_id: str = ""  # address of the job on the site, empty without one
+    held: list[str] = field(default_factory=list)  # addresses of the jobs that still wait on broken nodes
     send_after: float = 0.0  # no job is sent before this time, in seconds since the epoch
     progress: dict[str, dict[str, Any]] = field(default_factory=dict)  # of the last results, keyed by training
 
@@ -276,12 +280,16 @@ class ArcSubmitter:
 
     def query(self, all_series: list[JobSeries]) -> dict[str, str]:
         """The state of every job, keyed by its id. It also reads what the running jobs print."""
-        ids = [series.job_id for series in all_series if series.job_id]
+        ids: list[str] = []
+        for series in all_series:
+            ids += [job_id for job_id in (series.job_id, *series.held) if job_id]
+
         if not ids:
             return {}
 
         output = self._run_arc(["arcstat", "-J", "-j", str(self.joblist), *ids])
-        states = {job["id"]: job["state"] for job in json.loads(output)["jobs"]}
+        # its warnings come first, such as the one about a job that was ended by hand
+        states = {job["id"]: job["state"] for job in json.loads(output[output.index("{") :])["jobs"]}
 
         for series in all_series:
             if states.get(series.job_id) == "Running":
@@ -289,6 +297,8 @@ class ArcSubmitter:
                 with contextlib.suppress(RuntimeError):
                     printed = self._run_arc(["arccat", "-j", str(self.joblist), series.job_id])
                     self._printed[series.tag] = read_printed_progress(printed, self.worker_spec.progress_line)
+                    if self.worker_spec.holding_line in printed:
+                        states[series.job_id] = "Holding"
 
         return states
 
@@ -363,6 +373,9 @@ class ArcSubmitter:
         else:
             series.tries = 0
 
+        if has_started:
+            series.broken = 0
+
         if progress is not None:
             series.progress = progress
             # only a training and a chain write their progress, for any other command it is enough to end well
@@ -386,8 +399,12 @@ class ArcSubmitter:
             self.close(series, "failed" if arc_state == "Failed" else "out of time")
 
         if is_complete:
-            with contextlib.suppress(RuntimeError):
-                self._run_arc(["arcclean", "-j", str(self.joblist), job_id])
+            self._clean_job(job_id)
+
+    def _clean_job(self, job_id: str) -> None:
+        """Remove an ended job from the site, which does it itself after some days."""
+        with contextlib.suppress(RuntimeError):
+            self._run_arc(["arcclean", "-j", str(self.joblist), job_id])
 
     def close(self, series: JobSeries, state: str) -> None:
         """End a series and unpack its results."""
@@ -433,16 +450,51 @@ class ArcSubmitter:
         states = self.query(open_series)
 
         for series in open_series:
+            held: list[str] = []
+            for job_id in series.held:
+                if states.get(job_id) in self.submit_spec.ended_states:
+                    self._clean_job(job_id)
+                elif job_id in states:
+                    # one that was ended by hand has no state
+                    held.append(job_id)
+
+            series.held = held
+
             # one that fails must not hold up the others
             try:
                 self._update_one(series, states.get(series.job_id))
             except RuntimeError as error:
                 self._warn(f"{series.tag}: {error}")
 
+    def _leave_broken_node(self, series: JobSeries) -> None:
+        """Make way for the next job. The one on the broken node waits for it, keeps it away from there and ends."""
+        printed = self._run_arc(["arccat", "-j", str(self.joblist), series.job_id])
+        for line in printed.splitlines():
+            if self.worker_spec.broken_line in line:
+                logger.warning(f"{series.tag}: {line}")
+
+        # it is not fetched, and nothing else names the node
+        job_dir = self.directory / series.tag / f"job_{series.submitted}"
+        job_dir.mkdir(exist_ok=True)
+        (job_dir / "run.out").write_text(printed)
+
+        series.broken += 1
+        if series.broken >= self.submit_spec.max_broken:
+            retry_seconds = self.submit_spec.retry_seconds
+            series.send_after = time.time() + retry_seconds
+            logger.warning(
+                f"{series.tag}: {series.broken} broken nodes in a row, sending it again in {retry_seconds // 60} minutes."
+            )
+
+        series.held.append(series.job_id)
+        series.job_id = ""
+        self._printed.pop(series.tag, None)
+        self._set_state(series, "waiting")
+
     def _update_one(self, series: JobSeries, arc_state: str | None) -> None:
         if self._killed_file(series.tag).exists():
             # the process that wrote the file could not end a job that this one had only just sent
-            self._kill_job(series)
+            self._kill_jobs(series)
             self._set_state(series, "killed")
             return None
 
@@ -455,6 +507,8 @@ class ArcSubmitter:
 
         if arc_state in self.submit_spec.ended_states:
             self.end_job(series, arc_state)
+        elif arc_state == "Holding":
+            self._leave_broken_node(series)
         elif arc_state is not None and arc_state.lower() != series.state:
             self._set_state(series, arc_state.lower())
             logger.info(f"{series.tag}: job {series.job}/{series.jobs} is {series.state}.")
@@ -504,26 +558,35 @@ class ArcSubmitter:
 
         if not series.is_open:
             series.tries = 0
+            series.broken = 0
             series.job_id = ""
             self._set_state(series, "waiting")
 
         self.save(series)
 
-    def _kill_job(self, series: JobSeries) -> None:
-        """End the job of a series. One that the site no longer has does not run either."""
-        if series.job_id:
+    def _kill_jobs(self, series: JobSeries) -> None:
+        """End the jobs of a series. One that the site no longer has does not run either."""
+        errors: list[str] = []
+        for job_id in (series.job_id, *series.held):
+            if not job_id:
+                continue
+
             try:
-                self._run_arc(["arckill", "-j", str(self.joblist), series.job_id])
+                self._run_arc(["arckill", "-j", str(self.joblist), job_id])
             except RuntimeError as error:
                 if "Job not found" not in str(error):
-                    raise
+                    errors.append(str(error))
+
+        if errors:
+            raise RuntimeError("\n".join(errors))
 
         series.job_id = ""
+        series.held = []
 
     def kill(self, series: JobSeries) -> None:
-        """End a series and its job. A process that tracks it finds the file and sends nothing more."""
+        """End a series and its jobs. A process that tracks it finds the file and sends nothing more."""
         self._killed_file(series.tag).touch()
-        self._kill_job(series)
+        self._kill_jobs(series)
         self.close(series, "killed")
 
     def clean(self, series: JobSeries) -> None:

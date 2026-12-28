@@ -322,6 +322,69 @@ def test_the_command_runs_on_every_node(run_job, tmp_path):
     assert [line for line in result.stdout.splitlines() if line.startswith("node ")] == ["node 0", "node 1"]
 
 
+@pytest.fixture
+def slurm(tmp_path):
+    """Fake Slurm commands. A file for every state holds what `squeue` prints, one answer in a line."""
+
+    def write(pending, running):
+        commands = {
+            "scontrol": f"""echo "$@" >> {tmp_path}/scontrol.log
+case "$*" in "show job 8") echo "  ExcNodeList=gwn04" ;; "show job 12") echo "  ExcNodeList=gwn[01-02]" ;; esac""",
+            "squeue": f"""case "$*" in *PENDING*) F=pending ;; *) F=running ;; esac
+head -n 1 {tmp_path}/$F; sed -i 1d {tmp_path}/$F""",
+            "sleep": "true",
+        }
+        for name, script in commands.items():
+            path = tmp_path / "bin" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"#!/bin/bash\n{script}\n")
+            path.chmod(0o755)
+
+        (tmp_path / "pending").write_text("\n".join(pending))
+        (tmp_path / "running").write_text("\n".join(running))
+        (tmp_path / "scontrol.log").write_text("")
+
+        return {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "SLURM_JOB_ID": "8", "SLURM_JOB_NAME": "job"}
+
+    return write
+
+
+def test_a_job_on_a_broken_node_keeps_the_next_one_away_from_it(run_job, slurm, tmp_path):
+    # the first one starts at once and also gets a broken node, so there is another one
+    env = slurm(pending=["", "", "", "12"], running=["", "0:05", "1:30", ""])
+    _, result = run_job("broken", "echo gwn09 >> broken_nodes; exit 1", **env)
+
+    assert result.returncode == 1
+    assert f"{WorkerSpec.holding_line} until the next job is kept away from gwn09,gwn04" in result.stdout
+    updates = [line for line in (tmp_path / "scontrol.log").read_text().splitlines() if line.startswith("update")]
+    assert updates == ["update JobId=8 JobName=broken_job", "update JobId=12 ExcNodeList=gwn09,gwn04,gwn[01-02]"]
+
+
+def test_a_job_leaves_its_broken_node_when_the_next_one_works(run_job, slurm, tmp_path):
+    env = slurm(pending=[], running=["", "0:05", "2:59", "3:01"])
+    _, result = run_job("broken", "echo gwn09 >> broken_nodes; exit 1", **env)
+
+    assert "The next job has a node that works" in result.stdout
+    assert "JobId=12" not in (tmp_path / "scontrol.log").read_text()
+
+
+def test_a_job_without_cvmfs_also_keeps_the_next_one_away(run_job, slurm, tmp_path):
+    (tmp_path / "apptainer").unlink()
+    _, result = run_job("broken", "echo started", **slurm(pending=["12"], running=[]))
+
+    assert result.returncode == 1 and "started" not in result.stdout.splitlines()
+    assert WorkerSpec.broken_line in result.stdout
+    assert "update JobId=12 ExcNodeList=" in (tmp_path / "scontrol.log").read_text()
+
+
+@pytest.mark.skipif(shutil.which("scontrol", path="/usr/bin:/bin") is not None, reason="This machine has Slurm.")
+def test_a_job_leaves_a_broken_node_at_once_without_slurm(run_job):
+    _, result = run_job("broken", "echo gwn09 >> broken_nodes; exit 1")
+
+    assert WorkerSpec.holding_line not in result.stdout
+    assert "no scontrol" in result.stdout
+
+
 def test_the_command_stops_before_the_job_ends(run_job):
     end = int(time.time()) + 152
     session, result = run_job("late", "echo $SEESAWML_STOP_TIME > output/stop; sleep 30", SLURM_JOB_END_TIME=str(end))

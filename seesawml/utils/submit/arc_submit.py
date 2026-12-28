@@ -10,7 +10,7 @@ from omegaconf import DictConfig, ListConfig
 from rich.console import Console
 
 from seesawml.commands import Command
-from seesawml.utils.helpers import load_config
+from seesawml.utils.helpers import TmpStager, load_config
 from seesawml.utils.k_folding import KFolding, fold_run_name
 from seesawml.utils.logging import logger
 from seesawml.utils.rucio_utils import run_rucio
@@ -277,6 +277,8 @@ def _build_payload(subcommand: str, tag: str, wheel_names: list[str], runtime_ov
     command += (
         'if ! python -c "import torch; [torch.empty(1, device=i) for i in range(${SEESAWML_NPROC})]"; then\n'
         f'    echo "{WorkerSpec.broken_line}: the GPUs of $(hostname) do not work"\n'
+        # several nodes share the directory
+        f"    hostname -s >> {WorkerSpec.broken_name}\n"
         "    exit 1\n"
         "fi\n\n"
     )
@@ -451,7 +453,8 @@ def _write_job(
     gpu_type = _GPU_TYPES[args.gpu_type]
     slots = args.cpus or gpu_type.slots[args.gpus]
 
-    handler["jobname"] = tag
+    # Slurm gets only the first 15 characters, and a job on a broken node finds its next one by the name
+    handler["jobname"] = f"{TmpStager.make_tag(tag, 6)}_{tag}"
     handler["queue"] = "gpu" if args.gpus > 0 else "cpu"
     handler["count"] = slots * args.nodes
     handler["countpernode"] = slots
