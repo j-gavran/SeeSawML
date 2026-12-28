@@ -13,6 +13,7 @@ class RemoteFile:
     url: str
     relative_path: str
     size: int | None = None
+    checksum: str | None = None  # as `algorithm:hex digits`
 
 
 def open_url(
@@ -78,6 +79,7 @@ class ZenodoSource(Source):
                     url=entry["links"]["self"],
                     relative_path=self._relative_path(entry["key"]),
                     size=int(entry["size"]),
+                    checksum=entry["checksum"],
                 )
             )
 
@@ -85,35 +87,38 @@ class ZenodoSource(Source):
 
 
 class CernOpenDataSource(Source):
-    """Files of one CERN Open Data record, fetched over HTTPS instead of XRootD."""
+    """Files of one CERN Open Data record, fetched over XRootD because HTTPS can be very slow there."""
 
     API_URL = "https://opendata.cern.ch/api/records"
-    EOS_URL = "https://opendata.cern.ch/eos/"
 
-    def __init__(self, record_id: int, prefix: str = "") -> None:
+    def __init__(self, record_id: int | str, prefix: str = "") -> None:
         super().__init__(prefix)
-        self.record_id = int(record_id)
+        # newer records have a name such as `atlas-160006`
+        self.record_id = str(record_id)
 
     def describe(self) -> str:
         return f"cern-opendata:{self.record_id}"
 
     def list_files(self) -> list[RemoteFile]:
-        record = fetch_json(f"{self.API_URL}/{self.record_id}")
+        metadata = fetch_json(f"{self.API_URL}/{self.record_id}")["metadata"]
 
-        entries = record["metadata"].get("files", [])
+        # a record lists its files directly or, when it has many, in file indices
+        entries = list(metadata.get("files", []))
+        for index in metadata.get("_file_indices", []):
+            entries.extend(index["files"])
+
         if not entries:
-            raise ValueError(f"CERN Open Data record {self.record_id} lists no files directly, only file indices. ")
+            raise ValueError(f"CERN Open Data record {self.record_id} lists no files.")
 
         files = []
         for entry in entries:
-            # the portal publishes XRootD URIs, root://eospublic.cern.ch//eos/..., and serves the
-            # same EOS path over HTTPS below opendata.cern.ch/eos/
-            eos_path = entry["uri"].split("//eos/", 1)[1]
             files.append(
                 RemoteFile(
-                    url=self.EOS_URL + eos_path,
-                    relative_path=self._relative_path(entry["key"]),
+                    url=entry["uri"],
+                    # in a file index `key` is not the name of the file, `filename` is
+                    relative_path=self._relative_path(entry.get("filename", entry["key"])),
                     size=int(entry["size"]),
+                    checksum=entry["checksum"],
                 )
             )
 
@@ -154,6 +159,10 @@ class HuggingFaceSource(Source):
             if self.path:
                 name = entry.path[len(self.path) + 1 :]
 
+            checksum = None
+            if entry.lfs is not None:
+                checksum = f"sha256:{entry.lfs.sha256}"
+
             files.append(
                 RemoteFile(
                     url=huggingface_hub.hf_hub_url(
@@ -161,6 +170,7 @@ class HuggingFaceSource(Source):
                     ),
                     relative_path=self._relative_path(name),
                     size=entry.size,
+                    checksum=checksum,
                 )
             )
 
@@ -189,6 +199,7 @@ class InvenioSource(Source):
                     url=entry["links"]["download"],
                     relative_path=self._relative_path(entry["filename"]),
                     size=int(entry["filesize"]),
+                    checksum=f"md5:{entry['checksum']}",
                 )
             )
 

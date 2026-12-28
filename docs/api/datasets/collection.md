@@ -9,11 +9,13 @@ The collection is the set of open datasets that `seesawml download-dataset` know
 ```bash
 seesawml download-dataset --list                                   # the entries below
 seesawml download-dataset -d top qg -o /data/open_datasets         # one sub-directory per dataset
-seesawml download-dataset -d atlas_flav -o /data/open_datasets --include small
+seesawml download-dataset -d jetset -o /data/open_datasets --include small
 seesawml download-dataset -d jetclass2 -o /data/open_datasets --include '^QCD_' --dry-run
 ```
 
-`--include` is a regular expression on the path of a file inside the dataset, `--dry-run` lists the files with their sizes. An interrupted run resumes where it stopped, and a file that is already there with the right size is skipped. Tar archives (`jetclass`, `toptagxl`) are unpacked next to the archive and the archive is kept.
+`--include` is a regular expression on the path of a file inside the dataset, `--dry-run` lists the files with their sizes. An interrupted run resumes where it stopped, and every downloaded file is compared with the checksum that its host publishes. A file that is already there with the right size is skipped. `--verify` reads such files as well and downloads the broken ones again. Archives (`jetclass`, `toptagxl`, `atlas2`) are unpacked next to the archive and the archive is kept.
+
+The ATLAS datasets (`atlas`, `atlas2`, `jetset`, `jetset2`) are fetched over XRootD, because HTTPS can be very slow at CERN Open Data. This needs the command `xrdcp` from the package `xrootd-client`, which is part of the SeeSawML container.
 
 The **Detector** column says where the detector response comes from: a real experiment (recorded data or its full Geant4 simulation), a Delphes fast simulation with the named detector card, or none at all (particle level).
 
@@ -24,8 +26,10 @@ The **Detector** column says where the detector response comes from: a real expe
 | `jetclass` | 10 jet classes, 125M jets | Delphes, CMS card | 190 GB | CC-BY-4.0 | [Zenodo 6619768](https://zenodo.org/records/6619768) | [arXiv:2202.03772](https://arxiv.org/abs/2202.03772) |
 | `jetclass2` | 188 jet classes, 201M jets | Delphes, CMS card | 733 GB | MIT | [Hugging Face jet-universe/jetclass2](https://huggingface.co/datasets/jet-universe/jetclass2) | [arXiv:2405.12972](https://arxiv.org/abs/2405.12972) |
 | `toptagxl` | top versus QCD jets, 135M, with charge, PID and impact parameters | Delphes 3.5.0, CMS card | 170 GB | CC-BY-4.0 | [Zenodo 10878355](https://zenodo.org/records/10878355) | none on the record |
-| `atlas` | ATLAS top tagging, 44.5M jets with weights | ATLAS, full simulation | 147 GB | not stated | [CERN Open Data 15013](https://opendata.cern.ch/record/15013) | [arXiv:2407.20127](https://arxiv.org/abs/2407.20127) |
-| `atlas_flav` | ATLAS flavour tagging (JetSet), jets with tracks | ATLAS, full simulation | 3 + 14 + 91 GB | CC0-1.0 | [CERN Open Data 93940](https://opendata.cern.ch/record/93940) | [arXiv:2505.19689](https://arxiv.org/abs/2505.19689) |
+| `atlas` | ATLAS top tagging, 44.5M jets with weights | ATLAS, full simulation | 147 GB | not stated | [CERN Open Data 15013](https://opendata.cern.ch/record/15013) | [ATL-PHYS-PUB-2022-039](https://cds.cern.ch/record/2825328) |
+| `atlas2` | successor of `atlas`, 103M jets and 15 sets for systematic uncertainties | ATLAS, full simulation | 183 GB | not stated | [CERN Open Data 80030](https://opendata.cern.ch/record/80030) | [arXiv:2407.20127](https://arxiv.org/abs/2407.20127) |
+| `jetset` | ATLAS flavour tagging (JetSet), jets with tracks | ATLAS, full simulation | 3 + 14 + 91 GB | CC0-1.0 | [CERN Open Data 93940](https://opendata.cern.ch/record/93940) | [arXiv:2505.19689](https://arxiv.org/abs/2505.19689) |
+| `jetset2` | ATLAS flavour tagging (JetSet2), 11B jets with tracks, electrons and particle flow objects | ATLAS, full simulation | 15.8 TB | CC0-1.0 | [CERN Open Data atlas-160006](https://opendata.cern.ch/record/atlas-160006) | [ATL-SOFT-PUB-2026-002](https://cds.cern.ch/record/2953659) |
 | `aspen` | Aspen Open Jets, 178M jets from CMS 2016 data | CMS, recorded data | 207 GB | CC-BY-4.0 | [ZFDM 16505](https://www.fdr.uni-hamburg.de/record/16505) | [arXiv:2412.10504](https://arxiv.org/abs/2412.10504) |
 | `hwresearch_delphes` | Higgs, top and photon processes as full Delphes events | Delphes 3.4.2, ATLAS-like | 196 GB | not stated | [Hugging Face HWresearch/Delphes](https://huggingface.co/datasets/HWresearch/Delphes) | [arXiv:2412.10665](https://arxiv.org/abs/2412.10665) |
 
@@ -87,15 +91,25 @@ The **Detector** column says where the detector response comes from: a real expe
 
 ## `atlas`, ATLAS Top Tagging Open Data Set
 
-**What it is.** The public ATLAS dataset for boosted top tagging: large-$R$ jets from ATLAS full simulation, 42M jets for training and 2.5M for testing, hadronic top quarks against QCD multijets. Each jet comes with its calorimeter constituents, the jet kinematics, a set of high-level substructure variables, the label and per-jet weights, so both weighted training and a physics-like evaluation are possible. The 2024 paper compares a range of taggers (high-level-variable networks, energy flow and particle flow networks, ResNet, ParticleNet, Particle Transformer) on exactly these files, which makes it the most realistic benchmark in the collection.
+**What it is.** The first public ATLAS dataset for boosted top tagging, superseded by [`atlas2`](#atlas2-atlas-top-tagging-open-data-set-with-systematic-uncertainties): large-$R$ jets from ATLAS full simulation, 42M jets for training and 2.5M for testing, hadronic top quarks against QCD multijets. Each jet comes with its calorimeter constituents, the jet kinematics, a set of high-level substructure variables, the label and per-jet weights, so both weighted training and a physics-like evaluation are possible.
 
 **Detector.** ATLAS, full Geant4 simulation of $\sqrt{s} = 13$ TeV collisions with pile-up.
 
-**Files and format.** `train.h5` (139 GB) and `test.h5` (8 GB), plain HDF5 read with h5py. Constituent arrays `fjet_clus_pt, fjet_clus_eta, fjet_clus_phi, fjet_clus_E` with 200 entries per jet (MeV, zero-padded), jet kinematics `fjet_pt, fjet_eta, fjet_phi, fjet_m` (MeV), the substructure variables, `labels` (1 top, 0 QCD) and the weights. Both files are served over HTTPS from `opendata.cern.ch/eos/`, no XRootD needed.
+**Files and format.** `train.h5` (139 GB) and `test.h5` (8 GB), plain HDF5 read with h5py. Constituent arrays `fjet_clus_pt, fjet_clus_eta, fjet_clus_phi, fjet_clus_E` with 200 entries per jet (MeV, zero-padded), jet kinematics `fjet_pt, fjet_eta, fjet_phi, fjet_m` (MeV), the substructure variables, `labels` (1 top, 0 QCD) and the weights.
 
-**Links.** [CERN Open Data 15013](https://opendata.cern.ch/record/15013), DOI 10.7483/OPENDATA.ATLAS.FG5F.96GA, licence not stated on the record (ATLAS Open Data terms). Papers: *Accuracy versus precision in boosted top tagging with the ATLAS detector*, [arXiv:2407.20127](https://arxiv.org/abs/2407.20127), JINST 19 (2024) P08018, and the dataset note ATL-PHYS-PUB-2022-039. The same dataset with 17 systematic variations is [CERN Open Data 80030](https://opendata.cern.ch/record/80030), which uses file indices and is not in the collection yet.
+**Links.** [CERN Open Data 15013](https://opendata.cern.ch/record/15013), DOI 10.7483/OPENDATA.ATLAS.FG5F.96GA, licence not stated on the record (ATLAS Open Data terms). Note: [ATL-PHYS-PUB-2022-039](https://cds.cern.ch/record/2825328).
 
-## `atlas_flav`, ATLAS JetSet
+## `atlas2`, ATLAS Top Tagging Open Data Set with Systematic Uncertainties
+
+**What it is.** The successor of `atlas`, which CERN asks to use instead: 92.8M jets for training and 10.3M for testing, half of them hadronic top quarks and half light quark or gluon jets. 15 more sets measure the systematic uncertainties of a tagger, with a varied detector response or another simulation of the jets. The 2024 paper compares a network on high-level variables, energy flow and particle flow networks, ResNet 50 and ParticleNet on this dataset.
+
+**Detector.** ATLAS, full Geant4 simulation of $\sqrt{s} = 13$ TeV collisions with pile-up. The jets are anti-$k_T$ $R = 1.0$ jets of Unified Flow Objects, which combine tracks and calorimeter clusters, groomed with soft-drop.
+
+**Files and format.** 2,020 gzipped HDF5 files `<set>_<number>.h5.gz` of up to 100k jets, about 90 MB each and 420 MB unpacked. The nominal sets are `train_nominal` (929 files, 90 GB) and `test_nominal` (104 files, 10 GB), take both with `--include nominal`. The others are `esup`, `esdown`, `cer` and `cpos` (energy scale, energy resolution and position of the clusters), `teg`, `tej`, `tfl`, `tfj` and `bias` (efficiency, fake rate and bias of the tracks), `cluster`, `string`, `angular` and `dipole` (hadronization and parton shower, background jets only), `ttbar_pythia` and `ttbar_herwig` (top jets only). The columns are those of `atlas` plus the type of every constituent, `fjet_clus_taste`. The training weight is called `training_weights` here and is only in `train_nominal`, the shower weights `EventInfo_mcEventWeights` are in both nominal sets.
+
+**Links.** [CERN Open Data 80030](https://opendata.cern.ch/record/80030), DOI 10.7483/OPENDATA.ATLAS.SOAY.LABE, licence not stated on the record (ATLAS Open Data terms). Paper: *Accuracy versus precision in boosted top tagging with the ATLAS detector*, [arXiv:2407.20127](https://arxiv.org/abs/2407.20127), JINST 19 (2024) P08018. Documentation and examples: [gitlab.cern.ch/atlas/ATLAS-top-tagging-open-data](https://gitlab.cern.ch/atlas/ATLAS-top-tagging-open-data).
+
+## `jetset`, ATLAS JetSet
 
 **What it is.** 48.7M simulated $t\bar{t}$ events at $\sqrt{s} = 13.6$ TeV released for jet flavour tagging, the public counterpart of the samples behind the GN2 tagger. The HDF5 files hold structured arrays at event level, jet level (`jets`, with kinematics and the flavour label), track level (`tracks`, the tracks associated with each jet with their impact parameters) and for the truth hadrons (`truth_hadrons`). This is the dataset for the FTAG attention mode of the SeeSawML transformer.
 
@@ -104,6 +118,16 @@ The **Detector** column says where the detector response comes from: a real expe
 **Files and format.** Three mutually exclusive files with the same structure: `mc-flavtag-ttbar-small.h5` (3.1 GB, 1.36M events, 5.6M jets), `mc-flavtag-ttbar-medium.h5` (13.9 GB, 6.23M events, 25.6M jets) and `mc-flavtag-ttbar-large.h5` (90.8 GB, 41.1M events, 168M jets). Together they are the complete dataset, the small one is meant for prototyping. Read with h5py, every dataset is a structured array whose field names are the variables. Start with `--include small`, drop the filter for everything.
 
 **Links.** [CERN Open Data 93940](https://opendata.cern.ch/record/93940), DOI 10.7483/OPENDATA.ATLAS.QG8W.TO8P, CC0-1.0. Paper: *Transforming jet flavour tagging at ATLAS*, [arXiv:2505.19689](https://arxiv.org/abs/2505.19689), Nature Communications (2025), analysis FTAG-2023-05. ATLAS also publishes a reference training pipeline with the GN2 baselines: [gitlab.cern.ch/atlas/open-data/transforming-jet-flavor](https://gitlab.cern.ch/atlas/open-data/transforming-jet-flavor).
+
+## `jetset2`, ATLAS JetSet2
+
+**What it is.** The successor of `jetset`: 11B labelled jets for flavour tagging from 29 samples of 7 processes, $t\bar{t}$, QCD dijets, $Z'$, $VH$ with $H \to b\bar{b}$, $c\bar{c}$ and $\tau\tau$, and $\gamma^* \to \tau\tau$. Besides its tracks, every jet comes with its electrons, particle flow objects and truth hadrons.
+
+**Detector.** ATLAS, full Geant4 simulation with Run 2 (13 TeV) and Run 3 (13.6 TeV) conditions.
+
+**Files and format.** 198 training files `jetset2-release_v1.pp_output_train-full_<number>.h5` of about 50M jets and 72 GB each (14.2 TB) and 111 test files `pp_output_test_<process>_<number>.h5` (1.6 TB). Every training file mixes all samples, so a few of them are a fair subset: `--include 'train-full_\d\.h5'` takes the first ten. Read with h5py, every dataset is a structured array: `jets` (kinematics, labels, the sample `DSID` and the scores of two ATLAS taggers), and zero-padded with a `valid` flag `tracks` (40 per jet), `electrons` (10), `flows` (50) and `truth_hadrons` (5). `flavour_label` is 0 for $b$, 1 for $c$, 2 for $s$, 3 for $u$ and $d$, 4 for gluon and 5 for $\tau$ jets. The training files hold every jet once, the weight `weight_jets_pt_btagJes_absEta_btagJes_target_mean_flavour_label` gives all flavours the same $p_T$ and $|\eta|$ spectrum.
+
+**Links.** [CERN Open Data atlas-160006](https://opendata.cern.ch/record/atlas-160006), DOI 10.7483/OPENDATA.ATLAS.XEVX.LJJ2, CC0-1.0. Note: [ATL-SOFT-PUB-2026-002](https://cds.cern.ch/record/2953659). Documentation, configurations and examples: [gitlab.cern.ch/atlas/open-data/jetset2-open-data](https://gitlab.cern.ch/atlas/open-data/jetset2-open-data).
 
 ## `aspen`, Aspen Open Jets
 

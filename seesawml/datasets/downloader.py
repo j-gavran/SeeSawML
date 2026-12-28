@@ -1,8 +1,14 @@
 import argparse
+import gzip
+import hashlib
+import os
 import re
+import shutil
+import subprocess
 import tarfile
 import threading
 import time
+import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.client import IncompleteRead
 from pathlib import Path
@@ -53,12 +59,28 @@ def list_dataset_files(dataset: Dataset, include: str | None = None) -> list[Rem
     return files
 
 
-class Downloader:
-    """Fetch the files of a `Dataset` over HTTPS into `root/<dataset name>/`.
+class FileProgress:
+    """Progress bar of one file, its bytes count in the bar of the whole download as well."""
 
-    Every file streams into a `.part` file that is renamed once complete, so an interrupted run
-    resumes with an HTTP range request instead of starting over. A file that already exists with
-    the listed size is skipped.
+    def __init__(self, progress: Progress, overall: TaskID, remote_file: RemoteFile) -> None:
+        self.progress = progress
+        self.overall = overall
+        self.task = progress.add_task(remote_file.relative_path, total=remote_file.size)
+        self.size = 0
+
+    def set(self, size: int) -> None:
+        """Set how many bytes of the file are there."""
+        self.progress.update(self.task, completed=size)
+        self.progress.update(self.overall, advance=size - self.size)
+        self.size = size
+
+
+class Downloader:
+    """Fetch the files of a `Dataset` over HTTPS or XRootD into `root/<dataset name>/`.
+
+    Every file goes into a `.part` file that is renamed once it is complete and has the published
+    checksum, so an interrupted run resumes instead of starting over. A file that already exists
+    with the listed size is skipped, with `verify` only if its checksum is right as well.
     """
 
     def __init__(
@@ -68,12 +90,14 @@ class Downloader:
         retries: int = 5,
         chunk_size: int = 1 << 20,
         timeout: float = 120.0,
+        verify: bool = False,
     ) -> None:
         self.root = Path(root)
         self.workers = int(workers)
         self.retries = int(retries)
         self.chunk_size = int(chunk_size)
         self.timeout = float(timeout)
+        self.verify = bool(verify)
         self._stop = threading.Event()
 
         if self.workers < 1:
@@ -92,7 +116,7 @@ class Downloader:
 
         if dataset.extract_archives:
             for path in paths:
-                if path.suffix == ".tar":
+                if path.suffix in (".tar", ".gz"):
                     _extract_archive(path)
 
         return paths
@@ -140,19 +164,57 @@ class Downloader:
     def _download_one(self, remote_file: RemoteFile, target_dir: Path, progress: Progress, overall: TaskID) -> Path:
         path = target_dir / remote_file.relative_path
         if path.exists() and (remote_file.size is None or path.stat().st_size == remote_file.size):
-            progress.update(overall, advance=remote_file.size or 0)
-            return path
+            if not self.verify or _has_checksum(path, remote_file.checksum):
+                progress.update(overall, advance=remote_file.size or 0)
+                return path
+
+            logger.warning(f"{path}: wrong checksum, downloading it again")
 
         path.parent.mkdir(parents=True, exist_ok=True)
         part_path = path.with_name(path.name + ".part")
-        if part_path.exists():
-            progress.update(overall, advance=part_path.stat().st_size)
+        bar = FileProgress(progress, overall, remote_file)
 
-        task = progress.add_task(remote_file.relative_path, total=remote_file.size)
+        if remote_file.url.startswith("root://"):
+            self._fetch_xrootd(remote_file, part_path, bar)
+        else:
+            self._fetch_https(remote_file, part_path, bar)
+
+        progress.remove_task(bar.task)
+
+        # a crash can lose what is not on the disk yet, so wait for it before the file gets its name
+        with part_path.open("rb") as file:
+            os.fsync(file.fileno())
+
+        part_path.replace(path)
+        return path
+
+    def _fetch_xrootd(self, remote_file: RemoteFile, part_path: Path, bar: FileProgress) -> None:
+        """Copy with `xrdcp`, which retries, resumes and compares the checksum by itself."""
+        command = ["xrdcp", "--nopbar", "--retry", str(self.retries), "--retry-policy", "continue"]
+        if remote_file.checksum is not None:
+            command += ["--cksum", remote_file.checksum, "--rm-bad-cksum"]
+
+        if part_path.exists():
+            command.append("--continue")
+
+        process = subprocess.Popen([*command, remote_file.url, str(part_path)], stderr=subprocess.PIPE, text=True)
+        while process.poll() is None:
+            if self._stop.is_set():
+                process.terminate()
+
+            time.sleep(0.5)
+            if part_path.exists():
+                bar.set(part_path.stat().st_size)
+
+        if process.returncode != 0:
+            _, message = process.communicate()
+            raise DownloadError(f"{message.strip()} ({remote_file.url})")
+
+    def _fetch_https(self, remote_file: RemoteFile, part_path: Path, bar: FileProgress) -> None:
         attempt = 0
         while True:
             try:
-                self._stream(remote_file, part_path, progress, task, overall)
+                self._stream(remote_file, part_path, bar)
                 break
             except (URLError, TimeoutError, IncompleteRead, ConnectionResetError) as error:
                 attempt += 1
@@ -163,18 +225,11 @@ class Downloader:
                 logger.warning(f"{remote_file.relative_path}: {error}, retry {attempt}/{self.retries} in {delay} s")
                 time.sleep(delay)
 
-        progress.remove_task(task)
-        part_path.replace(path)
-        return path
+        if not _has_checksum(part_path, remote_file.checksum):
+            part_path.unlink()
+            raise DownloadError(f"wrong checksum ({remote_file.url})")
 
-    def _stream(
-        self,
-        remote_file: RemoteFile,
-        part_path: Path,
-        progress: Progress,
-        task: TaskID,
-        overall: TaskID,
-    ) -> None:
+    def _stream(self, remote_file: RemoteFile, part_path: Path, bar: FileProgress) -> None:
         offset = 0
         if part_path.exists():
             offset = part_path.stat().st_size
@@ -182,7 +237,6 @@ class Downloader:
         if remote_file.size is not None and offset > remote_file.size:
             # a partial file longer than the listed size cannot be resumed
             logger.warning(f"{remote_file.relative_path}: partial file is longer than the listed size, starting over")
-            progress.update(overall, advance=-offset)
             part_path.unlink()
             offset = 0
 
@@ -200,10 +254,8 @@ class Downloader:
                 logger.warning(
                     f"{remote_file.relative_path}: host answered {response.status} instead of 206, starting over"
                 )
-                progress.update(overall, advance=-offset)
                 offset = 0
 
-            progress.update(task, completed=offset)
             mode = "ab" if offset else "wb"
             with part_path.open(mode) as out:
                 while True:
@@ -215,8 +267,8 @@ class Downloader:
                         break
 
                     out.write(chunk)
-                    progress.update(task, advance=len(chunk))
-                    progress.update(overall, advance=len(chunk))
+                    offset += len(chunk)
+                    bar.set(offset)
 
             # a connection that drops early ends the stream without an error, report the missing bytes
             if response.length:
@@ -230,15 +282,37 @@ def _is_transient(error: Exception) -> bool:
     return True
 
 
+def _has_checksum(path: Path, checksum: str | None) -> bool:
+    """Read `path` and compare it with the published `checksum`, if there is one."""
+    if checksum is None:
+        return True
+
+    algorithm, expected = checksum.split(":")
+    with path.open("rb") as file:
+        if algorithm != "adler32":
+            return hashlib.file_digest(file, algorithm).hexdigest() == expected
+
+        value = 1
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            value = zlib.adler32(chunk, value)
+
+    return f"{value:08x}" == expected
+
+
 def _extract_archive(path: Path) -> None:
     """Unpack `path` next to itself once, leaving a `.extracted` marker behind."""
     marker = path.with_name(path.name + ".extracted")
-    if marker.exists():
+    # an archive that is newer than its marker was downloaded again
+    if marker.exists() and marker.stat().st_mtime >= path.stat().st_mtime:
         return
 
     logger.info(f"Extracting {path}")
-    with tarfile.open(path) as archive:
-        archive.extractall(path.parent, filter="data")
+    if path.suffix == ".gz":
+        with gzip.open(path) as archive, path.with_suffix("").open("wb") as out:
+            shutil.copyfileobj(archive, out)
+    else:
+        with tarfile.open(path) as archive:
+            archive.extractall(path.parent, filter="data")
 
     marker.touch()
 
@@ -317,6 +391,11 @@ def _download_dataset_add_args(parser: argparse.ArgumentParser) -> None:
         help="Number of files downloaded in parallel.",
     )
     parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Compare the files that are already there with the published checksums and download broken ones again.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="List the files and their sizes without downloading.",
@@ -347,7 +426,7 @@ def _download_dataset_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             "download-dataset: --output-dir is required to download. Pass -o DIR, or --dry-run to only list the files."
         )
 
-    downloader = Downloader(root=args.output_dir, workers=args.workers)
+    downloader = Downloader(root=args.output_dir, workers=args.workers, verify=args.verify)
     for name in args.dataset:
         paths = downloader.download(get_dataset(name), include=args.include)
         logger.info(f"{name}: {len(paths)} files in {downloader.root / name}")

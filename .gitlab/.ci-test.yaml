@@ -94,6 +94,7 @@ test:
         - tests/dataset/test_renumber_piles.py
         - tests/dataset/test_k_folding.py
         - tests/dataset/test_rucio_dataset_upload.py
+        - tests/dataset/test_dataset_downloader.py
 
         # submit tests
         - tests/submit/test_arc_handler.py

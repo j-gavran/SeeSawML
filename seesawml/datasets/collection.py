@@ -72,13 +72,25 @@ _DATASETS = [
         name="atlas",
         description=(
             "ATLAS top tagging open data set: 42M train and 2.5M test jets as HDF5 (`train.h5` 139 GB, "
-            "`test.h5` 8 GB) with calorimeter cluster kinematics, labels and event weights. ATLAS full simulation."
+            "`test.h5` 8 GB) with calorimeter cluster kinematics, labels and event weights. ATLAS full simulation. "
+            "Superseded by `atlas2`."
         ),
         reference="https://opendata.cern.ch/record/15013",
         sources=[CernOpenDataSource(15013)],
     ),
     Dataset(
-        name="atlas_flav",
+        name="atlas2",
+        description=(
+            "ATLAS top tagging open data set with systematic uncertainties, the successor of `atlas`: 93M train and "
+            "10M test jets (`--include nominal`, 100 GB) and 15 varied sets, as 2020 gzipped HDF5 files that are "
+            "unpacked after the download. ATLAS full simulation."
+        ),
+        reference="https://opendata.cern.ch/record/80030",
+        sources=[CernOpenDataSource(80030)],
+        extract_archives=True,
+    ),
+    Dataset(
+        name="jetset",
         description=(
             "ATLAS ttbar simulation for flavour tagging (JetSet): jets with tracks and truth hadrons in three "
             "HDF5 sizes, `small` 3 GB, `medium` 14 GB and `large` 91 GB. Pick one with `--include`. ATLAS full "
@@ -86,6 +98,16 @@ _DATASETS = [
         ),
         reference="https://opendata.cern.ch/record/93940",
         sources=[CernOpenDataSource(93940)],
+    ),
+    Dataset(
+        name="jetset2",
+        description=(
+            "ATLAS simulation for flavour tagging (JetSet2), the successor of `jetset`: 11B jets from 7 processes "
+            "with tracks, electrons, particle flow objects and truth hadrons, as 198 HDF5 files for training (50M "
+            "jets, 72 GB each) and 111 for testing. Pick some with `--include`. ATLAS full simulation."
+        ),
+        reference="https://opendata.cern.ch/record/atlas-160006",
+        sources=[CernOpenDataSource("atlas-160006")],
     ),
     Dataset(
         name="aspen",

@@ -101,7 +101,7 @@ The layout names the output branches. Every entry produces flat branches (`flat`
             mask: {kind: nonzero, column: part_pt}
     ```
 
-!!! example "Structured HDF5 (`atlas_flav`) and positional blocks (`aspen`)"
+!!! example "Structured HDF5 (`jetset`) and positional blocks (`aspen`)"
     ```yaml
     layout:
       flat: {jets: {prefix: jet_, fields: [pt, eta, HadronConeExclTruthLabelID]}}
