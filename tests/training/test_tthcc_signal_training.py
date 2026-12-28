@@ -18,6 +18,7 @@ End-to-end coverage:
 import copy
 import logging
 import math
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -133,6 +134,11 @@ def _view(payload: LoaderBatch, source_name: str = "2L_Run2") -> SourceBatchView
     """The view of one source in a batch of the dataloader."""
     (view,) = source_views({source_name: payload[source_name]}, _NAME_TO_IDX)
     return view
+
+
+def _logged(classifier: UnifiedLightningModule, stage: str) -> dict[str, float]:
+    """The means that the module logs for a stage, over the steps so far."""
+    return {name: mean.compute().item() for name, mean in classifier._means[stage].items()}
 
 
 def _sources_config(root_data_dir: Path, batch_size: int = 32, scaler_path: str | None = None) -> dict:
@@ -779,6 +785,68 @@ def test_lightning_fit_runs_one_step(sources_cfg: dict, tmp_path: Path) -> None:
     trainer.fit(classifier, dm)
 
 
+def test_logged_losses_are_means_over_the_events(sources_cfg: dict, tmp_path: Path) -> None:
+    """Every epoch and every validation has its own mean, and `self.log` is called once for it."""
+    classifier = build_unified_module(OmegaConf.create(_model_config()), sources_cfg, dataset_conf=OmegaConf.create({}))
+    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
+
+    # the loss and the events of every step since the last mean
+    steps: dict[str, list[tuple[float, int]]] = {"train": [], "val": []}
+    shared_step, log = classifier._shared_step, classifier.log
+    calls: Counter[str] = Counter()
+
+    def record_step(views: list[SourceBatchView], stage: str, track: bool = False) -> torch.Tensor:
+        loss = shared_step(views, stage, track)
+        steps[stage].append((loss.item(), sum(view.y.shape[0] for view in views)))
+        return loss
+
+    def record_log(name: str, *args: Any, **kwargs: Any) -> None:
+        calls[name] += 1
+        log(name, *args, **kwargs)
+
+    classifier._shared_step = record_step  # type: ignore[method-assign]
+    classifier.log = record_log  # type: ignore[method-assign]
+
+    def mean(stage: str) -> float:
+        return sum(loss * n for loss, n in steps[stage]) / sum(n for _, n in steps[stage])
+
+    class Compare(L.Callback):
+        def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+            if not trainer.sanity_checking:
+                logged = trainer.callback_metrics
+                assert len({n for _, n in steps["val"]}) > 1, "steps of one size would not test the weights"
+                assert logged["val_metrics/loss"].item() == pytest.approx(mean("val"))
+
+                gap = mean("val") / mean("train") - 1.0
+                assert logged["val_metrics/relative_generalization_gap"].item() == pytest.approx(gap, abs=1e-6)
+
+            steps["val"].clear()
+
+        def on_train_epoch_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+            for metrics in (trainer.callback_metrics, trainer.progress_bar_metrics):
+                assert metrics["train_metrics/loss"] == pytest.approx(mean("train"))
+
+            steps["train"].clear()
+
+    trainer = L.Trainer(
+        max_epochs=2,
+        limit_train_batches=4,
+        val_check_interval=2,
+        accelerator="cpu",
+        devices=1,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        logger=False,
+        default_root_dir=str(tmp_path),
+        callbacks=[Compare()],
+    )
+    trainer.fit(classifier, dm)
+
+    # two epochs with two validations each, and the sanity check before them
+    assert calls["train_metrics/loss"] == calls["train_metrics/total_classification_loss"] == 2
+    assert calls["val_metrics/loss"] == calls["val_metrics/accuracy"] == 5
+
+
 def test_lightning_fit_runs_one_step_with_dnn(sources_cfg: dict, tmp_path: Path) -> None:
     """The flat `DNN` trains on the `events` modality alone."""
     flat_sources_cfg = copy.deepcopy(sources_cfg)
@@ -949,14 +1017,13 @@ def test_source_weighted_loss_through_pipeline(sources_cfg: dict) -> None:
     n_run3 = _view(payload, "2L_Run3").y.shape[0]
     assert n_run2 != n_run3
 
-    logged: dict[str, float] = {}
-    classifier.log = lambda name, value, **kwargs: logged.update({name: value.item()})  # type: ignore[method-assign]
+    classifier.on_train_epoch_start()
     loss = classifier.training_step(payload, batch_idx=0)
     expected = (n_run2 * run2_loss + 4.0 * n_run3 * run3_loss) / (n_run2 + 4.0 * n_run3)
     torch.testing.assert_close(loss, expected)
 
     # the only task has the same weights in its logged loss
-    assert logged["train_metrics/total_classification_loss"] == pytest.approx(loss.item())
+    assert _logged(classifier, "train")["total_classification_loss"] == pytest.approx(loss.item())
 
     # sources with the weight zero give no loss instead of NaN
     classifier.source_loss.weights.zero_()
@@ -964,7 +1031,8 @@ def test_source_weighted_loss_through_pipeline(sources_cfg: dict) -> None:
 
 
 @pytest.mark.usefixtures("compiler_settings")
-def test_a_compiled_training_step_is_one_call_for_all_sources(sources_cfg: dict) -> None:
+@pytest.mark.parametrize("extra_tasks", [[], [{"name": "hidden_objects"}]], ids=["classification", "hidden-objects"])
+def test_a_compiled_training_step_is_one_call_for_all_sources(sources_cfg: dict, extra_tasks: list[dict]) -> None:
     """The model and the losses of all sources are one graph in training. In validation, every source has its call."""
     calls: list[str] = []
 
@@ -978,6 +1046,7 @@ def test_a_compiled_training_step_is_one_call_for_all_sources(sources_cfg: dict)
         return run
 
     cfg = _model_config()
+    cfg["tasks"].extend(extra_tasks)
     cfg["backbone"]["attention"]["varlen_backend"] = "math"
     compiled_cfg = copy.deepcopy(cfg)
     compiled_cfg["backbone"].update({"compile": True, "compile_kwargs": {"fullgraph": True, "backend": count_calls}})
@@ -992,7 +1061,9 @@ def test_a_compiled_training_step_is_one_call_for_all_sources(sources_cfg: dict)
     payload, *_ = next(iter(dm._build_dataloader("train")))
 
     stage = "train"
+    torch.manual_seed(0)
     loss = compiled.training_step(payload, batch_idx=0)
+    torch.manual_seed(0)
     expected = eager.training_step(payload, batch_idx=0)
     torch.testing.assert_close(loss, expected)
 
@@ -1028,15 +1099,15 @@ def test_learnable_task_weight(sources_cfg: dict) -> None:
     with torch.no_grad():
         log_sigma_sq.fill_(0.7)
 
-    logged: dict[str, float] = {}
-    classifier.log = lambda name, value, **kwargs: logged.update({name: value.item()})  # type: ignore[method-assign]
+    classifier.on_train_epoch_start()
     loss = classifier.training_step(payload, batch_idx=0)
     torch.testing.assert_close(loss, 0.5 * (math.exp(-0.7) * task_loss + 0.5 * 0.7))
 
     # the logged loss of the task has neither weight, the learned one is logged apart
-    assert logged["train_metrics/total_classification_loss"] == pytest.approx(task_loss.item())
-    assert logged["train_metrics/classification_log_sigma_sq"] == pytest.approx(0.7)
-    assert logged["train_metrics/classification_effective_weight"] == pytest.approx(math.exp(-0.7))
+    logged = _logged(classifier, "train")
+    assert logged["total_classification_loss"] == pytest.approx(task_loss.item())
+    assert logged["classification_log_sigma_sq"] == pytest.approx(0.7)
+    assert logged["classification_effective_weight"] == pytest.approx(math.exp(-0.7))
 
 
 # ---------------------------------------------------------------------------
@@ -1602,14 +1673,6 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     assert mean_nll.beta == pytest.approx(1.0)
     assert mean_nll.output_dim == 2 * len(_CLASSES)
 
-    captured: dict[str, float] = {}
-
-    def _capture(name: str, value: torch.Tensor, **kwargs: Any) -> None:
-        assert name not in captured, f"{name} is logged more than once in a step"
-        captured[name] = value.item()
-
-    classifier.log = _capture  # type: ignore[assignment, method-assign]
-
     dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
     payload, *_ = next(iter(dm._build_dataloader("train")))
     assert _view(payload, "2L_Run2").y.shape[0] != _view(payload, "2L_Run3").y.shape[0]
@@ -1618,9 +1681,36 @@ def test_per_task_loss_logged_during_step(sources_cfg: dict) -> None:
     classifier.training_step(payload, batch_idx=0)
 
     # the loss of the step is the mean over the events of both sources, the logged losses only add up to it if they are too
-    classification = captured["train_metrics/total_classification_loss"]
-    weight_regression = captured["train_metrics/total_mean_weight_regression_nll_loss"]
-    assert captured["train_metrics/loss"] == pytest.approx(classification + 0.05 * weight_regression)
+    logged = _logged(classifier, "train")
+    classification = logged["total_classification_loss"]
+    weight_regression = logged["total_mean_weight_regression_nll_loss"]
+    assert logged["loss"] == pytest.approx(classification + 0.05 * weight_regression)
+
+
+def test_hidden_objects_count_only_in_training(sources_cfg: dict) -> None:
+    """Validation runs only the other tasks, and the generalization gap compares only these."""
+    cfg = _model_config()
+    cfg["tasks"].append({"name": "hidden_objects", "lambda": 0.5})
+    classifier = build_unified_module(OmegaConf.create(cfg), sources_cfg, dataset_conf=OmegaConf.create({}))
+
+    dm = LightningCombinedSourcesDataModule(name="t", config=sources_cfg, extra_processors=_ML_EXTRA_PROCESSORS)
+    payload, *_ = next(iter(dm._build_dataloader("train")))
+
+    classifier.training_step(payload, batch_idx=0)
+    train = _logged(classifier, "train")
+    assert train["total_hidden_objects_loss"] > 0.0
+    assert train["loss"] == pytest.approx(train["total_classification_loss"] + 0.5 * train["total_hidden_objects_loss"])
+
+    classifier.eval().validation_step(payload, batch_idx=0)
+    val = _logged(classifier, "val")
+    assert "total_hidden_objects_loss" not in val
+    assert val["loss"] == pytest.approx(val["total_classification_loss"])
+
+    logged: dict[str, float] = {}
+    classifier.log = lambda name, value, **kwargs: logged.update({name: value.item()})  # type: ignore[method-assign]
+    classifier.on_validation_epoch_end()
+    gap = val["loss"] / train["total_classification_loss"] - 1.0
+    assert logged["val_metrics/relative_generalization_gap"] == pytest.approx(gap, abs=1e-6)
 
 
 def test_embedding_residual_forward_and_probe_params(sources_cfg: dict) -> None:

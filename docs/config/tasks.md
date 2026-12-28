@@ -25,6 +25,7 @@ Set `name` (or its alias `kind`) on each entry to select which task to build. Th
 | `energy_momentum` | Regress per-event total visible 4-momentum. |
 | `resonance_regression` | Regress an invariant-mass resonance on signal events. |
 | `mean_weight_regression` | Regress the mean signed MC weight of each class directly. The loss is MSE, or beta-NLL when you set `nll: true`. The head then composes the [physical posterior at inference](inference.md#composed-posterior). |
+| `hidden_objects` | Guess hidden objects of an event from the others, to train the encoder also without labels. |
 
 ## Common Task Fields
 
@@ -379,6 +380,49 @@ models use the per-source rows.
     A classifier trained with `use_2d_weights`, manual class weights, label smoothing or focal loss
     makes the wrapper and the composed trackers raise.
 
+## Hidden Objects
+
+Hide some objects of every event and guess them from the others. No labels are needed for it, and a model that can do it has learned how the objects of an event belong together. The task trains the encoder next to the other tasks and has no output of its own.
+
+### `hidden_objects`
+
+In training, the encoder of the [Particle Transformer](../models/particle_transformer.md#hidden-objects) runs a second time, on the events without the hidden objects. Small networks then guess the flavor tag, `pt`, `eta`, `phi` and `mass` of every hidden object. Each guess is a classification over bins, and the loss is the mean cross-entropy of all guesses.
+
+The task needs the `ParticleTransformer` with [`particle_attention`](particle_transformer.md#backboneparticle_attention), and at least one other task next to it. It takes `lambda` and `task_name` from the [common fields](#common-task-fields), and these keys:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `share` | `0.3` | Probability to hide an object, at most `0.5`. The objects are drawn again in every step. |
+| `hidden_dim` | `128` | Width of the small networks that guess. |
+| `bins` | `{}` | Bins of the guessed features, one block for each of `pt`, `eta`, `phi` and `mass`. |
+
+The keys of such a block. A key you leave out keeps its default.
+
+| Key | `pt` | `eta` | `phi` | `mass` | Description |
+|-----|------|-------|-------|--------|-------------|
+| `n_bins` | `64` | `64` | `64` | `64` | Number of bins. |
+| `start` | `5.0` | `-5.0` | $-\pi$ | `1.0` | Start of the first bin, in GeV for `pt` and `mass`. Smaller values also go into this bin. |
+| `stop` | `3000.0` | `5.0` | $\pi$ | `500.0` | End of the last bin, in GeV for `pt` and `mass`. Larger values also go into this bin. |
+| `log` | `true` | `false` | `false` | `true` | Bins of the same ratio, not of the same width. Needs a `start` above zero. |
+
+The flavor tag is guessed for the modalities with an `ftag` block and has its `ftag_num_bins` classes. The mass is guessed for the modalities with an `energy` column, because a fixed `rest_mass` leaves nothing to guess.
+
+!!! example "Finer bins in a smaller range"
+    ```yaml
+    - name: hidden_objects
+      lambda: 1.0
+      share: 0.3
+      bins:
+        pt: {n_bins: 100, start: 20.0, stop: 1000.0, log: true}
+        eta: {start: -2.5, stop: 2.5}
+    ```
+
+!!! note "Only the training changes"
+    A training step takes up to about twice as long. Validation, test and the [ONNX export](onnx.md) leave the task out, so the trained model is as fast as one without it, and `val_metrics/loss` is the loss of the other tasks.
+
+!!! warning "Event inputs can give the answer away"
+    An event-level input that is computed from the objects, such as the number of jets or the sum of their momenta, still knows the hidden ones.
+
 ## Putting It Together
 
 !!! example "Every task kind in one config"
@@ -464,4 +508,9 @@ models use the per-source rows.
       #     act_out: null
       #     detach_features: true
       #     embedding_residual: true
+
+      # 5. hidden objects, to train the encoder also without labels
+      - name: hidden_objects
+        lambda: 1.0
+        share: 0.3
     ```

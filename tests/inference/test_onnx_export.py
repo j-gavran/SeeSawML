@@ -42,6 +42,7 @@ from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsConfig
 from seesawml.models.tasks.base import Task
 from seesawml.models.tasks.classification import ClassificationTask
+from seesawml.models.tasks.hidden_objects import HiddenObjectsTask
 from seesawml.models.tasks.weight_head import WeightRegressionManager
 from seesawml.models.tasks.weight_regression import MeanWeightRegressionTask
 from seesawml.training.batch import ModalityInputs, ModelInputs
@@ -459,6 +460,10 @@ _MODELS: dict[str, tuple[Callable[[], nn.Module], InferenceConfig]] = {
     ),
     "particle_transformer_cross_pool": (
         lambda: _type_ii_model(_classifier(3), cross_pool=True),
+        _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
+    ),
+    "particle_transformer_hidden_objects": (
+        lambda: _type_ii_model([*_classifier(3), HiddenObjectsTask()]),
         _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
     ),
     "particle_transformer_moe_met_injection": (

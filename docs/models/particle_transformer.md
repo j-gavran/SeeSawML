@@ -138,6 +138,19 @@ $$w_i \, w_j \, \exp\!\left(-\frac{(m_{ij} - \mu)^2}{2\sigma^2}\right)$$
 
 with fixed center $\mu$ and width $\sigma$.
 
+## Hidden Objects
+
+With the [`hidden_objects`](../config/tasks.md#hidden_objects) task, the model also learns to guess objects that it does not see. Every training step then runs the encoder a second time:
+
+1. Each object is hidden with a fixed probability. The prepended event tokens and the objects without pair features always stay.
+2. The embedding of a hidden object is replaced by $h_p + t_m$. The vector $h_p$ is learned for its place $p$ in the event, and $t_m$ is the type vector that all tokens of its modality have. So the model still knows that there is, for example, a third jet.
+3. The bias of every pair with a hidden object is replaced by a learned number for each layer and head, because the pair features would give the object away.
+4. Small networks guess the features of the hidden object from its state after the encoder, each as a classification over bins. They run one after the other, and each also reads the true bins of the features before it:
+
+$$p(f, p_T, \eta, \phi, m) = p(f)\; p(p_T \mid f)\; p(\eta \mid f, p_T)\; p(\phi \mid f, p_T, \eta)\; p(m \mid f, p_T, \eta, \phi)$$
+
+where $f$ is the flavor tag. Both passes use the same layers, embeddings and pair features. The other tasks read only the first pass, which sees all objects, and it is the only one that runs outside the training.
+
 ## Variable-Length Attention
 
 Events do not all contain the same number of particles. There are two ways to put events of different lengths into one batch.

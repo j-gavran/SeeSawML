@@ -601,6 +601,32 @@ def test_one_pass_over_all_sources_gives_what_each_gets_alone(make_model: Callab
             torch.testing.assert_close(q.grad, p.grad, atol=1e-5, rtol=1e-5, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
 
+def test_a_source_adds_two_sizes_to_the_pass_over_all_sources() -> None:
+    """Its objects and its events, not every modality: PyTorch cannot compile a length that sums more than 20 sizes."""
+    views: list[SourceBatchView] = []
+    for i in range(3):
+        n_events = 3 + 2 * i
+        # no two sizes are equal, because PyTorch takes equal ones for the same size
+        jets, electrons, muons = ([101 + 10 * (3 * i + k)] + [0] * (n_events - 1) for k in range(3))
+        batch = _make_varlen_batch(jets, electrons, muons, seed=i, with_events=True)
+        views.append(SourceBatchView(batch, {"y": torch.zeros(n_events, dtype=torch.long)}, i))
+
+    n_sizes: list[int] = []
+
+    def count_sizes(graph: torch.fx.GraphModule, inputs: list[torch.Tensor]) -> torch.fx.GraphModule:
+        for node in graph.graph.nodes:
+            value = node.meta.get("example_value")
+            if isinstance(value, torch.Tensor):
+                shape: tuple[Any, ...] = value.shape
+                n_sizes.extend(len(size.node.expr.free_symbols) for size in shape if not isinstance(size, int))
+
+        return graph
+
+    model = _make_class_attention_model(prepend_events=True).eval()
+    torch.compile(model.forward_sources, backend=count_sizes, fullgraph=True, dynamic=True)(views)
+    assert 0 < max(n_sizes) <= 2 * len(views)
+
+
 class _DoubledTransformer(ParticleTransformer):
     """A model with a `forward` of its own, as a plugin can have."""
 

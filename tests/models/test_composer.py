@@ -12,18 +12,19 @@ so the focus here is on Composer-specific behavior:
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import cast
 
 import pytest
 import torch
 import torch.nn as nn
+from f9columnar.ml.collate import ModalitiesDict
 from seesawml.models.attention.layers import CrossAttention
 from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.embeddings.composer import Composer, ComposerAux, _build_composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
-from seesawml.training.batch import ModalityInputs, ModelInputs
+from seesawml.training.batch import ModalityInputs, ModelInputs, model_inputs
 
 from tests.models.test_particle_transformer_varlen import _lengths_to_culens, combined_layout
 
@@ -214,12 +215,19 @@ def test_main_stream_requires_the_combined_layout() -> None:
         _make_composer(add_cls=False)(batch)
 
 
-def test_combined_perm_of_other_modalities_raises() -> None:
-    """The permutation must cover the tokens of exactly the modalities that the composer embeds."""
+def test_combined_layout_of_other_modalities_raises() -> None:
+    """The permutation must cover the objects of exactly the modalities in the batch."""
     batch = _batch(jets=[2, 1], electrons=[1, 0])
-    del batch.modalities["electrons"]
-    with pytest.raises(RuntimeError, match="does not match concatenated token count"):
-        _make_composer(add_cls=False)(batch)
+    assert batch.combined is not None
+    layout = {f"combined_{f.name}": getattr(batch.combined, f.name) for f in fields(batch.combined)}
+    jets = batch.modalities["jets"]
+
+    modalities: ModalitiesDict = {
+        "jets": (jets.columns, {"cu_seqlens": jets.cu_seqlens}, {}),
+        "metadata": ({}, layout, {}),
+    }
+    with pytest.raises(ValueError, match="source 'A' orders 4 objects, but its modalities have 3"):
+        model_inputs(modalities, "A")
 
 
 # -----------------------------------------------------------------------------

@@ -239,9 +239,6 @@ class Composer(nn.Module):
         if layout is None:
             raise RuntimeError("The batch has no combined layout, set `combine_varlen_objects: true` in the collate!")
 
-        if layout.perm.numel() != tokens.shape[0]:
-            raise RuntimeError("combined_perm size does not match concatenated token count.")
-
         return VarlenTokenStream(
             tokens=tokens[layout.perm],
             cu_seqlens=layout.cu_seqlens,

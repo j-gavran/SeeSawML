@@ -3,82 +3,61 @@
 import lightning as L
 import torch
 from torch import nn
+from torchmetrics import Metric
 
 from seesawml.models.embeddings.embedders import FieldEmbedder
 
 
-class RunningLoss:
-    """Keep the event-weighted running mean of the loss of each stage, on this rank."""
+class EventMean(Metric):
+    """Keep the mean of a value over the events of an epoch.
+
+    `self.log` is slow. It needs a tensor in every step, but this metric only once per epoch.
+    """
+
+    full_state_update = False
+
+    total: torch.Tensor
+    n_events: torch.Tensor
 
     def __init__(self) -> None:
-        self._sum: dict[str, torch.Tensor] = {}
-        self._n: dict[str, int] = {}
+        super().__init__()
+        self.add_state("total", torch.tensor(0.0), dist_reduce_fx="sum")
+        self.add_state("n_events", torch.tensor(0), dist_reduce_fx="sum")
 
-    def reset(self, stage: str) -> None:
-        """Forget the loss of a stage.
-
-        Parameters
-        ----------
-        stage : str
-            The stage to start again, `train` or `val`.
-        """
-        self._sum.pop(stage, None)
-        self._n.pop(stage, None)
-
-    def add(self, stage: str, loss: torch.Tensor, n_events: int) -> None:
-        """Add the loss of one step to a stage.
+    def update(self, value: torch.Tensor, n_events: int) -> None:
+        """Add the value of one batch.
 
         Parameters
         ----------
-        stage : str
-            The stage of the step.
-        loss : torch.Tensor
-            Mean loss of the step, a scalar.
+        value : torch.Tensor
+            Mean over the events of the batch, a scalar.
         n_events : int
-            Number of events of the step, the weight of its loss in the mean.
+            Number of events of the batch, the weight of its value in the mean.
         """
-        inc = loss.detach() * n_events
-        prev = self._sum.get(stage)
-        self._sum[stage] = inc if prev is None else prev + inc
-        self._n[stage] = self._n.get(stage, 0) + n_events
+        self.total = self.total + value.detach() * n_events
+        self.n_events = self.n_events + n_events
 
-    def mean(self, stage: str) -> torch.Tensor | None:
-        """Return the mean loss of a stage.
-
-        Parameters
-        ----------
-        stage : str
-            The stage to read, `train` or `val`.
-
-        Returns
-        -------
-        torch.Tensor | None
-            The mean over the events added since the last reset, a scalar. `None` before the first step.
-        """
-        total = self._sum.get(stage)
-        n_events = self._n.get(stage, 0)
-        if total is None or n_events == 0:
-            return None
-
-        return total / n_events
+    def compute(self) -> torch.Tensor:
+        """Return the mean over the events of all batches and ranks, a scalar."""
+        return self.total / self.n_events
 
 
-def log_rel_gen_gap(module: L.LightningModule, running_loss: RunningLoss) -> None:
+def log_rel_gen_gap(module: L.LightningModule, train_loss: torch.Tensor, val_loss: torch.Tensor) -> None:
     """Log the relative generalization gap `(val_loss - train_loss) / train_loss`.
 
     One-number overfitting diagnostic: 0 = val tracks train, 0.1 = val is 10% worse, negative = val beats train
-    (typically a regulariser). Skipped when either loss is missing or the train loss is exactly zero.
+    (typically a regulariser). Skipped when the train loss is exactly zero.
 
     Parameters
     ----------
     module : L.LightningModule
         The module that logs the gap, as `val_metrics/relative_generalization_gap`.
-    running_loss : RunningLoss
-        The running losses of the `train` and the `val` stage.
+    train_loss : torch.Tensor
+        Mean loss of the training steps, a scalar.
+    val_loss : torch.Tensor
+        Mean loss of the validation steps, a scalar.
     """
-    train_loss = running_loss.mean("train")
-    val_loss = running_loss.mean("val")
-    if train_loss is None or val_loss is None or float(train_loss) == 0.0:
+    if float(train_loss) == 0.0:
         return None
 
     module.log(

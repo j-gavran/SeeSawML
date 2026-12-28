@@ -135,8 +135,14 @@ def model_inputs(modalities: ModalitiesDict, source_name: str | None) -> ModelIn
     -------
     ModelInputs
         The inputs of the model.
+
+    Raises
+    ------
+    ValueError
+        If the combined layout does not have one entry for every object.
     """
     inputs = ModelInputs(modalities={}, source_name=source_name)
+    n_objects = 0
 
     for name, (columns, layout_dict, _) in modalities.items():
         # f9columnar types every entry of a layout as `torch.Tensor | int`
@@ -152,6 +158,16 @@ def model_inputs(modalities: ModalitiesDict, source_name: str | None) -> ModelIn
         elif columns:
             # a modality with metadata only, such as the labels, is not an input
             inputs.modalities[name] = ModalityInputs(columns, layout.get("cu_seqlens"))
+            if layout.get("cu_seqlens") is not None:
+                n_objects += next(iter(columns.values())).shape[0]
+
+    # in the compiled model, this check would make the length of a source a sum of one size per modality, and PyTorch
+    # cannot compile a pass over all sources whose length is a sum of more than 20 sizes
+    if inputs.combined is not None and inputs.combined.perm.shape[0] != n_objects:
+        raise ValueError(
+            f"The combined layout of source {source_name!r} orders {inputs.combined.perm.shape[0]} objects, but its "
+            f"modalities have {n_objects}."
+        )
 
     return inputs
 

@@ -37,6 +37,7 @@ from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import VarlenTokenStream
 from seesawml.models.embeddings.embedders import SourceConditioningConfig
 from seesawml.models.model_config import ModelConfig
+from seesawml.models.tasks.hidden_objects import HiddenObjects, HiddenObjectsTask
 from seesawml.registry import register_backbone
 from seesawml.training.batch import CombinedLayout, ModelInputs, SourceBatchView
 from seesawml.utils.logging import logger
@@ -58,6 +59,15 @@ class Kinematics(NamedTuple):
     flavor: torch.Tensor | None  # the ftag quantile of a valid token or -1 untagged, `None` without an ftag block
     lens: torch.Tensor  # (B,) long, the tokens of each event
     num_pairs: int  # the lower-triangle pairs of those tokens, counted by the collate, or more with filler
+
+
+class EncoderInputs(NamedTuple):
+    """What the main encoder reads. `bias` and `kin` are `None` without `particle_attention`."""
+
+    stream: VarlenTokenStream
+    bias: torch.Tensor | list[torch.Tensor] | None  # (B, H, n_pre + N, n_pre + N), or one per layer
+    kin: Kinematics | None
+    fusion_ctx: FusionContext
 
 
 @register_backbone
@@ -88,9 +98,13 @@ class ParticleTransformer(Backbone):
         if block_config.talking_heads:
             raise ValueError("backbone.attention.talking_heads has no varlen kernel. Set it to false.")
 
+        # this task has a pass of its own, so it gets no pooled features and no head
+        task_list = tasks if isinstance(tasks, list) else [tasks]
+        hidden_tasks = [task for task in task_list if isinstance(task, HiddenObjectsTask)]
+
         super().__init__(
             attn_config=attn_config,
-            tasks=tasks,
+            tasks=[task for task in task_list if not isinstance(task, HiddenObjectsTask)],
             model_config=model_config,
             composer=composer,
             stream_fuser=stream_fuser,
@@ -146,6 +160,20 @@ class ParticleTransformer(Backbone):
         self._current_modality_ids: torch.Tensor | None = None
         if moe_config is not None:
             self._setup_moe(moe_config, embedding_dim)
+
+        self.hidden_objects: HiddenObjects | None = None
+        if hidden_tasks:
+            if self.particle_attention is None or len(hidden_tasks) > 1:
+                raise ValueError("The backbone takes one hidden_objects task, and only with `particle_attention`.")
+
+            self.hidden_objects = HiddenObjects(
+                hidden_tasks[0],
+                self.particle_attention,
+                self._particle_attention_specs,
+                dim=embedding_dim,
+                heads=block_config.heads,
+                depth=attn_config.depth,
+            )
 
     def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int) -> None:
         if self.particle_attention is None:
@@ -374,7 +402,8 @@ class ParticleTransformer(Backbone):
 
     def _forward(self, batches: Sequence[ModelInputs]) -> dict[str, torch.Tensor]:
         """Run the model on the events of all `batches`, one batch after the other."""
-        stream = self._encode(batches)
+        inputs = self._encoder_inputs(batches)
+        stream = self._encode(inputs)
 
         # 8. Pool once: one `(B, D)` slot every task reads, or one slot per task
         if self.pooling_config.kind == "class":
@@ -392,6 +421,15 @@ class ParticleTransformer(Backbone):
         for i, (name, head) in enumerate(self.heads.items()):
             slot = 0 if self.pooling_config.mode == "shared" else i
             per_task_logits[name] = self._apply_head(name, head, pooled[:, slot])
+
+        # 9. In training, run the encoder again with some objects hidden, and guess them from the others
+        kin, bias = inputs.kin, inputs.bias
+        if self.training and self.hidden_objects is not None and kin is not None and bias is not None:
+            n_pre = inputs.fusion_ctx.n_pre
+            types = self.token_conditioning.modality_table(inputs.stream.modality_ids)  # (T, D)
+            hidden, stream, bias = self.hidden_objects.hide(inputs.stream, bias, types, kin, n_pre)
+            stream = self.main_encoder(stream, bias=bias)
+            per_task_logits[self.hidden_objects.name] = self.hidden_objects(stream, hidden, kin, n_pre)
 
         return per_task_logits
 
@@ -414,10 +452,10 @@ class ParticleTransformer(Backbone):
 
         `forward` pools this stream and applies the task heads.
         """
-        return self._encode([batch])
+        return self._encode(self._encoder_inputs([batch]))
 
-    def _encode(self, batches: Sequence[ModelInputs]) -> VarlenTokenStream:
-        """Run `encode` on the events of all `batches`, one batch after the other."""
+    def _encoder_inputs(self, batches: Sequence[ModelInputs]) -> EncoderInputs:
+        """Prepare the events of all `batches`, one batch after the other, for the main encoder."""
         stream = join_streams([self._embed(batch) for batch in batches])
 
         # 4. StreamFuser pre-backbone: prepend side groups (e.g. `event`) to the main tokens
@@ -433,6 +471,7 @@ class ParticleTransformer(Backbone):
 
         # 5. Optional pairwise bias from the kinematic, MET and ftag pair channels
         bias: torch.Tensor | list[torch.Tensor] | None = None
+        kin: Kinematics | None = None
         if self.particle_attention is not None:
             kin = self._extract_kinematics(batches)
 
@@ -449,12 +488,16 @@ class ParticleTransformer(Backbone):
                 inj_features = self._compute_met_features(batches, kin, inj_cfg, self.met_injection_calculator)
                 stream = self._inject_met(stream, kin, inj_features, fusion_ctx.n_pre)
 
+        return EncoderInputs(stream, bias, kin, fusion_ctx)
+
+    def _encode(self, inputs: EncoderInputs) -> VarlenTokenStream:
+        """Run the main encoder and the hooks after it."""
         # 6. Main self-attention encoder with the pairwise bias
-        stream = self.main_encoder(stream, bias=bias)
+        stream = self.main_encoder(inputs.stream, bias=inputs.bias)
 
         # 7. StreamFuser post-backbone (split prepended groups, run class-attn tail)
         if self.stream_fuser is not None and self.pooling_config.kind == "class":
-            stream = self.stream_fuser.post_backbone(stream, fusion_ctx)
+            stream = self.stream_fuser.post_backbone(stream, inputs.fusion_ctx)
 
         return stream
 

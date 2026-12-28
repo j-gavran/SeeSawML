@@ -13,7 +13,7 @@ from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
 from seesawml.monitoring.diagnostics import (
-    RunningLoss,
+    EventMean,
     log_field_embedder_alphas,
     log_model_str,
     log_rel_gen_gap,
@@ -163,17 +163,18 @@ class UnifiedLightningModule(L.LightningModule):
 
         # the trackers stay registered here, the runner hands them the logits and logs them
         self.trackers = cast(list[TrackerTask], nn.ModuleList(trackers or []))
+        eval_tasks = self._stage_tasks("val")
         self.tracker_runner = TrackerRunner(
             self.trackers,
-            tasks,
-            composition=build_composition(tasks, model_conf.get("tracker_composition", None)),
+            eval_tasks,
+            composition=build_composition(eval_tasks, model_conf.get("tracker_composition", None)),
             plot_dir=plot_dir,
             run_name=run_name,
         )
         self.tracker_runner.bind_model(self.model)
 
-        # per-rank running loss for the rel-gen-gap diagnostic
-        self._epoch_loss = RunningLoss()
+        # the means of the current epoch by stage and name, see `_log_mean`
+        self._means: dict[str, dict[str, EventMean]] = {"train": {}, "val": {}, "test": {}}
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         # persist disk-loaded composer aux so any user can rebuild it
@@ -184,9 +185,21 @@ class UnifiedLightningModule(L.LightningModule):
         # the next call of a compiled model may use the memory of its outputs again
         return {name: value.clone() for name, value in self.model(batch).items()}
 
-    def _log_mean(self, name: str, value: torch.Tensor, n_events: int, prog_bar: bool = False) -> None:
+    def _stage_tasks(self, stage: str) -> list[Task]:
+        """Return the tasks of a stage. Validation and test leave out those with `train_only`."""
+        return [task for task in self.tasks if stage == "train" or not task.train_only]
+
+    def _log_mean(self, stage: str, name: str, value: torch.Tensor, n_events: int, prog_bar: bool = False) -> None:
         """Log a value of `n_events` events, for its mean over all events of the epoch."""
-        self.log(name, value, on_step=False, on_epoch=True, batch_size=n_events, sync_dist=True, prog_bar=prog_bar)
+        means = self._means[stage]
+        if name not in means:
+            means[name] = EventMean().to(value.device)
+
+            # once is enough, Lightning reads the mean at the end of the epoch
+            key = f"{stage}_metrics/{name}"
+            self.log(key, means[name], on_step=False, on_epoch=True, prog_bar=prog_bar, metric_attribute=key)
+
+        means[name].update(value, n_events)
 
     def _losses(self, views: list[SourceBatchView], stage: str) -> StepLosses:
         """Run the model on the batch of every source.
@@ -208,7 +221,8 @@ class UnifiedLightningModule(L.LightningModule):
         """
         losses: list[torch.Tensor] = []
         weights: list[torch.Tensor] = []
-        task_losses: dict[str, list[torch.Tensor]] = {task.name: [] for task in self.tasks}
+        tasks = self._stage_tasks(stage)
+        task_losses: dict[str, list[torch.Tensor]] = {task.name: [] for task in tasks}
         source_logits: list[dict[str, torch.Tensor]] = []
 
         if stage == "train":
@@ -222,7 +236,7 @@ class UnifiedLightningModule(L.LightningModule):
                 weight = weight * self.source_loss.weights[view.source_index]
 
             terms: list[torch.Tensor] = []
-            for task in self.tasks:
+            for task in tasks:
                 term = task.loss(logits[task.name], view, stage=stage)
                 task_losses[task.name].append(term.detach() * weight)
 
@@ -264,28 +278,27 @@ class UnifiedLightningModule(L.LightningModule):
         """
         compute = self._train_losses if stage == "train" else self._losses
         step = compute(views, stage)
+        tasks = self._stage_tasks(stage)
 
         if stage != "train":
             for view, logits in zip(views, step.source_logits, strict=True):
-                for task in self.tasks:
+                for task in tasks:
                     for name, value in task.metrics(logits[task.name], view).items():
-                        self._log_mean(f"{stage}_metrics/{name}", value, view.y.shape[0])
+                        self._log_mean(stage, name, value, view.y.shape[0])
 
                 if track:
                     self.tracker_runner.update(logits, view)
 
         n_events = sum(view.y.shape[0] for view in views)
-        self._epoch_loss.add(stage, step.loss, n_events)
 
-        # once per step and not per source, a call of `self.log` takes 0.2 ms
-        self._log_mean(f"{stage}_metrics/loss", step.loss.detach(), n_events, prog_bar=stage != "test")
-        for task in self.tasks:
-            self._log_mean(f"{stage}_metrics/total_{task.name}_loss", step.task_losses[task.name], n_events)
+        self._log_mean(stage, "loss", step.loss, n_events, prog_bar=stage != "test")
+        for task in tasks:
+            self._log_mean(stage, f"total_{task.name}_loss", step.task_losses[task.name], n_events)
 
             if task.log_sigma_sq is not None and stage == "train":
                 s = task.log_sigma_sq.detach()
-                self._log_mean(f"train_metrics/{task.name}_log_sigma_sq", s, n_events)
-                self._log_mean(f"train_metrics/{task.name}_effective_weight", torch.exp(-s), n_events)
+                self._log_mean(stage, f"{task.name}_log_sigma_sq", s, n_events)
+                self._log_mean(stage, f"{task.name}_effective_weight", torch.exp(-s), n_events)
 
         return step.loss
 
@@ -303,10 +316,10 @@ class UnifiedLightningModule(L.LightningModule):
         log_model_str(self)
 
     def on_train_epoch_start(self) -> None:
-        self._epoch_loss.reset("train")
+        self._means["train"] = {}
 
     def on_validation_start(self) -> None:
-        self._epoch_loss.reset("val")
+        self._means["val"] = {}
 
         trainer = self.trainer
         if trainer.state.fn != TrainerFn.FITTING or trainer.sanity_checking or trainer.should_stop:
@@ -323,12 +336,23 @@ class UnifiedLightningModule(L.LightningModule):
             # plots only come on the epochs that also run the trackers
             self.tracker_runner.flush(self, "val", plot=self._every_n_epoch(self.plot_metrics_n_epoch))
 
-        log_rel_gen_gap(self, self._epoch_loss)
+        train, val = self._means["train"], self._means["val"]
+        if not train or not val:
+            return None
+
+        # validation runs without the tasks that are only trained, so the gap leaves out their part of the train loss
+        train_loss = train["loss"].compute()
+        for task in self.tasks:
+            if task.train_only:
+                train_loss = train_loss - task.loss_lambda * train[f"total_{task.name}_loss"].compute()
+
+        log_rel_gen_gap(self, train_loss, val["loss"].compute())
 
     def on_test_start(self) -> None:
         log_model_str(self)
 
     def on_test_epoch_start(self) -> None:
+        self._means["test"] = {}
         self.tracker_runner.start()
 
     def on_test_epoch_end(self) -> None:

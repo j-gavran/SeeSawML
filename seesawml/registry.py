@@ -325,6 +325,7 @@ def ensure_tasks_registered() -> None:
     from seesawml.models.tasks import (  # noqa: F401
         auxiliary,
         classification,
+        hidden_objects,
         weight_regression,
     )
 

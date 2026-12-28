@@ -20,6 +20,10 @@
     options:
         show_root_heading: true
 
+::: seesawml.models.tasks.hidden_objects
+    options:
+        show_root_heading: true
+
 ::: seesawml.models.tasks.ensemble
     options:
         show_root_heading: true

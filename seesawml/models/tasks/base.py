@@ -252,6 +252,7 @@ class Task(ABC, nn.Module):
     """
 
     name: str = ""  # registry key - overridden by subclasses
+    train_only: bool = False  # whether validation and test leave the task out
 
     def __init__(
         self,
