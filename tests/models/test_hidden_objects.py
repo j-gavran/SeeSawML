@@ -44,6 +44,9 @@ from tests.pair_bias import full_table
 
 LENGTHS = ([3, 1, 0, 9, 2], [1, 0, 0, 1, 2], [0, 2, 0, 1, 1])  # jets, electrons and muons of five events
 
+# no guess of eta, and one more for the electrons and for the jets, which do not have the one before it
+INPUT_FEATURES = {"eta": None, "el_phi": Binning(8, -3.2, 3.2), "jet_e": Binning(16, 1.0, 500.0, log=True)}
+
 
 def _make_model(
     tasks: list[Any],
@@ -137,7 +140,7 @@ def _encoder_calls(model: ParticleTransformer) -> list[tuple[VarlenTokenStream, 
 
 
 def _objects(batch: ModelInputs) -> list[list[dict[str, float]]]:
-    """Return the raw columns of the objects of every event, in the order of the stream."""
+    """Return the raw columns of the objects of every event, in the order of the stream, also without their prefix."""
     n_events = len(batch.modalities["events"].columns["met"])
     events: list[list[dict[str, float]]] = [[] for _ in range(n_events)]
     for name, short in FIELDS_PER_OBJ.items():
@@ -145,8 +148,9 @@ def _objects(batch: ModelInputs) -> list[list[dict[str, float]]]:
         assert modality.cu_seqlens is not None
         for i in range(n_events):
             for row in range(int(modality.cu_seqlens[i]), int(modality.cu_seqlens[i + 1])):
-                columns = {key.removeprefix(f"{short}_"): float(col[row]) for key, col in modality.columns.items()}
-                events[i].append({"is_jet": float(name == "jets"), **columns})
+                raw = {key: float(column[row]) for key, column in modality.columns.items()}
+                columns = {key.removeprefix(f"{short}_"): value for key, value in raw.items()}
+                events[i].append({"is_jet": float(name == "jets"), **raw, **columns})
 
     return events
 
@@ -159,6 +163,10 @@ def test_binning() -> None:
     # every bin of a log binning covers the same ratio: 1 to 10, 10 to 100, 100 to 1000
     log = Binning(3, 1.0, 1000.0, log=True)
     assert log(torch.tensor([-1.0, 0.0, 0.5, 1.0, 9.9, 10.1, 99.0, 101.0, 1.0e6])).tolist() == [0] * 5 + [1, 1, 2, 2]
+
+    # the cast to an integer is not defined for these
+    for binning, last in ((linear, 3), (log, 2)):
+        assert binning(torch.tensor([math.nan, -math.inf, math.inf])).tolist() == [0, 0, last]
 
     edges = np.geomspace(5.0, 3000.0, 65)
     pt = torch.as_tensor(np.random.default_rng(0).uniform(5.0, 3000.0, 1000))
@@ -174,12 +182,18 @@ def test_a_binning_without_a_range_raises(n_bins: int, start: float, stop: float
 
 
 def test_the_config_sets_the_task() -> None:
-    bins = {"pt": {"n_bins": 32, "log": False}}
+    energy = {"n_bins": 8, "start": 0, "stop": 100}
+    bins = {"jet_e": energy, "pt": {"n_bins": 32, "log": False}, "eta": None}
     task = HiddenObjectsTask.from_config(
         {"kind": "hidden_objects", "share": 0.2, "hidden_dim": 64, "lambda": 0.5, "bins": bins}
     )
     assert (task.name, task.share, task.hidden_dim, task.loss_lambda) == ("hidden_objects", 0.2, 64, 0.5)
-    assert task.bins == {**DEFAULT_BINS, "pt": Binning(32, 5.0, 3000.0, log=False)}
+    assert list(task.bins.items()) == [
+        ("pt", Binning(32, 5.0, 3000.0, log=False)),
+        ("phi", DEFAULT_BINS["phi"]),
+        ("mass", DEFAULT_BINS["mass"]),
+        ("jet_e", Binning(8, 0.0, 100.0)),
+    ]
     assert HiddenObjectsTask.from_config({}).bins == DEFAULT_BINS
 
 
@@ -189,8 +203,10 @@ def test_the_config_sets_the_task() -> None:
         ({"share": 0.0}, "share"),
         ({"share": 0.6}, "share"),
         ({"head": {}}, "unknown config keys"),
-        ({"bins": {"energy": {}}}, "unknown config keys"),
+        ({"bins": {"jet_e": {"n_bins": 8}}}, "A binning takes"),
         ({"bins": {"pt": {"bins": 3}}}, "A binning takes"),
+        ({"bins": {"jet_eta": None}}, "not 'jet_eta'"),
+        ({"bins": dict.fromkeys(DEFAULT_BINS)}, "nothing to guess"),
     ],
 )
 def test_wrong_keys_raise(cfg: Mapping[str, Any], match: str) -> None:
@@ -204,6 +220,9 @@ def test_the_task_needs_a_transformer_with_particle_attention() -> None:
 
     with pytest.raises(ValueError, match="takes one hidden_objects task"):
         _make_model([ClassificationTask(n_classes=3), HiddenObjectsTask(), HiddenObjectsTask()])
+
+    with pytest.raises(ValueError, match=r"'jet_charge'\] are no input features"):
+        _make_model([ClassificationTask(n_classes=3), HiddenObjectsTask(bins={"jet_charge": Binning(3, -1.5, 1.5)})])
 
     with pytest.raises(ValueError, match="only with `particle_attention`"):
         ParticleTransformer(
@@ -327,12 +346,15 @@ def test_only_objects_with_pair_features_are_hidden(monkeypatch: pytest.MonkeyPa
         assert torch.equal(table[0, :, :5, :5], want.expand(table.shape[1], 5, 5))
 
 
+@pytest.mark.parametrize("bins", [{}, INPUT_FEATURES], ids=["default", "input_features"])
 @pytest.mark.parametrize("lengths", [LENGTHS, ([4], [0], [1]), ([0], [0], [0]), ([2, 3], [0, 0], [0, 0])])
 def test_the_loss_is_the_one_of_every_guess(
-    monkeypatch: pytest.MonkeyPatch, lengths: tuple[list[int], list[int], list[int]]
+    monkeypatch: pytest.MonkeyPatch,
+    lengths: tuple[list[int], list[int], list[int]],
+    bins: Mapping[str, Binning | None],
 ) -> None:
     """Every hidden object is guessed from its own state, feature by feature, computed here in a loop."""
-    model = _make_model([ClassificationTask(n_classes=3), HiddenObjectsTask(hidden_dim=48)])
+    model = _make_model([ClassificationTask(n_classes=3), HiddenObjectsTask(hidden_dim=48, bins=bins)])
     batch = _make_batch(lengths)
     _hide_every_third(monkeypatch)
 
@@ -350,17 +372,16 @@ def test_the_loss_is_the_one_of_every_guess(
             if obj["is_jet"]:
                 mass2 = obj["e"] ** 2 - (obj["pt"] * math.cosh(obj["eta"])) ** 2
                 values = {"flavor": obj["ftag"], **values, "mass": math.sqrt(max(mass2, 0.0))}
+            for name in guesser.columns:
+                if name in obj:
+                    values[name] = obj[name]
 
             # the missing momentum is the first token of every event
             x = guesser.project(states[1].tokens[int(states[1].cu_seqlens[i]) + 1 + slot])
-            for name in ("flavor", "pt", "eta", "phi", "mass"):
-                value = values.get(name, -1.0)
-                if name == "flavor":
-                    target = int(value) + 1
-                else:
-                    b = DEFAULT_BINS[name]
-                    edges = np.geomspace(b.start, b.stop, 65) if b.log else np.linspace(b.start, b.stop, 65)
-                    target = min(max(int(np.digitize(value, edges)) - 1, 0), 63)
+            for name, b in guesser.bins.items():
+                value = values.get(name, -math.inf)
+                edges = (np.geomspace if b.log else np.linspace)(b.start, b.stop, b.n_bins + 1)
+                target = min(max(int(np.digitize(value, edges)) - 1, 0), b.n_bins - 1)
 
                 if name in values:
                     want[i, 0] += F.cross_entropy(guesser.heads[name](x), torch.tensor(target))
@@ -466,7 +487,7 @@ def test_a_compiled_model_gives_the_same(monkeypatch: pytest.MonkeyPatch, device
     """The compiled model on batches with filler gives the losses and gradients of the eager one without it."""
     torch._inductor.config.triton.cudagraph_or_error = True
     torch._dynamo.reset()
-    tasks = [[ClassificationTask(n_classes=3), HiddenObjectsTask()] for _ in range(2)]
+    tasks = [[ClassificationTask(n_classes=3), HiddenObjectsTask(bins=INPUT_FEATURES)] for _ in range(2)]
     exact, compiled = (_make_model(t).to(device) for t in tasks)
     compiled.load_state_dict(exact.state_dict())
     compile_backbone(compiled, {"fullgraph": True, "dynamic": True, "mode": mode}, recompile_limit=8)

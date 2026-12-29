@@ -61,7 +61,7 @@ The layout names the output branches. Every entry produces flat branches (`flat`
 | `jagged.<modality>.dataset` + `prefix` | An `(N, M)` structured dataset becomes one branch per field, named `<prefix><field>`. `fields` restricts the fields. |
 | `jagged.<modality>.dataset` + `columns` | An `(N, M, F)` dataset becomes one branch per column, in order. |
 | `jagged.<modality>.regex` + `prefix` | (`hdfstore` only) wide columns matched by a regex with two groups `(name, slot)` become one jagged branch per name, named `<prefix><name>`. |
-| `jagged.<modality>.mask` | `{kind: field, column: valid}` uses a boolean field of the structured dataset; `{kind: nonzero, column: <branch>}` keeps the slots where that branch is not zero; `{kind: pad_value, column: <branch>, pad_value: <float>}` keeps the slots where it differs from `pad_value`. Under `datasets` the column may also name the dataset itself. |
+| `jagged.<modality>.mask` | `{kind: field, column: valid}` uses a boolean field of the structured dataset; `{kind: nonzero, column: <branch>}` keeps the slots where that branch is not zero; `{kind: pad_value, column: <branch>, pad_value: <float>}` keeps the slots where it differs from `pad_value`; `{kind: min_value, column: <branch>, min_value: <float>}` keeps the slots with at least `min_value`, which also drops objects of almost no momentum. Under `datasets` the column may also name the dataset itself. |
 
 !!! example "Padded HDF5 (`atlas`), pandas HDFStore (`top`) and npz (`qg`)"
     ```yaml
@@ -152,9 +152,9 @@ Every open jet dataset stores different constituent variables under different na
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `particles` | (required) | `{role: branch}` of the constituents, roles `px, py, pz, energy` or `pt, eta, phi` plus `energy` or `mass` (massless when neither is given, for example `qg`). |
-| `jet` | `null` | `{role: branch}` of the jet, roles `pt, eta, phi` plus `energy` (`jetclass`) or `mass` (`atlas`, `aspen`). `null` sums the constituents, for datasets without jet-level branches (`top`, `qg`). |
-| `track` | `null` | Any of the roles `charge, d0, d0_err, dz, dz_err`. `charge` comes from `pid.pdgid` when not given. |
+| `particles` | (required) | `{role: branch}` of the constituents, roles `px, py, pz, energy` or `pt, eta, phi` plus `energy` or `mass` (massless when neither is given, for example `qg`). For directions measured from the axis of the jet give `deta, dphi` in place of `eta, phi`, together with `jet`. |
+| `jet` | `null` | `{role: branch}` of the jet, roles `pt, eta, phi` plus `energy` (`jetclass`) or `mass` (`atlas2`, `aspen`). `null` sums the constituents, for datasets without jet-level branches (`top`, `qg`). |
+| `track` | `null` | Any of the roles `charge, d0, d0_err, dz, dz_err`. `charge` comes from `pid.pdgid` when not given. An impact parameter whose error is not positive and finite was not measured, so it is stored as 0 with an error of 0. |
 | `pid` | `null` | `{pdgid: branch}` (`qg`, `aspen`) or the five flag branches `charged_hadron, neutral_hadron, photon, electron, muon` (`jetclass`). |
 | `split_modalities` | `false` | Write two typed sequences instead of the single `part` modality: `pf_*` holds every candidate with the kinematic branches plus `pf_is_charged`, and `trk_*` holds only the charged candidates, with the kinematic, `track` and `pid` branches. This is the input structure of the GN3 tagger. The charge comes from `track.charge`, from `pid.pdgid`, or from the pid flags; one of them is required. Declare the two modalities in the writer, for example `jagged: {pf: {output: [pf_pt, ...]}, trk: {output: [trk_charge, ...]}}`, and read them as two `collate.modalities` entries in training. |
 | `drop_inputs` | `true` | Remove the input branches that are not layout branches. |

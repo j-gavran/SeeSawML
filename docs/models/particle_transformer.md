@@ -149,7 +149,7 @@ With the [`hidden_objects`](../config/tasks.md#hidden_objects) task, the model a
 
 $$p(f, p_T, \eta, \phi, m) = p(f)\; p(p_T \mid f)\; p(\eta \mid f, p_T)\; p(\phi \mid f, p_T, \eta)\; p(m \mid f, p_T, \eta, \phi)$$
 
-where $f$ is the flavor tag. Both passes use the same layers, embeddings and pair features. The other tasks read only the first pass, which sees all objects, and it is the only one that runs outside the training.
+where $f$ is the flavor tag. The task can leave out features and can add other input features of the objects, for example the charge, which are guessed last. Both passes use the same layers, embeddings and pair features. The other tasks read only the first pass, which sees all objects, and it is the only one that runs outside the training.
 
 ## Variable-Length Attention
 

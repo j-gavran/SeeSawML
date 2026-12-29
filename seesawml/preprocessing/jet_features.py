@@ -84,7 +84,8 @@ class JetFeaturesProcessor(Processor):
     """Compute the `JetFeaturesLayout` branches from whatever a dataset stores.
 
     Constituents are given as a cartesian four-vector (`px`, `py`, `pz`, `energy`) or as cylindrical
-    coordinates (`pt`, `eta`, `phi` plus `energy` or `mass`, massless when neither is given). The jet
+    coordinates (`pt`, `eta`, `phi` plus `energy` or `mass`, massless when neither is given). With `deta`
+    and `dphi` in place of `eta` and `phi` they are measured from the axis of the `jet`. The jet
     four-vector is taken from `jet` (`pt`, `eta`, `phi` plus `energy` or `mass`) when the dataset has
     one and summed from the constituents otherwise.
 
@@ -97,11 +98,13 @@ class JetFeaturesProcessor(Processor):
     Parameters
     ----------
     particles : dict[str, str]
-        `{role: branch}` with roles `px, py, pz, energy` or `pt, eta, phi[, energy | mass]`.
+        `{role: branch}` with roles `px, py, pz, energy`, `pt, eta, phi[, energy | mass]` or
+        `pt, deta, dphi[, energy | mass]`.
     jet : dict[str, str] or None
         `{role: branch}` with roles `pt, eta, phi` and `energy` or `mass`, `None` sums the constituents.
     track : dict[str, str] or None
         Any of the roles `charge, d0, d0_err, dz, dz_err`. `charge` is derived from `pid.pdgid` when absent.
+        `d0` and `dz` are 0, with an error of 0, where their error is not positive and finite.
     pid : dict[str, str] or None
         Either `{pdgid: branch}` or flag branches `{charged_hadron, neutral_hadron, photon, electron, muon}`.
     split_modalities : bool
@@ -114,6 +117,7 @@ class JetFeaturesProcessor(Processor):
 
     CARTESIAN = ("px", "py", "pz", "energy")
     CYLINDRICAL = ("pt", "eta", "phi")
+    RELATIVE = ("pt", "deta", "dphi")
     JET_ROLES = ("pt", "eta", "phi")
     TRACK_ROLES = ("charge", "d0", "d0_err", "dz", "dz_err")
     PID_FLAGS = ("charged_hadron", "neutral_hadron", "photon", "electron", "muon")
@@ -154,11 +158,15 @@ class JetFeaturesProcessor(Processor):
         self.drop_inputs = bool(drop_inputs)
 
         self.cartesian = set(self.CARTESIAN) <= set(self.particles)
-        if not self.cartesian and not set(self.CYLINDRICAL) <= set(self.particles):
+        self.relative = set(self.RELATIVE) <= set(self.particles)
+        if not self.cartesian and not self.relative and not set(self.CYLINDRICAL) <= set(self.particles):
             raise ValueError(
-                f"`particles` has roles {sorted(self.particles)}, give {list(self.CARTESIAN)} or "
-                f"{list(self.CYLINDRICAL)} (plus `energy` or `mass`)."
+                f"`particles` has roles {sorted(self.particles)}, give {list(self.CARTESIAN)}, "
+                f"{list(self.CYLINDRICAL)} or {list(self.RELATIVE)} (plus `energy` or `mass`)."
             )
+
+        if self.relative and self.jet is None:
+            raise ValueError("`particles` with `deta` and `dphi` needs the `jet` they are measured from.")
 
         if self.jet is not None and not self._has_four_vector(self.jet):
             raise ValueError(
@@ -232,7 +240,7 @@ class JetFeaturesProcessor(Processor):
     @staticmethod
     def _wrap_phi(dphi: ak.Array) -> ak.Array:
         """Bring an angle difference into `[-pi, pi)`."""
-        return (dphi + np.pi) % (2.0 * np.pi) - np.pi
+        return dphi - 2.0 * np.pi * np.floor(dphi / (2.0 * np.pi) + 0.5)
 
     def _has_four_vector(self, mapping: dict[str, str]) -> bool:
         return set(self.JET_ROLES) <= set(mapping) and ("energy" in mapping or "mass" in mapping)
@@ -262,8 +270,14 @@ class JetFeaturesProcessor(Processor):
             phi = np.arctan2(py, px)
         else:
             pt = self._take(arrays, self.particles, "pt")
-            eta = self._take(arrays, self.particles, "eta")
-            phi = self._take(arrays, self.particles, "phi")
+            if self.relative and self.jet is not None:
+                eta = self._take(arrays, self.jet, "eta") + self._take(arrays, self.particles, "deta")
+                dphi = self._take(arrays, self.particles, "dphi")
+                phi = self._wrap_phi(self._take(arrays, self.jet, "phi") + dphi)
+            else:
+                eta = self._take(arrays, self.particles, "eta")
+                phi = self._take(arrays, self.particles, "phi")
+
             px = pt * np.cos(phi)
             py = pt * np.sin(phi)
             pz = pt * np.sinh(eta)
@@ -374,6 +388,17 @@ class JetFeaturesProcessor(Processor):
         for role in self.TRACK_ROLES:
             if role in self.track:
                 stems[role] = self._take(arrays, self.track, role)
+
+        for role in ("d0", "dz"):
+            if role in stems and f"{role}_err" in stems:
+                # on flat arrays, `ak.where` takes four times as long
+                lengths = ak.num(stems[role])
+                value = ak.to_numpy(ak.flatten(stems[role]))
+                error = ak.to_numpy(ak.flatten(stems[f"{role}_err"]))
+
+                measured = (error > 0) & np.isfinite(error)
+                stems[role] = ak.unflatten(np.where(measured, value, 0), lengths)
+                stems[f"{role}_err"] = ak.unflatten(np.where(measured, error, 0), lengths)
 
         if self.pid:
             flags = self._pid_flags(arrays)

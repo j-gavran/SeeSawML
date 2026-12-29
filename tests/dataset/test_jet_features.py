@@ -73,6 +73,32 @@ def test_cylindrical_massless_inputs_match_cartesian() -> None:
     assert out["part_energy"][0].tolist() == pytest.approx(momentum.tolist(), rel=1e-5)
 
 
+def test_directions_from_the_jet_axis() -> None:
+    # the second constituent crosses phi = pi
+    arrays = ak.Array(
+        {
+            "pt": [[10.0, 5.0]],
+            "deta": [[0.1, -0.2]],
+            "dphi": [[0.1, 0.3]],
+            "jet_pt": [15.0],
+            "jet_eta": [1.5],
+            "jet_phi": [3.0],
+            "jet_mass": [2.0],
+        }
+    )
+    particles = {"pt": "pt", "deta": "deta", "dphi": "dphi"}
+    jet = {"pt": "jet_pt", "eta": "jet_eta", "phi": "jet_phi", "mass": "jet_mass"}
+    out = JetFeaturesProcessor(particles=particles, jet=jet).run(arrays)["arrays"]
+
+    assert out["part_eta"][0].tolist() == pytest.approx([1.6, 1.3])
+    assert out["part_phi"][0].tolist() == pytest.approx([3.1, 3.3 - 2.0 * np.pi])
+    assert out["part_deta"][0].tolist() == pytest.approx([0.1, -0.2])
+    assert out["part_dphi"][0].tolist() == pytest.approx([0.1, 0.3])
+
+    with pytest.raises(ValueError, match="needs the `jet`"):
+        JetFeaturesProcessor(particles=particles)
+
+
 def test_given_jet_four_vector_is_used() -> None:
     arrays = _cartesian()
     arrays["jpt"] = [100.0, 200.0]
@@ -107,6 +133,16 @@ def test_pid_and_charge_from_pdgid() -> None:
     assert out["part_d0"][1].tolist() == pytest.approx([0.3, 0.4], rel=1e-6)
     assert "part_dz" not in out.fields
     assert "part_pdgid" not in out.fields
+
+
+def test_impact_parameters_without_an_error_are_zero() -> None:
+    arrays = _cartesian()
+    arrays["d0_err"] = [[0.01, -1.0, 0.0], [np.inf, 0.02]]
+    processor = JetFeaturesProcessor(particles=PARTICLES, track={"d0": "part_d0val", "d0_err": "d0_err"})
+    out = processor.run(arrays)["arrays"]
+
+    assert out["part_d0"].tolist() == [pytest.approx([0.1, 0.0, 0.0]), pytest.approx([0.0, 0.4])]
+    assert out["part_d0_err"].tolist() == [pytest.approx([0.01, 0.0, 0.0]), pytest.approx([0.0, 0.02])]
 
 
 def test_negative_hadrons_keep_their_charge() -> None:

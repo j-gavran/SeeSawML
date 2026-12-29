@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 class Binning:
     """Cut the range from `start` to `stop` into `n_bins` bins of the same width, with `log` of the same ratio.
 
-    A value outside the range falls into the first or the last bin.
+    A value outside the range falls into the first or the last bin, and NaN into the first.
     """
 
     n_bins: int
@@ -48,22 +48,19 @@ class Binning:
             values = values.clamp_min(start).log()
             start, stop = math.log(start), math.log(stop)
 
-        return ((values - start) / (stop - start) * self.n_bins).long().clamp(0, self.n_bins - 1)
+        # limited before the cast, which is not defined for NaN and infinity
+        position = (values - start) / (stop - start) * self.n_bins
+        return position.clamp(0, self.n_bins - 1).nan_to_num(0.0).long()
 
     @classmethod
-    def from_config(cls, cfg: Mapping[str, Any], default: Binning) -> Binning:
-        """Parse a YAML block, a key that is not set takes the value of `default`."""
-        cfg = dict(cfg)
-        binning = cls(
-            n_bins=int(cfg.pop("n_bins", default.n_bins)),
-            start=float(cfg.pop("start", default.start)),
-            stop=float(cfg.pop("stop", default.stop)),
-            log=bool(cfg.pop("log", default.log)),
-        )
-        if cfg:
-            raise ValueError(f"A binning takes n_bins, start, stop and log, got {sorted(cfg)}.")
+    def from_config(cls, cfg: Mapping[str, Any], default: Binning | None) -> Binning:
+        """Parse a YAML block, a key that is not set takes the value of `default`. Without it only `log` is optional."""
+        values: dict[str, Any] = {"log": False} if default is None else asdict(default)
+        values.update(cfg)
+        if values.keys() != {"n_bins", "start", "stop", "log"}:
+            raise ValueError(f"A binning takes n_bins, start, stop and log, got {sorted(values)}.")
 
-        return binning
+        return cls(int(values["n_bins"]), float(values["start"]), float(values["stop"]), bool(values["log"]))
 
 
 # pt and mass in GeV
@@ -80,9 +77,9 @@ class HiddenObjectsTask(Task):
     """Guess objects that are hidden from a second pass of the `ParticleTransformer` from the rest of their event.
 
     Every object is hidden with the probability `share`, drawn again in every step. `hidden_dim` is the width of
-    the networks that guess, and `bins` cuts the features that they guess, see `DEFAULT_BINS`. The backbone does the
-    work in `HiddenObjects`, the loss is the mean cross-entropy of its guesses. The task only trains the encoder, so
-    evaluation leaves it out.
+    the networks that guess, and `bins` cuts the features that they guess. It adds to `DEFAULT_BINS`: `None` leaves a
+    feature out, and any other name is an input feature of the objects. The backbone does the work in `HiddenObjects`,
+    the loss is the mean cross-entropy of its guesses. The task only trains the encoder, so evaluation leaves it out.
     """
 
     name = "hidden_objects"
@@ -92,7 +89,7 @@ class HiddenObjectsTask(Task):
         self,
         share: float = 0.3,
         hidden_dim: int = 128,
-        bins: Mapping[str, Binning] | None = None,
+        bins: Mapping[str, Binning | None] | None = None,
         loss_lambda: float = 1.0,
         task_name: str | None = None,
     ) -> None:
@@ -104,7 +101,15 @@ class HiddenObjectsTask(Task):
 
         self.share = share
         self.hidden_dim = hidden_dim
-        self.bins: dict[str, Binning] = {**DEFAULT_BINS, **(bins or {})}
+        self.bins: dict[str, Binning] = {}
+        for name, binning in {**DEFAULT_BINS, **(bins or {})}.items():
+            if binning is not None:
+                self.bins[name] = binning
+            elif name not in DEFAULT_BINS:
+                raise ValueError(f"hidden_objects.bins: only {list(DEFAULT_BINS)} can be null, not {name!r}.")
+
+        if not self.bins:
+            raise ValueError("hidden_objects.bins leaves nothing to guess.")
 
     @property
     def output_dim(self) -> int:
@@ -133,13 +138,12 @@ class HiddenObjectsTask(Task):
         loss_lambda = float(cfg.pop("lambda", 1.0))
         task_name = cfg.pop("task_name", None)
 
-        bins_cfg = dict(cfg.pop("bins", None) or {})
-        bins: dict[str, Binning] = {}
-        for name, default in DEFAULT_BINS.items():
-            bins[name] = Binning.from_config(bins_cfg.pop(name, None) or {}, default)
+        bins: dict[str, Binning | None] = {}
+        for name, bin_cfg in (cfg.pop("bins", None) or {}).items():
+            bins[name] = None if bin_cfg is None else Binning.from_config(bin_cfg, DEFAULT_BINS.get(name))
 
-        if cfg or bins_cfg:
-            raise ValueError(f"hidden_objects: unknown config keys {sorted([*cfg, *bins_cfg])}.")
+        if cfg:
+            raise ValueError(f"hidden_objects: unknown config keys {sorted(cfg)}.")
 
         return cls(share, hidden_dim, bins, loss_lambda, None if task_name is None else str(task_name))
 
@@ -150,9 +154,10 @@ class HiddenObjects(nn.Module):
     A hidden object keeps its type and its place in the list of its event. `hide` replaces its embedding by a
     learned vector of that place, and the pair bias of all its pairs by a learned number per layer and head.
 
-    `forward` guesses the b-tag, pt, eta, phi and mass of a hidden object from its state after the encoder. Each
-    has its own small network, which also knows the true bins of the features before it. The b-tag counts only for
-    a modality with an `ftag` block, and the mass only for one with an `energy` column.
+    `forward` guesses the b-tag and the features of `task.bins` of a hidden object from its state after the encoder.
+    Each has its own small network, which also knows the true bins of the features before it. The b-tag counts only
+    for a modality with an `ftag` block, the mass only for one with an `energy` column, and an input feature only for
+    a modality and a source that have it.
 
     Parameters
     ----------
@@ -195,6 +200,7 @@ class HiddenObjects(nn.Module):
 
         self.to_gev = MOMENTUM_UNITS[particle_attention.momentum_unit]
         self.bins: dict[str, Binning] = dict(task.bins)
+        self.columns = [name for name in self.bins if name not in DEFAULT_BINS]  # what `Kinematics.guessed` holds
         ftag = particle_attention.ftag_config
         if ftag is not None:
             # the b-tag is -1 without a tag, then 0, 1, ...
@@ -285,15 +291,20 @@ class HiddenObjects(nn.Module):
         values = {"pt": pt * self.to_gev, "eta": eta, "phi": phi, "mass": mass * self.to_gev}
         if kin.flavor is not None:
             values["flavor"] = kin.flavor[events, slots]
+        if kin.guessed is not None:
+            values.update(zip(self.columns, kin.guessed[events, slots].unbind(1), strict=True))
 
         losses: list[torch.Tensor] = []
+        exists: list[torch.Tensor] = []
         for name, binning in self.bins.items():
             target = binning(values[name])  # (R,)
             losses.append(F.cross_entropy(self.heads[name](x), target, reduction="none"))
+            exists.append(~values[name].isnan())
             if name in self.known:
                 x = x + self.known[name](target)
 
         nll = torch.stack(losses, dim=1)  # (R, F)
-        counted = (is_guess.unsqueeze(1) & self.counted[kin.modality_ids[events, slots]]).to(nll.dtype)
+        counted = is_guess.unsqueeze(1) & self.counted[kin.modality_ids[events, slots]] & torch.stack(exists, dim=1)
+        counted = counted.to(nll.dtype)
         guesses = torch.stack([(nll * counted).sum(dim=1), counted.sum(dim=1)], dim=1)  # (R, 2)
         return guesses.new_zeros(hidden.shape[0], 2).index_add(0, events, guesses)

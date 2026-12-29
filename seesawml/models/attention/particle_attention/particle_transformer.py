@@ -35,7 +35,7 @@ from seesawml.models.components.moe import ModalityMoEFFN, ModalityMoEFFNAdapter
 from seesawml.models.components.stream_fuser import FusionContext, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import VarlenTokenStream
-from seesawml.models.embeddings.embedders import SourceConditioningConfig
+from seesawml.models.embeddings.embedders import FieldEmbedder, SourceConditioningConfig
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.hidden_objects import HiddenObjects, HiddenObjectsTask
 from seesawml.registry import register_backbone
@@ -59,6 +59,7 @@ class Kinematics(NamedTuple):
     flavor: torch.Tensor | None  # the ftag quantile of a valid token or -1 untagged, `None` without an ftag block
     lens: torch.Tensor  # (B,) long, the tokens of each event
     pairs: tuple[torch.Tensor, torch.Tensor, torch.Tensor]  # (P,) each, the pairs of those tokens (`enumerate_pairs`)
+    guessed: torch.Tensor | None = None  # (B, N, F) the `columns` of `HiddenObjects`, NaN where they do not exist
 
 
 class EncoderInputs(NamedTuple):
@@ -174,6 +175,16 @@ class ParticleTransformer(Backbone):
                 heads=block_config.heads,
                 depth=attn_config.depth,
             )
+
+            features: set[str] = set()
+            for spec in self._particle_attention_specs:
+                for module in self.composer.embedders[spec.object_name].modules():
+                    if isinstance(module, FieldEmbedder):
+                        features.update(field.name for field in module.fields)
+
+            unknown = sorted(set(self.hidden_objects.columns) - features)
+            if unknown:
+                raise ValueError(f"hidden_objects.bins: {unknown} are no input features of the objects.")
 
     def _setup_particle_attention(self, embedding_dim: int, num_heads: int, depth: int) -> None:
         if self.particle_attention is None:
@@ -541,6 +552,7 @@ class ParticleTransformer(Backbone):
 
         layout = torch.cat(layouts)  # (B, N, C)
         lens = torch.cat(source_lens)  # (B,)
+        n_own = 7 if self._has_ftag else 6
 
         return Kinematics(
             pt=layout[..., 0],
@@ -552,12 +564,14 @@ class ParticleTransformer(Backbone):
             flavor=layout[..., 6] if self._has_ftag else None,
             lens=lens,
             pairs=enumerate_pairs(lens, sum(order.num_pairs for order in orders)),
+            guessed=layout[..., n_own:] if layout.shape[-1] > n_own else None,
         )
 
     def _kinematic_columns(self, batch: ModelInputs) -> torch.Tensor:
         """Return the columns of `Kinematics` for the particles of one batch, `(T, C)`, one modality after the other."""
         dtype = self._kinematics_dtype
-        n_columns = 7 if self._has_ftag else 6
+        guessed = self.hidden_objects.columns if self.training and self.hidden_objects is not None else []
+        n_columns = (7 if self._has_ftag else 6) + len(guessed)
 
         rows: list[torch.Tensor] = []
         for name, modality in batch.modalities.items():
@@ -586,6 +600,7 @@ class ParticleTransformer(Backbone):
                 # -1 "untagged" for modalities without an ftag block
                 columns.append(mod[spec.ftag.flavor] if spec.ftag is not None else torch.full_like(pt, -1.0))
 
+            columns += [mod[column] if column in mod else torch.full_like(pt, torch.nan) for column in guessed]
             rows.append(torch.stack([column.to(dtype) for column in columns], dim=-1))  # (T_m, C)
 
         return torch.cat(rows)  # (T, C)

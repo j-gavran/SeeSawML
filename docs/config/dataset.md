@@ -109,6 +109,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 | `modalities` | (required) | Dict mapping modality name to list of branch names to load. |
 | `modalities_metadata` | `null` | Dict mapping modality name to list of metadata branches (type flags, event-level fields). |
 | `sort_by_variable` | `null` | Per-modality branch name to sort particles by descending, e.g. `jet_pt`. |
+| `max_lengths` | `null` | The most objects of an event to keep, one number or a dict of modality name to number. The first ones after the sort stay. The pairs of an event grow with the square of its length, so a limit saves memory when a few events are very long. |
 | `layout` | `varlen` | `varlen` packs the objects of a modality event after event, see [Variable-length attention](../models/particle_transformer.md#variable-length-attention). The models read no other layout, so leave this key out. |
 | `combine_varlen_objects` | `true` | Also compute the order that puts the objects of all the modalities together event by event. `ParticleTransformer` and `DeepSets` need it. |
 | `fill` | `true` | Add [filler rows](backbone.md#filler-rows) after the last event, so all batches of the source have the same sizes. The training always sets this key, so leave it out. |
@@ -730,7 +731,8 @@ normalized to per-event mean 1.0, with the exponent $p$ from `training_config.so
 The classes of a training mixture can have different distributions in a pair of variables (e.g., `(pT, eta)` in
 flavour tagging) so a classifier can use those variables in place of the structure it should
 learn. `seesawml weights-2d` fits one 2D weight histogram per class over any two event variables,
-which makes the weighted distribution of each class flat (or equal to a reference class). The fit
+which makes the weighted distribution of each class flat, or equal to the average of the classes or
+to a reference class. The fit
 reads the sources of `dataset_config` through their readers, so the histograms can come from ROOT
 files and the weights can go into piles.
 
@@ -749,7 +751,8 @@ convert chain list it under `flat.extra_output` too.
 | `x_spacing`, `y_spacing` | `linear` | `linear` or `log` bin spacing per axis. `log` needs a positive lower edge. |
 | `abs_x`, `abs_y` | `false` | Bin the absolute value of that axis, for example `|eta|`. |
 | `label_field` | `y` | Branch of the integer class label. |
-| `target` | `flat` | `flat` makes each class flat. A class name from `labels` reshapes every class to that class. |
+| `target` | `flat` | `flat` makes each class flat, `mean` reshapes every class to the average spectrum of the classes. A class name from `labels` reshapes every class to that class. |
+| `groups` | `{}` | Classes that share one table, as `group: [class, ...]`. The fit takes a group as one class, also for `target`. A class in no group has a table of its own. Use it for classes with few events, or for classes that only differ in what the classifier should learn. |
 | `clip_percentile` | `99.9` | The weights are clipped at this percentile, and then the mean weight of each class is set to one. |
 | `save_path` | `null` | Output directory. `null` writes to `ANALYSIS_ML_RESULTS_DIR/weights_2d/`. |
 
@@ -765,11 +768,14 @@ p_c(i, j) = \frac{N_c(i, j)}{\sum_{i', j'} N_c(i', j')}
 $$
 
 `target` names the density every class is reshaped onto. `flat` is uniform over the $n_c$ bins the
-class occupies. A class name is the density of that reference class $r$, smoothed with a
+class occupies. `mean` is the average density of the $C$ classes, in which every class counts the same.
+A class name is the density of that reference class $r$, smoothed with a
 pseudocount of $\tfrac{1}{2}$ per bin so that no bin has target exactly zero:
 
 $$
 t_c(i, j) = \frac{1}{n_c} \quad \text{(flat)},
+\qquad
+t_c(i, j) = \frac{1}{C} \sum_{c'} p_{c'}(i, j) \quad \text{(mean)},
 \qquad
 t_c(i, j) = \frac{N_r(i, j) + \tfrac{1}{2}}{\sum_{i', j'} \left( N_r(i', j') + \tfrac{1}{2} \right)} \quad \text{(reference class } r \text{)}
 $$
@@ -818,10 +824,13 @@ per class, they are the price of the target:
 
 - `flat` removes the most, and costs the most. A steeply falling spectrum needs very large weights
   in its sparse tail, so the ESS of a class can drop to a small fraction of its events.
-- A reference class removes only the differences *between* the classes, which is all a classifier
-  can exploit anyway, and leaves the shape they already share alone. The weights stay near one and
-  most of the sample survives. Pick the class the discriminant is measured against, usually the
-  background.
+- `mean` and a reference class remove only the differences *between* the classes, which is all a classifier
+  can exploit anyway, and leave the shape they already share alone. The weights stay near one and
+  most of the sample survives.
+- `mean` spreads the cost over all classes, and it has events wherever one of them has. It is a good choice
+  for many classes.
+- With a reference class, that class keeps all its events and the others pay. Pick the class the discriminant
+  is measured against, usually the background.
 
 !!! warning "The reference class should cover the whole fit region"
     A bin can hold events of some class while the reference class has none there. Those events

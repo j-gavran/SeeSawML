@@ -221,6 +221,7 @@ def test_combined_layout_of_other_modalities_raises() -> None:
     assert batch.combined is not None
     layout = {f"combined_{f.name}": getattr(batch.combined, f.name) for f in fields(batch.combined)}
     jets = batch.modalities["jets"]
+    assert jets.cu_seqlens is not None
 
     modalities: ModalitiesDict = {
         "jets": (jets.columns, {"cu_seqlens": jets.cu_seqlens}, {}),

@@ -121,6 +121,11 @@ def test_config_validates_the_axes() -> None:
         )
 
 
+def test_an_empty_groups_key_means_no_groups() -> None:
+    ranges = {"x_min": 1.0, "x_max": 2.0, "y_min": 0.0, "y_max": 1.0}
+    assert Weights2DConfig.from_raw({"x_field": "a", "y_field": "b", **ranges, "groups": None}).groups == {}
+
+
 def test_fit_flat_target_equalizes_the_bins() -> None:
     # class 0: 90 events in the first x bin, 10 in the second
     counts = {0: np.array([[90.0], [10.0]])}
@@ -148,6 +153,29 @@ def test_fit_reference_target_matches_the_reference_class() -> None:
     assert weighted[0] == pytest.approx(weighted[1])
     # the reference class needs no reshaping, its weights are one
     assert weight_map.tables[0][:, 0].tolist() == pytest.approx([1.0, 1.0])
+
+
+def test_fit_mean_target_matches_the_average_of_the_classes() -> None:
+    # the average of the two spectra holds 70% in the first x bin, however many events each class has
+    counts = {
+        0: np.array([[50.0], [50.0]]),
+        1: np.array([[900.0], [100.0]]),
+    }
+    weight_map, _ = fit_weight_map(counts, _config(target="mean"))
+
+    for label, share in ((0, [0.5, 0.5]), (1, [0.9, 0.1])):
+        assert (weight_map.tables[label][:, 0] * np.array(share)).tolist() == pytest.approx([0.7, 0.3])
+
+
+def test_the_clip_is_the_percentile_of_all_events() -> None:
+    counts = {0: np.random.default_rng(0).integers(0, 200, (12, 8)).astype(np.float64)}
+    exact, _ = fit_weight_map(counts, _config(x_bins=12, y_bins=8, clip_percentile=100.0))
+    clipped, _ = fit_weight_map(counts, _config(x_bins=12, y_bins=8, clip_percentile=90.0))
+
+    per_event = np.repeat(exact.tables[0], counts[0].astype(np.int64).ravel())
+    want = np.minimum(exact.tables[0], np.percentile(per_event, 90.0))
+    occupied = counts[0] > 0
+    assert clipped.tables[0][occupied] == pytest.approx(want[occupied] / np.average(want, weights=counts[0]))
 
 
 def test_fit_clips_and_fills_empty_bins() -> None:
@@ -215,17 +243,20 @@ class _Builder:
         return self.batches[source.name]
 
 
-def test_weights_2d_run_writes_the_pickle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    labels: list[str],
+    batches: list[tuple[dict[str, Any], None]],
+    **block: Any,
+) -> dict[str, Any]:
+    """Run `seesawml weights-2d` on the batches of one source, and return its pickle."""
     source = SimpleNamespace(name="src", source_id=0)
-    batches = [
-        _batch([0, 0, 0, 1], [50.0, 60.0, 500.0, 50.0], [0.5, 0.4, 0.3, 1.5]),
-        _batch([0, 1], [55.0, 700.0], [0.2, 2.0]),
-    ]
 
     dataset_config = OmegaConf.create(
         {
             "sources": [{"name": "src"}],
-            "labels": ["sig", "bkg"],
+            "labels": labels,
             "weights_2d": {
                 "x_field": "jet_pt",
                 "y_field": "jet_eta",
@@ -237,6 +268,7 @@ def test_weights_2d_run_writes_the_pickle(monkeypatch: pytest.MonkeyPatch, tmp_p
                 "y_bins": 1,
                 "x_spacing": "log",
                 "abs_y": True,
+                **block,
             },
         }
     )
@@ -259,13 +291,44 @@ def test_weights_2d_run_writes_the_pickle(monkeypatch: pytest.MonkeyPatch, tmp_p
     w2d._weights_2d_run(OmegaConf.create({}), Namespace(merge_source_ids=False))
 
     with open(tmp_path / "weights_2d" / "src_fixture.p", "rb") as handle:
-        payload = dill.load(handle)
+        return dill.load(handle)
+
+
+def test_weights_2d_run_writes_the_pickle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    batches = [
+        _batch([0, 0, 0, 1], [50.0, 60.0, 500.0, 50.0], [0.5, 0.4, 0.3, 1.5]),
+        _batch([0, 1], [55.0, 700.0], [0.2, 2.0]),
+    ]
+    payload = _run(monkeypatch, tmp_path, ["sig", "bkg"], batches)
 
     weight_map = payload["weight_map"]
     assert sorted(weight_map.tables) == [0, 1]
     assert payload["counts"][0].sum() == 4.0
     assert payload["labels"] == ["sig", "bkg"]
     assert set(payload["ess"]) == {0, 1}
+
+
+def test_classes_of_a_group_share_a_table(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # `top` holds label 1, between the two classes of the group, and `QCD_c` has no events
+    labels = ["QCD_b", "top", "QCD_light", "QCD_c"]
+    batches = [_batch([0, 0, 1, 1, 2, 2], [50.0, 500.0, 50.0, 500.0, 50.0, 50.0], [0.5] * 6)]
+    groups = {"QCD": ["QCD_b", "QCD_light", "QCD_c"]}
+    payload = _run(monkeypatch, tmp_path, labels, batches, groups=groups, target="QCD", clip_percentile=100.0)
+
+    tables = payload["weight_map"].tables
+    assert sorted(tables) == [0, 1, 2, 3]
+    assert tables[0] is tables[2] is tables[3]
+
+    # `top` gets the spectrum of the whole group, with three of its four events in the first x bin
+    assert payload["labels"] == ["QCD", "top"]
+    assert payload["counts"][0][:, 0].tolist() == [3.0, 1.0]
+    assert tables[1][0, 0] / tables[1][1, 0] == pytest.approx(3.5 / 1.5)  # with the pseudocount of the target
+
+    with pytest.raises(ValueError, match="'QCD_s' is not one of the `labels`"):
+        _run(monkeypatch, tmp_path, labels, batches, groups={"QCD": ["QCD_s"]})
+
+    with pytest.raises(ValueError, match=r"\['top'\] name a group and a class"):
+        _run(monkeypatch, tmp_path, labels, batches, groups={"top": ["QCD_b"]})
 
 
 def test_processor_writes_the_2d_weight_next_to_w(tmp_path: Path) -> None:

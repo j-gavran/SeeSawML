@@ -2,7 +2,7 @@ import argparse
 import glob
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -122,8 +122,11 @@ class Weights2DConfig:
     abs_y : bool
         If `True`, bin `|y|` in place of `y`. Needs `y_min >= 0`.
     target : str
-        `flat` gives every class a flat spectrum. A class name from `labels` reshapes every class
-        to that class.
+        `flat` gives every class a flat spectrum. `mean` reshapes every class to the average spectrum of
+        the classes, and a class name from `labels` to that class.
+    groups : dict[str, list[str]]
+        Classes that share one table, as the name of the group and its class names. The fit takes a
+        group as one class. A class in no group has a table of its own.
     clip_percentile : float
         The weights of each class are clipped at this percentile of its per-event weights.
     save_path : str or None
@@ -144,6 +147,7 @@ class Weights2DConfig:
     abs_x: bool = False
     abs_y: bool = False
     target: str = "flat"
+    groups: dict[str, list[str]] = field(default_factory=dict)
     clip_percentile: float = 99.9
     save_path: str | None = None
 
@@ -170,6 +174,7 @@ class Weights2DConfig:
     @classmethod
     def from_raw(cls, raw: dict[str, Any]) -> "Weights2DConfig":
         given = dict(raw)
+        groups = given.pop("groups", None) or {}
 
         missing = [key for key in ("x_field", "y_field", "x_min", "x_max", "y_min", "y_max") if given.get(key) is None]
         if missing:
@@ -190,6 +195,7 @@ class Weights2DConfig:
             abs_x=bool(given.pop("abs_x", cls.abs_x)),
             abs_y=bool(given.pop("abs_y", cls.abs_y)),
             target=str(given.pop("target", cls.target)),
+            groups={str(name): [str(label) for label in members] for name, members in groups.items()},
             clip_percentile=float(given.pop("clip_percentile", cls.clip_percentile)),
             save_path=None if given.get("save_path") is None else str(given.pop("save_path")),
         )
@@ -216,14 +222,15 @@ def fit_weight_map(
     """Turn the per-class counts `N_c(i, j)` into the weight map and the per-class ESS."""
     x_edges, y_edges = config.edges()
 
-    if target_label is None:
-        target = None
-        target_empty = None
-    else:
+    target = None
+    target_empty = None
+    if target_label is not None:
         target_counts = counts[target_label].astype(np.float64)
         target_empty = target_counts == 0.0
         smoothed = target_counts + 0.5
         target = smoothed / smoothed.sum()
+    elif config.target == "mean":
+        target = np.mean([class_counts / class_counts.sum() for class_counts in counts.values()], axis=0)
 
     tables: dict[int, np.ndarray] = {}
     ess: dict[int, float] = {}
@@ -251,9 +258,9 @@ def fit_weight_map(
                 share = n_suppressed / total
                 logger.warning(f"Class {label} suppresses {share:.1%} in target-empty bins.")
 
-        # the clip comes from the per-event weight distribution of the fit sample
-        per_event = np.repeat(table[occupied], class_counts[occupied].astype(np.int64))
-        clip = float(np.percentile(per_event, config.clip_percentile))
+        # the clip comes from the per-event weight distribution of the fit sample, a bin counts once per event
+        n_events = class_counts[occupied]
+        clip = float(np.percentile(table[occupied], config.clip_percentile, weights=n_events, method="inverted_cdf"))
         table = np.minimum(table, clip)
 
         # an empty bin can only be hit when the map is applied to other files, it gets the clip
@@ -500,14 +507,46 @@ def plot_weight_map(
 
 
 def _resolve_target_label(config: Weights2DConfig, labels_list: list[str]) -> int | None:
-    """The integer label of the reference class, or `None` for the flat target."""
-    if config.target == "flat":
+    """The integer label of the reference class, or `None` for the flat and the mean target."""
+    if config.target in ("flat", "mean"):
         return None
 
     if config.target not in labels_list:
-        raise ValueError(f"`weights_2d.target` is 'flat' or one of the `labels` {labels_list}, got {config.target!r}.")
+        raise ValueError(
+            f"`weights_2d.target` is 'flat', 'mean' or one of the `labels` {labels_list}, got {config.target!r}."
+        )
 
     return labels_list.index(config.target)
+
+
+def _resolve_groups(groups: dict[str, list[str]], labels_list: list[str]) -> tuple[list[str], dict[int, int]]:
+    """The names of the groups, and the index of its group for every label."""
+    group_of_class: dict[str, str] = {}
+    for group, members in groups.items():
+        for name in members:
+            if name not in labels_list or name in group_of_class:
+                raise ValueError(f"`weights_2d.groups`: {name!r} is not one of the `labels`, or it is in two groups.")
+
+            group_of_class[name] = group
+
+    clash = [name for name in labels_list if name in groups and name not in group_of_class]
+    if clash:
+        raise ValueError(f"`weights_2d.groups`: {clash} name a group and a class that is not in it.")
+
+    # a class in no group is a group of its own
+    group_of_label = [group_of_class.get(name, name) for name in labels_list]
+    names = list(dict.fromkeys(group_of_label))
+
+    return names, {label: names.index(group) for label, group in enumerate(group_of_label)}
+
+
+def _pool_groups(counts: dict[int, np.ndarray], group_of: dict[int, int]) -> dict[int, np.ndarray]:
+    """The counts of every group, from the counts of its classes."""
+    pooled: dict[int, np.ndarray] = {}
+    for label, class_counts in counts.items():
+        pooled[group_of[label]] = pooled.get(group_of[label], 0.0) + class_counts
+
+    return pooled
 
 
 def weights_2d_dir(save_path: str | None = None) -> str:
@@ -572,6 +611,11 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     weighting = Weights2DConfig.from_raw(raw_weighting)
 
     labels_list = list(dataset_conf.get("labels", []) or [])
+    group_of: dict[int, int] = {}
+    if weighting.groups:
+        # the fit, its log and its plot take the groups as the classes
+        labels_list, group_of = _resolve_groups(weighting.groups, labels_list)
+
     target_label = _resolve_target_label(weighting, labels_list)
 
     sources_yaml: dict[str, Any] = OmegaConf.to_container(dataset_conf, resolve=True)  # type: ignore[assignment]
@@ -596,6 +640,9 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         if counts is None:
             continue
 
+        if group_of:
+            counts = _pool_groups(counts, group_of)
+
         weight_map, ess = fit_weight_map(counts, weighting, target_label=target_label)
 
         width = max((len(_class_name(labels_list, label)) for label in ess), default=0)
@@ -609,8 +656,14 @@ def _weights_2d_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
         logger.info("\n".join(lines))
 
+        saved_map = weight_map
+        if group_of:
+            # the lookup takes the label of an event, so every class gets the table of its group
+            tables = {label: weight_map.tables[i] for label, i in group_of.items() if i in weight_map.tables}
+            saved_map = replace(weight_map, tables=tables)
+
         payload = {
-            "weight_map": weight_map,
+            "weight_map": saved_map,
             "counts": counts,
             "labels": labels_list,
             "config": weighting,
@@ -639,7 +692,7 @@ def _add_weights_2d_args(parser: argparse.ArgumentParser) -> None:
 
 weights_2d = Command(
     name="weights-2d",
-    help="Fit per-class 2D weight maps over two variables, for a flat or reference-class prior.",
+    help="Fit per-class 2D weight maps over two variables, for a flat, mean or reference-class prior.",
     run=_weights_2d_run,
     add_args=_add_weights_2d_args,
 )
