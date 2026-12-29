@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -13,6 +14,8 @@ from seesawml.models.attention.blocks import (
 )
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.embeddings.config import VarlenTokenStream
+
+from tests.pair_bias import random_pair_bias
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -44,7 +47,7 @@ class TestVarlenAttentionBlock:
     def test_preserves_stream_shape(self, with_bias: bool) -> None:
         block = VarlenAttentionBlock(**_block_kwargs()).to(DEVICE).eval()
         stream = _make_stream([3, 5])
-        bias = torch.randn(2, 2, 5, 5, device=DEVICE) if with_bias else None
+        bias = random_pair_bias([3, 5], 2, device=DEVICE) if with_bias else None
         out = block(stream, bias=bias)
         assert out.tokens.shape == stream.tokens.shape
         assert torch.equal(out.cu_seqlens, stream.cu_seqlens)
@@ -162,9 +165,9 @@ class TestVarlenAttentionEncoder:
         torch.manual_seed(0)
         enc = VarlenAttentionEncoder(depth=3, **_block_kwargs()).to(DEVICE).eval()
         stream = _make_stream([3, 5])
-        biases = list(torch.randn(3, 2, 2, 5, 5, device=DEVICE))
-        if not per_layer:
-            biases = [biases[0]] * 3
+        biases = [random_pair_bias([3, 5], 2, device=DEVICE)] * 3
+        if per_layer:
+            biases = [replace(bias, rows=torch.randn_like(bias.rows)) for bias in biases]
 
         out = enc(stream, bias=biases if per_layer else biases[0])
 
@@ -175,7 +178,7 @@ class TestVarlenAttentionEncoder:
     def test_wrong_number_of_biases_raises(self) -> None:
         enc = VarlenAttentionEncoder(depth=3, **_block_kwargs())
         with pytest.raises(RuntimeError, match="2 entries but encoder has 3 layers"):
-            enc(_make_stream([2]), bias=[torch.zeros(1, 2, 2, 2)] * 2)
+            enc(_make_stream([2]), bias=[random_pair_bias([2], 2)] * 2)
 
     @pytest.mark.parametrize("compiled", [False, True])
     def test_gradient_checkpointing_keeps_output_and_gradients(self, compiled: bool) -> None:
@@ -183,7 +186,8 @@ class TestVarlenAttentionEncoder:
         torch.manual_seed(0)
         enc = VarlenAttentionEncoder(depth=2, **_block_kwargs(attn_dropout=0.2, ff_dropout=0.2)).to(DEVICE).train()
         stream = _make_stream([3, 0, 5])
-        bias = torch.randn(3, 2, 5, 5, device=DEVICE)
+        bias = random_pair_bias([3, 0, 5], 2, device=DEVICE)
+        leaves = [bias.rows, *enc.parameters()]
 
         results = []
         for gradient_checkpointing in (False, True):
@@ -193,7 +197,7 @@ class TestVarlenAttentionEncoder:
 
             torch.manual_seed(1)
             out = enc(stream, bias=bias).tokens
-            results.append((out, *torch.autograd.grad(out.square().sum(), list(enc.parameters()))))
+            results.append((out, *torch.autograd.grad(out.square().sum(), leaves)))
 
         for stored, recomputed in zip(*results, strict=True):
             torch.testing.assert_close(recomputed, stored)

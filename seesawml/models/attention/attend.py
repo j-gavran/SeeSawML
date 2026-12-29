@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from functools import partial
 from types import ModuleType
 from typing import ClassVar
@@ -125,6 +126,71 @@ def sdpa_varlen_attention(
     return F.pad(out, (0, 0, 0, 0, 0, t_q - out.shape[0]))
 
 
+@dataclass
+class PairBias:
+    """Hold the attention bias between the objects of each event.
+
+    The bias is the same in both directions, so every pair of objects is stored once.
+
+    Attributes
+    ----------
+    rows : torch.Tensor
+        `(P, H)`, the bias of each pair in every head. The pairs of an event have the order (0, 0), (1, 0), (1, 1),
+        (2, 0) and so on.
+    starts : torch.Tensor
+        `(B,)` long, the first row of each event.
+    slots : torch.Tensor
+        `(T,)` long, the number of the object that each token stands for, counted from 0 in every event and negative
+        for a token without a bias. Two tokens of an event never share a slot.
+
+    Examples
+    --------
+    One event with an event token and two jets, for one head:
+
+    ```python
+    bias = PairBias(
+        rows=torch.tensor([[0.1], [0.2], [0.3]]),  # jet 0 with itself, jet 1 with jet 0, jet 1 with itself
+        starts=torch.tensor([0]),
+        slots=torch.tensor([-1, 0, 1]),  # event token, jet 0, jet 1
+    )
+
+    bias.dense(torch.tensor([[-1, 0, 1]]))[0, 0]
+    #               event  jet 0  jet 1
+    # event token    0.0    0.0    0.0
+    # jet 0          0.0    0.1    0.2
+    # jet 1          0.0    0.2    0.3
+    ```
+    """
+
+    rows: torch.Tensor
+    starts: torch.Tensor
+    slots: torch.Tensor
+
+    def dense(self, slots: torch.Tensor) -> torch.Tensor:
+        """Return the bias of padded events as a table with an entry for any two tokens.
+
+        Parameters
+        ----------
+        slots : torch.Tensor
+            `(B, L)` long, the slot of every token, with one event per row. `slots[b, m]` is the number of the object
+            that token `m` of event `b` stands for, counted from 0. It is negative for a token that is not an object
+            and for the padding.
+
+        Returns
+        -------
+        torch.Tensor
+            `(B, H, L, L)`, where `[b, h, m, n]` is the bias between the tokens `m` and `n` of event `b` in head `h`.
+            It is zero when one of the two slots is negative.
+        """
+        first = torch.maximum(slots.unsqueeze(2), slots.unsqueeze(1))  # (B, L, L)
+        second = torch.minimum(slots.unsqueeze(2), slots.unsqueeze(1))  # (B, L, L)
+        row = self.starts.view(-1, 1, 1) + first * (first + 1) // 2 + second
+
+        # row 0, a zero row put before the others, for the pairs without a bias
+        rows = F.pad(self.rows, (0, 0, 1, 0))
+        return rows[torch.where(second >= 0, row + 1, 0)].permute(0, 3, 1, 2)
+
+
 def math_varlen_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -134,21 +200,16 @@ def math_varlen_attention(
     max_seqlen_q: int,
     max_seqlen_k: int,
     softmax_scale: float,
-    bias: torch.Tensor | None = None,
+    bias: PairBias | None = None,
 ) -> torch.Tensor:
     """Packed attention in plain torch: pad each sequence, run SDPA with the `bias`, unpad."""
     if cu_seqlens_q.shape[0] == 2 and torch.jit.is_tracing():
         # an exported event is one sequence without filler rows: the pack is already the padded batch
-        if bias is not None:
-            bias = bias[:, :, : q.shape[0], : k.shape[0]]
-            if bias.dtype != q.dtype:
-                bias = bias.to(q.dtype)
-
         out = F.scaled_dot_product_attention(
             q.transpose(0, 1).unsqueeze(0),
             k.transpose(0, 1).unsqueeze(0),
             v.transpose(0, 1).unsqueeze(0),
-            attn_mask=bias,
+            attn_mask=bias.dense(bias.slots.unsqueeze(0)).to(q.dtype) if bias is not None else None,
             scale=softmax_scale,
         )  # (1, H, T_q, D)
         return out[0].transpose(0, 1)
@@ -164,7 +225,8 @@ def math_varlen_attention(
 
     attn_mask = mask
     if bias is not None:
-        attn_mask = bias[:, :, :max_seqlen_q, :max_seqlen_k].to(q.dtype).masked_fill(~mask, float("-inf"))
+        slots, valid = pad_sequences(bias.slots, cu_seqlens_q, max_seqlen_q)
+        attn_mask = bias.dense(slots.masked_fill(~valid, -1)).to(q.dtype).masked_fill(~mask, float("-inf"))
 
     out = F.scaled_dot_product_attention(
         q_pad.transpose(1, 2),
@@ -189,12 +251,12 @@ def varlen_attention(
     max_seqlen_k: int,
     softmax_scale: float,
     backend: str,
-    bias: torch.Tensor | None = None,
+    bias: PairBias | None = None,
 ) -> torch.Tensor:
     """Packed attention through the `backend` kernel, returns `(T_q, H, D)`.
 
     Off CUDA every backend runs the `math` kernel. Only the `triton` and `math` kernels take the
-    additive `(B, H, L_q, L_k)` attention-logit `bias`.
+    additive `bias` of a self-attention.
     """
     if backend == "math" or not q.is_cuda:
         return math_varlen_attention(
@@ -451,12 +513,12 @@ class VarlenAttend(nn.Module):
         cu_seqlens_k: torch.Tensor,
         max_seqlen_q: int,
         max_seqlen_k: int,
-        bias: torch.Tensor | None = None,
+        bias: PairBias | None = None,
     ) -> torch.Tensor:
         """`q`: `(T_q, H, D_head)` and `k`, `v`: `(T_k, H, D_head)`, equal packs in self-attention.
 
-        `bias` is an optional additive `(B, H, L_q, L_k)` attention-logit bias in per-sample local
-        coordinates (the `triton` and `math` kernels only).
+        `bias` is an optional additive bias of the attention logits, in self-attention only (the `triton`
+        and `math` kernels only).
         """
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)

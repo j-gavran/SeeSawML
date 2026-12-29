@@ -169,6 +169,8 @@ SeeSawML packs every batch, and the model keeps the pack from the first layer to
 
 The pairwise features are computed for the pairs of real particles only. The collate counts those pairs on the CPU and ships the number as `combined_num_pairs` (part of the `combine_varlen_objects` metadata), so the model never has to ask the GPU how many pairs there are, and no tensor size depends on a value on the GPU.
 
+The pair bias stays packed as well. It has one row for every pair, and the `triton` kernel looks up the row of two tokens while it computes their score. It needs no `(B, H, N, N)` table, which would be mostly empty when the events have very different lengths. The `math` kernel pads the events and builds this table from the rows. Prepended event tokens have no pairs, so their bias is zero.
+
 ### The Attention Kernel
 
 Attention on the packed layout runs through the kernel named by [`backbone.attention.varlen_backend`](../config/backbone.md#backboneattentionvarlen_backend). The default `triton` backend is an in-house flash-attention kernel. It and the slow plain-torch `math` backend are the only ones that accept the trainable additive pairwise bias. If the bias is not used, all backends are available. Off CUDA, such as on a CPU or in the ONNX export, every backend runs `math`.

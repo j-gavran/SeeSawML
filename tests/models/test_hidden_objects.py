@@ -11,6 +11,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from lightning.fabric.utilities import move_data_to_device
+from seesawml.models.attention.attend import PairBias
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     FTagConfig,
@@ -39,6 +40,7 @@ from tests.models.test_particle_transformer_varlen import (
     _make_varlen_batch,
     requires_cuda,
 )
+from tests.pair_bias import full_table
 
 LENGTHS = ([3, 1, 0, 9, 2], [1, 0, 0, 1, 2], [0, 2, 0, 1, 1])  # jets, electrons and muons of five events
 
@@ -125,9 +127,9 @@ def _hide_every_third(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch, "rand", rand)
 
 
-def _encoder_calls(model: ParticleTransformer) -> list[tuple[VarlenTokenStream, list[torch.Tensor]]]:
+def _encoder_calls(model: ParticleTransformer) -> list[tuple[VarlenTokenStream, list[PairBias]]]:
     """Return the list to which every call of the main encoder adds its stream and its pair bias."""
-    calls: list[tuple[VarlenTokenStream, list[torch.Tensor]]] = []
+    calls: list[tuple[VarlenTokenStream, list[PairBias]]] = []
     model.main_encoder.register_forward_pre_hook(
         lambda _, args, kwargs: calls.append((args[0], kwargs["bias"])), with_kwargs=True
     )
@@ -275,7 +277,7 @@ def test_nothing_gives_a_hidden_object_away(
         (stream, bias), (other_stream, other_bias) = calls[i], calls[i + 2]
         bias, other_bias = (list(b) if isinstance(b, list) else [b] for b in (bias, other_bias))
         assert torch.equal(stream.tokens, other_stream.tokens) is is_same
-        assert all(torch.equal(b, c) for b, c in zip(bias, other_bias, strict=True)) is is_same
+        assert all(torch.equal(b.rows, c.rows) for b, c in zip(bias, other_bias, strict=True)) is is_same
 
     # only the values to guess are others
     assert not torch.equal(*losses)
@@ -284,8 +286,16 @@ def test_nothing_gives_a_hidden_object_away(
 def test_only_objects_with_pair_features_are_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
     """The missing momentum, the filler and objects of other modalities stay, also when everything else is hidden."""
     model = _make_model([ClassificationTask(n_classes=3), HiddenObjectsTask()], only_modalities=("jets", "muons"))
+    assert model.hidden_objects is not None
     batch = FillerCollate()(_make_batch(LENGTHS))
     monkeypatch.setattr(torch, "rand", lambda size, device: torch.zeros(size, device=device))
+
+    # the learned bias of the pairs with a hidden object starts at zero, here it is the number of the layer
+    own = model.hidden_objects.pair_bias
+    assert len(own) == 2 and all(p.ndim == 1 and not p.any() for p in own)
+    with torch.no_grad():
+        for number, p in enumerate(own, start=1):
+            p.fill_(number)
 
     calls = _encoder_calls(model)
     model(batch)
@@ -299,7 +309,6 @@ def test_only_objects_with_pair_features_are_hidden(monkeypatch: pytest.MonkeyPa
     assert n_real < len(changed) and not changed[n_real:].any()
 
     # every event has the vectors of the places 0, 1, 2, ...
-    assert model.hidden_objects is not None
     types = model.token_conditioning.modality_table.weight
     starts = stream.cu_seqlens.tolist()
     for start, stop in itertools.pairwise(starts):
@@ -308,12 +317,14 @@ def test_only_objects_with_pair_features_are_hidden(monkeypatch: pytest.MonkeyPa
                 want = model.hidden_objects.place_table.weight[row - start - 1] + types[stream.modality_ids[row]]
                 torch.testing.assert_close(masked.tokens[row], want)
 
-    # at the start, the learned bias of all pairs with a hidden object is zero
-    own = model.hidden_objects.pair_bias
-    assert len(bias) == len(own) == 2 and all(p.ndim == 1 and not p.any() for p in own)
-    electron = LENGTHS[0][0]  # behind the jets of the first event and its missing momentum
-    for layer in bias:
-        assert not layer[0, :, 1 : electron + 1].any() and not layer[0, :, :, 1 : electron + 1].any()
+    # the first event has its missing momentum, three hidden jets and an electron, which has no pair features
+    assert [lengths[0] for lengths in LENGTHS] == [3, 1, 0] and len(bias) == 2
+    for number, layer in enumerate(bias, start=1):
+        want = torch.zeros(5, 5)
+        want[1:, 1:] = number
+        want[4, 4] = 0.0
+        table = full_table(layer, stream.cu_seqlens.diff().tolist())
+        assert torch.equal(table[0, :, :5, :5], want.expand(table.shape[1], 5, 5))
 
 
 @pytest.mark.parametrize("lengths", [LENGTHS, ([4], [0], [1]), ([0], [0], [0]), ([2, 3], [0, 0], [0, 0])])
@@ -388,8 +399,8 @@ def test_the_loss_trains_the_encoder() -> None:
     batch = move_data_to_device(_make_batch(([6] * 40, [1] * 40, [1] * 40)), device)
     task.loss(model(batch)["hidden_objects"], SourceBatchView(batch, {}, 0)).backward()
 
-    # of the last layer only the states of hidden objects are read, and all their pairs have the same bias
-    last_layer = ("pairwise_embedder.head_projs.1.", "hidden_objects.pair_bias.1")
+    # of the last layer only the states of hidden objects are read, and none of their pairs has a bias from its features
+    last_layer = "pairwise_embedder.head_projs.1."
     for name, p in model.named_parameters():
         if name.startswith(("hidden_objects.", "main_encoder.", "pairwise_embedder.")):
             assert p.grad is not None and torch.isfinite(p.grad).all(), name
@@ -530,10 +541,10 @@ def test_the_stream_of_the_first_pass_stays(monkeypatch: pytest.MonkeyPatch) -> 
     assert model.hidden_objects is not None and inputs.kin is not None and isinstance(inputs.bias, list)
 
     before = replace(inputs.stream, tokens=inputs.stream.tokens.clone())
-    bias = [layer.clone() for layer in inputs.bias]
+    rows = [layer.rows.clone() for layer in inputs.bias]
     _hide_every_third(monkeypatch)
     types = model.token_conditioning.modality_table(inputs.stream.modality_ids)
     model.hidden_objects.hide(inputs.stream, inputs.bias, types, inputs.kin, 1)
 
     assert torch.equal(inputs.stream.tokens, before.tokens)
-    assert all(torch.equal(a, b) for a, b in zip(inputs.bias, bias, strict=True))
+    assert all(torch.equal(layer.rows, own) for layer, own in zip(inputs.bias, rows, strict=True))

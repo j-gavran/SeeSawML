@@ -22,6 +22,8 @@ from seesawml.models.attention.config import AttentionBlockConfig
 from seesawml.models.attention.layers import ClassAttention, VarlenAttention
 from seesawml.models.attention.pooling import VarlenAttentionPooling
 
+from tests.pair_bias import random_pair_bias
+
 HAS_CUDA = torch.cuda.is_available()
 DEVICE = torch.device("cuda") if HAS_CUDA else torch.device("cpu")
 
@@ -57,7 +59,7 @@ def test_varlen_backend_validation() -> None:
 def test_sdpa_backends_reject_bias(backend: str) -> None:
     layer = VarlenAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend=backend).to(DEVICE)
     x, cu, ms = _pack([3, 2])
-    bias = torch.zeros(2, H, ms, ms, device=DEVICE)
+    bias = random_pair_bias([3, 2], H, device=DEVICE)
     with pytest.raises(RuntimeError, match="bias"):
         layer(x, cu, ms, bias=bias)
 
@@ -274,7 +276,7 @@ def test_kernels_backend_rejects_bias() -> None:
         .to(torch.bfloat16)
     )
     x, cu, ms = _pack([3, 2], dtype=torch.bfloat16)
-    bias = torch.zeros(2, H, ms, ms, device=DEVICE, dtype=torch.bfloat16)
+    bias = random_pair_bias([3, 2], H, dtype=torch.bfloat16, device=DEVICE)
     with pytest.raises(RuntimeError, match="bias"):
         layer(x, cu, ms, bias=bias)
 

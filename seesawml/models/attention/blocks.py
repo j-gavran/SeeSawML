@@ -5,6 +5,7 @@ import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
+from seesawml.models.attention.attend import PairBias
 from seesawml.models.attention.layers import ClassAttention, VarlenAttention
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.components.ff_blocks import select_ff_block
@@ -134,7 +135,7 @@ class VarlenAttentionBlock(_AttentionBlockBase):
 
     _attention_cls = VarlenAttention
 
-    def forward(self, stream: VarlenTokenStream, bias: torch.Tensor | None = None) -> VarlenTokenStream:
+    def forward(self, stream: VarlenTokenStream, bias: PairBias | None = None) -> VarlenTokenStream:
         attn_out = self.attn(stream.tokens, stream.cu_seqlens, stream.max_seqlen, bias=bias)
         return replace(stream, tokens=self._update_tokens(stream.tokens, attn_out, stream.cu_seqlens))
 
@@ -192,7 +193,7 @@ class VarlenAttentionEncoder(nn.Module):
     def forward(
         self,
         stream: VarlenTokenStream,
-        bias: torch.Tensor | list[torch.Tensor] | None = None,
+        bias: PairBias | list[PairBias] | None = None,
     ) -> VarlenTokenStream:
         per_layer_bias = self._resolve_bias_per_layer(bias)
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
@@ -205,7 +206,7 @@ class VarlenAttentionEncoder(nn.Module):
 
         return stream
 
-    def _resolve_bias_per_layer(self, bias: torch.Tensor | list[torch.Tensor] | None) -> list[torch.Tensor | None]:
+    def _resolve_bias_per_layer(self, bias: PairBias | list[PairBias] | None) -> list[PairBias | None]:
         """Broadcast a single bias to every layer or validate a per-layer list."""
         depth = len(self.layers)
         if bias is None:

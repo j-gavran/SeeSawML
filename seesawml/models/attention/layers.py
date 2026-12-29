@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from seesawml.models.attention.attend import Attend, VarlenAttend
+from seesawml.models.attention.attend import Attend, PairBias, VarlenAttend
 from seesawml.models.components.norms import select_norm
 from seesawml.utils.varlen_ops import prepend_values_per_sample
 
@@ -80,10 +80,9 @@ class VarlenAttention(_AttentionBase):
         x: torch.Tensor,
         cu_seqlens: torch.Tensor,
         max_seqlen: int,
-        bias: torch.Tensor | None = None,
+        bias: PairBias | None = None,
     ) -> torch.Tensor:
-        """`x`: packed `(T_total, D)`. `bias`: optional additive `(B, H, L, L)`
-        attention-logit bias in per-sample local coordinates."""
+        """`x`: packed `(T_total, D)`. `bias`: optional additive bias of the attention logits."""
         if self.pre_norm:
             x = self.norm(x)
 

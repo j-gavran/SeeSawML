@@ -13,6 +13,8 @@ from seesawml.models.attention.layers import (
     VarlenCrossAttention,
 )
 
+from tests.pair_bias import full_table, random_pair_bias
+
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -76,16 +78,17 @@ class TestPackedLayersMatchTheDefinition:
         layer = VarlenAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type, gated=gated)
         layer.to(DEVICE)
         x = torch.randn(10, 32, device=DEVICE, requires_grad=True)
-        bias = torch.randn(4, 2, 6, 6, device=DEVICE, requires_grad=True) if with_bias else None
+        bias = random_pair_bias(lens, 2, n_free=1, device=DEVICE) if with_bias else None
+        table = None if bias is None else full_table(bias, lens)
 
         out = layer(x, _cu_seqlens(0, 6, 9, 9, 10), 6, bias=bias)
 
         samples = []
         for b, x_b in enumerate(x.split(lens)):
-            bias_b = None if bias is None else bias[b, :, : lens[b], : lens[b]]
+            bias_b = None if table is None else table[b, :, : lens[b], : lens[b]]
             samples.append(_attention_of_one_sample(layer, x_b, x_b, bias_b))
 
-        self._check(layer, out, samples, [x] if bias is None else [x, bias])
+        self._check(layer, out, samples, [x] if bias is None else [x, bias.rows])
 
     @pytest.mark.parametrize("gated", [False, True], ids=["plain", "gated"])
     @pytest.mark.parametrize("qk_norm_type", [None, "RMSNorm"])

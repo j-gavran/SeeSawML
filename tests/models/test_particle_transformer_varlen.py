@@ -2,9 +2,8 @@
 
 * `_extract_kinematics` puts the packed particles in a `(B, max_combined)`
   layout following the permutation of the dataloader.
-* `_build_pairwise_bias` writes the pair bias of the particles after the
-  `n_pre` prepended side tokens, the positions the stream puts them at,
-  with zeros outside.
+* The pair bias lies on the particles of the stream, the prepended side
+  tokens have none.
 * Each event of a pack gets the logits it gets alone, as in the
   one-event ONNX export.
 
@@ -24,6 +23,7 @@ import torch
 from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
 from lightning.fabric.utilities import move_data_to_device
 from omegaconf import OmegaConf
+from seesawml.models.attention.attend import PairBias
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     METInjectionConfig,
@@ -32,7 +32,6 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleFeatureSpec,
     ParticleTransformerConfig,
 )
-from seesawml.models.attention.particle_attention.pairwise_features import enumerate_pairs
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
@@ -49,6 +48,7 @@ from torch._dynamo.backends.distributed import DDPOptimizer
 
 from tests.filler import FillerCollate, batch_sizes
 from tests.models.test_pairwise_features import matrix_bias, pair_matrix
+from tests.pair_bias import full_table
 
 FIELDS_PER_OBJ = {"jets": "jet", "electrons": "el", "muons": "mu"}
 
@@ -93,7 +93,7 @@ def _make_model(
     *,
     only_modalities: list[str] | None = None,
     kinematics_dtype: str = "float32",
-    per_layer_affine: bool = False,
+    per_layer_bias: bool = False,
 ) -> ParticleTransformer:
     """Build a model with a cross pool, whose logits read every encoded particle, and so the pair bias."""
     embedders: dict[str, torch.nn.Module] = {
@@ -111,7 +111,7 @@ def _make_model(
         qk_norm_type="RMSNorm",
     )
     particle_attention = _make_specs(only_modalities, kinematics_dtype)
-    particle_attention.pairwise_embedder = PairwiseEmbedderConfig(per_layer_affine=per_layer_affine)
+    particle_attention.pairwise_embedder = PairwiseEmbedderConfig(per_layer_bias=per_layer_bias)
     model = ParticleTransformer(
         attn_config=AttentionEncoderConfig(block=attn_block, depth=2),
         tasks=ClassificationTask(n_classes=3),
@@ -267,7 +267,7 @@ def test_varlen_extract_kinematics_matches_compact_layout() -> None:
     assert kin.modality_ids.shape == (B, N)
     assert kin.modality_ids.dtype == torch.long
     assert kin.lens.tolist() == [4, 4, 6, 5]
-    assert kin.num_pairs == 10 + 10 + 21 + 15
+    assert [len(index) for index in kin.pairs] == [10 + 10 + 21 + 15] * 3
 
     torch.testing.assert_close(kin.pt, expected["pt"])
     torch.testing.assert_close(kin.eta, expected["eta"])
@@ -299,52 +299,46 @@ def test_varlen_extract_kinematics_in_float64(only_modalities: list[str] | None)
 
 
 # ---------------------------------------------------------------------------
-# Pairwise bias scatter (CPU-safe)
+# Pairwise bias (CPU-safe)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("n_pre", [0, 1])
-def test_varlen_pairwise_bias_scatter_into_stream_shape(n_pre: int) -> None:
-    """End-to-end exercise of the varlen pairwise-bias data flow without
-    running the varlen encoder: extract varlen kinematics, build the
-    pairwise bias, and verify it lands on the main-stream positions
-    (`n_pre..n_pre + max_combined`) with zeros outside - matching the
-    per-sample local coordinates of the packed stream.
+def test_varlen_pairwise_bias_is_the_one_of_the_matrix(n_pre: int) -> None:
+    """The pair bias of the encoder equals the one from the matrix of all pairs of the padded events, shifted by
+    the `n_pre` tokens in front of the particles, with zeros outside.
     """
     jet_lens = [3, 1, 4, 2]
     el_lens = [1, 2, 0, 1]
     mu_lens = [0, 1, 2, 2]
 
-    model = _make_model().eval()
-    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=3)
-
-    B = len(jet_lens)
-    max_combined = max(j + e + m for j, e, m in zip(jet_lens, el_lens, mu_lens))
-    N = n_pre + max_combined
-    H = model.pairwise_embedder.output_dim
+    model = _make_class_attention_model(prepend_events=True) if n_pre else _make_model()
+    batch = _make_varlen_batch(jet_lens, el_lens, mu_lens, seed=3, with_events=n_pre > 0)
 
     with torch.no_grad():
-        kin = model._extract_kinematics([batch])
-        bias = model._build_pairwise_bias(kin, None, n_pre)
+        inputs = model.eval()._encoder_inputs([batch])
 
-    assert isinstance(bias, torch.Tensor)
-    assert bias.shape == (B, H, N, N)
+    kin, packed = inputs.kin, inputs.bias
+    assert kin is not None and isinstance(packed, PairBias)
+    lens = [n_pre + j + e + m for j, e, m in zip(jet_lens, el_lens, mu_lens)]
+    bias = full_table(packed, lens)
+    assert bias.shape == (len(lens), model.pairwise_embedder.output_dim, max(lens), max(lens))
 
     # `n_pre` columns / rows at the front are prepended-token slots - nothing lands in them
     if n_pre > 0:
         assert torch.all(bias[:, :, :n_pre, :] == 0.0)
         assert torch.all(bias[:, :, :, :n_pre] == 0.0)
 
-    # The scattered block should equal the un-scattered raw bias on every pair
-    # of two real particles. Padded pairs are skipped by the embedder and stay
-    # at zero, where `matrix_bias` instead leaves the feed-forward stack's bias
-    # applied to zeroed features.
+    # The block behind them should equal the raw bias on every pair of two real
+    # particles. Padded pairs are skipped by the embedder and stay at zero, where
+    # `matrix_bias` instead leaves the feed-forward stack's bias applied to zeroed
+    # features.
     pair_raw, pair_mask = pair_matrix(model.pairwise_calculator, kin.pt, kin.eta, kin.phi, kin.energy, kin.invalid)
     per_token = model._quantity_modality_mask[kin.modality_ids]  # (B, N, C)
     gate = per_token.unsqueeze(2) | per_token.unsqueeze(1)
     (expected_core,) = matrix_bias(model.pairwise_embedder, pair_raw * gate.to(pair_raw.dtype), channel_gate=gate)
 
-    core = bias[:, :, n_pre : n_pre + max_combined, n_pre : n_pre + max_combined]
+    core = bias[:, :, n_pre:, n_pre:]
     valid = (~pair_mask).unsqueeze(1)  # (B, 1, N, N)
 
     torch.testing.assert_close(core * valid, expected_core * valid)
@@ -365,7 +359,8 @@ def test_the_pair_bias_lies_on_the_particles_of_the_stream(with_events: bool) ->
         model(batch)
 
     # every particle has at least the pair with itself, the event token has none
-    stream, bias = seen["stream"], seen["bias"]
+    stream = seen["stream"]
+    bias = full_table(seen["bias"], stream.cu_seqlens.diff().tolist())
     event, position = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
     is_particle = stream.modality_ids != model.composer.modality_registry["events"]
     assert torch.equal(bias[event, 0, position, position] != 0.0, is_particle)
@@ -415,18 +410,17 @@ def test_varlen_partial_participation_zeroes_nonparticipating_pairs() -> None:
     assert model.particle_attention is not None
     batch = _make_varlen_batch(jet_lens=[3, 1, 4, 2], el_lens=[1, 2, 0, 1], mu_lens=[0, 1, 2, 2], seed=3)
 
-    kin = model._extract_kinematics([batch])
-    batch_idx, row_idx, col_idx = enumerate_pairs(kin.lens, kin.num_pairs)
-
-    # the fixture has to exercise the case, otherwise the assertions below are vacuous
-    assert (kin.invalid[batch_idx, row_idx] | kin.invalid[batch_idx, col_idx]).any()
-
     with torch.no_grad():
-        bias = model._build_pairwise_bias(kin, None, n_pre=0)
+        inputs = model._encoder_inputs([batch])
 
-    assert isinstance(bias, torch.Tensor)
-    pair_invalid = (kin.invalid.unsqueeze(2) | kin.invalid.unsqueeze(1)).unsqueeze(1)  # (B, 1, N, N)
-    assert torch.all(bias.masked_select(pair_invalid.expand_as(bias)) == 0.0)
+    kin, bias = inputs.kin, inputs.bias
+    assert kin is not None and isinstance(bias, PairBias)
+    batch_idx, row_idx, col_idx = kin.pairs
+    pair_invalid = kin.invalid[batch_idx, row_idx] | kin.invalid[batch_idx, col_idx]  # (P,)
+    assert torch.equal((bias.rows == 0.0).all(dim=1), pair_invalid)
+
+    # the fixture has to exercise the case, otherwise the assertion above is vacuous
+    assert pair_invalid.any() and not pair_invalid.all()
 
     # a zeroed feature row does not come out of the stack as zero, so the zeros above
     # can only come from the mask, not from the features
@@ -557,7 +551,7 @@ def test_a_batch_gives_each_event_the_logits_it_gets_alone(make_model: Callable[
 @pytest.mark.parametrize(
     "make_model",
     [
-        partial(_make_model, only_modalities=["jets"], per_layer_affine=True),
+        partial(_make_model, only_modalities=["jets"], per_layer_bias=True),
         partial(_make_class_attention_model, embedding_residual=True),
         partial(_make_class_attention_model, prepend_events=True, met_injection=True),
         partial(_make_class_attention_model, prepend_events=True, moe_config=MoEConfig(layers=[0, 1])),
@@ -737,7 +731,7 @@ def test_varlen_model_compiles_fullgraph(make_model: Callable[[], ParticleTransf
 @pytest.mark.parametrize(
     "make_model",
     [
-        partial(_make_model, only_modalities=["jets"], per_layer_affine=True),
+        partial(_make_model, only_modalities=["jets"], per_layer_bias=True),
         partial(_make_class_attention_model, embedding_residual=True),
         partial(_make_class_attention_model, prepend_events=True, met_injection=True),
         partial(_make_class_attention_model, prepend_events=True, moe_config=MoEConfig(layers=[0, 1])),
@@ -873,17 +867,16 @@ def test_varlen_backward_reaches_pairwise_embedder() -> None:
 
 
 @requires_cuda
-def test_varlen_per_layer_affine_compiles_and_trains_every_scalar() -> None:
-    """With `per_layer_affine` the compiled varlen model matches eager and every scale and shift gets a gradient.
+def test_varlen_per_layer_bias_compiles_and_trains_every_head() -> None:
+    """With `per_layer_bias` the compiled varlen model matches eager and the head of every layer gets a gradient.
 
-    Muons carry no pair bias here. A shift then moves attention between the biased pairs
-    and the muons, instead of adding the same constant to a whole softmax row.
+    Muons carry no pair bias here. The constant of a head then moves attention between the biased pairs
+    and the muons, instead of adding the same number to a whole softmax row.
     """
     device = torch.device("cuda")
-    model = _make_model(only_modalities=["jets", "electrons"], per_layer_affine=True).to(device).train()
+    model = _make_model(only_modalities=["jets", "electrons"], per_layer_bias=True).to(device).train()
     embedder = model.pairwise_embedder
-    assert len(embedder.head_projs) == 1
-    assert len(embedder.layer_scales) == len(embedder.layer_shifts) == 2
+    assert len(embedder.head_projs) == 2
 
     batch = move_data_to_device(_make_varlen_batch([3, 1, 4, 2], [1, 2, 0, 1], [0, 1, 2, 2], seed=7), device)
 
@@ -904,7 +897,7 @@ def test_varlen_per_layer_affine_compiles_and_trains_every_scalar() -> None:
         assert got is not None, f"no grad for {name} under torch.compile"
         torch.testing.assert_close(got, want, atol=1e-4, rtol=1e-4, msg=lambda m: f"{name}: {m}")  # noqa: B023 - called in this iteration
 
-    for parameter in [*embedder.layer_scales, *embedder.layer_shifts]:
+    for parameter in embedder.head_projs.parameters():
         assert parameter.grad is not None and torch.isfinite(parameter.grad).all()
         assert parameter.grad.abs().min() > 0.0
 

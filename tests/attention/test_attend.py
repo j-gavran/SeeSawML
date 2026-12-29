@@ -8,6 +8,8 @@ import pytest
 import torch
 from seesawml.models.attention.attend import Attend, VarlenAttend
 
+from tests.pair_bias import random_pair_bias
+
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
@@ -149,7 +151,7 @@ class TestVarlenAttend:
         cu = torch.tensor([0, 3, 8], dtype=torch.int32, device=DEVICE)
         att = VarlenAttend(heads=H, dim_head=Dh).to(DEVICE).eval()
         q, k, v = torch.randn(3, 8, H, Dh, device=DEVICE)
-        bias = torch.randn(2, H, 5, 5, device=DEVICE)
+        bias = random_pair_bias([3, 5], H, device=DEVICE)
 
         out_plain = att(q, k, v, Dh**-0.5, cu, cu, 5, 5)
         out_biased = att(q, k, v, Dh**-0.5, cu, cu, 5, 5, bias=bias)

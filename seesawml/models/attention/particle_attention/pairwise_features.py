@@ -1,6 +1,8 @@
 from collections.abc import Callable
+from typing import cast
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from seesawml.models.attention.particle_attention.calculator_base import ParticleFeatureCalculator
@@ -23,12 +25,15 @@ def enumerate_pairs(lens: torch.Tensor, num_pairs: int) -> tuple[torch.Tensor, t
     """Return the event, row and column of every lower-triangle pair of the first `lens` tokens of each event.
 
     `num_pairs` is `sum_b lens_b (lens_b + 1) / 2`, counted by the collate, so nothing here syncs with the device. A
-    batch with filler has more, and the entries past the real pairs are no pairs.
+    batch with filler has more, and the entries past the real pairs repeat the first one.
     """
     pairs_per_event = lens * (lens + 1) // 2
     starts = torch.cumsum(pairs_per_event, dim=0) - pairs_per_event  # the first pair of each event
 
     pair = torch.arange(num_pairs, device=lens.device)
+    if not torch.jit.is_tracing():  # an exported event has no filler
+        pair = torch.where(pair < pairs_per_event.sum(), pair, 0)
+
     batch_idx = torch.bucketize(pair, starts, right=True) - 1
     row_idx, col_idx = _tril_row_col(pair - starts[batch_idx])
 
@@ -420,7 +425,6 @@ class PairwiseFeaturesEmbedder(nn.Module):
         residual: bool = True,
         input_norm: bool = True,
         zero_init_head: bool = False,
-        per_layer_affine: bool = False,
     ) -> None:
         """Feed-forward shared linear -> per-layer Linear embedding for pairwise features.
 
@@ -435,7 +439,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
             so the result is consumable as a per-head additive bias.
         num_layers : int, optional
             Number of biases returned (one per encoder layer when `> 1`). Each
-            has its own head projection unless `per_layer_affine`. Default `1`
+            has its own head projection. Default `1`
             (a single shared bias).
         depth : int, optional
             Number of stacked feed-forward blocks in the shared shared linear. Default `2`.
@@ -458,17 +462,13 @@ class PairwiseFeaturesEmbedder(nn.Module):
             Zero the head projections, so the bias is exactly zero until the
             embedder has learned one. A pretrained encoder then starts without
             a pair bias it was not trained with. Default `False`.
-        per_layer_affine : bool, optional
-            Build every layer's bias from one shared head `U` as
-            `scale[layer, head] * U + shift[layer, head]`, starting at the shared
-            bias. Adds `2 * num_layers * num_heads` parameters. Default `False`.
 
         Note
         ----
         Forward returns:
-        - a tensor of shape `(B, num_heads, N, N)` when `num_layers == 1`;
+        - a tensor of shape `(T, num_heads)` when `num_layers == 1`, one row per pair;
         - a list of `num_layers` such tensors when `num_layers > 1`.
-        Diagonal contains embedded self-interaction features.
+        The pairs of a particle with itself contain embedded self-interaction features.
 
         """
         super().__init__()
@@ -493,7 +493,7 @@ class PairwiseFeaturesEmbedder(nn.Module):
             ),
         )
 
-        heads = [nn.Linear(hidden_dim, num_heads) for _ in range(1 if per_layer_affine else num_layers)]
+        heads = [nn.Linear(hidden_dim, num_heads) for _ in range(num_layers)]
         if zero_init_head:
             for head in heads:
                 nn.init.zeros_(head.weight)
@@ -501,68 +501,30 @@ class PairwiseFeaturesEmbedder(nn.Module):
 
         self.head_projs = nn.ModuleList(heads)
 
-        # one 1-D (num_heads,) vector per layer, so the optimizer keeps them out of weight decay
-        self.per_layer_affine = per_layer_affine
-        self.layer_scales = nn.ParameterList()
-        self.layer_shifts = nn.ParameterList()
-        if per_layer_affine:
-            for _ in range(num_layers):
-                self.layer_scales.append(nn.Parameter(torch.ones(num_heads)))
-                self.layer_shifts.append(nn.Parameter(torch.zeros(num_heads)))
-
-    def _layer_projections(self, h: torch.Tensor) -> list[torch.Tensor]:
-        """Project the trunk output `(..., hidden_dim)` to one `(..., output_dim)` tensor per layer."""
-        if not self.per_layer_affine:
-            return [head(h) for head in self.head_projs]
-
-        shared = self.head_projs[0](h)
-
-        projections: list[torch.Tensor] = []
-        for scale, shift in zip(self.layer_scales, self.layer_shifts, strict=True):
-            projections.append(shared * scale.to(shared.dtype) + shift.to(shared.dtype))
-
-        return projections
-
     def forward(
         self,
         pair_features: torch.Tensor,
         pair_mask: torch.Tensor,
-        batch_idx: torch.Tensor,
-        row_idx: torch.Tensor,
-        col_idx: torch.Tensor,
-        batch_size: int,
-        num_tokens: int,
         channel_gate: torch.Tensor | None = None,
     ) -> torch.Tensor | list[torch.Tensor]:
-        """Embed `(T, C)` pair rows into the `(B, output_dim, N, N)` bias.
+        """Embed the features of every pair into its bias.
 
         Parameters
         ----------
         pair_features : torch.Tensor
             `(T, C)` rows from `PairwiseFeaturesCalculator`.
         pair_mask : torch.Tensor
-            `(T,)`, True for pairs with an excluded token. Their bias entries stay zero.
-        batch_idx : torch.Tensor
-            `(T,)` event of each row, from `enumerate_pairs`.
-        row_idx : torch.Tensor
-            `(T,)` first token of each pair, the lower-triangle row.
-        col_idx : torch.Tensor
-            `(T,)` second token of each pair, the lower-triangle column (`col_idx <= row_idx`).
-        batch_size : int
-            `B`, the batch axis of the bias to build.
-        num_tokens : int
-            `N`, the token axis of the bias to build.
+            `(T,)`, True for pairs with an excluded token. Their bias is zero.
         channel_gate : torch.Tensor or None
             `(T, C)` bool, True where the pair's modalities enable the channel.
 
         Returns
         -------
         torch.Tensor | list[torch.Tensor]
-            One `(B, output_dim, N, N)` bias tensor when `num_layers == 1`,
+            The `(T, output_dim)` rows of a `PairBias` when `num_layers == 1`,
             otherwise a list of `num_layers` of them.
 
         """
-        n = num_tokens
         live = (~pair_mask).unsqueeze(-1)  # (T, 1)
         if self.input_norm is not None:
             pair_features = self.input_norm(pair_features, live if channel_gate is None else live & channel_gate)
@@ -570,15 +532,11 @@ class PairwiseFeaturesEmbedder(nn.Module):
         h = self.shared_lin(pair_features)  # (T, hidden_dim)
         keep = live.to(h.dtype)
 
-        biases: list[torch.Tensor] = []
-        for projected in self._layer_projections(h):
-            embedded = projected * keep  # (T, output_dim)
+        # one matrix product for the heads of all layers, so the large `h` is read once and not by every layer
+        heads = [cast(nn.Linear, head) for head in self.head_projs]
+        weight = torch.cat([head.weight for head in heads])  # (num_layers * output_dim, hidden_dim)
+        bias = torch.cat([head.bias for head in heads])  # (num_layers * output_dim,)
+        projected = F.linear(h, weight, bias)  # (T, num_layers * output_dim)
 
-            # each row and its mirror image into `(B, N, N, H)`, permuted and not reshaped
-            output = embedded.new_zeros(batch_size, n, n, self.output_dim)
-            output[batch_idx, row_idx, col_idx] = embedded
-            output[batch_idx, col_idx, row_idx] = embedded
-
-            biases.append(output.permute(0, 3, 1, 2))
-
-        return biases[0] if self.num_layers == 1 else biases
+        rows = [layer * keep for layer in projected.split(self.output_dim, dim=-1)]
+        return rows[0] if self.num_layers == 1 else rows

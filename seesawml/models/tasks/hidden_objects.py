@@ -17,6 +17,7 @@ from seesawml.utils.constants import MOMENTUM_UNITS
 from seesawml.utils.varlen_ops import varlen_seq_index
 
 if TYPE_CHECKING:
+    from seesawml.models.attention.attend import PairBias
     from seesawml.models.attention.particle_attention.config import ParticleAttentionConfig, ParticleFeatureSpec
     from seesawml.models.attention.particle_attention.particle_transformer import Kinematics
 
@@ -219,19 +220,19 @@ class HiddenObjects(nn.Module):
     def hide(
         self,
         stream: VarlenTokenStream,
-        bias: torch.Tensor | list[torch.Tensor],
+        bias: PairBias | list[PairBias],
         types: torch.Tensor,
         kin: Kinematics,
         n_pre: int,
-    ) -> tuple[torch.Tensor, VarlenTokenStream, list[torch.Tensor]]:
+    ) -> tuple[torch.Tensor, VarlenTokenStream, list[PairBias]]:
         """Hide a random share of the objects.
 
         Parameters
         ----------
         stream : VarlenTokenStream
             The tokens in front of the encoder, `(T, D)`.
-        bias : torch.Tensor | list[torch.Tensor]
-            The pair bias of all layers or of each, `(B, H, n_pre + N, n_pre + N)`.
+        bias : PairBias | list[PairBias]
+            The pair bias of all layers or of each, with a row for each of `kin.pairs`.
         types : torch.Tensor
             The vector of the type of every token, `(T, D)`.
         kin : Kinematics
@@ -241,7 +242,7 @@ class HiddenObjects(nn.Module):
 
         Returns
         -------
-        tuple[torch.Tensor, VarlenTokenStream, list[torch.Tensor]]
+        tuple[torch.Tensor, VarlenTokenStream, list[PairBias]]
             Which objects are hidden, `(B, N)`, and the stream and the bias of every layer without them.
         """
         hidden = ~kin.invalid & (torch.rand(kin.invalid.shape, device=kin.invalid.device) < self.share)
@@ -255,11 +256,12 @@ class HiddenObjects(nn.Module):
         tokens = torch.where(is_hidden.unsqueeze(1), unknown, stream.tokens)
 
         # the bias of a pair with a hidden object would give it away
-        in_pair = (of_event.unsqueeze(2) | of_event.unsqueeze(1)).unsqueeze(1)  # (B, 1, n_pre + N, n_pre + N)
+        batch_idx, row_idx, col_idx = kin.pairs
+        in_pair = (hidden[batch_idx, row_idx] | hidden[batch_idx, col_idx]).unsqueeze(1)  # (P, 1)
         layers = bias if isinstance(bias, list) else [bias] * len(self.pair_bias)
-        hidden_bias: list[torch.Tensor] = []
+        hidden_bias: list[PairBias] = []
         for own, layer in zip(self.pair_bias, layers, strict=True):
-            hidden_bias.append(torch.where(in_pair, own.view(-1, 1, 1).to(layer.dtype), layer))
+            hidden_bias.append(replace(layer, rows=torch.where(in_pair, own.to(layer.rows.dtype), layer.rows)))
 
         return hidden, replace(stream, tokens=tokens), hidden_bias
 

@@ -1,19 +1,20 @@
-"""Varlen FlashAttention with a trainable additive pairwise bias, in Triton.
+"""Varlen FlashAttention with a trainable additive pair bias, in Triton.
 
 Implements the packed (varlen) attention used by every varlen module in
 SeeSawML. Sequences are packed back-to-back into `(T_total, H, D)` tensors
 with `cu_seqlens` boundary offsets - there is no padding and no cross-sample
 attention by construction, so no mask tensor is ever materialized.
 
-The physics pairwise bias is added to the pre-softmax attention logits:
+The physics pair bias is added to the pre-softmax attention logits of a
+self-attention:
 
     softmax(Q K^T * scale + bias) V
 
-`bias` is `(B, H, L_q, L_k)` in **per-sample local coordinates**: the score of
-query token at local position `i` of sample `b` against key token at local
-position `j` of the same sample reads `bias[b, h, i, j]`. The bias is a
+`bias` is a `PairBias`: one row `(H,)` for every pair of objects of a sample,
+and the object of every token. The kernel finds the row of a query and a key
+from their two objects, so no `(L, L)` matrix is ever built. The bias is a
 learned quantity (produced by the pairwise-features embedder), so the
-backward pass returns a full `dbias` alongside `dq` / `dk` / `dv`.
+backward pass returns the gradient of the rows alongside `dq` / `dk` / `dv`.
 
 Differences from stock FlashAttention implementations:
 
@@ -21,7 +22,7 @@ Differences from stock FlashAttention implementations:
   (cross-attention pooling uses a fixed query count per sample against a
   ragged key pack).
 - The additive bias receives gradients. Low-rank bias factorization is not used.
-  The SeeSawML bias is a learned dense per-head matrix, not a factorizable one.
+  The SeeSawML bias is a learned number per pair and head, not a factorizable one.
 - No causal masking and no dropout inside the kernel: particle sets are
   unordered, and the varlen modules apply dropout on the attention output.
 - All loads/stores are masked (no EVEN_M/EVEN_N fast paths). At the tiny
@@ -41,6 +42,8 @@ from typing import Any
 import torch
 import triton
 import triton.language as tl
+
+from seesawml.models.attention.attend import PairBias
 
 _SUPPORTED_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
@@ -72,6 +75,14 @@ def _init_to_zero(*names: str) -> Callable[[dict[str, Any]], None]:
     return hook
 
 
+@triton.jit
+def _pair_rows(slot_m, slot_n):
+    """The rows of the pairs of the objects `slot_m` and `slot_n` in their sample, and which pairs have one."""
+    first = tl.maximum(slot_m, slot_n)
+    second = tl.minimum(slot_m, slot_n)
+    return first * (first + 1) // 2 + second, second >= 0
+
+
 @triton.autotune(
     _fwd_configs(),
     key=["CACHE_KEY_SEQLEN_Q", "CACHE_KEY_SEQLEN_K", "HAS_BIAS", "BLOCK_HEADDIM", "DOT_PRECISION"],
@@ -82,6 +93,8 @@ def _fwd_kernel(
     K,
     V,
     Bias,
+    PairStarts,
+    Slots,
     Out,
     Lse,
     CuQ,
@@ -93,10 +106,8 @@ def _fwd_kernel(
     stride_kh,
     stride_vm,
     stride_vh,
-    stride_bb,
+    stride_bp,
     stride_bh,
-    stride_bm,
-    stride_bn,
     stride_om,
     stride_oh,
     nheads,
@@ -137,7 +148,8 @@ def _fwd_kernel(
     q = tl.load(q_ptrs, mask=m_mask & d_mask, other=0.0)
 
     if HAS_BIAS:
-        bias_base = Bias + off_b.to(tl.int64) * stride_bb + off_h.to(tl.int64) * stride_bh
+        bias_base = Bias + tl.load(PairStarts + off_b).to(tl.int64) * stride_bp + off_h * stride_bh
+        slot_m = tl.load(Slots + q_start + offs_m, mask=offs_m < q_len, other=-1).to(tl.int32)
 
     m_i = tl.zeros([BLOCK_M], dtype=tl.float32) - float("inf")
     lse_i = tl.zeros([BLOCK_M], dtype=tl.float32) - float("inf")
@@ -153,9 +165,9 @@ def _fwd_kernel(
         qk = tl.dot(q, tl.trans(k), input_precision=DOT_PRECISION) * softmax_scale
 
         if HAS_BIAS:
-            b_ptrs = bias_base + offs_m[:, None] * stride_bm + curr_n[None, :] * stride_bn
-            b_tile = tl.load(b_ptrs, mask=m_mask & (curr_n[None, :] < k_len), other=0.0).to(tl.float32)
-            qk += b_tile
+            slot_n = tl.load(Slots + k_start + curr_n, mask=curr_n < k_len, other=-1).to(tl.int32)
+            row, has_row = _pair_rows(slot_m[:, None], slot_n[None, :])
+            qk += tl.load(bias_base + row * stride_bp, mask=has_row, other=0.0).to(tl.float32)
 
         qk += tl.where(curr_n[None, :] < k_len, 0.0, float("-inf"))
 
@@ -236,6 +248,8 @@ def _bwd_kernel(
     K,
     V,
     Bias,
+    PairStarts,
+    Slots,
     DO,
     DQ,
     DK,
@@ -252,10 +266,8 @@ def _bwd_kernel(
     stride_kh,
     stride_vm,
     stride_vh,
-    stride_bb,
+    stride_bp,
     stride_bh,
-    stride_bm,
-    stride_bn,
     stride_dom,
     stride_doh,
     stride_dqm,
@@ -264,10 +276,9 @@ def _bwd_kernel(
     stride_dkh,
     stride_dvm,
     stride_dvh,
-    stride_dbb,
+    stride_dbd,
+    stride_dbp,
     stride_dbh,
-    stride_dbm,
-    stride_dbn,
     nheads,
     headdim,
     seqlen_q_rounded,
@@ -281,7 +292,8 @@ def _bwd_kernel(
 ):
     # one program per (sample, head): all (m, n) tiles of the pair are
     # visited exactly once here, so dq accumulates via plain load/store and
-    # dbias tiles are stored directly - no atomics, deterministic.
+    # dbias tiles are stored directly - no atomics, deterministic. The two
+    # directions of a pair share a row, so each has its own copy of dbias.
     off_bh = tl.program_id(0)
     off_b = off_bh // nheads
     off_h = off_bh % nheads
@@ -300,8 +312,9 @@ def _bwd_kernel(
     d_mask = offs_d[None, :] < headdim
 
     if HAS_BIAS:
-        bias_base = Bias + off_b.to(tl.int64) * stride_bb + off_h.to(tl.int64) * stride_bh
-        dbias_base = DBias + off_b.to(tl.int64) * stride_dbb + off_h.to(tl.int64) * stride_dbh
+        pair_start = tl.load(PairStarts + off_b).to(tl.int64)
+        bias_base = Bias + pair_start * stride_bp + off_h * stride_bh
+        dbias_base = DBias + pair_start * stride_dbp + off_h * stride_dbh
 
     lse_base = Lse + off_bh.to(tl.int64) * seqlen_q_rounded
     delta_base = Delta + off_bh.to(tl.int64) * seqlen_q_rounded
@@ -314,6 +327,9 @@ def _bwd_kernel(
         v_ptrs = V + (k_start + curr_n)[:, None] * stride_vm + off_h * stride_vh + offs_d[None, :]
         k = tl.load(k_ptrs, mask=n_mask & d_mask, other=0.0)
         v = tl.load(v_ptrs, mask=n_mask & d_mask, other=0.0)
+
+        if HAS_BIAS:
+            slot_n = tl.load(Slots + k_start + curr_n, mask=curr_n < k_len, other=-1).to(tl.int32)
 
         dk_acc = tl.zeros([BLOCK_N, BLOCK_HEADDIM], dtype=tl.float32)
         dv_acc = tl.zeros([BLOCK_N, BLOCK_HEADDIM], dtype=tl.float32)
@@ -329,9 +345,9 @@ def _bwd_kernel(
 
             qk = tl.dot(q, tl.trans(k), input_precision=DOT_PRECISION) * softmax_scale
             if HAS_BIAS:
-                b_ptrs = bias_base + curr_m[:, None] * stride_bm + curr_n[None, :] * stride_bn
-                b_tile = tl.load(b_ptrs, mask=m_mask & (curr_n[None, :] < k_len), other=0.0).to(tl.float32)
-                qk += b_tile
+                slot_m = tl.load(Slots + q_start + curr_m, mask=curr_m < q_len, other=-1).to(tl.int32)
+                row, has_row = _pair_rows(slot_m[:, None], slot_n[None, :])
+                qk += tl.load(bias_base + row * stride_bp, mask=has_row, other=0.0).to(tl.float32)
 
             # zero the softmax weight on padding rows/cols of the tile
             qk += tl.where(curr_n[None, :] < k_len, 0.0, float("-inf"))
@@ -347,8 +363,8 @@ def _bwd_kernel(
             ds = p * (dp - delta[:, None])
 
             if HAS_BIAS:
-                db_ptrs = dbias_base + curr_m[:, None] * stride_dbm + curr_n[None, :] * stride_dbn
-                tl.store(db_ptrs, ds, mask=m_mask & (curr_n[None, :] < k_len))
+                direction = (slot_m[:, None] < slot_n[None, :]).to(tl.int64)
+                tl.store(dbias_base + direction * stride_dbd + row * stride_dbp, ds, mask=has_row)
 
             ds_c = ds.to(q.dtype)
             dk_acc += tl.dot(tl.trans(ds_c), q, input_precision=DOT_PRECISION)
@@ -378,11 +394,9 @@ def _validate_inputs(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
-    bias: torch.Tensor | None,
+    bias: PairBias | None,
     cu_seqlens_q: torch.Tensor,
     cu_seqlens_k: torch.Tensor,
-    max_seqlen_q: int,
-    max_seqlen_k: int,
 ) -> None:
     if q.dim() != 3 or k.dim() != 3 or v.dim() != 3:
         raise ValueError(f"q/k/v must be packed (T, H, D) tensors, got {q.shape}, {k.shape}, {v.shape}.")
@@ -407,21 +421,17 @@ def _validate_inputs(
         )
 
     if bias is not None:
-        batch = cu_seqlens_q.shape[0] - 1
-        nheads = q.shape[1]
-        if bias.dim() != 4 or bias.shape[0] != batch or bias.shape[1] != nheads:
+        batch, nheads = cu_seqlens_q.shape[0] - 1, q.shape[1]
+        if bias.rows.dim() != 2 or bias.rows.shape[1] != nheads or bias.starts.shape[0] != batch:
             raise ValueError(
-                f"bias must be (B={batch}, H={nheads}, L_q, L_k) in per-sample local coordinates, "
-                f"got {tuple(bias.shape)}."
+                f"bias needs rows (P, H={nheads}) and starts (B={batch},), "
+                f"got {tuple(bias.rows.shape)} and {tuple(bias.starts.shape)}."
             )
-        if bias.shape[2] < max_seqlen_q or bias.shape[3] < max_seqlen_k:
-            raise ValueError(
-                f"bias local dims {tuple(bias.shape[2:])} are smaller than "
-                f"(max_seqlen_q={max_seqlen_q}, max_seqlen_k={max_seqlen_k})."
-            )
-        if bias.dtype not in (q.dtype, torch.float32):
-            raise ValueError(f"bias dtype must be {q.dtype} or float32, got {bias.dtype}.")
-        if not bias.is_cuda:
+        if bias.slots.shape[0] != q.shape[0] or bias.slots.shape[0] != k.shape[0]:
+            raise ValueError("bias needs a self-attention and one slot for every token.")
+        if bias.rows.dtype not in (q.dtype, torch.float32):
+            raise ValueError(f"bias dtype must be {q.dtype} or float32, got {bias.rows.dtype}.")
+        if not bias.rows.is_cuda:
             raise ValueError("bias must be a CUDA tensor.")
 
 
@@ -430,6 +440,8 @@ def _flash_attn_varlen_forward(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     cu_seqlens_q: torch.Tensor,
     cu_seqlens_k: torch.Tensor,
     max_seqlen_q: int,
@@ -445,11 +457,6 @@ def _flash_attn_varlen_forward(
     # also zeros, for the filler rows after the last sequence, and always contiguous, as the fake kernel predicts
     out = torch.zeros(q.shape, dtype=q.dtype, device=q.device)
 
-    has_bias = bias is not None
-    bias_strides = (
-        (bias.stride(0), bias.stride(1), bias.stride(2), bias.stride(3)) if bias is not None else (0, 0, 0, 0)
-    )
-
     block_headdim = max(triton.next_power_of_2(headdim), 16)
     grid = lambda META: (batch * nheads, triton.cdiv(max_seqlen_q, META["BLOCK_M"]))
     _fwd_kernel[grid](
@@ -457,6 +464,8 @@ def _flash_attn_varlen_forward(
         k,
         v,
         bias,
+        pair_starts,
+        slots,
         out,
         lse,
         cu_seqlens_q,
@@ -468,7 +477,7 @@ def _flash_attn_varlen_forward(
         k.stride(1),
         v.stride(0),
         v.stride(1),
-        *bias_strides,
+        *(bias.stride() if bias is not None else (0, 0)),
         out.stride(0),
         out.stride(1),
         nheads,
@@ -476,7 +485,7 @@ def _flash_attn_varlen_forward(
         seqlen_q_rounded,
         max_seqlen_q // 32,
         max_seqlen_k // 32,  # triton cache keys (limit recompiles)
-        has_bias,
+        bias is not None,
         _dot_precision(q.dtype),
         block_headdim,
     )
@@ -489,6 +498,8 @@ def _flash_attn_varlen_backward(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     out: torch.Tensor,
     lse: torch.Tensor,
     cu_seqlens_q: torch.Tensor,
@@ -509,8 +520,8 @@ def _flash_attn_varlen_backward(
     dk = torch.zeros(k.shape, dtype=k.dtype, device=k.device)  # contiguous, like every custom-op output
     dv = torch.zeros(v.shape, dtype=v.dtype, device=v.device)
 
-    has_bias = bias is not None
-    dbias = torch.zeros(bias.shape, dtype=bias.dtype, device=bias.device) if bias is not None else None
+    # (2, P, H), the two directions of every pair
+    dbias = torch.zeros((2, *bias.shape), dtype=bias.dtype, device=bias.device) if bias is not None else None
 
     delta = torch.empty_like(lse)
     block_headdim = max(triton.next_power_of_2(headdim), 16)
@@ -532,19 +543,14 @@ def _flash_attn_varlen_backward(
         BLOCK_HEADDIM=block_headdim,
     )
 
-    bias_strides = (
-        (bias.stride(0), bias.stride(1), bias.stride(2), bias.stride(3)) if bias is not None else (0, 0, 0, 0)
-    )
-    dbias_strides = (
-        (dbias.stride(0), dbias.stride(1), dbias.stride(2), dbias.stride(3)) if dbias is not None else (0, 0, 0, 0)
-    )
-
     grid = lambda META: (batch * nheads,)
     _bwd_kernel[grid](
         q,
         k,
         v,
         bias,
+        pair_starts,
+        slots,
         do,
         dq_accum,
         dk,
@@ -561,7 +567,7 @@ def _flash_attn_varlen_backward(
         k.stride(1),
         v.stride(0),
         v.stride(1),
-        *bias_strides,
+        *(bias.stride() if bias is not None else (0, 0)),
         do.stride(0),
         do.stride(1),
         dq_accum.stride(0),
@@ -570,19 +576,19 @@ def _flash_attn_varlen_backward(
         dk.stride(1),
         dv.stride(0),
         dv.stride(1),
-        *dbias_strides,
+        *(dbias.stride() if dbias is not None else (0, 0, 0)),
         nheads,
         headdim,
         seqlen_q_rounded,
         max_seqlen_q // 32,
         max_seqlen_k // 32,
-        has_bias,
+        bias is not None,
         _dot_precision(q.dtype),
         block_headdim,
     )
 
     dq = dq_accum.to(q.dtype)
-    return dq, dk, dv, dbias
+    return dq, dk, dv, (dbias[0] + dbias[1] if dbias is not None else None)
 
 
 @torch.library.custom_op("seesawml::flash_bias_varlen_fwd", mutates_args=())
@@ -591,6 +597,8 @@ def _flash_bias_varlen_fwd(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     cu_seqlens_q: torch.Tensor,
     cu_seqlens_k: torch.Tensor,
     max_seqlen_q: int,
@@ -599,8 +607,6 @@ def _flash_bias_varlen_fwd(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Forward kernel as a custom op: `torch.compile` keeps it in the graph as one opaque node. Returns `(out, lse)`."""
     q, k, v = (_require_last_dim_contiguous(t) for t in (q, k, v))
-    if bias is not None:
-        bias = _require_last_dim_contiguous(bias)
 
     if q.shape[0] == 0 or k.shape[0] == 0:
         # degenerate packs: attention over nothing is defined as zero
@@ -610,7 +616,7 @@ def _flash_bias_varlen_fwd(
         return torch.zeros(q.shape, dtype=q.dtype, device=q.device), lse
 
     return _flash_attn_varlen_forward(
-        q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
+        q, k, v, bias, pair_starts, slots, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
     )
 
 
@@ -620,6 +626,8 @@ def _flash_bias_varlen_fwd_fake(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     cu_seqlens_q: torch.Tensor,
     cu_seqlens_k: torch.Tensor,
     max_seqlen_q: int,
@@ -639,6 +647,8 @@ def _flash_bias_varlen_bwd(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     out: torch.Tensor,
     lse: torch.Tensor,
     cu_seqlens_q: torch.Tensor,
@@ -649,8 +659,6 @@ def _flash_bias_varlen_bwd(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Backward kernel as a custom op. Returns `(dq, dk, dv, dbias)`, `dbias` is empty without a bias."""
     q, k, v = (_require_last_dim_contiguous(t) for t in (q, k, v))
-    if bias is not None:
-        bias = _require_last_dim_contiguous(bias)
 
     if q.shape[0] == 0 or k.shape[0] == 0:
         dq_zero = torch.zeros(q.shape, dtype=q.dtype, device=q.device)
@@ -666,7 +674,20 @@ def _flash_bias_varlen_bwd(
     # autotune pre-hook only mutates the fresh dq accumulator, never a
     # saved tensor, so there is no version-counter hazard.
     dq, dk, dv, dbias = _flash_attn_varlen_backward(
-        do, q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
+        do,
+        q,
+        k,
+        v,
+        bias,
+        pair_starts,
+        slots,
+        out,
+        lse,
+        cu_seqlens_q,
+        cu_seqlens_k,
+        max_seqlen_q,
+        max_seqlen_k,
+        softmax_scale,
     )
     return dq, dk, dv, (dbias if dbias is not None else q.new_empty(0))
 
@@ -678,6 +699,8 @@ def _flash_bias_varlen_bwd_fake(
     k: torch.Tensor,
     v: torch.Tensor,
     bias: torch.Tensor | None,
+    pair_starts: torch.Tensor | None,
+    slots: torch.Tensor | None,
     out: torch.Tensor,
     lse: torch.Tensor,
     cu_seqlens_q: torch.Tensor,
@@ -693,21 +716,33 @@ def _flash_bias_varlen_bwd_fake(
 def _flash_bias_varlen_setup_context(
     ctx: Any, inputs: tuple[Any, ...], output: tuple[torch.Tensor, torch.Tensor]
 ) -> None:
-    q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale = inputs
-    out, lse = output
-    ctx.save_for_backward(q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k)
+    *tensors, max_seqlen_q, max_seqlen_k, softmax_scale = inputs
+    ctx.save_for_backward(*tensors, *output)
     ctx.max_seqlen_q = max_seqlen_q
     ctx.max_seqlen_k = max_seqlen_k
     ctx.softmax_scale = softmax_scale
 
 
-def _flash_bias_varlen_backward(ctx: Any, dout: torch.Tensor, dlse: torch.Tensor) -> tuple:
-    q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
+def _flash_bias_varlen_backward(ctx: Any, dout: torch.Tensor, dlse: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
+    q, k, v, bias, pair_starts, slots, cu_seqlens_q, cu_seqlens_k, out, lse = ctx.saved_tensors
     dq, dk, dv, dbias = _flash_bias_varlen_bwd(
-        dout, q, k, v, bias, out, lse, cu_seqlens_q, cu_seqlens_k, ctx.max_seqlen_q, ctx.max_seqlen_k, ctx.softmax_scale
+        dout,
+        q,
+        k,
+        v,
+        bias,
+        pair_starts,
+        slots,
+        out,
+        lse,
+        cu_seqlens_q,
+        cu_seqlens_k,
+        ctx.max_seqlen_q,
+        ctx.max_seqlen_k,
+        ctx.softmax_scale,
     )
     # one entry per forward input, `None` for the non-differentiable ones
-    return dq, dk, dv, (dbias if bias is not None else None), None, None, None, None, None
+    return dq, dk, dv, (dbias if bias is not None else None), *[None] * 7
 
 
 _flash_bias_varlen_fwd.register_autograd(_flash_bias_varlen_backward, setup_context=_flash_bias_varlen_setup_context)
@@ -721,10 +756,10 @@ def flash_bias_varlen_attention(
     cu_seqlens_k: torch.Tensor,
     max_seqlen_q: int,
     max_seqlen_k: int,
-    bias: torch.Tensor | None = None,
+    bias: PairBias | None = None,
     softmax_scale: float | None = None,
 ) -> torch.Tensor:
-    """Packed varlen attention with an optional trainable additive bias.
+    """Packed varlen attention with an optional trainable additive pair bias.
 
     Parameters
     ----------
@@ -738,10 +773,9 @@ def flash_bias_varlen_attention(
     max_seqlen_q, max_seqlen_k : int
         Upper bounds on the per-sample sequence lengths (used for kernel
         tiling; an overestimate is valid).
-    bias : torch.Tensor or None
-        Optional additive `(B, H, L_q, L_k)` attention-logit bias in
-        per-sample local coordinates, `L_q >= max_seqlen_q` and
-        `L_k >= max_seqlen_k`. Receives gradients.
+    bias : PairBias or None
+        Optional additive attention-logit bias of a self-attention. Its
+        rows receive gradients.
     softmax_scale : float or None
         Scale applied to `q k^T` before the bias is added. Defaults to
         `1 / sqrt(D)`.
@@ -753,12 +787,13 @@ def flash_bias_varlen_attention(
     """
     max_seqlen_q = int(max_seqlen_q)
     max_seqlen_k = int(max_seqlen_k)
-    _validate_inputs(q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k)
+    _validate_inputs(q, k, v, bias, cu_seqlens_q, cu_seqlens_k)
 
     if softmax_scale is None:
         softmax_scale = 1.0 / math.sqrt(q.shape[-1])
 
+    rows, starts, slots = (bias.rows, bias.starts, bias.slots) if bias is not None else (None, None, None)
     out, _ = _flash_bias_varlen_fwd(
-        q, k, v, bias, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
+        q, k, v, rows, starts, slots, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, softmax_scale
     )
     return out

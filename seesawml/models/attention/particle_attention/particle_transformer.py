@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 import torch
 import torch.nn.functional as F
 
-from seesawml.models.attention.attend import VarlenAttend
+from seesawml.models.attention.attend import PairBias, VarlenAttend
 from seesawml.models.attention.blocks import VarlenAttentionBlock, VarlenAttentionEncoder
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
@@ -58,14 +58,14 @@ class Kinematics(NamedTuple):
     modality_ids: torch.Tensor  # (B, N) long, the row of `_quantity_modality_mask`
     flavor: torch.Tensor | None  # the ftag quantile of a valid token or -1 untagged, `None` without an ftag block
     lens: torch.Tensor  # (B,) long, the tokens of each event
-    num_pairs: int  # the lower-triangle pairs of those tokens, counted by the collate, or more with filler
+    pairs: tuple[torch.Tensor, torch.Tensor, torch.Tensor]  # (P,) each, the pairs of those tokens (`enumerate_pairs`)
 
 
 class EncoderInputs(NamedTuple):
     """What the main encoder reads. `bias` and `kin` are `None` without `particle_attention`."""
 
     stream: VarlenTokenStream
-    bias: torch.Tensor | list[torch.Tensor] | None  # (B, H, n_pre + N, n_pre + N), or one per layer
+    bias: PairBias | list[PairBias] | None  # one for all layers, or one per layer
     kin: Kinematics | None
     fusion_ctx: FusionContext
 
@@ -260,7 +260,7 @@ class ParticleTransformer(Backbone):
 
         emb_cfg = self.particle_attention.pairwise_embedder
         pair_hidden_dim = emb_cfg.embedding_dim if emb_cfg.embedding_dim is not None else embedding_dim
-        pair_num_layers = depth if emb_cfg.per_layer_bias or emb_cfg.per_layer_affine else 1
+        pair_num_layers = depth if emb_cfg.per_layer_bias else 1
 
         # one shared embedder over the full channel stack (kinematic + MET + ftag)
         self.pairwise_embedder = PairwiseFeaturesEmbedder(
@@ -276,7 +276,6 @@ class ParticleTransformer(Backbone):
             residual=emb_cfg.residual,
             input_norm=emb_cfg.input_norm,
             zero_init_head=emb_cfg.zero_init_head,
-            per_layer_affine=emb_cfg.per_layer_affine,
         )
 
         # MET token-injection path (opt-in via `particle_attention.met_injection`)
@@ -470,7 +469,7 @@ class ParticleTransformer(Backbone):
         self._save_embedding_pool(stream)
 
         # 5. Optional pairwise bias from the kinematic, MET and ftag pair channels
-        bias: torch.Tensor | list[torch.Tensor] | None = None
+        bias: PairBias | list[PairBias] | None = None
         kin: Kinematics | None = None
         if self.particle_attention is not None:
             kin = self._extract_kinematics(batches)
@@ -480,7 +479,7 @@ class ParticleTransformer(Backbone):
             if met_cfg is not None:
                 met_features = self._compute_met_features(batches, kin, met_cfg, self.met_calculator)
 
-            bias = self._build_pairwise_bias(kin, met_features, fusion_ctx.n_pre)
+            bias = self._build_pairwise_bias(kin, met_features, stream, fusion_ctx.n_pre)
 
             # 5a. MET token-injection (opt-in via `particle_attention.met_injection`)
             inj_cfg = self.particle_attention.met_injection
@@ -531,16 +530,17 @@ class ParticleTransformer(Backbone):
         n_max = max(order.max_seqlen for order in orders)
 
         layouts: list[torch.Tensor] = []
-        lens: list[torch.Tensor] = []
+        source_lens: list[torch.Tensor] = []
         for batch, order in zip(batches, orders, strict=True):
             packed = self._kinematic_columns(batch)[order.perm]  # (T_i, C)
             padded, _ = pad_sequences(packed, order.cu_seqlens, n_max)  # (B_i, N, C)
             layouts.append(padded)
 
             starts = order.cu_seqlens.long()
-            lens.append(starts[1:] - starts[:-1])
+            source_lens.append(starts[1:] - starts[:-1])
 
         layout = torch.cat(layouts)  # (B, N, C)
+        lens = torch.cat(source_lens)  # (B,)
 
         return Kinematics(
             pt=layout[..., 0],
@@ -550,8 +550,8 @@ class ParticleTransformer(Backbone):
             invalid=layout[..., 4] == 0,
             modality_ids=layout[..., 5].long(),
             flavor=layout[..., 6] if self._has_ftag else None,
-            lens=torch.cat(lens),
-            num_pairs=sum(order.num_pairs for order in orders),
+            lens=lens,
+            pairs=enumerate_pairs(lens, sum(order.num_pairs for order in orders)),
         )
 
     def _kinematic_columns(self, batch: ModelInputs) -> torch.Tensor:
@@ -637,17 +637,11 @@ class ParticleTransformer(Backbone):
         self,
         kin: Kinematics,
         met_features: torch.Tensor | None,
+        stream: VarlenTokenStream,
         n_pre: int,
-    ) -> torch.Tensor | list[torch.Tensor]:
-        """Return the `(B, H, n_pre + N, n_pre + N)` pair bias of the stream, or one per layer."""
-        n_events = kin.pt.shape[0]
-        batch_idx, row_idx, col_idx = enumerate_pairs(kin.lens, kin.num_pairs)
-
-        # the entries past the last pair read the first one, an exported event has none
-        real: torch.Tensor | None = None
-        if not torch.jit.is_tracing():
-            real = torch.arange(kin.num_pairs, device=batch_idx.device) < (kin.lens * (kin.lens + 1) // 2).sum()
-            batch_idx, row_idx, col_idx = (torch.where(real, index, 0) for index in (batch_idx, row_idx, col_idx))
+    ) -> PairBias | list[PairBias]:
+        """Return the pair bias of the particles of the `stream`, or one per layer."""
+        batch_idx, row_idx, col_idx = kin.pairs
 
         pair_raw, pair_mask = self.pairwise_calculator(
             kin.pt,
@@ -662,26 +656,25 @@ class ParticleTransformer(Backbone):
             met_features=met_features,
         )
 
+        n_pairs = kin.lens * (kin.lens + 1) // 2  # (B,)
+        if not torch.jit.is_tracing():
+            # the entries past the last pair are filler, an exported event has none
+            pair_mask = pair_mask | (torch.arange(pair_mask.shape[0], device=pair_mask.device) >= n_pairs.sum())
+
         # zero the channels that neither modality of a pair enables
         gate: torch.Tensor | None = None
         if self._needs_quantity_gate:
             per_token = self._quantity_modality_mask[kin.modality_ids]  # (B, N, C)
-            gate = per_token[batch_idx, row_idx] | per_token[batch_idx, col_idx]  # (T, C)
+            gate = per_token[batch_idx, row_idx] | per_token[batch_idx, col_idx]  # (P, C)
             pair_raw = pair_raw * gate.to(pair_raw.dtype)
 
-        # the particles of an event follow its `n_pre` prepended tokens
-        index = (row_idx + n_pre, col_idx + n_pre)
-        n_tokens = n_pre + kin.pt.shape[1]
+        rows = self.pairwise_embedder(pair_raw, pair_mask, channel_gate=gate)
 
-        n_rows = n_events
-        if real is not None:
-            # mask the entries past the last pair, so their bias is zero
-            pair_mask = pair_mask | ~real
+        # the particles of an event follow its `n_pre` prepended tokens, which have no bias
+        _, position = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
+        starts, slots = n_pairs.cumsum(0) - n_pairs, position - n_pre
 
-            # write these zeros to an extra event at the end, which is cut off below
-            batch_idx = torch.where(real, batch_idx, n_events)
-            n_rows = n_events + 1
+        if isinstance(rows, list):
+            return [PairBias(r, starts, slots) for r in rows]
 
-        bias = self.pairwise_embedder(pair_raw, pair_mask, batch_idx, *index, n_rows, n_tokens, channel_gate=gate)
-
-        return [b[:n_events] for b in bias] if isinstance(bias, list) else bias[:n_events]
+        return PairBias(rows, starts, slots)

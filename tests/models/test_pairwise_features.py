@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 import torch
 import torch.nn.functional as F
-from seesawml.models.attention.attend import VarlenAttend
+from seesawml.models.attention.attend import PairBias
 from seesawml.models.attention.particle_attention.ftag import FTagPairwiseFeatures
 from seesawml.models.attention.particle_attention.met import METPairwiseFeatures
 from seesawml.models.attention.particle_attention.pairwise_features import (
@@ -93,8 +93,7 @@ def matrix_bias(
 ) -> list[torch.Tensor]:
     """Return the `(B, H, N, N)` bias of each layer with every entry of the `(B, N, N, C)` matrix embedded alone.
 
-    A reference for `PairwiseFeaturesEmbedder.forward`, which embeds the lower triangle of the real pairs and
-    mirrors it. Here no pair is masked. The embedder must be in eval mode, where its input norm applies the
+    A reference for `PairwiseFeaturesEmbedder.forward`, which embeds the lower triangle of the real pairs. Here no pair is masked. The embedder must be in eval mode, where its input norm applies the
     running statistics to each entry, and `channel_gate` keeps the gated entries at zero.
     """
     b, n, _, c = features.shape
@@ -104,7 +103,7 @@ def matrix_bias(
         rows = embedder.input_norm(rows, keep)
 
     h = embedder.shared_lin(rows)
-    return [projected.reshape(b, n, n, -1).permute(0, 3, 1, 2) for projected in embedder._layer_projections(h)]
+    return [head(h).reshape(b, n, n, -1).permute(0, 3, 1, 2) for head in embedder.head_projs]
 
 
 # ===================================================================
@@ -512,17 +511,8 @@ def test_fox_wolfram_values(order: int) -> None:
 # ===================================================================
 # PairwiseFeaturesEmbedder.forward - full pipeline output shape
 # ===================================================================
-def _random_bias(embedder: PairwiseFeaturesEmbedder, input_dim: int, b: int, n: int) -> torch.Tensor:
-    """Return a one-layer embedder's bias for random `input_dim` features on every pair of `b` events of `n` tokens."""
-    pairs = all_pairs(b, n)
-    rows = torch.randn(len(pairs[0]), input_dim)
-    bias = embedder(rows, torch.zeros(len(rows), dtype=torch.bool), *pairs, b, n)
-    assert isinstance(bias, torch.Tensor)
-    return bias
-
-
 def test_85_embedder_full_pipeline_shape() -> None:
-    """`(T, C)` rows of the pairs of `B` events of `N` tokens -> `(B, num_heads, N, N)`."""
+    """`(T, C)` rows of pair features -> `(T, num_heads)`."""
     torch.manual_seed(42)
     input_dim = 4
     hidden_dim = 32
@@ -530,8 +520,8 @@ def test_85_embedder_full_pipeline_shape() -> None:
     embedder = PairwiseFeaturesEmbedder(input_dim, hidden_dim, num_heads)
     embedder.eval()
 
-    out = _random_bias(embedder, input_dim, B, N)
-    assert out.shape == (B, num_heads, N, N)
+    out = embedder(torch.randn(30, input_dim), torch.zeros(30, dtype=torch.bool))
+    assert out.shape == (30, num_heads)
     assert embedder.output_dim == num_heads
 
 
@@ -552,8 +542,8 @@ def test_embedder_ff_block_family(activation: str) -> None:
         input_norm=True,
     ).eval()
 
-    out = _random_bias(embedder, 5, B, N)
-    assert out.shape == (B, 4, N, N)
+    out = embedder(torch.randn(30, 5), torch.zeros(30, dtype=torch.bool))
+    assert out.shape == (30, 4)
     assert torch.isfinite(out).all()
 
 
@@ -607,19 +597,14 @@ def test_pairwise_embedder_config_defaults() -> None:
     assert cfg.residual is True
     assert cfg.input_norm is True
     assert cfg.per_layer_bias is False
-    assert cfg.per_layer_affine is False
 
 
-def test_pairwise_embedder_config_per_layer_affine() -> None:
-    """`per_layer_affine` parses, and combining it with `per_layer_bias` is rejected."""
+def test_pairwise_embedder_config_rejects_unknown_keys() -> None:
+    """A misspelled or removed key must not train a different network without a word."""
     from seesawml.models.attention.particle_attention.config import _build_pairwise_embedder_config
 
-    cfg = _build_pairwise_embedder_config({"pairwise_embedder": {"per_layer_affine": True}})
-    assert cfg.per_layer_affine is True
-    assert cfg.per_layer_bias is False
-
-    with pytest.raises(ValueError, match="per_layer_affine"):
-        _build_pairwise_embedder_config({"pairwise_embedder": {"per_layer_affine": True, "per_layer_bias": True}})
+    with pytest.raises(ValueError, match="per_layer_biases"):
+        _build_pairwise_embedder_config({"pairwise_embedder": {"per_layer_biases": True}})
 
 
 # ===================================================================
@@ -778,9 +763,7 @@ def test_pair_rows_require_met_and_ftag_inputs() -> None:
 # ===================================================================
 # Pair rows: embedder
 # ===================================================================
-def _pair_embedder(
-    input_dim: int, num_heads: int = 4, num_layers: int = 1, per_layer_affine: bool = False
-) -> PairwiseFeaturesEmbedder:
+def _pair_embedder(input_dim: int, num_heads: int = 4, num_layers: int = 1) -> PairwiseFeaturesEmbedder:
     embedder = PairwiseFeaturesEmbedder(
         input_dim=input_dim,
         hidden_dim=16,
@@ -788,7 +771,6 @@ def _pair_embedder(
         num_layers=num_layers,
         dropout=0.0,
         input_norm=True,
-        per_layer_affine=per_layer_affine,
     )
     # Random non-zero parameters, so a dropped channel cannot pass by accident.
     for parameter in embedder.parameters():
@@ -801,6 +783,14 @@ def _biases(out: torch.Tensor | list[torch.Tensor]) -> list[torch.Tensor]:
     return out if isinstance(out, list) else [out]
 
 
+def _as_matrix(rows: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Return the `(T, H)` rows of the real pairs as the `(B, H, N, N)` bias of the events that `mask` pads."""
+    lens = (~mask).sum(dim=1)
+    n_pairs = lens * (lens + 1) // 2
+    slots = torch.arange(mask.shape[1]).expand(mask.shape).masked_fill(mask, -1)
+    return PairBias(rows, n_pairs.cumsum(0) - n_pairs, slots.flatten()).dense(slots)
+
+
 def _pair_bias(
     embedder: PairwiseFeaturesEmbedder,
     calc: PairwiseFeaturesCalculator,
@@ -811,13 +801,12 @@ def _pair_bias(
     mask: torch.Tensor,
 ) -> torch.Tensor | list[torch.Tensor]:
     """Build the pair bias as the model does: enumerate the real pairs, featurize them, embed them."""
-    pairs = _pairs(mask)
-    pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
-    return embedder(pair_features, pair_mask, *pairs, mask.shape[0], mask.shape[1])
+    rows = embedder(*calc(pt, eta, phi, energy, mask, *_pairs(mask)))
+    return [_as_matrix(layer, mask) for layer in rows] if isinstance(rows, list) else _as_matrix(rows, mask)
 
 
-@pytest.mark.parametrize(("num_layers", "per_layer_affine"), [(1, False), (3, False), (3, True)])
-def test_embedder_matches_the_matrix_on_real_pairs(num_layers: int, per_layer_affine: bool) -> None:
+@pytest.mark.parametrize("num_layers", [1, 3])
+def test_embedder_matches_the_matrix_on_real_pairs(num_layers: int) -> None:
     """The bias of each pair of two real particles is that of its features embedded on their own (`matrix_bias`)."""
     torch.manual_seed(42)
     n = 6
@@ -826,7 +815,7 @@ def test_embedder_matches_the_matrix_on_real_pairs(num_layers: int, per_layer_af
     mask[1, 5] = True
 
     calc = _pair_calculator()
-    embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers, per_layer_affine=per_layer_affine)
+    embedder = _pair_embedder(len(calc.active_quantities), num_layers=num_layers)
 
     dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
 
@@ -868,13 +857,10 @@ def test_embedder_bias_is_symmetric() -> None:
     assert bias.diagonal(dim1=-2, dim2=-1)[0].abs().max() > 0.0
 
 
-@pytest.mark.parametrize("per_layer_affine", [False, True])
-def test_embedder_gradients_match_the_matrix(per_layer_affine: bool) -> None:
+def test_embedder_gradients_match_the_matrix() -> None:
     """Parameter gradients agree with `matrix_bias` under a valid-pair-only loss.
 
-    Guards the diagonal in particular: the self-interaction rows are written
-    into both triangles, and folding those two writes into one scatter would
-    send their gradient back twice.
+    Guards the diagonal in particular: a pair of two particles is read twice, the one of a particle with itself once.
     """
     torch.manual_seed(42)
     n = 6
@@ -885,8 +871,8 @@ def test_embedder_gradients_match_the_matrix(per_layer_affine: bool) -> None:
     dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
     weight = (~dense_mask).unsqueeze(1).float()
 
-    embedder = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
-    reference = _pair_embedder(len(calc.active_quantities), num_layers=2, per_layer_affine=per_layer_affine)
+    embedder = _pair_embedder(len(calc.active_quantities), num_layers=2)
+    reference = _pair_embedder(len(calc.active_quantities), num_layers=2)
     reference.load_state_dict(embedder.state_dict())
 
     # One backward each: the per-layer biases share the feed-forward stack,
@@ -900,89 +886,18 @@ def test_embedder_gradients_match_the_matrix(per_layer_affine: bool) -> None:
         assert expected.grad.abs().max() > 0.0, f"{name} received no gradient, the test proves nothing"
 
 
-def test_per_layer_affine_rescales_one_shared_head() -> None:
-    """Layer `l` gets `scale[l] * U + shift[l]` of the shared head's bias `U`, on real pairs only."""
-    torch.manual_seed(42)
-    n = 6
-    pt, eta, phi, energy, mask = _make_kinematics(B=3, N=n)
-    mask[0, 3:] = True
-
-    calc = _pair_calculator()
-    affine = _pair_embedder(len(calc.active_quantities), num_layers=3, per_layer_affine=True)
-    shared = _pair_embedder(len(calc.active_quantities))
-    # same trunk and head, without the per-layer scalars
-    shared.load_state_dict(affine.state_dict(), strict=False)
-
-    with torch.no_grad():
-        head_bias = _pair_bias(shared, calc, pt, eta, phi, energy, mask)
-        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
-
-    assert isinstance(head_bias, torch.Tensor)
-    assert len(affine.head_projs) == 1
-    assert len(biases) == 3
-    real_pairs = ~(mask.unsqueeze(2) | mask.unsqueeze(1)).unsqueeze(1)  # (B, 1, N, N)
-
-    for bias, scale, shift in zip(biases, affine.layer_scales, affine.layer_shifts, strict=True):
-        expected = (head_bias * scale.view(1, -1, 1, 1) + shift.view(1, -1, 1, 1)) * real_pairs
-        torch.testing.assert_close(bias, expected, atol=1e-6, rtol=1e-5)
-
-
-def test_per_layer_affine_starts_as_the_shared_bias() -> None:
-    """At initialisation every layer reproduces the shared bias, for two extra scalars per head and layer."""
+def test_per_layer_bias_keeps_the_autocast_dtype() -> None:
+    """Under bf16 autocast the biases of the layers are bf16. In fp32 they would take twice the memory."""
     torch.manual_seed(42)
     pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
     calc = _pair_calculator()
-    input_dim = len(calc.active_quantities)
-
-    shared = PairwiseFeaturesEmbedder(input_dim, hidden_dim=16, num_heads=8).eval()
-    affine = PairwiseFeaturesEmbedder(input_dim, hidden_dim=16, num_heads=8, num_layers=8, per_layer_affine=True)
-    affine.load_state_dict(shared.state_dict(), strict=False)
-    affine.eval()
-
-    shared_count = sum(p.numel() for p in shared.parameters())
-    affine_count = sum(p.numel() for p in affine.parameters())
-    assert affine_count - shared_count == 128
-
-    with torch.no_grad():
-        expected = _pair_bias(shared, calc, pt, eta, phi, energy, mask)
-        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
-
-    assert len(biases) == 8
-    for bias in biases:
-        torch.testing.assert_close(bias, expected, atol=0.0, rtol=0.0)
-
-
-def test_per_layer_affine_keeps_the_autocast_dtype() -> None:
-    """Under bf16 autocast the biases stay bf16. The fp32 scalars must not promote them, which doubles their memory."""
-    torch.manual_seed(42)
-    pt, eta, phi, energy, mask = _make_kinematics(B=2, N=5)
-    calc = _pair_calculator()
-    affine = _pair_embedder(len(calc.active_quantities), num_layers=3, per_layer_affine=True)
+    embedder = _pair_embedder(len(calc.active_quantities), num_layers=3)
 
     with torch.autocast("cpu", dtype=torch.bfloat16):
-        biases = _biases(_pair_bias(affine, calc, pt, eta, phi, energy, mask))
+        biases = _biases(_pair_bias(embedder, calc, pt, eta, phi, energy, mask))
 
     for bias in biases:
         assert bias.dtype == torch.bfloat16
-
-
-def test_per_layer_affine_scalars_skip_weight_decay() -> None:
-    """Weight decay would pull the scales to zero instead of one, so they must land in the no-decay group."""
-    from seesawml.training.optimizers import split_no_decay_param_groups
-
-    embedder = PairwiseFeaturesEmbedder(input_dim=5, hidden_dim=16, num_heads=4, num_layers=3, per_layer_affine=True)
-    groups = split_no_decay_param_groups(embedder, weight_decay=0.01)
-
-    no_decay_ids: set[int] = set()
-    for group in groups:
-        if group["weight_decay"] == 0.0:
-            for parameter in group["params"]:
-                no_decay_ids.add(id(parameter))
-
-    affine_parameters = [*embedder.layer_scales, *embedder.layer_shifts]
-    assert len(affine_parameters) == 6
-    for parameter in affine_parameters:
-        assert id(parameter) in no_decay_ids
 
 
 @pytest.mark.parametrize(
@@ -1066,102 +981,23 @@ def test_enumerate_pairs_compiles_once_for_any_batch() -> None:
 
 
 def test_embedder_under_torch_compile() -> None:
-    """The compiled embedder matches eager across changing token and pair counts."""
+    """The compiled embedder matches eager for every number of pairs, with the graph of the first batch."""
     torch.manual_seed(42)
     calc = _pair_calculator()
     embedder = _pair_embedder(len(calc.active_quantities))
-    compiled = torch.compile(embedder.forward, dynamic=True)
-
-    for n in (5, 7):
-        pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
-        mask[0, n - 1] = True
-        pairs = _pairs(mask)
-        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
-
-        with torch.no_grad():
-            expected = embedder(pair_features, pair_mask, *pairs, 2, n)
-            got = compiled(pair_features, pair_mask, *pairs, 2, n)
-
-        torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
-
-
-def test_padded_pair_bias_does_not_reach_attention() -> None:
-    """Zeroing padded pairs is inert: the kernels read only the pairs of each event.
-
-    This is what makes skipping them safe, so it is pinned rather than assumed.
-    """
-    torch.manual_seed(42)
-    b, n, heads, dim_head = 2, 6, 4, 8
-    pt, eta, phi, energy, mask = _make_kinematics(B=b, N=n)
-    mask[0, 4:] = True
-    mask[1, 5] = True
-
-    calc = _pair_calculator()
-    embedder = _pair_embedder(len(calc.active_quantities), num_heads=heads)
-
-    dense, dense_mask = pair_matrix(calc, pt, eta, phi, energy, mask)
-
-    with torch.no_grad():
-        dense_bias = matrix_bias(embedder, dense)[0]
-
-    # Zero the padded pairs the way `forward` leaves them, changing nothing
-    # else, so the comparison isolates those entries.
-    padded = dense_mask.unsqueeze(1).expand_as(dense_bias)
-    pair_bias = dense_bias.masked_fill(padded, 0.0)
-    assert not torch.equal(dense_bias, pair_bias), "the two biases must differ at padded pairs"
-
-    # the packed tokens of the two events, off CUDA the kernel is `math`
-    attend = VarlenAttend(heads=heads, dim_head=dim_head).eval()
-    q, k, v = torch.randn(3, 9, heads, dim_head)
-    cu_seqlens = torch.tensor([0, 4, 9], dtype=torch.int32)
-
-    with torch.no_grad():
-        from_dense = attend(q, k, v, dim_head**-0.5, cu_seqlens, cu_seqlens, 5, 5, bias=dense_bias)
-        from_pairs = attend(q, k, v, dim_head**-0.5, cu_seqlens, cu_seqlens, 5, 5, bias=pair_bias)
-
-    torch.testing.assert_close(from_pairs, from_dense, atol=0.0, rtol=0.0)
-
-
-def test_embedder_does_not_recompile_per_token_count() -> None:
-    """The compiled graph count stays flat as the batch-max token count varies.
-
-    The pair index comes from `arange` and integer math, so the token and pair
-    counts stay symbolic. Were they specialized, every new batch-max sequence
-    length would compile a fresh graph, and a varlen run would burn through
-    `backbone.recompile_limit` and fall back to eager.
-    """
-    import torch._dynamo
-
-    calc = _pair_calculator()
-    embedder = _pair_embedder(len(calc.active_quantities))
-
-    graphs = 0
-
-    def counting_backend(gm: torch.fx.GraphModule, example_inputs: list[torch.Tensor]) -> object:
-        nonlocal graphs
-        graphs += 1
-        return gm.forward
 
     torch._dynamo.reset()
-    compiled = torch.compile(embedder.forward, dynamic=True, backend=counting_backend)
+    compiled = torch.compile(embedder.forward, dynamic=True)
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        for n in (5, 7, 4, 9):
+            pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
+            pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *_pairs(mask))
 
-    token_counts = [6, 9, 5, 11, 7, 12, 8, 10]
-    warmed_up = 0
-    for seen, n in enumerate(token_counts, 1):
-        pt, eta, phi, energy, mask = _make_kinematics(B=2, N=n)
-        pairs = _pairs(mask)
-        pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
-        with torch.no_grad():
-            compiled(pair_features, pair_mask, *pairs, 2, n)
+            with torch.no_grad():
+                expected = embedder(pair_features, pair_mask)
+                got = compiled(pair_features, pair_mask)
 
-        # dynamic shapes settle after the first couple of calls
-        if seen == 3:
-            warmed_up = graphs
-
-    assert graphs == warmed_up, (
-        f"compiled {graphs} graphs across {len(token_counts)} token counts ({warmed_up} after "
-        "warmup): the token count is being specialized, so varlen batches will recompile forever"
-    )
+            torch.testing.assert_close(got, expected, atol=1e-6, rtol=1e-6)
 
 
 # ===================================================================
@@ -1520,7 +1356,7 @@ def test_input_norm_evaluates_with_the_running_statistics() -> None:
     gate_rows = per_token[pairs[0], pairs[1]] | per_token[pairs[0], pairs[2]]
     for _ in range(20):
         pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
-        embedder(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+        embedder(pair_features * gate_rows, pair_mask, channel_gate=gate_rows)
     norm = embedder.input_norm
     assert norm is not None
     assert int(norm.num_batches_tracked) == 20
@@ -1531,12 +1367,12 @@ def test_input_norm_evaluates_with_the_running_statistics() -> None:
     dense = dense * gate_dense
     with torch.no_grad():
         pair_features, pair_mask = calc(pt, eta, phi, energy, mask, *pairs)
-        rows = embedder(pair_features * gate_rows, pair_mask, *pairs, 3, n, channel_gate=gate_rows)
+        rows = embedder(pair_features * gate_rows, pair_mask, channel_gate=gate_rows)
         (expected,) = matrix_bias(embedder, dense, channel_gate=gate_dense)
     assert int(norm.num_batches_tracked) == 20  # eval does not touch the statistics
 
     valid = (~dense_mask).unsqueeze(1)
-    torch.testing.assert_close(rows * valid, expected * valid, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(_as_matrix(rows, mask) * valid, expected * valid, atol=1e-6, rtol=1e-5)
 
 
 def test_input_norm_stays_with_sync_batchnorm() -> None:
