@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from seesawml.models.attention.config import AttentionEncoderConfig
-from seesawml.models.attention.pooling import AttentionPooling, MultiQueryCombiner, PoolingConfig
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.backbone import Backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from seesawml.models.tasks.base import Task
 
 
-_VALID_POOLINGS: frozenset[str] = frozenset({"mean", "sum", "max", "attention"})
+_VALID_POOLINGS: frozenset[str] = frozenset({"mean", "sum", "max"})
 
 
 @dataclass
@@ -67,10 +67,6 @@ class DeepSetsConfig(ModelConfig):
         - `"mean"` (default) - masked mean over valid tokens. Classical Deep Sets.
         - `"sum"` - masked sum.
         - `"max"` - masked max (invalid positions filled with `-inf`).
-        - `"attention"` - `AttentionPooling`. Reads `pooling_config.mode`
-          to decide between one shared query (`"shared"`), one query per
-          task (`"per_task"`), or a per-task block of `n_queries` queries
-          combined into one vector per task (`"multi_query"`).
     """
 
     embedding_dim: int = 64
@@ -97,7 +93,7 @@ class DeepSetsConfig(ModelConfig):
         cls,
         backbone_cfg: Mapping[str, Any],
         embedders_cfg: Mapping[str, Any],
-        attn_config: AttentionEncoderConfig,
+        attn_config: AttentionEncoderConfig | None,
     ) -> DeepSetsConfig:
         sp = str(backbone_cfg.get("set_pooling", "mean")).lower()
         if sp not in _VALID_POOLINGS:
@@ -283,10 +279,7 @@ class DeepSets(Backbone):
     4. Phi encoder: stack of `DeepSetsBlock` (pre-norm SwiGLU/GeGLU/GELU
        residual MLPs) applied per token. No cross-token mixing - set
        equivariance preserved.
-    5. Pool to `(B, D)` (mean / sum / max with valid mask, or shared
-       attention) or to `(B, n_tasks, D)` (per_task and multi_query
-       attention). multi_query combines each task's `n_queries` views
-       into that task's vector before the rho decoder.
+    5. Pool to `(B, D)` (mean / sum / max with valid mask).
     6. rho decoder MLP (the classical Deep Sets post-pool block).
     7. Per-task heads project decoder output to logits.
 
@@ -318,26 +311,21 @@ class DeepSets(Backbone):
         encoder_out_dim = ds_config.encoder_out_dim if ds_config.encoder_out_dim is not None else token_dim
         decoder_out_dim = ds_config.decoder_out_dim if ds_config.decoder_out_dim is not None else encoder_out_dim
 
-        if ds_config.set_pooling == "attention" and attn_config is None:
-            raise ValueError("DeepSets(set_pooling='attention') requires an `attn_config` for AttentionPooling.")
-
         # the final norm would subtract the mean of each event, the very value that these pools read
         if ds_config.norm_type.lower() == "setnorm" and ds_config.set_pooling in ("mean", "sum"):
             raise ValueError(
-                f"With SetNorm, set_pooling={ds_config.set_pooling!r} gives every event the same logits. "
-                "Use 'max' or 'attention'."
+                f"With SetNorm, set_pooling={ds_config.set_pooling!r} gives every event the same logits. Use 'max'."
             )
 
+        # `build_backbone` passes every option, this model has no attention and no pooling module
         super().__init__(
             tasks=tasks,
-            attn_config=None,
             embedding_dim=decoder_out_dim,
             model_config=model_config,
             composer=composer,
             stream_fuser=stream_fuser,
             source_conditioning_config=source_conditioning_config,
             moe_config=moe_config,
-            pooling_config=pooling_config,
         )
 
         self.token_dim = token_dim
@@ -378,11 +366,6 @@ class DeepSets(Backbone):
             ds_config.norm_type, encoder_out_dim, allowed={"LayerNorm", "RMSNorm", "SetNorm"}
         )
 
-        self.pool: AttentionPooling | None = None
-        self.query_combiner: MultiQueryCombiner | None = None
-        if attn_config is not None and ds_config.set_pooling == "attention":
-            self._setup_attention_pool(attn_config, encoder_out_dim)
-
         # rho decoder (classical Deep Sets post-pool block)
         self.rho = DeepSetsDecoder(
             in_dim=encoder_out_dim,
@@ -392,36 +375,6 @@ class DeepSets(Backbone):
             dropout=ds_config.decoder_dropout,
             ff_block_variant=ds_config.ff_block_variant,
         )
-
-    def _setup_attention_pool(self, attn_config: AttentionEncoderConfig, encoder_dim: int) -> None:
-        block = attn_config.block
-        if self.pooling_config.mode == "per_task":
-            num_queries = len(self.tasks)
-        elif self.pooling_config.mode == "multi_query":
-            num_queries = len(self.tasks) * self.pooling_config.n_queries
-        else:
-            num_queries = 1
-
-        self.pool = AttentionPooling(
-            dim=encoder_dim,
-            heads=block.heads,
-            dim_head=block.dim_head,
-            num_queries=num_queries,
-            dropout=0.0,
-            pre_norm=True,
-            norm_type=block.norm_type,
-            qk_norm_type=block.qk_norm_type,
-            talking_heads=block.talking_heads,
-            sdp_backend=block.sdp_backend,
-        )
-
-        if self.pooling_config.mode == "multi_query":
-            self.query_combiner = MultiQueryCombiner(
-                dim=encoder_dim,
-                n_queries=self.pooling_config.n_queries,
-                combine=self.pooling_config.combine,
-                query_dropout=self.pooling_config.query_dropout,
-            )
 
     def forward(self, batch: ModelInputs) -> dict[str, torch.Tensor]:
         if self.composer is None:
@@ -459,20 +412,11 @@ class DeepSets(Backbone):
         # 8. Pool
         pooled = self._pool(tokens, valid)
 
-        # 9. rho decoder. Per-task and multi_query attention pooling produce a
-        # `(B, n_tasks, D)` stack (one vector per task) and rho broadcasts over
-        # the task axis. Every other pooling produces a single `(B, D)` vector.
+        # 9. rho decoder
         decoded = self.rho(pooled)
 
         # 10. Per-task heads
         per_task_logits: dict[str, torch.Tensor] = {}
-
-        per_task_pool = self.set_pooling == "attention" and self.pooling_config.mode in ("per_task", "multi_query")
-        if per_task_pool:
-            for i, (name, head) in enumerate(self.heads.items()):
-                per_task_logits[name] = self._apply_head(name, head, decoded[:, i])
-
-            return per_task_logits
 
         for name, head in self.heads.items():
             per_task_logits[name] = self._apply_head(name, head, decoded)
@@ -488,23 +432,6 @@ class DeepSets(Backbone):
 
         if self.set_pooling == "max":
             return self._max_pool(tokens, valid)
-
-        if self.set_pooling == "attention":
-            if self.pool is None:
-                raise RuntimeError("set_pooling='attention' but no AttentionPooling was built!")
-
-            pooled = self.pool(tokens, valid)  # (B, num_queries, D)
-            if self.pooling_config.mode == "per_task":
-                return pooled
-
-            if self.pooling_config.mode == "multi_query":
-                if self.query_combiner is None:
-                    raise RuntimeError("set_pooling='attention', mode='multi_query' but no query combiner was built!")
-
-                # (B, n_tasks * n_queries, D) -> per-task block combine -> (B, n_tasks, D)
-                return self.query_combiner.combine_blocks(pooled)
-
-            return pooled[:, 0]
 
         raise ValueError(f"DeepSets: unknown set_pooling {self.set_pooling!r}.")
 

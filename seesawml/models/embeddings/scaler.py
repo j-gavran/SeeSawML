@@ -8,6 +8,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from f9columnar.ml.nn_scalers import (
+    NNAsinhStandardScaler,
     NNCategoricalScaler,
     NNFeatureScaler,
     NNLogitScaler,
@@ -29,6 +30,7 @@ from seesawml.utils.logging import logger
 NUMER_NN_SCALERS: dict[str, type[NNFeatureScaler]] = {
     "standard": NNStandardScaler,
     "log_standard": NNLogStandardScaler,
+    "asinh_standard": NNAsinhStandardScaler,
     "minmax": NNMinMaxScaler,
     "logit": NNLogitScaler,
     "standard_logit": NNStandardLogitScaler,
@@ -82,7 +84,9 @@ class PerFieldFeatureScaler(nn.Module):
 
                 numer = self.numer_scalers[key]
                 sub = {k: v for k, v in columns.items() if k in fields}
-                columns.update(numer.forward_batch(sub))  # type: ignore[operator]
+                for name, scaled in numer.forward_batch(sub).items():  # type: ignore[operator]
+                    # the scaler fills missing values with 0, but the embedder has to see them
+                    columns[name] = scaled.masked_fill(~torch.isfinite(sub[name]), torch.nan)
 
             if mod_name in self.categ_scalers:
                 categ = self.categ_scalers[mod_name]
@@ -162,6 +166,20 @@ def collect_field_scaler_types(embedders_cfg: Mapping[str, Any]) -> dict[str, di
     return result
 
 
+def collect_asinh_scales(embedders_cfg: Mapping[str, Any]) -> dict[str, dict[str, float]]:
+    """Return `{modality: {field_name: asinh_scale}}` for the fields with `transform: asinh_standard`."""
+    result: dict[str, dict[str, float]] = {}
+    for mod_name, emb_cfg in embedders_cfg.items():
+        scales = {
+            str(f["name"]): float(f.get("asinh_scale", 1.0))
+            for f in emb_cfg.get("fields", [])
+            if f.get("transform") == "asinh_standard"
+        }
+        if scales:
+            result[mod_name] = scales
+    return result
+
+
 def collect_modality_numer_columns(embedders_cfg: Mapping[str, Any]) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {}
     for mod_name, emb_cfg in embedders_cfg.items():
@@ -224,8 +242,9 @@ def _load_numer_scaler(
     save_path: str,
     postfix: str,
     extra_hash: str,
+    **scaler_kwargs: Any,
 ) -> NumericalFeatureScaler:
-    util = NumericalFeatureScaler(scaler_type, save_path=save_path)
+    util = NumericalFeatureScaler(scaler_type, save_path=save_path, **scaler_kwargs)
     loaded_util = util.load(column_names, postfix=postfix, extra_hash=extra_hash)
 
     if loaded_util is None:
@@ -317,6 +336,7 @@ def _build_source_per_field_scaler(
     source_cfg = select_source_fields(embedders_cfg, source)
 
     field_transforms = collect_field_scaler_types(source_cfg)
+    asinh_scales = collect_asinh_scales(source_cfg)
     modality_numer_cols = collect_modality_numer_columns(source_cfg)
 
     needed_types: set[str] = {t for ft in field_transforms.values() for t in ft.values()}
@@ -330,7 +350,12 @@ def _build_source_per_field_scaler(
             # the fit of a modality has all its continuous fields
             cols = modality_numer_cols[mod_name]
             postfix = _modality_postfix(source.name, mod_name)
-            numer_scaler = _load_numer_scaler(scaler_type, cols, save_path, postfix, extra_hash)
+            scaler_kwargs: dict[str, Any] = {}
+            if scaler_type == "asinh_standard":
+                # a fit is saved under the values of its columns, so one with other values is not found
+                scaler_kwargs["asinh_scale"] = [asinh_scales[mod_name].get(col, 1.0) for col in cols]
+
+            numer_scaler = _load_numer_scaler(scaler_type, cols, save_path, postfix, extra_hash, **scaler_kwargs)
             nn_cls = _select_nn_scaler_cls(scaler_type)
             numer_modules[numer_key(mod_name, scaler_type)] = nn_cls(numer_scaler, column_names=cols)
 

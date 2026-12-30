@@ -7,9 +7,8 @@ from itertools import accumulate
 import pytest
 import torch
 from seesawml.models.attention.layers import (
-    ClassAttention,
-    CrossAttention,
     VarlenAttention,
+    VarlenClassAttention,
     VarlenCrossAttention,
 )
 
@@ -23,7 +22,7 @@ def _cu_seqlens(*bounds: int) -> torch.Tensor:
 
 
 def _attention_of_one_sample(
-    layer: VarlenAttention | ClassAttention | VarlenCrossAttention,
+    layer: VarlenAttention | VarlenClassAttention | VarlenCrossAttention,
     x: torch.Tensor,
     context: torch.Tensor,
     bias: torch.Tensor | None,
@@ -54,7 +53,7 @@ class TestPackedLayersMatchTheDefinition:
 
     @staticmethod
     def _check(
-        layer: VarlenAttention | ClassAttention | VarlenCrossAttention,
+        layer: VarlenAttention | VarlenClassAttention | VarlenCrossAttention,
         out: torch.Tensor,
         samples: list[torch.Tensor],
         inputs: list[torch.Tensor],
@@ -97,7 +96,7 @@ class TestPackedLayersMatchTheDefinition:
     def test_class_attention(self, lens: list[int], n_cls: int, qk_norm_type: str | None, gated: bool) -> None:
         """The class tokens are keys as well, so they have something to read in an event without particles."""
         torch.manual_seed(0)
-        layer = ClassAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type, gated=gated)
+        layer = VarlenClassAttention(32, heads=2, dim_head=16, dropout=0.0, qk_norm_type=qk_norm_type, gated=gated)
         layer.to(DEVICE)
         cls = torch.randn(len(lens), n_cls, 32, device=DEVICE, requires_grad=True)
         main = torch.randn(sum(lens), 32, device=DEVICE, requires_grad=True)
@@ -170,43 +169,13 @@ class TestGatedAttention:
         out_plain = layer(x, cu, 5)
         assert not torch.allclose(out_gated, out_plain)
 
-    def test_gated_cross_attention_shape(self) -> None:
-        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0, gated=True).eval()
-        x = torch.randn(2, 3, 16)
-        ctx = torch.randn(2, 7, 16)
-        assert layer(x, ctx).shape == x.shape
-
-
-class TestCrossAttention:
-    def test_has_separate_context_norm(self) -> None:
-        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0, pre_norm=True)
-        assert hasattr(layer, "norm")
-        assert hasattr(layer, "context_norm")
-        assert layer.norm is not layer.context_norm
-
-    def test_no_prenorm_has_no_context_norm(self) -> None:
-        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0, pre_norm=False)
-        assert not hasattr(layer, "context_norm")
-
-    def test_output_shape_follows_queries(self) -> None:
-        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(2, 3, 16)
-        ctx = torch.randn(2, 7, 16)
-        out = layer(x, ctx)
-        assert out.shape == x.shape
-
-    def test_a_masked_key_does_not_count(self) -> None:
-        torch.manual_seed(0)
-        layer = CrossAttention(dim=16, heads=2, dim_head=8, dropout=0.0).eval()
-        x = torch.randn(1, 2, 16)
-        ctx = torch.randn(1, 4, 16)
-        mask = torch.tensor([False, False, True, True]).view(1, 1, 1, 4)
-        torch.testing.assert_close(layer(x, ctx, mask=mask), layer(x, ctx[:, :2]))
-        assert not torch.allclose(layer(x, ctx, mask=mask), layer(x, ctx))
-
 
 class TestVarlenCrossAttention:
     def test_has_separate_context_norm(self) -> None:
         layer = VarlenCrossAttention(dim=32, heads=2, dim_head=16, dropout=0.0, pre_norm=True)
         assert hasattr(layer, "context_norm")
         assert layer.norm is not layer.context_norm
+
+    def test_no_prenorm_has_no_context_norm(self) -> None:
+        layer = VarlenCrossAttention(dim=32, heads=2, dim_head=16, dropout=0.0, pre_norm=False)
+        assert not hasattr(layer, "context_norm")

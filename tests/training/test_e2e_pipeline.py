@@ -116,6 +116,7 @@ def _full_cfg(
         ("jets", "jet_pt", {"transform": "quantile_piecewise"}),
         ("events", "met", {"transform": "standard"}),
         ("jets", "jet_e", {"transform": "log_standard"}),
+        ("jets", "jet_eta", {"transform": "asinh_standard", "asinh_scale": 0.5}),
         ("events", "nbjets", {"kind": "categorical"}),
     ):
         (field,) = [f for f in model_cfg["embedders"][modality]["fields"] if f["name"] == name]
@@ -247,8 +248,8 @@ def test_full_cli_pipeline_e2e(
     assert any(p.is_file() for p in scaler_artifacts), (
         f"scale stage: no files written under {scaler_save_path} (got {scaler_artifacts!r})"
     )
-    # both types that the fields need, for both sources
-    for scaler_type in ("standard", "log_standard"):
+    # every type that the fields need, for both sources
+    for scaler_type in ("standard", "log_standard", "asinh_standard"):
         assert len(list(Path(scaler_save_path).glob(f"{scaler_type}_*_jets.p"))) == 2
 
     # ------------------------------------------------------------------

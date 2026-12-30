@@ -19,7 +19,7 @@ Start a new run with the weights of another run's checkpoint. The model is built
 |-----|---------|-------------|
 | `path` | (required) | Absolute path of the pretrained `.ckpt`. |
 | `transfer` | `[]` | Top-level blocks of the model to copy: `main_encoder`, `stream_fuser`, `pool`, `query_combiner`, `pairwise_embedder`, `token_conditioning`, `composer_projection`, `heads`, `composer`. `composer.cls` copies the class token alone. Every tensor of a listed block must exist with the same shape on both sides. Everything not listed keeps its fresh initialisation. A model whose composer is narrower than the backbone has a `composer_projection`, copy it together with the embedders. |
-| `embedder_map` | `{}` | Reuse a pretrained embedder for a modality of this run: e.g. `jet: {from: events, fields: {jet_e: jet_energy}}` gives the `jet` embedder the weights of the pretrained `events` embedder. Fields are matched by name, `fields` renames the ones that differ (`jet_e` takes `jet_energy`), and a field the pretrained embedder does not have starts fresh. What was fitted to the data is not copied: a `quantile_piecewise` field uses the bins of this run, with the same `quantile_bins` as in the pretrained run, and the table of a `categorical` field is copied category by category, so a new category starts fresh. The fuser settings (`per_field_norm`, `per_field_weight`, `fuse_norm_type`, `field_fuser`, `skip_embedder`) come from the checkpoint too, the field list stays yours. The short form `jet: events` renames nothing. |
+| `embedder_map` | `{}` | Reuse a pretrained embedder for a modality of this run: e.g. `jet: {from: events, fields: {jet_e: jet_energy}}` gives the `jet` embedder the weights of the pretrained `events` embedder. Fields are matched by name, `fields` renames the ones that differ (`jet_e` takes `jet_energy`), and a field the pretrained embedder does not have starts fresh. What was fitted to the data is not copied: a `quantile_piecewise` field uses the bins of this run, with the same `quantile_bins` as in the pretrained run, and the table of a `categorical` field is copied category by category, so a new category starts fresh. The keys `fuse` and `skip_embedder` come from the checkpoint too, the field list stays yours. The short form `jet: events` renames nothing. |
 
 !!! warning "Three blocks change their meaning with the data"
     `token_conditioning` can only be transferred when the current run declares exactly the pretrained embedders in the same order: its rows are the modality ids, which are the declaration order. `pairwise_embedder` can only be transferred when the pairwise channels are the same. `composer` brings the scalers and the quantile bins of the pretrained sources along, so it needs the same source names and the same categories, and the ones fitted for this run are not used. For a new dataset leave all three out of `transfer`: copy the embedders and their modality rows through `embedder_map`, the class token with `composer.cls`, and let the pair bias start from zero with [`pairwise_embedder.zero_init_head`](particle_transformer.md#pairwise-embedder).
@@ -122,17 +122,14 @@ A backbone, a task or a tracker of your own must leave these rows out of whateve
 | `ff_hidden_mult` | `4` | FFN hidden width as a multiple of `embedding_dim`. |
 | `ff_dropout` | `0.1` | Dropout inside FFN blocks. |
 | `ff_block_variant` | `SwiGLU` | FFN activation. One of `SwiGLU`, `GeGLU`, `GELU`, `ReLU`. |
-| `norm_type` | `RMSNorm` | Pre-norm type. One of `RMSNorm`, `LayerNorm`, `null`. `null` removes the pre-norm. |
+| `norm_type` | `RMSNorm` | Norm type of the encoder. One of `RMSNorm`, `LayerNorm`, `null`. One norm acts on the tokens in front of the first layer, so the tokens of every modality and source enter with the same size. The first attention reads them as they are, every other attention and every FFN norms its own input. `null` removes all of them. |
 | `qk_norm_type` | `RMSNorm` | Per-head QK normalization. One of `RMSNorm`, `LayerNorm`, `null`. Adapted from [arxiv:2302.05442](https://arxiv.org/abs/2302.05442). |
 | `gated` | `false` | Elementwise sigmoid gate on the attention output. Each head's SDPA output is multiplied by `sigmoid(x W_g)` computed from the pre-normed query-side input, so a token can scale down (or shut off) what attention writes into its residual stream. Adds one `dim x inner_dim` linear per layer. Adapted from [arxiv:2505.06708](https://arxiv.org/abs/2505.06708). |
-| `talking_heads` | `false` | Mix the attention scores across the heads before and after the softmax. Two learned `heads x heads` layers do the mix. Only the `DeepSets` attention pool can use this key, with `sdp_backend: null`. `ParticleTransformer` stops with an error, because no varlen kernel can mix the heads. Adapted from [arxiv:2003.02436](https://arxiv.org/abs/2003.02436). |
 | `drop_path_rate` | `0.0` | Stochastic depth drop probability, linearly scaled across layers. Adapted from [arxiv:2012.12877](https://arxiv.org/abs/2012.12877) (DeiT) and [arxiv:2103.17239](https://arxiv.org/abs/2103.17239) (CaiT). |
 | `drop_path_rates` | `null` | One drop probability for each layer, as a list. This list replaces the linear schedule of `drop_path_rate`. The number of values must be equal to `depth`. |
 | `first_attn_no_residual` | `false` | Remove residual on the first attention block. Can help with convergence at high depth. |
-| `first_attn_no_layernorm` | `false` | Remove the pre-norm on the first attention block. The first block then reads the embedded tokens without a normalization step. |
 | `gradient_checkpointing` | `false` | Recompute activations on backward pass (~30% overhead, ~60% memory saving). See [PyTorch checkpointing](https://docs.pytorch.org/docs/stable/checkpoint.html). |
 | `varlen_backend` | `triton` | Attention kernel of the `ParticleTransformer`. See [varlen_backend](#backboneattentionvarlen_backend). |
-| `sdp_backend` | `null` | SDPA kernels of the `DeepSets` attention pool. See [sdp_backend](#backboneattentionsdp_backend). |
 
 ### `backbone.attention.varlen_backend`
 
@@ -152,17 +149,6 @@ The attention kernel of the `ParticleTransformer` encoder and of its cross-atten
 
 !!! note "The pairwise bias needs triton or math"
     Every backend except `triton` and `math` is bias-free. A `ParticleTransformer` with `particle_attention` configured raises on CUDA unless `varlen_backend` is `triton` or `math`.
-
-### `backbone.attention.sdp_backend`
-
-Selects the SDPA kernels that PyTorch may use in the attention pool of `DeepSets` (`set_pooling: attention`). The `ParticleTransformer` does not read this key. With `sdp_backend: null`, or with every key `false`, plain matrix products run instead. This is often faster at the small sequence lengths of event data.
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `enable_cudnn` | `false` | cuDNN attention kernel. |
-| `enable_mem_efficient` | `false` | Memory-efficient attention (xFormers). |
-| `enable_flash` | `false` | Flash Attention. It takes no mask, so the run stops if this is the only kernel that you enable. |
-| `enable_math` | `false` | PyTorch C++ math kernel. |
 
 ## `inference`
 

@@ -18,7 +18,7 @@ from omegaconf import DictConfig, OmegaConf
 from seesawml.training.train import _train_run
 
 from tests.training.test_e2e_pipeline import _experiment_cfg
-from tests.training.test_pretrained import _FIELD_FUSER, _config, _with_jets_like_objects, _with_objects
+from tests.training.test_pretrained import _config, _with_jets_like_objects, _with_objects
 from tests.training.test_tthcc_signal_training import _CLASSES, _sources_config
 
 # the test data has no fields of whole jets, so these event fields take the place of the `objects` fields
@@ -146,7 +146,7 @@ def test_finetune_train_resume_and_guard(
     # the architecture is read from the pretrained checkpoint, so these deliberate mismatches must not matter
     target_cfg["backbone"]["depth"] = 2
     target_cfg["backbone"]["attention"]["ff_dropout"] = 0.1
-    target_cfg["embedders"]["jets"]["field_fuser"] = {**_FIELD_FUSER, "dropout": 0.1}
+    target_cfg["embedders"]["jets"]["fuse"] = "cat"
 
     pretrained = {
         "path": str(pretrained_ckpt),
@@ -187,7 +187,7 @@ def test_finetune_train_resume_and_guard(
     written = OmegaConf.load(ckpt_dir / "config.yaml")
     assert written.backbone_config.backbone.depth == 1
     assert written.backbone_config.backbone.attention.ff_dropout == 0.0
-    assert OmegaConf.to_container(written.features_config.embedders.jets.field_fuser) == _FIELD_FUSER
+    assert written.features_config.embedders.jets.fuse == "gated_sum"
     assert "embedding_dim" not in written.backbone_config
     assert blob["hyper_parameters"]["model_conf"]["backbone"]["depth"] == 1
 

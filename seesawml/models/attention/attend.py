@@ -316,16 +316,36 @@ def varlen_attention(
 
 
 class Attend(nn.Module):
-    """Dense headwise attention, for the reads over a `(B, N, D)` tensor: `AttentionPooling` and `FieldAttentionPool`.
+    """Dense multi-head attention over padded `(B, H, N, D_head)` tensors.
 
-    Accepts already-projected `(B, H, Nq, D_head)` q and `(B, H, Nk, D_head)` k/v.
-    Returns `(B, H, Nq, D_head)`. Packed streams go through `VarlenAttend`.
+    It takes projected queries, keys and values, and holds no projections of its own. Plain matrix products compute
+    the attention, or one of the SDPA kernels in `sdp_backend`. Packed streams go through `VarlenAttend`.
 
-    With `talking_heads`, two learned `(H, H)` matrices mix the attention logits and the attention weights of the
-    heads. No SDPA kernel can do that, so it needs the manual path.
+    Parameters
+    ----------
+    heads : int
+        Number of attention heads `H`.
+    dim_head : int
+        Width of each head `D_head`.
+    dropout_p : float, default 0.1
+        Dropout probability of the attention weights.
+    qk_norm_type : str or None, default None
+        Norm of the queries and the keys of each head. One of `"LayerNorm"`, `"RMSNorm"`. `None` adds no norm.
+    talking_heads : bool, default False
+        Mix the heads with two learned `(H, H)` matrices, one for the attention logits and one for the attention
+        weights. No SDPA kernel can do that, so it needs the matrix products.
+    sdp_backend : dict[str, bool] or None, default None
+        SDPA kernels that PyTorch may use. The keys are `"enable_math"`, `"enable_flash"`, `"enable_mem_efficient"`
+        and `"enable_cudnn"`. `None`, or a dict without a `True`, selects the matrix products.
 
-    **References**
+    Note
+    ----
+    This class is never directly used by SeeSawML since all attention related models use the variable length inputs. It
+    is only here for completeness and proof of concept. The `VarlenAttend` class is the one that is actually used in
+    the models.
 
+    References
+    ----------
     - Vaswani et al., "Attention Is All You Need" (arXiv:1706.03762)
     - Shazeer et al., "Talking-Heads Attention" (arXiv:2003.02436)
     - Dehghani et al., "Scaling Vision Transformers to 22 Billion Parameters" (arXiv:2302.05442)
@@ -402,9 +422,25 @@ class Attend(nn.Module):
         scale: float,
         mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """`q`: `(B, H, Nq, D_head)` and `k`, `v`: `(B, H, Nk, D_head)`.
+        """Run attention from the queries to the keys of each sample.
 
-        `mask`: bool, True = masked out, broadcastable to the `(B, H, Nq, Nk)` attention logits.
+        Parameters
+        ----------
+        q : torch.Tensor
+            Queries, `(B, H, Nq, D_head)`.
+        k : torch.Tensor
+            Keys, `(B, H, Nk, D_head)`.
+        v : torch.Tensor
+            Values, `(B, H, Nk, D_head)`.
+        scale : float
+            Factor of the attention logits, usually `D_head**-0.5`.
+        mask : torch.Tensor, optional
+            Bool mask, True = masked out, broadcastable to the `(B, H, Nq, Nk)` attention logits. `None` masks nothing.
+
+        Returns
+        -------
+        torch.Tensor
+            Attention output for each query, `(B, H, Nq, D_head)`. It is zero for a query with every key masked.
         """
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)

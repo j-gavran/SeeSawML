@@ -1,7 +1,7 @@
 import torch
 from torch import nn
 
-from seesawml.models.attention.attend import Attend, PairBias, VarlenAttend
+from seesawml.models.attention.attend import PairBias, VarlenAttend
 from seesawml.models.components.norms import select_norm
 from seesawml.utils.varlen_ops import prepend_values_per_sample
 
@@ -11,7 +11,7 @@ class _AttentionBase(nn.Module):
 
     def __init__(
         self,
-        attend: Attend | VarlenAttend,
+        attend: VarlenAttend,
         dim: int,
         pre_norm: bool,
         norm_type: str,
@@ -48,9 +48,22 @@ class _AttentionBase(nn.Module):
         return t.reshape(*t.shape[:-2], self.heads * self.dim_head)
 
     def _gate(self, out: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
-        """Gate the concatenated head output with `sigmoid(x W_g)`, where `x`
-        is the pre-normed query-side input. Elementwise on the full inner dim,
-        so equivalent to gating each head's SDPA output before concatenation."""
+        """Multiply the merged head output by the gate `sigmoid(x W_g)`.
+
+        The gate acts on each element, so this equals gating every head before the merge.
+
+        Parameters
+        ----------
+        out : torch.Tensor
+            Merged head output, `(..., heads * dim_head)`.
+        x : torch.Tensor
+            Query input after the pre-norm, `(..., dim)`.
+
+        Returns
+        -------
+        torch.Tensor
+            Gated output with the shape of `out`, or `out` itself without `gated`.
+        """
         if not self.gated:
             return out
 
@@ -82,7 +95,24 @@ class VarlenAttention(_AttentionBase):
         max_seqlen: int,
         bias: PairBias | None = None,
     ) -> torch.Tensor:
-        """`x`: packed `(T_total, D)`. `bias`: optional additive bias of the attention logits."""
+        """Run self-attention within each sequence of the pack.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Packed tokens, `(T, D)`.
+        cu_seqlens : torch.Tensor
+            Cumulative sequence lengths of `x`, `(B + 1,)`.
+        max_seqlen : int
+            Upper bound of the sequence lengths in `x`.
+        bias : PairBias, optional
+            Bias between the objects of each event, added to the attention logits. `None` adds no bias.
+
+        Returns
+        -------
+        torch.Tensor
+            Attention output for each token, `(T, D)`.
+        """
         if self.pre_norm:
             x = self.norm(x)
 
@@ -96,7 +126,7 @@ class VarlenAttention(_AttentionBase):
         return self.to_out(self._gate(out, x))
 
 
-class ClassAttention(_AttentionBase):
+class VarlenClassAttention(_AttentionBase):
     """CaiT-style class attention: the class tokens of each sample query its `[class | main]` tokens."""
 
     def __init__(
@@ -121,7 +151,24 @@ class ClassAttention(_AttentionBase):
         cu_seqlens: torch.Tensor,
         max_seqlen: int,
     ) -> torch.Tensor:
-        """`x`: the class tokens `(B, n_cls, D)`. `context`: the packed main stream `(T, D)`. Returns `(B, n_cls, D)`."""
+        """Run class attention.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Class tokens, `(B, n_cls, D)`.
+        context : torch.Tensor
+            Packed main stream without the class tokens, `(T, D)`.
+        cu_seqlens : torch.Tensor
+            Cumulative sequence lengths of `context`, `(B + 1,)`.
+        max_seqlen : int
+            Upper bound of the sequence lengths in `context`, without the class tokens.
+
+        Returns
+        -------
+        torch.Tensor
+            Updated class tokens, `(B, n_cls, D)`.
+        """
         B, n_cls, _ = x.shape
 
         # the norm acts on each token alone, so norming the two parts equals norming their concat
@@ -139,63 +186,6 @@ class ClassAttention(_AttentionBase):
         attn = self.attend(q, k, v, self.scale, cu_seqlens_q, cu_seqlens_k, n_cls, max_seqlen + n_cls)
 
         out = self._merge_heads(attn).unflatten(0, (B, n_cls))
-        return self.to_out(self._gate(out, x))
-
-
-class CrossAttention(_AttentionBase):
-    """Dense cross-attention: queries from `x`, keys/values from `context`.
-
-    `context` is pre-normed with a dedicated norm so each stream's
-    statistics stay independent (the two streams typically come from
-    different distributions). Q and KV share the same embedding dim.
-    """
-
-    def __init__(
-        self,
-        dim: int,
-        heads: int = 8,
-        dim_head: int = 64,
-        dropout: float = 0.1,
-        pre_norm: bool = True,
-        norm_type: str = "RMSNorm",
-        qk_norm_type: str | None = None,
-        talking_heads: bool = False,
-        gated: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
-    ) -> None:
-        attend = Attend(heads, dim_head, dropout, qk_norm_type, talking_heads, sdp_backend)
-        super().__init__(attend, dim, pre_norm, norm_type, gated)
-        if pre_norm:
-            self.context_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        context: torch.Tensor,
-        mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """Run cross-attention.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Query input, `(B, Nq, D)`.
-        context : torch.Tensor
-            Key/value input, `(B, Nk, D)`.
-        mask : torch.Tensor or None
-            Optional bool mask, True = masked out, broadcastable to the `(B, H, Nq, Nk)` attention logits.
-        """
-        if self.pre_norm:
-            x = self.norm(x)
-            context = self.context_norm(context)
-
-        q = self.to_q(x)
-        k, v = self.to_kv(context).chunk(2, dim=-1)
-        q, k, v = (self._split_heads(t).transpose(1, 2) for t in (q, k, v))  # (B, H, N, D)
-
-        attn = self.attend(q, k, v, self.scale, mask=mask)
-
-        out = self._merge_heads(attn.transpose(1, 2))
         return self.to_out(self._gate(out, x))
 
 
@@ -234,6 +224,28 @@ class VarlenCrossAttention(_AttentionBase):
         max_seqlen_q: int,
         max_seqlen_k: int,
     ) -> torch.Tensor:
+        """Run cross-attention from each sequence of `x` to the same sequence of `context`.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Packed query tokens, `(T_q, D)`.
+        context : torch.Tensor
+            Packed key/value tokens, `(T_k, D)`.
+        cu_seqlens_q : torch.Tensor
+            Cumulative sequence lengths of `x`, `(B + 1,)`.
+        cu_seqlens_k : torch.Tensor
+            Cumulative sequence lengths of `context`, `(B + 1,)`.
+        max_seqlen_q : int
+            Upper bound of the sequence lengths in `x`.
+        max_seqlen_k : int
+            Upper bound of the sequence lengths in `context`.
+
+        Returns
+        -------
+        torch.Tensor
+            Attention output for each query token, `(T_q, D)`.
+        """
         if self.pre_norm:
             x = self.norm(x)
             context = self.context_norm(context)

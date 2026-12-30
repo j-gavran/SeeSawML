@@ -20,7 +20,7 @@
     options:
         show_root_heading: true
 
-::: seesawml.models.embeddings.periodic
+::: seesawml.models.embeddings.fourier
     options:
         show_root_heading: true
 

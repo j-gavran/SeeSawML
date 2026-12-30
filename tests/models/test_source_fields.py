@@ -110,7 +110,7 @@ def test_a_category_has_one_vector_in_all_sources(tmp_path: Path) -> None:
 
 
 def test_a_source_may_lack_fields_and_modalities(tmp_path: Path) -> None:
-    """The jets of `lean` have no energy and no eta, so their tokens come from the scaled pT alone."""
+    """The jets of `lean` have no energy and no eta, so their tokens are the normed encodings of the scaled pT."""
     sources = [
         _source(
             "full",
@@ -129,7 +129,8 @@ def test_a_source_may_lack_fields_and_modalities(tmp_path: Path) -> None:
     jets = composer.embedders["jets"]
     assert isinstance(jets, ParticleEmbedder)
     # mean 200 and standard deviation 100 in the fit of `lean`
-    torch.testing.assert_close(out.tokens, jets.field_embed.encoders["jet_pt"](torch.tensor([[0.0], [2.0]])))
+    encoded = jets.field_embed.encoders["jet_pt"](torch.tensor([[0.0], [2.0]]))
+    torch.testing.assert_close(out.tokens, jets.field_embed.per_field_norm["jet_pt"](encoded))
     assert out.modality_ids.tolist() == [2, 2]
     assert out.side is None
 

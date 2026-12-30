@@ -125,7 +125,7 @@ A source has the fields that its `collate.modalities` lists, and the sources of 
 Every source still has to fit the rest of the config:
 
 - Its `processors` must not use branches that it does not have.
-- A modality with [`fuse: cat`](features.md#the-field-fuser-net), with `skip_embedder: true` or with the [field attention pool](features.md#field-attention-pool) needs all its fields in every source that lists the modality.
+- A modality with [`skip_embedder: true`](features.md#skipping-the-per-field-embedder) needs all its fields in every source that lists the modality.
 - The [pairwise features](particle_transformer.md#backboneparticle_attention) need the 4-momentum of every object that a source lists, and the MET and the flavour tag when they use them.
 - A task that reads a field, such as the `consistency_field` of [`resonance_regression`](tasks.md#resonance_regression), needs it in every source.
 - A [weight head](tasks.md#weight-regression-heads) that corrects the classifier needs events of every class in every source, because a class without events has no mean weight.
@@ -467,7 +467,7 @@ Computes one common set of jet and constituent branches, the `JetFeaturesLayout`
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `log_standard` (z-score of the logarithm), `minmax`, `null`. `null` scales no continuous feature. If the [transforms](features.md#transforms) of the fields name other types, `seesawml scale` fits those, one pass over the events per type. |
+| `numer_scaler_type` | `null` | Scaler for continuous features. One of `standard` (z-score), `log_standard` (z-score of the logarithm), `asinh_standard` (z-score of asinh), `minmax`, `null`. `null` scales no continuous feature. If the [transforms](features.md#transforms) of the fields name other types, `seesawml scale` fits those, one pass over the events per type. |
 | `categ_scaler_type` | `null` | Scaler for categorical features. `null` scales no categorical feature. |
 | `quantile_bins` | `null` | Number of quantile bins of the `quantile_piecewise` transform. `seesawml quantiles` stops with an error when this key is not set. |
 | `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |

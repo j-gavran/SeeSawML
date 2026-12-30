@@ -22,7 +22,6 @@ import pytest
 import torch
 from f9columnar.utils.array_utils import torch_compute_varlen_reorder_perm
 from lightning.fabric.utilities import move_data_to_device
-from omegaconf import OmegaConf
 from seesawml.models.attention.attend import PairBias
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
@@ -35,7 +34,7 @@ from seesawml.models.attention.particle_attention.config import (
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
 from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
-from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser, build_model_stream_fuser
+from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
@@ -656,22 +655,6 @@ def test_a_subclass_with_its_own_forward_trains_with_it() -> None:
 
     for want, output in zip(expected, got, strict=True):
         torch.testing.assert_close(output["classification"], 2.0 * want["classification"])
-
-
-def test_talking_heads_raise_when_the_model_is_built() -> None:
-    """No varlen kernel can mix the heads, so the encoder and the class-attention tail refuse the key."""
-    block = AttentionBlockConfig(embedding_dim=32, heads=2, dim_head=16, talking_heads=True)
-    with pytest.raises(ValueError, match=r"backbone\.attention\.talking_heads has no varlen kernel"):
-        ParticleTransformer(
-            attn_config=AttentionEncoderConfig(block=block, depth=1),
-            tasks=ClassificationTask(n_classes=3),
-            model_config=ParticleTransformerConfig(),
-            composer=Composer(embedders={"jets": _make_particle_embedder("jet", 32)}, dim=32),
-        )
-
-    fuser = {"dim": 32, "class_attn_groups": ["cls"], "class_attention": {"talking_heads": True}}
-    with pytest.raises(ValueError, match=r"class_attention\.talking_heads has no varlen kernel"):
-        build_model_stream_fuser(OmegaConf.create({"stream_fuser": fuser}))
 
 
 @pytest.mark.usefixtures("compiler_settings")

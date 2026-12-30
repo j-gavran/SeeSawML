@@ -20,7 +20,6 @@ from seesawml.commands import Command
 from seesawml.configuration import Configuration
 from seesawml.inference.ml_mass import FixedMlMassInferenceWrapper
 from seesawml.inference.wrapper import InferenceConfig, InferenceWrapper
-from seesawml.models.attention.attend import Attend
 from seesawml.models.embeddings.scaler import select_source_fields
 from seesawml.models.tasks.weight_head import WeightHead
 from seesawml.training.train import load_checkpoint
@@ -30,6 +29,8 @@ from seesawml.utils.logging import logger
 
 DEFAULT_OPSET: int = 17
 EVENT_INPUT = "event_features"
+
+torch.onnx.register_custom_op_symbolic("aten::asinh", lambda g, x: g.op("Asinh", x), 9)
 
 
 def object_input_name(modality: str) -> str:
@@ -107,20 +108,6 @@ def _event_inputs(
         tensors.append(torch.rand(rows, len(columns), generator=generator))
 
     return tuple(tensors)
-
-
-def _force_math_sdp_backend(model: nn.Module) -> int:
-    """Swap every active SDP-backed `Attend` module to the MATH-only backend."""
-    swapped = 0
-    for module in model.modules():
-        if isinstance(module, Attend) and module.use_sdp:
-            module._setup_sdp_attention({"enable_math": True})
-            swapped += 1
-
-    if swapped > 0:
-        logger.info(f"Forced MATH-only SDP backend on {swapped} Attend module(s).")
-
-    return swapped
 
 
 class ONNXExporter:
@@ -258,7 +245,6 @@ class ONNXExporter:
 
         # the varlen attention traces through its `math` backend, which runs on the CPU
         self.graph.eval().cpu()
-        _force_math_sdp_backend(self.graph)
 
         # the number of objects is the only dynamic axis
         event = _event_inputs(self.inputs, self.traced_objects, torch.Generator().manual_seed(0))

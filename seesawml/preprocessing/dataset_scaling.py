@@ -7,7 +7,12 @@ from omegaconf import DictConfig, OmegaConf
 
 from seesawml.commands import Command
 from seesawml.configuration import Configuration
-from seesawml.models.embeddings.scaler import check_source_fields, collect_field_kinds, collect_field_scaler_types
+from seesawml.models.embeddings.scaler import (
+    check_source_fields,
+    collect_asinh_scales,
+    collect_field_kinds,
+    collect_field_scaler_types,
+)
 from seesawml.preprocessing.overrides import apply_preprocessing_overrides
 from seesawml.preprocessing.source_groups import (
     add_merge_source_ids_arg,
@@ -41,6 +46,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
     check_source_fields(embedders_cfg, sources_conf)  # type: ignore[arg-type]
     field_kinds = collect_field_kinds(embedders_cfg)  # type: ignore[arg-type]
+    asinh_scales = collect_asinh_scales(embedders_cfg)  # type: ignore[arg-type]
 
     ensure_processors_registered()
     ms_scaler = MultiSourceDatasetScaler(
@@ -48,6 +54,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         extra_hash=extra_hash,
         extra_processors=list(PROCESSORS_REGISTRY.values()),
         field_kinds=field_kinds,
+        asinh_scales=asinh_scales,
     )
 
     merge = resolve_merge_source_ids(args, sources_yaml)  # type: ignore[arg-type]
@@ -61,7 +68,7 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             if scaler_type is not None and scaling is not None and scaling.numer_scaler_type is not None:
                 scaling.numer_scaler_type = scaler_type
 
-        _fit_scalers(ms_scaler, merge, extra_hash, field_kinds)
+        _fit_scalers(ms_scaler, merge, extra_hash, field_kinds, asinh_scales)
 
 
 def _fit_scalers(
@@ -69,6 +76,7 @@ def _fit_scalers(
     merge: bool,
     extra_hash: str,
     field_kinds: dict[str, tuple[list[str], list[str]]],
+    asinh_scales: dict[str, dict[str, float]],
 ) -> None:
     if not merge:
         # default per-source path: one DatasetScaler per source name.
@@ -121,6 +129,7 @@ def _fit_scalers(
             scaler_kwargs=primary.feature_scaling.scaler_params,
             modalities_metadata=primary.collate_config.modalities_metadata,
             field_kinds=field_kinds,
+            asinh_scales=asinh_scales,
         )
         scaler.feature_scale()  # fits + saves under primary.name
 

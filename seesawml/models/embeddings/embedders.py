@@ -1,102 +1,153 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 import torch
 from torch import nn
+from torch.nn import functional
 
-from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import RMSNorm
 from seesawml.models.embeddings.categorical import PerSourceCategoricalEmbedding, PerSourceCategoricalOneHot
 from seesawml.models.embeddings.config import (
     NN_SCALER_TRANSFORMS,
-    PERIODIC_TRANSFORMS,
     PIECEWISE_TRANSFORMS,
     FieldSpec,
     VarlenTokenStream,
 )
-from seesawml.models.embeddings.periodic import build_periodic_encoder
+from seesawml.models.embeddings.fourier import AngleEncodingLayer, FourierEncodingLayer
 from seesawml.models.embeddings.piecewise import build_piecewise_encoder
 
 
-@dataclass(frozen=True)
-class FieldFuserConfig:
-    """Per-modality field_fuser net applied after a modality's fields are combined."""
+def _sum_fields(encoded: dict[str, torch.Tensor]) -> torch.Tensor:
+    total, *others = encoded.values()
+    for field in others:
+        total = total + field
 
-    fuse: str = "sum"  # combine mode: "sum" or "cat"
-    activation: str = "swiglu"
-    mult: float = 4.0
-    dropout: float = 0.0
-    norm_type: str | None = None
-    depth: int = 1
-    residual: bool = False
-    output_dropout: bool = True
+    return total
 
 
-def build_field_fuser_config(cfg: Mapping[str, Any] | None) -> FieldFuserConfig | None:
-    """Parse a YAML `field_fuser:` block into a `FieldFuserConfig`. `None` -> field_fuser disabled."""
-    if cfg is None:
-        return None
+class FieldSum(nn.Module):
+    """Sum the fields."""
 
-    allowed = {
-        "fuse",
-        "activation",
-        "mult",
-        "dropout",
-        "norm_type",
-        "depth",
-        "residual",
-        "output_dropout",
-    }
+    def __init__(self, dim: int, field_names: list[str]) -> None:
+        super().__init__()
 
-    unknown = set(cfg.keys()) - allowed
-    if unknown:
-        raise ValueError(f"Unknown keys in `field_fuser:` config: {unknown}. Allowed: {allowed}.")
+    def forward(self, encoded: dict[str, torch.Tensor]) -> torch.Tensor:
+        return _sum_fields(encoded)
 
-    fuse = str(cfg.get("fuse", "sum"))
-    if fuse not in {"sum", "cat"}:
-        raise ValueError(f"`field_fuser.fuse` must be 'sum' or 'cat', got {fuse!r}.")
 
-    norm_type = cfg.get("norm_type", None)
+class GatedSum(nn.Module):
+    """Sum the fields, each times its own gate between 0 and 2.
 
-    return FieldFuserConfig(
-        fuse=fuse,
-        activation=str(cfg.get("activation", "swiglu")),
-        mult=float(cfg.get("mult", 4.0)),
-        dropout=float(cfg.get("dropout", 0.0)),
-        norm_type=str(norm_type) if norm_type is not None else None,
-        depth=int(cfg.get("depth", 1)),
-        residual=bool(cfg.get("residual", False)),
-        output_dropout=bool(cfg.get("output_dropout", True)),
-    )
+    The gates read the plain sum, so the weight of a field depends on all the fields of the object. They start at 1,
+    the plain sum.
+    """
+
+    def __init__(self, dim: int, field_names: list[str]) -> None:
+        super().__init__()
+        self.field_names = field_names
+        self.norm = RMSNorm(dim)
+        self.gate = nn.Linear(dim, len(field_names))
+
+    def init_weights(self) -> None:
+        nn.init.zeros_(self.gate.weight)
+
+    def forward(self, encoded: dict[str, torch.Tensor]) -> torch.Tensor:
+        gates = 2.0 * torch.sigmoid(self.gate(self.norm(_sum_fields(encoded))))  # (..., F)
+
+        weighted: dict[str, torch.Tensor] = {}
+        for i, name in enumerate(self.field_names):
+            if name in encoded:
+                weighted[name] = gates[..., i, None] * encoded[name]
+
+        return _sum_fields(weighted)
+
+
+class FieldConcat(nn.Module):
+    """Put the fields side by side and project them to `dim`. A field that the source lacks is zero."""
+
+    def __init__(self, dim: int, field_names: list[str]) -> None:
+        super().__init__()
+        self.field_names = field_names
+        self.proj = nn.Linear(len(field_names) * dim, dim)
+
+    def forward(self, encoded: dict[str, torch.Tensor]) -> torch.Tensor:
+        first, *_ = encoded.values()
+        zeros = torch.zeros_like(first)
+
+        fields = [encoded.get(name, zeros) for name in self.field_names]
+        return self.proj(torch.cat(fields, dim=-1))
+
+
+class AutoGate(nn.Module):
+    """Sum the fields, each with a gate between 0 and 2 for every group of its dimensions.
+
+    A gate makes one part of a field stronger or weaker. It depends on all the fields of the object.
+
+    For F fields and G = `n_groups`:
+
+    1. Add the fields and norm the sum. This gives a first look at the whole object, `(..., dim)`.
+    2. A small net with one hidden layer turns the sum into one number for each gate, `(..., F * G)`.
+    3. `2 * sigmoid` turns each number into a gate between 0 and 2, `(..., F, G)`.
+    4. Split each field into G groups of `dim / G` dimensions. Multiply each group by its gate.
+    5. Add the gated fields. This gives one token for each object, `(..., dim)`.
+
+    The last layer of the net starts at zero, so all the gates start at 1 and the output is the plain sum. The two
+    sums skip a field that the source lacks.
+    """
+
+    n_groups = 8
+
+    def __init__(self, dim: int, field_names: list[str]) -> None:
+        super().__init__()
+        if dim % self.n_groups:
+            raise ValueError(f"`fuse: auto_gate` needs a width that is a multiple of {self.n_groups}, got {dim}.")
+
+        self.field_names = field_names
+        self.group_dim = dim // self.n_groups
+        self.norm = RMSNorm(dim)
+        self.gate_in = nn.Linear(dim, dim // 4)
+        self.gate_out = nn.Linear(dim // 4, len(field_names) * self.n_groups)
+
+    def init_weights(self) -> None:
+        nn.init.zeros_(self.gate_out.weight)
+
+    def forward(self, encoded: dict[str, torch.Tensor]) -> torch.Tensor:
+        total = self.norm(_sum_fields(encoded))
+        hidden = functional.silu(self.gate_in(total))
+        gates = 2.0 * torch.sigmoid(self.gate_out(hidden))
+        gates = gates.unflatten(-1, (len(self.field_names), self.n_groups))  # (..., F, G)
+
+        weighted: dict[str, torch.Tensor] = {}
+        for i, name in enumerate(self.field_names):
+            if name in encoded:
+                h = encoded[name]
+                # without a -1 in the shapes, a traced graph also takes an event without objects
+                groups = h.unflatten(-1, (self.n_groups, self.group_dim))  # (..., G, dim / G)
+                weighted[name] = (gates[..., i, :, None] * groups).reshape(h.shape)
+
+        return _sum_fields(weighted)
 
 
 class FieldEmbedder(nn.Module):
-    """Per-field encoders summed and layer-normed into [..., dim].
+    """Encodes each field on its own and combines them into one token `(..., dim)` per object or event.
 
-    Shape-agnostic and works on:
-        - `[T]` (objects)
-        - `[B]` (event scalars)
+    A norm after every encoder gives all the fields the same size, so none drowns the others out. `fuse` chooses
+    how the fields are combined, and they can differ between the sources.
 
-    Three opt-in settings control how per-field embeddings combine:
+    With `skip_embedder`, the transformed values are put side by side instead, and one linear layer projects them
+    to `dim`. Every source needs all the fields then.
 
-    - `per_field_norm` (default `False`): when `True`, each field's
-      embedding is RMSNorm-normalized *before* summation. Gives every
-      field a unit-magnitude voice in the sum so one field cannot
-      dominate by sheer magnitude.
-    - `per_field_weight` (default `False`): when `True`, each field's
-      embedding is multiplied by a learnable scalar (`alpha[name]`,
-      initialized to 1.0) before summation. Lets the model learn
-      explicit per-field importance weights rather than encoding them
-      implicitly in the encoder magnitudes.
-    - `fuse_norm_type` (default `None`): norm applied to the
-      summed embedding. `None` skips the final norm entirely.
-    - `field_fuser` (default `None`): an optional `FieldFuserConfig`. When set,
-      the combined token runs through a small per-modality feed-forward
-      net (default SwiGLU, built via `select_ff_block`). Its `fuse` field
-      also selects how the per-field encodings are combined: `"sum"`
-      (default) or `"cat"` (concatenate, then project back to `dim`).
+    The leading shape follows the inputs, `(T,)` for objects and `(B,)` for event scalars.
     """
+
+    # the ways to combine the fields, all of them work without the fields that a source lacks
+    _FUSES: ClassVar[dict[str, type[nn.Module]]] = {
+        "gated_sum": GatedSum,
+        "sum": FieldSum,
+        "cat": FieldConcat,
+        "auto_gate": AutoGate,
+    }
 
     _float_probe: torch.Tensor
 
@@ -105,15 +156,15 @@ class FieldEmbedder(nn.Module):
         fields: list[FieldSpec],
         dim: int,
         modality_name: str | None = None,
-        per_field_norm: bool = False,
-        per_field_weight: bool = False,
-        fuse_norm_type: str | None = None,
-        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        fuse: str = "gated_sum",
         skip_embedder: bool = False,
     ) -> None:
         super().__init__()
         if not fields:
             raise ValueError("FieldEmbedder requires at least one field!")
+
+        if fuse not in self._FUSES:
+            raise ValueError(f"`fuse` must be one of {list(self._FUSES)}, got {fuse!r}.")
 
         self.fields = list(fields)
         self.dim = dim
@@ -126,14 +177,15 @@ class FieldEmbedder(nn.Module):
         for f in self.fields:
             if f.kind == "continuous":
                 if self.skip_embedder:
-                    if f.transform in PIECEWISE_TRANSFORMS or f.transform in PERIODIC_TRANSFORMS:
-                        raise ValueError(f"{f.name}: transform {f.transform!r} cannot be skipped.")
+                    if f.transform in PIECEWISE_TRANSFORMS or f.encoder == "fourier":
+                        raise ValueError(f"{f.name}: a learned encoder cannot be skipped.")
 
                     _skipped_width += 2 if f.transform == "periodic" else 1
                 elif f.transform in PIECEWISE_TRANSFORMS:
                     self.encoders[f.name] = build_piecewise_encoder(f.transform, f.piecewise, dim, f.name)
-                elif f.transform in PERIODIC_TRANSFORMS:
-                    self.encoders[f.name] = build_periodic_encoder(f.transform, f.periodic, dim, f.name)
+                elif f.encoder == "fourier":
+                    layer = AngleEncodingLayer if f.transform == "periodic" else FourierEncodingLayer
+                    self.encoders[f.name] = layer(dim, **(f.fourier or {}))
                 else:
                     in_dim = 2 if f.transform == "periodic" else 1
                     self.encoders[f.name] = nn.Linear(in_dim, dim)
@@ -167,84 +219,17 @@ class FieldEmbedder(nn.Module):
                     raise ValueError(
                         f"{f.name}: categorical transform must be 'none', 'table', or 'onehot', got {f.transform!r}."
                     )
-            elif f.kind == "vector":
-                if self.skip_embedder:
-                    raise ValueError(f"{f.name} cannot be skipped.")
-
-                if f.dim is None:
-                    raise ValueError(f"{f.name}: vector requires dim.")
-
-                self.encoders[f.name] = nn.Linear(f.dim, dim)
             else:
                 raise ValueError(f"unknown field kind: {f.kind}.")
 
-        # normed before the sum, so no field drowns the others out by magnitude
-        self.per_field_norm: nn.ModuleDict | None = None
-        if per_field_norm:
-            norms = nn.ModuleDict()
-            for f in self.fields:
-                norms[f.name] = RMSNorm(dim)
-
-            self.per_field_norm = norms
-
-        # learnable per-field scalar weight
-        self.per_field_weight: nn.ParameterDict | None = None
-        if per_field_weight:
-            weights = nn.ParameterDict()
-            for f in self.fields:
-                weights[f.name] = nn.Parameter(torch.ones(()))
-
-            self.per_field_weight = weights
-
-        self.fuse_norm: nn.Module | None
-        if fuse_norm_type is None:
-            self.fuse_norm = None
-        elif fuse_norm_type == "LayerNorm":
-            self.fuse_norm = nn.LayerNorm(dim)
-        elif fuse_norm_type == "RMSNorm":
-            self.fuse_norm = RMSNorm(dim)
-        else:
-            raise ValueError(f"fuse_norm_type must be 'LayerNorm', 'RMSNorm', or None, got {fuse_norm_type!r}.")
-
-        # optional per-modality field_fuser net (combine mode + post-combine feed-forward)
-        field_fuser_cfg: FieldFuserConfig | None
-        if isinstance(field_fuser, FieldFuserConfig):
-            field_fuser_cfg = field_fuser
-        else:
-            field_fuser_cfg = build_field_fuser_config(field_fuser)
-
-        # default to sum unless skip_embedder (cat is only valid with skip_embedder)
-        self.fuse_mode: str = "cat" if self.skip_embedder else "sum"
-
-        self.cat_proj: nn.Module | None = None
-        self.field_fuser_net: nn.Module | None = None
-
-        # projection is needed to get to `dim` that the model expects
+        self.per_field_norm = nn.ModuleDict()
         if self.skip_embedder:
-            self.cat_proj = nn.Linear(_skipped_width, dim)
+            self.cat_proj: nn.Module = nn.Linear(_skipped_width, dim)
+        else:
+            for f in self.fields:
+                self.per_field_norm[f.name] = RMSNorm(dim)
 
-        if field_fuser_cfg is not None:
-            if self.skip_embedder:
-                raise ValueError("`field_fuser` combines the per-field encodings, which `skip_embedder: true` removes.")
-
-            if self.fuse_norm is not None and field_fuser_cfg.norm_type is not None:
-                raise ValueError("Specify only one of `fuse_norm_type` or `field_fuser.norm_type`.")
-
-            self.fuse_mode = field_fuser_cfg.fuse
-            if field_fuser_cfg.fuse == "cat":
-                self.cat_proj = nn.Linear(len(self.fields) * dim, dim)
-
-            self.field_fuser_net = select_ff_block(
-                activation=field_fuser_cfg.activation,
-                dim=dim,
-                mult=field_fuser_cfg.mult,
-                dropout=field_fuser_cfg.dropout,
-                norm_type=field_fuser_cfg.norm_type,
-                dim_out=dim,
-                output_dropout=field_fuser_cfg.output_dropout,
-                depth=field_fuser_cfg.depth,
-                residual=field_fuser_cfg.residual,
-            )
+            self.fuse = self._FUSES[fuse](dim, [f.name for f in self.fields])
 
         self.register_buffer("_float_probe", torch.empty(0), persistent=False)
 
@@ -259,14 +244,21 @@ class FieldEmbedder(nn.Module):
                 if m.bias is not None:
                     nn.init.zeros_(m.bias)
 
-    @torch.no_grad()
-    def _apply_transform(self, x: torch.Tensor, f: FieldSpec) -> torch.Tensor:
-        if f.transform in NN_SCALER_TRANSFORMS:
-            return x.unsqueeze(-1)  # nan-cleanup applied upstream by NNDenseScaler in Composer
+        for m in self.modules():
+            if isinstance(m, (GatedSum, AutoGate)):
+                m.init_weights()
 
+        # with a zero bias, the norm after the encoder would leave only the sign of a value
+        for encoder in self.encoders.values():
+            if isinstance(encoder, nn.Linear):
+                nn.init.normal_(encoder.bias, std=0.02)
+
+    @torch.no_grad()
+    def _apply_transform(self, x: torch.Tensor, f: FieldSpec, missing: float = 0.0) -> torch.Tensor:
+        """Transform the values of a field, `(..., 1)`, or `(..., 2)` for an angle. NaN and infinity become `missing`."""
         nonfinite = ~torch.isfinite(x)
 
-        if f.transform == "none":
+        if f.transform == "none" or f.transform in NN_SCALER_TRANSFORMS:  # the composer has scaled the latter
             out = x.unsqueeze(-1)
         elif f.transform == "log":
             # clamp away from zero to avoid -inf
@@ -282,122 +274,64 @@ class FieldEmbedder(nn.Module):
         else:
             raise ValueError(f"Unknown transform: {f.transform}!")
 
-        return out.masked_fill(nonfinite.unsqueeze(-1), 0.0)
+        return out.masked_fill(nonfinite.unsqueeze(-1), missing)
 
     def _encode_field(self, f: FieldSpec, x: torch.Tensor, source_name: str | None) -> torch.Tensor:
-        """Encode a single field into `[..., dim]`.
-
-        Shared between `encode` (sum) and `encode_stacked` (the
-        attention-pool path) so the two stay in sync on per-field
-        encoding behaviour, including `per_field_norm` and
-        `per_field_weight` application order.
-        """
+        """Encode and norm a single field, `(..., dim)`. With `skip_embedder`, only transform its values."""
         if f.kind == "continuous":
             if not x.is_floating_point():
                 x = x.to(self._float_probe.dtype)
 
             if f.transform == "quantile_piecewise":
                 h = self.encoders[f.name](x, source_name=source_name)
-            elif f.transform in PIECEWISE_TRANSFORMS or f.transform in PERIODIC_TRANSFORMS:
+            elif f.transform in PIECEWISE_TRANSFORMS:
+                h = self.encoders[f.name](x)
+            elif f.encoder == "fourier":
+                if f.transform != "periodic":  # an angle goes in as it is, in radians
+                    x = self._apply_transform(x, f, missing=torch.nan).squeeze(-1)
+
                 h = self.encoders[f.name](x)
             else:
                 h = self._apply_transform(x, f)
                 if not self.skip_embedder:
                     h = self.encoders[f.name](h)
 
-        elif f.kind == "categorical":
+        else:  # categorical
             h = self.encoders[f.name](x.to(torch.long), source_name=source_name)
-        else:  # vector
-            h = self.encoders[f.name](x)
 
-        if self.per_field_norm is not None:
-            h = self.per_field_norm[f.name](h)
+        if self.skip_embedder:
+            return h
 
-        if self.per_field_weight is not None:
-            h = h * self.per_field_weight[f.name]
-
-        return h
+        return self.per_field_norm[f.name](h)
 
     def encode(
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
     ) -> torch.Tensor:
-        """Returns the combined per-token embedding with shape `[..., dim]`.
-
-        Leading shape follows the inputs: `[T, dim]` for objects, `[B, dim]`
-        for event scalars.
+        """Return the combined token of every object or event, `(..., dim)`.
 
         `source_name` selects the table of the encoders that have one per
         source, the quantile-piecewise and the categorical ones.
         """
-        acc: torch.Tensor
-        if self.fuse_mode == "cat":
-            combined = self.encode_stacked(batch, source_name=source_name)
-
-            if self.cat_proj is None:
-                raise RuntimeError("FieldEmbedder: `cat` fuse mode requires a `cat_proj` projection!")
-
-            # skipping leaves the fields already side by side, otherwise they are stacked
-            if not self.skip_embedder:
-                combined = combined.flatten(-2, -1)  # [..., F, dim] -> [..., F * dim]
-
-            acc = self.cat_proj(combined)
-        else:
-            summed: torch.Tensor | None = None
-            for f in self.fields:
-                if f.name not in batch:
-                    continue
-
-                h = self._encode_field(f, batch[f.name], source_name)
-                summed = h if summed is None else summed + h
-
-            if summed is None:
-                raise RuntimeError("None of the configured fields were present in the input batch!")
-
-            acc = summed
-
-        if self.fuse_norm is not None:
-            acc = self.fuse_norm(acc)
-
-        if self.field_fuser_net is not None:
-            acc = self.field_fuser_net(acc)
-
-        return acc
-
-    def encode_stacked(
-        self,
-        batch: dict[str, torch.Tensor],
-        source_name: str | None = None,
-    ) -> torch.Tensor:
-        """Returns per-field embeddings stacked along a new `F` axis.
-
-        Output shape: `[..., F, dim]` where `F == len(self.fields)`. Stack
-        order matches `self.fields`, so each F slot consistently
-        identifies one configured field - downstream pools can rely on
-        per-slot learning.
-
-        `self.fuse_norm` is NOT applied here - the downstream pool runs its
-        own pre-norm cross-attention, so a second norm before pooling
-        would suppress per-field magnitude signal the pool may want.
-        """
-        contributions: list[torch.Tensor] = []
+        encoded: dict[str, torch.Tensor] = {}
         for f in self.fields:
-            if f.name not in batch:
-                raise RuntimeError(f"FieldEmbedder.encode_stacked: field '{f.name}' missing from batch. ")
+            if f.name in batch:  # the sources can have different fields
+                encoded[f.name] = self._encode_field(f, batch[f.name], source_name)
+            elif self.skip_embedder:
+                raise RuntimeError(f"The field {f.name!r} is missing, `skip_embedder: true` needs all of them.")
 
-            h = self._encode_field(f, batch[f.name], source_name)
-            contributions.append(h)
+        if not encoded:
+            raise RuntimeError("None of the configured fields were present in the input batch!")
 
         if self.skip_embedder:
-            return torch.cat(contributions, dim=-1)
+            return self.cat_proj(torch.cat(list(encoded.values()), dim=-1))
 
-        # stack on a new axis just before the dim axis, giving `(..., F, dim)`
-        return torch.stack(contributions, dim=-2)
+        return self.fuse(encoded)
 
 
 class EventEmbedder(nn.Module):
-    """Event-level scalars, categoricals, and small vectors -> side tokens.
+    """Event-level scalars and categoricals -> side tokens.
 
     The composer routes this into the `side` channel of the stream rather
     than concatenating into the main sequence, so event context is available
@@ -418,10 +352,7 @@ class EventEmbedder(nn.Module):
         dim: int,
         n_tokens: int = 1,
         modality_name: str | None = None,
-        per_field_norm: bool = False,
-        per_field_weight: bool = False,
-        fuse_norm_type: str | None = None,
-        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        fuse: str = "gated_sum",
         skip_embedder: bool = False,
     ) -> None:
         super().__init__()
@@ -432,10 +363,7 @@ class EventEmbedder(nn.Module):
             fields,
             dim,
             modality_name=modality_name,
-            per_field_norm=per_field_norm,
-            per_field_weight=per_field_weight,
-            fuse_norm_type=fuse_norm_type,
-            field_fuser=field_fuser,
+            fuse=fuse,
             skip_embedder=skip_embedder,
         )
         self.dim = dim
@@ -447,18 +375,9 @@ class EventEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: nn.Module | None = None,
-        modality_name: str | None = None,
     ) -> torch.Tensor:
         """Return the `(B, n_tokens, D)` side tokens of the modality."""
-        if field_pool is not None:
-            if modality_name is None:
-                raise ValueError("EventEmbedder: field_pool requires modality_name.")
-
-            stacked = self.field_embed.encode_stacked(batch, source_name=source_name)  # [B, F, D]
-            h = field_pool(stacked, modality_name)  # [B, D]
-        else:
-            h = self.field_embed.encode(batch, source_name=source_name)  # [B, D]
+        h = self.field_embed.encode(batch, source_name=source_name)  # [B, D]
 
         if self.n_tokens == 1:
             return h.unsqueeze(1)
@@ -476,10 +395,7 @@ class ParticleEmbedder(nn.Module):
         fields: list[FieldSpec],
         dim: int,
         modality_name: str | None = None,
-        per_field_norm: bool = False,
-        per_field_weight: bool = False,
-        fuse_norm_type: str | None = None,
-        field_fuser: FieldFuserConfig | Mapping[str, Any] | None = None,
+        fuse: str = "gated_sum",
         skip_embedder: bool = False,
     ) -> None:
         super().__init__()
@@ -487,10 +403,7 @@ class ParticleEmbedder(nn.Module):
             fields,
             dim,
             modality_name=modality_name,
-            per_field_norm=per_field_norm,
-            per_field_weight=per_field_weight,
-            fuse_norm_type=fuse_norm_type,
-            field_fuser=field_fuser,
+            fuse=fuse,
             skip_embedder=skip_embedder,
         )
         self.dim = dim
@@ -500,17 +413,8 @@ class ParticleEmbedder(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         source_name: str | None = None,
-        field_pool: nn.Module | None = None,
-        modality_name: str | None = None,
     ) -> torch.Tensor:
         """Return the `(T, D)` tokens of the modality."""
-        if field_pool is not None:
-            if modality_name is None:
-                raise ValueError("ParticleEmbedder: field_pool requires modality_name.")
-
-            stacked = self.field_embed.encode_stacked(batch, source_name=source_name)  # [T, F, D]
-            return field_pool(stacked, modality_name)
-
         return self.field_embed.encode(batch, source_name=source_name)
 
 

@@ -3,7 +3,6 @@ from typing import Any, cast
 
 import pytest
 import torch
-from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.dnn import DNN, DNNConfig
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
@@ -104,6 +103,11 @@ def test_every_parameter_is_trained() -> None:
 
     assert owners == {"embedder", "body", "heads"}
 
+    # the gates of the fields start with zero weights, which send no gradient to the norm in front of them
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(0.1 * torch.randn_like(parameter))
+
     logits = model(_make_batch())
     (logits["classification"].square().mean() + logits["aux"].square().mean()).backward()
 
@@ -130,22 +134,6 @@ def test_residual_carries_the_embedding_past_a_dead_block(residual: bool) -> Non
         torch.testing.assert_close(seen[0], model.embedder.encode(batch.modalities["events"].columns))
     else:
         torch.testing.assert_close(seen[0], torch.zeros_like(seen[0]))
-
-
-def test_the_field_attention_pool_combines_the_fields() -> None:
-    """With a pool on the composer, attention combines the encoded fields, and the pool trains with the model."""
-    fields = [FieldSpec(name="x0", kind="continuous"), FieldSpec(name="x1", kind="continuous", transform="periodic")]
-    pool = FieldAttentionPool(dim=DIM, heads=2, dim_head=8, modality_names=["events"])
-    embedders: dict[str, nn.Module] = {"events": EventEmbedder(fields, dim=DIM)}
-    model = _make_model(Composer(embedders=embedders, dim=DIM, add_cls=False, field_attention_pool=pool), depth=2)
-    assert model.field_pool is pool
-
-    logits = model(_make_batch())
-    assert logits["classification"].shape == (BATCH, 3)
-
-    (logits["classification"].square().mean() + logits["aux"].square().mean()).backward()
-    for name, parameter in pool.named_parameters():
-        assert parameter.grad is not None, f"no gradient reached the pool at {name}"
 
 
 def test_the_scaler_of_the_source_is_applied() -> None:
@@ -182,8 +170,12 @@ def test_the_standardizer_puts_the_continuous_columns_on_one_scale() -> None:
         "phi": torch.rand(BATCH) * 6.0 - 3.0,
     }
 
-    columns = model.embedder.encode_stacked(events, source_name="src")
-    standardized = cast(nn.Sequential, model.embedder.cat_proj)[0](columns)
+    projection = cast(nn.Sequential, model.embedder.cat_proj)
+    seen = []
+    projection.register_forward_pre_hook(lambda module, args: seen.append(args[0]))
+    model.embedder.encode(events, source_name="src")
+    columns = seen[0]
+    standardized = projection[0](columns)
 
     # `pt` is column 0, the one-hot of `njets` fills columns 1 to 4, the sin and cos of `phi` are 5 and 6
     continuous = standardized[:, [0, 5, 6]]

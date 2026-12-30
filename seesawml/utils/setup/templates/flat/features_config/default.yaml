@@ -4,7 +4,6 @@ embedders:
   events:
     kind: event
     n_tokens: 1
-    per_field_norm: true
     fields:
       - {name: ptl1,   kind: continuous, transform: standard}
       - {name: etal1,  kind: continuous, transform: standard}

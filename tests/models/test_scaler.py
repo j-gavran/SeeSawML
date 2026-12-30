@@ -17,13 +17,22 @@ focus on the deterministic helpers + `PerFieldFeatureScaler` with a fake
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
+import numpy as np
+import pytest
 import torch
 import torch.nn as nn
+from f9columnar.ml.collate import CollateConfig
+from f9columnar.ml.scalers import NumericalFeatureScaler
+from f9columnar.ml.sources import FeatureScalingConfig, SourceConfig, SourceData, SourcesConfig
+from omegaconf import OmegaConf
 from seesawml.models.embeddings.scaler import (
     NUMER_NN_SCALERS,
     PerFieldFeatureScaler,
     _modality_postfix,
+    build_per_source_field_feature_scalers,
+    collect_asinh_scales,
     collect_categorical_columns,
     collect_field_kinds,
     collect_field_scaler_types,
@@ -34,6 +43,7 @@ from seesawml.models.embeddings.scaler import (
     transpose_per_source_to_per_field,
 )
 from seesawml.training.batch import CombinedLayout, ModalityInputs, ModelInputs
+from seesawml.utils.helpers import get_hash_key
 
 # -----------------------------------------------------------------------------
 # trivial helpers
@@ -50,7 +60,14 @@ def test_modality_postfix_format() -> None:
 
 def test_numer_nn_scalers_registry() -> None:
     """Every NN-scaler transform has a class in the registry."""
-    assert set(NUMER_NN_SCALERS) == {"standard", "log_standard", "minmax", "logit", "standard_logit"}
+    assert set(NUMER_NN_SCALERS) == {
+        "standard",
+        "log_standard",
+        "asinh_standard",
+        "minmax",
+        "logit",
+        "standard_logit",
+    }
 
 
 def test_get_quantile_bins_path_format() -> None:
@@ -127,6 +144,54 @@ def test_collect_field_scaler_types_omits_categoricals() -> None:
     for fields in out.values():
         assert "jet_flavor" not in fields
         assert "channel" not in fields
+
+
+def test_collect_asinh_scales() -> None:
+    """The fields without a value have 1, and a modality without such fields is left out."""
+    cfg = _embedders_cfg_simple()
+    cfg["jets"]["fields"] += [
+        {"name": "jet_d0", "kind": "continuous", "transform": "asinh_standard", "asinh_scale": 0.01},
+        {"name": "jet_z0", "kind": "continuous", "transform": "asinh_standard"},
+    ]
+    assert collect_asinh_scales(cfg) == {"jets": {"jet_d0": 0.01, "jet_z0": 1.0}}
+
+
+def test_the_model_loads_only_the_fit_of_its_asinh_scale(tmp_path: Path) -> None:
+    dataset_conf = OmegaConf.create({})
+    d0 = np.array([-0.05, 0.0, 0.02, 3.0], dtype=np.float32)
+    pt = np.array([1.0, 2.0, 4.0, 9.0], dtype=np.float32)
+
+    # as `seesawml scale` does it: all continuous fields of the modality, in the order of their names
+    fit = NumericalFeatureScaler("asinh_standard", save_path=str(tmp_path), partial_fit=True, asinh_scale=[0.01, 1.0])
+    fit.fit(np.stack([d0, pt], axis=-1))
+    fit.save(["d0", "pt"], postfix="ttH_tracks", extra_hash=get_hash_key(dataset_conf))
+
+    source = SourceConfig(
+        "ttH",
+        source_id=0,
+        data=SourceData("root", []),
+        collate_config=CollateConfig({"tracks": ["pt", "d0"]}),
+        feature_scaling=FeatureScalingConfig("standard", None, str(tmp_path)),
+    )
+
+    def build(asinh_scale: float) -> PerFieldFeatureScaler:
+        fields = [
+            {"name": "pt", "kind": "continuous", "transform": "none"},
+            {"name": "d0", "kind": "continuous", "transform": "asinh_standard", "asinh_scale": asinh_scale},
+        ]
+        embedders = {"tracks": {"kind": "particle", "fields": fields}}
+        return build_per_source_field_feature_scalers(SourcesConfig([source]), dataset_conf, embedders, {})["ttH"]
+
+    columns = {"pt": torch.from_numpy(pt), "d0": torch.from_numpy(d0)}
+    batch = ModelInputs({"tracks": ModalityInputs(columns, torch.tensor([0, 4]))}, source_name="ttH")
+    scaled = build(0.01)(batch).modalities["tracks"].columns
+
+    mapped = np.arcsinh(d0 / 0.01)
+    np.testing.assert_allclose(scaled["d0"].numpy(), (mapped - mapped.mean()) / mapped.std(), atol=1e-5)
+    assert torch.equal(scaled["pt"], columns["pt"])
+
+    with pytest.raises(RuntimeError, match="Could not load numerical scaler 'asinh_standard'"):
+        build(0.02)
 
 
 def test_collect_modality_numer_columns_includes_all_continuous() -> None:
@@ -319,6 +384,19 @@ def test_per_field_scaler_applies_numer_to_correct_fields() -> None:
     torch.testing.assert_close(out["jets"]["jet_pt"], torch.tensor([7.0, 7.0]))
     torch.testing.assert_close(out["jets"]["jet_eta"], torch.tensor([7.0, 7.0]))
     torch.testing.assert_close(out["jets"]["jet_btag"], torch.tensor([-3.0, -3.0]))
+
+
+def test_per_field_scaler_keeps_missing_values() -> None:
+    """The scalers fill them with 0, the average. The embedder has to see that they are missing."""
+    standard = _FakeNumerScaler(lambda x: torch.nan_to_num(x - 1.0, nan=0.0, posinf=0.0))
+    scaler = PerFieldFeatureScaler(
+        numer_scalers={numer_key("jets", "standard"): standard},  # type: ignore[dict-item]
+        categ_scalers={},
+        field_transforms={"jets": {"jet_pt": "standard"}},
+    )
+    out = _scale(scaler, {"jets": {"jet_pt": torch.tensor([1.0, float("nan"), float("inf"), 3.0])}})
+    expected = torch.tensor([0.0, float("nan"), float("nan"), 2.0])
+    torch.testing.assert_close(out["jets"]["jet_pt"], expected, equal_nan=True)
 
 
 def test_per_field_scaler_leaves_unconfigured_fields_untouched() -> None:

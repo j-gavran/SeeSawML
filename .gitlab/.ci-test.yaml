@@ -46,13 +46,12 @@ test:
         - tests/models/test_particle_transformer_met_varlen.py
         - tests/models/test_particle_transformer_pooling.py
         - tests/models/test_particle_transformer_varlen.py
-        - tests/models/test_periodic.py
+        - tests/models/test_fourier.py
         - tests/models/test_piecewise.py
         - tests/models/test_scaler.py
         - tests/models/test_source_fields.py
         - tests/models/test_token_conditioning.py
         - tests/models/test_varlen_ops.py
-        - tests/models/test_field_attention_pool.py
         - tests/training/test_progress_bar.py
         - tests/training/test_progress_panel.py
         # task tests

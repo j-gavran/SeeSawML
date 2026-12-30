@@ -8,10 +8,9 @@ from typing import Any, Literal, cast, get_args
 import torch
 from torch.utils import _pytree as pytree
 
-from seesawml.models.embeddings.periodic import PeriodicSpec
 from seesawml.models.embeddings.piecewise import PiecewiseSpec
 
-VariableKind = Literal["continuous", "categorical", "vector"]
+VariableKind = Literal["continuous", "categorical"]
 TransformKind = Literal[
     "none",
     "log",
@@ -19,21 +18,24 @@ TransformKind = Literal[
     "tanh",
     "standard",
     "log_standard",
+    "asinh_standard",
     "minmax",
     "logit",
     "standard_logit",
     "periodic",
     "quantile_piecewise",
     "learnable_piecewise",
-    "learnable_periodic",
     "onehot",
 ]
+EncoderKind = Literal["linear", "fourier"]
 
 VARIABLE_KINDS: frozenset[str] = frozenset(get_args(VariableKind))
 TRANSFORMS: frozenset[str] = frozenset(get_args(TransformKind))
-NN_SCALER_TRANSFORMS: frozenset[str] = frozenset({"standard", "log_standard", "minmax", "logit", "standard_logit"})
+ENCODERS: frozenset[str] = frozenset(get_args(EncoderKind))
+NN_SCALER_TRANSFORMS: frozenset[str] = frozenset(
+    {"standard", "log_standard", "asinh_standard", "minmax", "logit", "standard_logit"}
+)
 PIECEWISE_TRANSFORMS: frozenset[str] = frozenset({"quantile_piecewise", "learnable_piecewise"})
-PERIODIC_TRANSFORMS: frozenset[str] = frozenset({"learnable_periodic"})
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,6 @@ class FieldSpec:
     |---------------|------------|--------------|
     | `continuous`  | `[T]`      | `[B]`        |
     | `categorical` | `[T]` int  | `[B]` int    |
-    | `vector`      | `[T, F]`   | `[B, F]`     |
 
     - A field is one feature (pT, b-tag, charge)
     - A modality is a collection of fields that together describe one kind
@@ -65,10 +66,10 @@ class FieldSpec:
     name: str
     kind: VariableKind
     cardinalities_per_source: Mapping[str, int] | None = None
-    dim: int | None = None  # required for kind="vector"
     transform: TransformKind = "none"
     piecewise: PiecewiseSpec | None = None
-    periodic: PeriodicSpec | None = None
+    encoder: EncoderKind = "linear"  # how the transformed value of a continuous field is embedded
+    fourier: Mapping[str, Any] | None = None  # options of the Fourier encoder
 
 
 @dataclass
@@ -140,6 +141,9 @@ def build_field_spec(
     if transform not in TRANSFORMS:
         raise ValueError(f"Field '{name}': unsupported transform '{transform}'. Expected one of {sorted(TRANSFORMS)}.")
 
+    if "asinh_scale" in spec and transform != "asinh_standard":
+        raise ValueError(f"Field '{name}': `asinh_scale` needs `transform: asinh_standard`.")
+
     cards_per_source: Mapping[str, int] | None = None
     if kind == "categorical":
         field_cards = cardinalities_per_source.get(name) if cardinalities_per_source is not None else None
@@ -163,18 +167,23 @@ def build_field_spec(
             elif piecewise_spec.bins_per_source is None:
                 piecewise_spec = replace(piecewise_spec, bins_per_source=dict(field_bins))
 
-    periodic_cfg = spec.get("periodic", None)
-    periodic_spec: PeriodicSpec | None = None
+    encoder = str(spec.get("encoder", "linear"))
+    if encoder not in ENCODERS:
+        raise ValueError(f"Field '{name}': unsupported encoder '{encoder}'. Expected one of {sorted(ENCODERS)}.")
 
-    if periodic_cfg is not None:
-        periodic_spec = PeriodicSpec(**{k: v for k, v in dict(periodic_cfg).items()})
+    if encoder == "fourier" and (kind == "categorical" or transform in PIECEWISE_TRANSFORMS):
+        raise ValueError(f"Field '{name}': `encoder: fourier` needs a continuous field without a piecewise transform.")
+
+    fourier = spec.get("fourier", None)
+    if fourier is not None and encoder != "fourier":
+        raise ValueError(f"Field '{name}': the options in `fourier` need `encoder: fourier`.")
 
     return FieldSpec(
         name=name,
         kind=cast(VariableKind, kind),
         cardinalities_per_source=cards_per_source,
-        dim=int(spec["dim"]) if spec.get("dim") is not None else None,
         transform=cast(TransformKind, transform),
         piecewise=piecewise_spec,
-        periodic=periodic_spec,
+        encoder=cast(EncoderKind, encoder),
+        fourier=None if fourier is None else dict(fourier),
     )

@@ -6,16 +6,17 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from seesawml.models.attention.attend import PairBias
-from seesawml.models.attention.layers import ClassAttention, VarlenAttention
+from seesawml.models.attention.layers import VarlenAttention, VarlenClassAttention
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.components.ff_blocks import select_ff_block
+from seesawml.models.components.norms import select_norm
 from seesawml.models.embeddings.config import VarlenTokenStream
 
 
 class _AttentionBlockBase(nn.Module):
     """Shared init and residual update of the self-attention and the class-attention block."""
 
-    _attention_cls: type[VarlenAttention] | type[ClassAttention]
+    _attention_cls: type[VarlenAttention] | type[VarlenClassAttention]
 
     def __init__(
         self,
@@ -27,7 +28,7 @@ class _AttentionBlockBase(nn.Module):
         ff_dropout: float = 0.1,
         ff_block_variant: str = "SwiGLU",
         residual: bool = True,
-        pre_norm: bool = True,
+        attn_pre_norm: bool = True,
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
         gated: bool = False,
@@ -43,7 +44,7 @@ class _AttentionBlockBase(nn.Module):
             heads=heads,
             dim_head=dim_head,
             dropout=attn_dropout,
-            pre_norm=pre_norm,
+            pre_norm=attn_pre_norm,
             norm_type=norm_type,
             qk_norm_type=qk_norm_type,
             gated=gated,
@@ -56,7 +57,7 @@ class _AttentionBlockBase(nn.Module):
             embedding_dim,
             mult=mlp_dim / embedding_dim,
             dropout=ff_dropout,
-            norm_type=norm_type if pre_norm else None,
+            norm_type=norm_type,
             output_dropout=False,
         )
 
@@ -119,10 +120,10 @@ class _AttentionBlockBase(nn.Module):
         return x + self._apply_residual_mods(self.ff(x), self.layer_scale_ff, self.drop_path_ff, cu_seqlens)
 
 
-class ClassAttentionBlock(_AttentionBlockBase):
+class VarlenClassAttentionBlock(_AttentionBlockBase):
     """CaiT-style class-attention block: class tokens read the main tokens of a stream, which stay as they are."""
 
-    _attention_cls = ClassAttention
+    _attention_cls = VarlenClassAttention
 
     def forward(self, tokens: torch.Tensor, stream: VarlenTokenStream) -> torch.Tensor:
         """Return the updated class tokens `(B, n_cls, D)`."""
@@ -141,7 +142,12 @@ class VarlenAttentionBlock(_AttentionBlockBase):
 
 
 class VarlenAttentionEncoder(nn.Module):
-    """Stack of `VarlenAttentionBlock`s. A class-attention tail runs after it, in the `StreamFuser`."""
+    """Stack of `VarlenAttentionBlock`s. A class-attention tail runs after it, in the `StreamFuser`.
+
+    A norm in front of the first layer acts on the tokens themselves, so those of every modality and source enter
+    the residual stream with the same size. The first attention then needs no norm of its own. The tokens leave the
+    last layer without a norm, whatever reads them norms them first.
+    """
 
     def __init__(
         self,
@@ -154,7 +160,6 @@ class VarlenAttentionEncoder(nn.Module):
         ff_dropout: float = 0.1,
         ff_block_variant: str = "SwiGLU",
         first_attn_no_residual: bool = False,
-        first_attn_no_layernorm: bool = False,
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
         gated: bool = False,
@@ -166,8 +171,15 @@ class VarlenAttentionEncoder(nn.Module):
         super().__init__()
         self.gradient_checkpointing = gradient_checkpointing
 
+        self.input_norm, _ = select_norm(norm_type, embedding_dim, allowed={"LayerNorm", "RMSNorm"})
+
         blocks: list[nn.Module] = []
         for i in range(depth):
+            if i == 0:
+                attn_pre_norm = False  # `input_norm` has normed these tokens already
+            else:
+                attn_pre_norm = True
+
             blocks.append(
                 VarlenAttentionBlock(
                     embedding_dim=embedding_dim,
@@ -178,7 +190,7 @@ class VarlenAttentionEncoder(nn.Module):
                     ff_dropout=ff_dropout,
                     ff_block_variant=ff_block_variant,
                     residual=not (first_attn_no_residual and i == 0),
-                    pre_norm=not (first_attn_no_layernorm and i == 0),
+                    attn_pre_norm=attn_pre_norm,
                     norm_type=norm_type,
                     qk_norm_type=qk_norm_type,
                     gated=gated,
@@ -198,6 +210,7 @@ class VarlenAttentionEncoder(nn.Module):
         per_layer_bias = self._resolve_bias_per_layer(bias)
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
 
+        stream = replace(stream, tokens=self.input_norm(stream.tokens))
         for layer, b in zip(self.layers, per_layer_bias, strict=True):
             if use_ckpt:
                 stream = checkpoint(layer, stream, b, use_reentrant=False)

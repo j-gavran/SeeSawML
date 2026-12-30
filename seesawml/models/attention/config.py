@@ -18,9 +18,7 @@ class AttentionBlockConfig:
     ff_block_variant: str = "SwiGLU"
     norm_type: str = "RMSNorm"
     qk_norm_type: str | None = "RMSNorm"
-    talking_heads: bool = False
     gated: bool = False
-    sdp_backend: dict[str, bool] | None = None
     varlen_backend: str = "triton"
 
     def __post_init__(self) -> None:
@@ -60,7 +58,6 @@ class AttentionEncoderConfig:
     block: AttentionBlockConfig
     depth: int
     first_attn_no_residual: bool = False
-    first_attn_no_layernorm: bool = False
     drop_path_rate: float = 0.0
     drop_path_rates: Sequence[float] | None = None
     # CaiT-style residual gating
@@ -103,9 +100,7 @@ def build_attention_config(backbone: DictConfig, depth: int | None = None) -> At
         ff_block_variant=attention.get("ff_block_variant", "SwiGLU"),
         norm_type=attention.get("norm_type", "RMSNorm"),
         qk_norm_type=attention.get("qk_norm_type", "RMSNorm"),
-        talking_heads=attention.get("talking_heads", False),
         gated=attention.get("gated", False),
-        sdp_backend=attention.get("sdp_backend", None),
         varlen_backend=attention.get("varlen_backend", "triton"),
     )
 
@@ -113,7 +108,6 @@ def build_attention_config(backbone: DictConfig, depth: int | None = None) -> At
         block=block,
         depth=depth if depth is not None else attention.get("depth", 4),
         first_attn_no_residual=attention.get("first_attn_no_residual", False),
-        first_attn_no_layernorm=attention.get("first_attn_no_layernorm", False),
         drop_path_rate=attention.get("drop_path_rate", 0.0),
         drop_path_rates=attention.get("drop_path_rates", None),
         layer_scale_init=backbone.get("layer_scale_init", attention.get("layer_scale_init", None)),

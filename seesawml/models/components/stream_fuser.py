@@ -6,7 +6,7 @@ import torch
 from omegaconf import DictConfig
 from torch import nn
 
-from seesawml.models.attention.blocks import ClassAttentionBlock
+from seesawml.models.attention.blocks import VarlenClassAttentionBlock
 from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream, register_dataclass_pytree
 from seesawml.utils.logging import logger
 from seesawml.utils.varlen_ops import prepend_stream_per_sample, split_prepended_stream
@@ -196,7 +196,7 @@ class StreamFuser(nn.Module):
         `class_attn_groups`. An `int` broadcasts; a `dict[str, int]` must
         cover every group in `class_attn_groups`.
     class_attention: ClassAttentionConfig | None
-        Shared `ClassAttentionBlock` knobs (heads, dim_head, dropout, norm, etc.)
+        Shared `VarlenClassAttentionBlock` knobs (heads, dim_head, dropout, norm, etc.)
         forwarded to every per-group CaiT tail. `None` uses the defaults, and
         it must be `None` without `class_attn_groups`.
     """
@@ -270,7 +270,7 @@ class StreamFuser(nn.Module):
             blocks: list[nn.Module] = []
             for _ in range(depths[name]):
                 blocks.append(
-                    ClassAttentionBlock(
+                    VarlenClassAttentionBlock(
                         embedding_dim=self.dim,
                         heads=ca.heads,
                         dim_head=ca.dim_head,
@@ -351,9 +351,6 @@ class StreamFuser(nn.Module):
 
 
 def _build_class_attention_config(cfg: DictConfig) -> ClassAttentionConfig:
-    if cfg.get("talking_heads", False):
-        raise ValueError("stream_fuser.class_attention.talking_heads has no varlen kernel. Set it to false.")
-
     return ClassAttentionConfig(
         heads=cfg.get("heads", 8),
         dim_head=cfg.get("dim_head", 64),

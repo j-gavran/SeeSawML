@@ -22,15 +22,11 @@ from seesawml.utils.helpers import get_hash_key
 
 from tests.training.test_tthcc_signal_training import _CLASSES, _model_config, _sources_config
 
-_FIELD_FUSER = {"fuse": "sum", "activation": "SwiGLU", "mult": 1, "depth": 1, "norm_type": "RMSNorm"}
-
 # a jet-level event token of the pretrained model (like JetClass's `events`), declared first so its modality row
 # differs from the target's `jets`
 _OBJECTS: dict[str, Any] = {
     "kind": "event",
     "n_tokens": 1,
-    "per_field_norm": True,
-    "field_fuser": _FIELD_FUSER,
     "fields": [
         {"name": "jet_energy", "kind": "continuous", "transform": "log1p"},
         {"name": "jet_pt", "kind": "continuous", "transform": "log1p"},
@@ -54,10 +50,10 @@ def _config(classes: list[str] | None = None) -> dict[str, Any]:
     return cfg
 
 
-def _with_objects(cfg: dict[str, Any]) -> dict[str, Any]:
+def _with_objects(cfg: dict[str, Any], fuse: str = "gated_sum") -> dict[str, Any]:
     """The pretrained model: an extra jet-level event embedder declared before every other modality."""
     pretrained = copy.deepcopy(cfg)
-    pretrained["embedders"] = {"objects": copy.deepcopy(_OBJECTS), **pretrained["embedders"]}
+    pretrained["embedders"] = {"objects": {**copy.deepcopy(_OBJECTS), "fuse": fuse}, **pretrained["embedders"]}
     return pretrained
 
 
@@ -70,12 +66,10 @@ def _with_objects_in(sources_cfg: dict) -> dict:
     return sources
 
 
-def _with_jets_like_objects(cfg: dict[str, Any], per_field_norm: bool = True) -> dict[str, Any]:
+def _with_jets_like_objects(cfg: dict[str, Any]) -> dict[str, Any]:
     """The target: `jets` declared like the pretrained `objects`, plus one field the pretrained model never had."""
     target = copy.deepcopy(cfg)
     jets = target["embedders"]["jets"]
-    jets["per_field_norm"] = per_field_norm
-    jets["field_fuser"] = _FIELD_FUSER
     jets["fields"] = [
         {"name": "jet_e", "kind": "continuous", "transform": "log1p"},
         {"name": "jet_pt", "kind": "continuous", "transform": "log1p"},
@@ -451,12 +445,10 @@ class TestEmbedderMap:
                     pretrained_state[f"{pretrained_head}{group}.{pretrained_field}.{suffix}"],
                 )
 
-        # the fuser is shared, the field the pretrained model never had stays as it was
-        fuser_keys = [key for key in target_state if key.startswith(f"{target_head}field_fuser_net.")]
-        assert fuser_keys
-        for key in fuser_keys:
-            assert torch.equal(target_state[key], pretrained_state[key.replace(target_head, pretrained_head)])
-
+        # the norm in front of the gates is shared, the field the pretrained model never had stays as it was
+        assert torch.equal(
+            target_state[f"{target_head}fuse.norm.weight"], pretrained_state[f"{pretrained_head}fuse.norm.weight"]
+        )
         assert torch.equal(
             target_state[f"{target_head}encoders.jet_ftag_quantile.weight"],
             before[f"{target_head}encoders.jet_ftag_quantile.weight"],
@@ -474,14 +466,64 @@ class TestEmbedderMap:
         assert torch.equal(target_state[table][0], before[table][0])
         assert not torch.equal(target_state[table][1], before[table][1])
 
+    @pytest.mark.parametrize(("fuse", "gate", "n_rows"), [("gated_sum", "gate", 1), ("auto_gate", "gate_out", 8)])
+    def test_the_gates_go_with_their_field(
+        self, sources_cfg: dict, tmp_path: Path, fuse: str, gate: str, n_rows: int
+    ) -> None:
+        """The gates are rows of one matrix, and the target has its fields in another order and one more."""
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config(), fuse), seed=0)
+        gate = f"field_embed.fuse.{gate}"
+        old = pretrained.model.get_submodule(f"composer.embedders.objects.{gate}")
+        assert isinstance(old, torch.nn.Linear)
+        torch.nn.init.normal_(old.weight)
+        torch.nn.init.normal_(old.bias)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+
+        cfg = _with_jets_like_objects(_config())
+        cfg["embedders"]["jets"]["fuse"] = fuse
+        cfg["embedders"]["jets"]["fields"].reverse()
+        target = _build(sources_cfg, cfg, seed=1)
+        emap = EmbedderMap(target="jets", source="objects", fields={"jet_e": "jet_energy"})
+        _load(target, _pretrained(path, (), (emap,)))
+
+        new = target.model.get_submodule(f"composer.embedders.jets.{gate}")
+        assert isinstance(new, torch.nn.Linear)
+        # jet_phi, jet_eta, jet_pt and jet_e are the fields 3, 2, 1 and 0 of the pretrained embedder
+        for field, pretrained_field in ((1, 3), (2, 2), (3, 1), (4, 0)):
+            for row in range(n_rows):
+                new_row, old_row = field * n_rows + row, pretrained_field * n_rows + row
+                assert torch.equal(new.weight[new_row], old.weight[old_row])
+                assert torch.equal(new.bias[new_row], old.bias[old_row])
+
+        # the gates of the field that the pretrained model never had start at 1
+        assert not new.weight[:n_rows].any() and not new.bias[:n_rows].any()
+
+    def test_cat_needs_the_same_fields(self, sources_cfg: dict, tmp_path: Path) -> None:
+        """Its projection has a block of columns for each field, in the order of the fields."""
+        pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config(), "cat"), seed=0)
+        path = _save(pretrained, tmp_path / "pretrained.ckpt")
+        emap = EmbedderMap(
+            target="jets", source="objects", fields={"jet_e": "jet_energy", "jet_ftag_quantile": "jet_mass"}
+        )
+
+        cfg = _with_jets_like_objects(_config())
+        cfg["embedders"]["jets"]["fuse"] = "cat"
+        cfg["embedders"]["jets"]["fields"][4]["transform"] = "log1p"
+        _load(_build(sources_cfg, cfg, seed=1), _pretrained(path, (), (emap,)))
+
+        cfg["embedders"]["jets"]["fields"].reverse()
+        with pytest.raises(ValueError, match="needs the fields of the pretrained embedder in the same order"):
+            _load(_build(sources_cfg, cfg, seed=1), _pretrained(path, (), (emap,)))
+
     def test_field_declared_differently_raises(self, sources_cfg: dict, tmp_path: Path) -> None:
         pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
         emap = EmbedderMap(target="jets", source="objects", fields={"jet_e": "jet_energy"})
 
-        no_norm = _build(sources_cfg, _with_jets_like_objects(_config(), per_field_norm=False), seed=1)
+        learned = _with_jets_like_objects(_config())
+        learned["embedders"]["jets"]["fields"][1]["encoder"] = "fourier"
         with pytest.raises(ValueError, match="like the pretrained field"):
-            _load(no_norm, _pretrained(path, (), (emap,)))
+            _load(_build(sources_cfg, learned, seed=1), _pretrained(path, (), (emap,)))
 
         periodic = _with_jets_like_objects(_config())
         periodic["embedders"]["jets"]["fields"][1]["transform"] = "periodic"
@@ -671,13 +713,12 @@ class TestApplyArchitecture:
         PretrainedCheckpoint.load(_pretrained(path, ("main_encoder",))).apply_architecture(untouched)
         assert _backbone(untouched)["particle_attention"] == cfg["backbone"]["particle_attention"]
 
-    def test_mapped_embedder_takes_the_checkpoint_fuser_settings(self, sources_cfg: dict, tmp_path: Path) -> None:
+    def test_mapped_embedder_takes_the_fuse_of_the_checkpoint(self, sources_cfg: dict, tmp_path: Path) -> None:
         pretrained = _build(_with_objects_in(sources_cfg), _with_objects(_config()), seed=0)
         path = _save(pretrained, tmp_path / "pretrained.ckpt")
 
-        cfg = _with_jets_like_objects(_config(), per_field_norm=False)
-        cfg["embedders"]["jets"]["field_fuser"] = {**_FIELD_FUSER, "dropout": 0.1}
-        cfg["embedders"]["jets"]["fuse_norm_type"] = "RMSNorm"
+        cfg = _with_jets_like_objects(_config())
+        cfg["embedders"]["jets"]["fuse"] = "cat"
         config = _configuration(cfg)
 
         emap = EmbedderMap(target="jets", source="objects", fields={"jet_e": "jet_energy"})
@@ -685,9 +726,7 @@ class TestApplyArchitecture:
 
         jets = OmegaConf.to_container(config.features_config.embedders.jets, resolve=True)
         assert isinstance(jets, dict)
-        assert jets["per_field_norm"] is True
-        assert jets["field_fuser"] == _FIELD_FUSER
-        assert "fuse_norm_type" not in jets
+        assert jets["fuse"] == "gated_sum"
         assert jets["kind"] == "particle"
         assert jets["fields"] == cfg["embedders"]["jets"]["fields"]
         electrons = OmegaConf.to_container(config.features_config.embedders.electrons, resolve=True)

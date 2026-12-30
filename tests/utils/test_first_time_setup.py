@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from omegaconf import OmegaConf
+from seesawml.models.embeddings.composer import _build_composer
 from seesawml.utils.helpers import load_config
 from seesawml.utils.setup.first_time_setup import FORMATS, write_templates
 
@@ -96,6 +97,18 @@ def test_direct_flat_features_compose(tmp_path: Path) -> None:
 
     assert OmegaConf.missing_keys(cfg) == set()
     assert cfg.features_config.embedders.events.skip_embedder
+
+
+@pytest.mark.parametrize(
+    ("data_format", "overrides"), [("jagged", []), ("flat", []), ("flat", ["features_config=direct_flat"])]
+)
+def test_the_embedders_of_the_templates_build(tmp_path: Path, data_format: str, overrides: list[str]) -> None:
+    """The embedders refuse a key that they do not know."""
+    write_templates(tmp_path, data_format)
+    features = load_config(tmp_path, f"config_{data_format}", overrides=[*_FILLED, *overrides]).features_config
+
+    composer = _build_composer(features.composer, features.embedders, {"events": {"njets": {"source": 5}}})
+    assert list(composer.embedders) == list(features.embedders)
 
 
 def test_existing_files_are_kept(tmp_path: Path) -> None:

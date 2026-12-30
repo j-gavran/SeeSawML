@@ -180,7 +180,6 @@ Attention on the packed layout runs through the kernel named by [`backbone.atten
 
     | Limit | What to do |
     |-------|------------|
-    | `talking_heads` does not run on the pack. | Keep the key `false`. The [field attention pool](../config/features.md#field-attention-pool) can use its own `talking_heads`, because it works on the fields of one object. |
     | `torch.compile` cannot hold the `kernels` and SDPA varlen backends in the graph. | Use the `triton` backend (a custom op, `fullgraph=true` works), or set `fullgraph=false`. Always set `dynamic=true`. |
 
 !!! note "The same modules in the ONNX graph"

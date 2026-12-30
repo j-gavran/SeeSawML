@@ -2,10 +2,7 @@
 
 import lightning as L
 import torch
-from torch import nn
 from torchmetrics import Metric
-
-from seesawml.models.embeddings.embedders import FieldEmbedder
 
 
 class EventMean(Metric):
@@ -67,36 +64,6 @@ def log_rel_gen_gap(module: L.LightningModule, train_loss: torch.Tensor, val_los
         sync_dist=False,
         rank_zero_only=True,
     )
-
-
-def log_field_embedder_alphas(module: L.LightningModule, model: nn.Module, stage: str) -> None:
-    """Log the learnable per-field scalar weights of every `FieldEmbedder`.
-
-    Parameters
-    ----------
-    module : L.LightningModule
-        The module that logs the weights, as `<stage>_field_alpha/<field>`.
-    model : nn.Module
-        The model with the field embedders.
-    stage : str
-        The stage in the logged keys, `train` or `val`.
-    """
-    for _, embedder in model.named_modules():
-        if not isinstance(embedder, FieldEmbedder):
-            continue
-
-        if embedder.per_field_weight is None:
-            continue
-
-        for field_name, alpha in embedder.per_field_weight.items():
-            module.log(
-                f"{stage}_field_alpha/{field_name}",
-                alpha.detach(),
-                on_step=False,
-                on_epoch=True,
-                sync_dist=False,
-                rank_zero_only=True,
-            )
 
 
 def log_model_str(module: L.LightningModule) -> None:

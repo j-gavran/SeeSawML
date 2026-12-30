@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from seesawml.models.attention.config import AttentionEncoderConfig
-from seesawml.models.attention.pooling import FieldAttentionPool, PoolingConfig
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.backbone import Backbone
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.moe import MoEConfig
@@ -116,8 +116,7 @@ class DNN(Backbone):
     1. The per-source scalers of the composer scale the fields.
     2. The event embedder transforms each field, for example with `log` or `periodic`.
     3. The event embedder encodes the fields into one `(B, dim)` vector:
-        - `skip_embedder: false` gives each field its own encoder and combines the encoded fields, with a
-          sum, the `field_fuser`, or the `field_attention_pool` of the composer.
+        - `skip_embedder: false` gives each field its own encoder and combines the encoded fields, see its key `fuse`.
         - `skip_embedder: true` puts the transformed values side by side. With `standardize_continuous`, a
           `BatchNorm1d` standardizes the continuous columns. Then one linear layer projects all the columns.
     4. `depth` feed-forward blocks from `select_ff_block`, each `Norm -> Linear -> activation -> Linear`.
@@ -171,21 +170,15 @@ class DNN(Backbone):
         self.nn_scalers = composer.nn_scalers
         self.embedder = embedder.field_embed
 
-        # the composer routes an embedder with two or more fields through its attention pool, if it has one
-        self.field_pool: FieldAttentionPool | None = None
-        if modality in Composer.pool_routed({modality: embedder}, composer.field_attention_pool):
-            self.field_pool = composer.field_attention_pool
-
         if model_config.standardize_continuous:
-            projection = self.embedder.cat_proj
-            if not self.embedder.skip_embedder or projection is None:
+            if not self.embedder.skip_embedder:
                 raise ValueError(
                     "backbone.standardize_continuous needs the fields side by side. "
                     f"Set embedders.{modality}.skip_embedder: true."
                 )
 
             # standardize the side-by-side columns before the embedder projects them to `dim`
-            self.embedder.cat_proj = nn.Sequential(InputStandardizer(self.embedder), projection)
+            self.embedder.cat_proj = nn.Sequential(InputStandardizer(self.embedder), self.embedder.cat_proj)
 
         self.body = select_ff_block(
             model_config.ff_block_variant,
@@ -210,13 +203,7 @@ class DNN(Backbone):
 
             batch = self.nn_scalers[source_name](batch)
 
-        columns = batch.modalities[self.modality].columns
-
-        if self.field_pool is None:
-            x = self.embedder.encode(columns, source_name=source_name)
-        else:
-            x = self.field_pool(self.embedder.encode_stacked(columns, source_name=source_name), self.modality)
-
+        x = self.embedder.encode(batch.modalities[self.modality].columns, source_name=source_name)
         x = self.body(x)
 
         per_task_logits: dict[str, torch.Tensor] = {}

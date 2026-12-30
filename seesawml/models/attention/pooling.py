@@ -5,9 +5,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from seesawml.models.attention.layers import CrossAttention, VarlenCrossAttention
-from seesawml.models.components.ff_blocks import select_ff_block
-from seesawml.models.components.norms import select_norm
+from seesawml.models.attention.layers import VarlenCrossAttention
 from seesawml.models.embeddings.config import VarlenTokenStream
 
 
@@ -25,8 +23,8 @@ class PoolingConfig:
         class-attention tail, or with `group` any group the StreamFuser
         prepended onto the main stream, which then travelled through
         every encoder layer as a global token.
-      - `"cross"` - cross-attention pool (`VarlenAttentionPooling`, or
-        `AttentionPooling` in DeepSets) over the post-backbone stream.
+      - `"cross"` - cross-attention pool (`VarlenAttentionPooling`) over
+        the post-backbone stream.
 
     `group`:
 
@@ -147,11 +145,11 @@ class PoolingConfig:
         )
 
 
-class AttentionPooling(nn.Module):
-    """Dense attention pooling: `num_queries` learned tokens cross-attend to the padded tokens of each sample.
+class VarlenAttentionPooling(nn.Module):
+    """Varlen attention pooling: `num_queries` learned tokens per sample cross-attend to the packed stream.
 
-    Returns `(B, num_queries, D)`. For scalar pooling use `num_queries=1`
-    and squeeze at the call site.
+    Returns `(B, num_queries, D)`. Queries are dense per-sample (fixed
+    count), so the output is dense even though the input is packed.
     """
 
     @staticmethod
@@ -171,52 +169,11 @@ class AttentionPooling(nn.Module):
         pre_norm: bool = True,
         norm_type: str = "RMSNorm",
         qk_norm_type: str | None = None,
-        talking_heads: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
-    ) -> None:
-        super().__init__()
-        self.num_queries = num_queries
-        self.queries = nn.Parameter(self._orthogonal_queries(num_queries, dim))
-        self.attn = CrossAttention(
-            dim,
-            heads=heads,
-            dim_head=dim_head,
-            dropout=dropout,
-            pre_norm=pre_norm,
-            norm_type=norm_type,
-            qk_norm_type=qk_norm_type,
-            talking_heads=talking_heads,
-            sdp_backend=sdp_backend,
-        )
-
-    def forward(self, tokens: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
-        """`tokens`: `(B, N, D)`. `valid`: `(B, N)` bool, True = real token."""
-        q = self.queries.unsqueeze(0).expand(tokens.shape[0], -1, -1)  # (B, num_queries, D)
-        return self.attn(q, tokens, mask=~valid[:, None, None, :])
-
-
-class VarlenAttentionPooling(nn.Module):
-    """Varlen attention pooling: `num_queries` learned tokens per sample cross-attend to the packed stream.
-
-    Returns `(B, num_queries, D)`. Queries are dense per-sample (fixed
-    count), so the output is dense even though the input is packed.
-    """
-
-    def __init__(
-        self,
-        dim: int,
-        heads: int = 8,
-        dim_head: int = 64,
-        num_queries: int = 1,
-        dropout: float = 0.1,
-        pre_norm: bool = True,
-        norm_type: str = "RMSNorm",
-        qk_norm_type: str | None = None,
         varlen_backend: str = "triton",
     ) -> None:
         super().__init__()
         self.num_queries = num_queries
-        self.queries = nn.Parameter(AttentionPooling._orthogonal_queries(num_queries, dim))
+        self.queries = nn.Parameter(self._orthogonal_queries(num_queries, dim))
         self.attn = VarlenCrossAttention(
             dim,
             heads=heads,
@@ -340,116 +297,3 @@ class MultiQueryCombiner(nn.Module):
         blocks = pooled.reshape(b * n_blocks, self.n_queries, d)
         combined = self.forward(blocks)  # (B * K, D)
         return combined.reshape(b, n_blocks, d)
-
-
-class FieldAttentionPool(nn.Module):
-    """Pool over the per-field axis with a per-modality learnable query.
-
-    Replaces the `sum_f h_f` reduction in `FieldEmbedder.encode` with a
-    cross-attention read: each modality's learned row query attends over
-    its `(n, F, dim)` stack and returns `(n, dim)`. Each modality
-    keeps its own row query so jet- and electron-like modalities can
-    learn independent "what matters" patterns. The cross-attention QKV /
-    output projections (and optional FFN) are shared across modalities
-    to keep the parameter count modest.
-
-    With `depth > 1` the pool stacks `depth` Perceiver-style cross-
-    attention layers: layer 0's query is the row query, layer i+1's
-    query is the residual output of layer i. KV is the same field stack
-    at every layer. Each layer has its own distinct weights (per-layer,
-    not weight-shared across depth), matching the SeeSawML attention
-    encoder convention. A final norm of type `norm_type` is applied to
-    the post-stack output, mirroring the pre-norm transformer
-    convention so the residual stream does not drift in scale through
-    the downstream composer projection.
-
-    Inputs are `(n, F, dim)`, with one row per object or per event.
-    """
-
-    def __init__(
-        self,
-        dim: int,
-        heads: int,
-        dim_head: int,
-        modality_names: list[str],
-        depth: int = 1,
-        dropout: float = 0.1,
-        ff_block: str | None = None,
-        ff_mult: float = 4.0,
-        norm_type: str = "RMSNorm",
-        qk_norm_type: str | None = None,
-        talking_heads: bool = False,
-        sdp_backend: dict[str, bool] | None = None,
-    ) -> None:
-        super().__init__()
-        if not modality_names:
-            raise ValueError("FieldAttentionPool requires at least one modality name!")
-        if depth < 1:
-            raise ValueError(f"FieldAttentionPool: depth must be >= 1, got {depth}.")
-
-        self.dim = dim
-        self.depth = depth
-        self.row_query = nn.ParameterDict({name: nn.Parameter(torch.randn(dim) * dim**-0.5) for name in modality_names})
-
-        self.attns = nn.ModuleList(
-            [
-                CrossAttention(
-                    dim,
-                    heads=heads,
-                    dim_head=dim_head,
-                    dropout=dropout,
-                    pre_norm=True,
-                    norm_type=norm_type,
-                    qk_norm_type=qk_norm_type,
-                    talking_heads=talking_heads,
-                    sdp_backend=sdp_backend,
-                )
-                for _ in range(depth)
-            ]
-        )
-
-        self.ffs: nn.ModuleList | None
-        if ff_block is None:
-            self.ffs = None
-        else:
-            self.ffs = nn.ModuleList(
-                [
-                    select_ff_block(
-                        ff_block,
-                        dim,
-                        mult=ff_mult,
-                        dropout=dropout,
-                        norm_type=norm_type,
-                        output_dropout=False,
-                    )
-                    for _ in range(depth)
-                ]
-            )
-
-        self.final_norm, _ = select_norm(norm_type, dim, allowed={"LayerNorm", "RMSNorm"})
-
-    def forward(self, stacked: torch.Tensor, modality_name: str) -> torch.Tensor:
-        """Pool the `(n, F, dim)` field embeddings to `(n, dim)` with the row query of `modality_name`."""
-        if modality_name not in self.row_query:
-            raise KeyError(
-                f"FieldAttentionPool: no row query for modality '{modality_name}'. "
-                f"Known: {sorted(self.row_query.keys())}."
-            )
-
-        if stacked.shape[-1] != self.dim:
-            raise ValueError(f"FieldAttentionPool: last dim {stacked.shape[-1]} != configured dim {self.dim}.")
-
-        n = stacked.shape[0]
-
-        # an empty batch should not call into the attention kernel (some SDPA backends choke on it)
-        if n == 0:
-            return stacked.new_zeros(0, self.dim)
-
-        q = self.row_query[modality_name].view(1, 1, self.dim).expand(n, 1, self.dim).contiguous()
-
-        for i, attn in enumerate(self.attns):
-            q = q + attn(q, stacked)  # (n, 1, dim)
-            if self.ffs is not None:
-                q = q + self.ffs[i](q)
-
-        return self.final_norm(q)[:, 0]

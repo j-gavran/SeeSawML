@@ -26,7 +26,6 @@ _FREE_BACKBONE_KEYS = (
     "attention.drop_path_rate",
     "attention.drop_path_rates",
     "attention.gradient_checkpointing",
-    "attention.sdp_backend",
     "attention.varlen_backend",
     "pooling.query_dropout",
     "particle_attention",
@@ -36,14 +35,11 @@ _FREE_BACKBONE_KEYS = (
 _PAIRWISE_KEYS = ("log_kind", "pairwise_embedder")
 _PAIRWISE_FREE_KEYS = ("pairwise_embedder.zero_init_head",)
 
-# embedder keys that shape the fuser tensors, taken from the checkpoint for a mapped embedder
-_EMBEDDER_ARCHITECTURE_KEYS = (
-    "per_field_norm",
-    "per_field_weight",
-    "fuse_norm_type",
-    "field_fuser",
-    "skip_embedder",
-)
+# embedder keys that set how the fields are combined, taken from the checkpoint for a mapped embedder
+_EMBEDDER_ARCHITECTURE_KEYS = ("fuse", "skip_embedder")
+
+# the tensors of an embedder that have the same number of rows for each of its fields
+_GATE_KEYS = ("fuse.gate.weight", "fuse.gate.bias", "fuse.gate_out.weight", "fuse.gate_out.bias")
 
 # the only tensor a transferred block may lack on either side: source conditioning is a per-run choice
 _SOURCE_TABLE_KEY = "model.token_conditioning.source_table.weight"
@@ -528,7 +524,7 @@ class EmbedderTransfer:
         self.pretrained_fields = [str(field["name"]) for field in self.pretrained["fields"]]
 
     def settings(self, current: Mapping[str, Any]) -> dict[str, Any]:
-        """The current embedder with the pretrained fuser and norm settings, its kind, tokens and fields kept."""
+        """The current embedder with the `fuse` and `skip_embedder` of the pretrained one."""
         merged: dict[str, Any] = {}
         for key, value in current.items():
             if key not in _EMBEDDER_ARCHITECTURE_KEYS:
@@ -555,7 +551,7 @@ class EmbedderTransfer:
     @staticmethod
     def _is_field_key(key: str, field: str | None = None) -> bool:
         """Whether a `field_embed` tensor key belongs to a per-field encoder or norm (of `field`, when given)."""
-        for group in ("encoders", "per_field_norm", "per_field_weight"):
+        for group in ("encoders", "per_field_norm"):
             head = f"{group}." if field is None else f"{group}.{field}."
             if key.startswith(head):
                 return True
@@ -568,7 +564,7 @@ class EmbedderTransfer:
         return f"{group}.{field}.{rest[len(pretrained_field) + 1 :]}"
 
     def copy(self, source: Mapping[str, torch.Tensor], target: TargetModel) -> int:
-        """Copy the pretrained embedder's fuser, its field encoders by name, and its modality-table row.
+        """Copy what the fields share, their encoders and gates by name, and the modality-table row of the embedder.
 
         The fits to the data stay those of the current run: it keeps its quantile bins, and the rows of a categorical
         table are copied by category.
@@ -593,21 +589,30 @@ class EmbedderTransfer:
 
         target_fields = [str(field["name"]) for field in target.model_conf["embedders"][emap.target]["fields"]]
 
+        renamed_fields = [emap.pretrained_field(field) for field in target_fields]
+        if self.pretrained.get("fuse") == "cat" and renamed_fields != self.pretrained_fields:
+            raise ValueError(
+                f"backbone_config.pretrained ({self.hint}): `fuse: cat` needs the fields of the pretrained embedder in "
+                f"the same order, {self.pretrained_fields}."
+            )
+
         n_tensors = 0
         n_params = 0
 
-        # the per-modality fuser: everything that is not a per-field encoder or norm
+        # what the fields share: everything that is not a per-field encoder or norm
         pretrained_shared = [key for key in pretrained_keys if not self._is_field_key(key)]
         target_shared = [key for key in target_keys if not self._is_field_key(key)]
         if sorted(pretrained_shared) != sorted(target_shared):
             raise ValueError(
-                f"backbone_config.pretrained ({self.hint}): the field fuser differs, pretrained tensors "
-                f"{sorted(pretrained_shared)} vs model tensors {sorted(target_shared)}. Declare the pretrained "
-                "`field_fuser` block."
+                f"backbone_config.pretrained ({self.hint}): the way to combine the fields differs, pretrained "
+                f"tensors {sorted(pretrained_shared)} vs model tensors {sorted(target_shared)}. Declare the pretrained "
+                "`fuse`."
             )
 
         for key in pretrained_shared:
-            n_params += target.copy_tensor(source, pretrained_head + key, target_head + key, self.hint)
+            if key not in _GATE_KEYS:
+                n_params += target.copy_tensor(source, pretrained_head + key, target_head + key, self.hint)
+
             n_tensors += 1
 
         reused: list[str] = []
@@ -625,7 +630,7 @@ class EmbedderTransfer:
                 raise ValueError(
                     f"backbone_config.pretrained ({self.hint}): field {field!r} has tensors {sorted(target_field_keys)} "
                     f"in the model but the pretrained field {pretrained_field!r} has {sorted(renamed)}. Declare "
-                    f"{field!r} like the pretrained field (`kind`, `transform`, `per_field_norm`)."
+                    f"{field!r} like the pretrained field (`kind`, `transform`, `encoder`)."
                 )
 
             for source_key, target_key in zip(pretrained_field_keys, renamed, strict=True):
@@ -641,6 +646,17 @@ class EmbedderTransfer:
                     )
 
                 n_tensors += 1
+
+            # the two embedders can have other fields, or the same ones in another order
+            for key in _GATE_KEYS:
+                if key in pretrained_shared:
+                    old = source[pretrained_head + key].unflatten(0, (len(self.pretrained_fields), -1))
+                    new = target.state[target_head + key].unflatten(0, (len(target_fields), -1))
+                    gates = old[self.pretrained_fields.index(pretrained_field)]
+                    with torch.no_grad():
+                        new[target_fields.index(field)] = gates
+
+                    n_params += gates.numel()
 
             reused.append(field)
 

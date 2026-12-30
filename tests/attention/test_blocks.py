@@ -8,9 +8,9 @@ from typing import Any, cast
 import pytest
 import torch
 from seesawml.models.attention.blocks import (
-    ClassAttentionBlock,
     VarlenAttentionBlock,
     VarlenAttentionEncoder,
+    VarlenClassAttentionBlock,
 )
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.embeddings.config import VarlenTokenStream
@@ -94,10 +94,10 @@ class TestVarlenAttentionBlock:
         assert 0 < n_unchanged_events < len(lens)
 
 
-class TestClassAttentionBlock:
+class TestVarlenClassAttentionBlock:
     def test_class_tokens_change_and_the_stream_does_not(self) -> None:
         torch.manual_seed(0)
-        block = ClassAttentionBlock(**_block_kwargs()).to(DEVICE).eval()
+        block = VarlenClassAttentionBlock(**_block_kwargs()).to(DEVICE).eval()
         stream = _make_stream([4, 0, 2])  # the second event has no main tokens
         main = stream.tokens.clone()
         tokens = torch.randn(3, 2, 32, device=DEVICE)
@@ -111,7 +111,7 @@ class TestClassAttentionBlock:
     def test_drop_path_is_per_event(self) -> None:
         """Both branches are dropped for all the class tokens of an event together."""
         torch.manual_seed(0)
-        block = ClassAttentionBlock(**_block_kwargs(drop_path_rate=0.5)).to(DEVICE).train()
+        block = VarlenClassAttentionBlock(**_block_kwargs(drop_path_rate=0.5)).to(DEVICE).train()
         tokens = torch.randn(64, 3, 32, device=DEVICE)
 
         changed = (block(tokens, _make_stream([2] * 64)) != tokens).any(dim=-1)  # (B, n_cls)
@@ -144,10 +144,25 @@ class TestVarlenAttentionEncoder:
         assert layer0.residual is False
         assert layer1.residual is True
 
-    def test_first_attn_no_layernorm_drops_the_first_norm(self) -> None:
-        enc = VarlenAttentionEncoder(depth=2, first_attn_no_layernorm=True, **_block_kwargs())
+    def test_the_tokens_are_normed_once_in_front_of_the_first_layer(self) -> None:
+        """The size of a token does not matter, and the first layer adds to the normed tokens."""
+        torch.manual_seed(0)
+        enc = VarlenAttentionEncoder(depth=2, **_block_kwargs()).to(DEVICE).eval()
         assert not cast(VarlenAttentionBlock, enc.layers[0]).attn.pre_norm
         assert cast(VarlenAttentionBlock, enc.layers[1]).attn.pre_norm
+
+        stream = _make_stream([3, 5])
+        sizes = torch.linspace(1.0, 50.0, 8, device=DEVICE)[:, None]
+        out = enc(stream).tokens
+        torch.testing.assert_close(enc(replace(stream, tokens=stream.tokens * sizes)).tokens, out, atol=1e-4, rtol=1e-4)
+
+        # with silent layers, only the normed tokens are left
+        with torch.no_grad():
+            for parameter in enc.layers.parameters():
+                parameter.zero_()
+
+        normed = stream.tokens / stream.tokens.square().mean(dim=-1, keepdim=True).sqrt()
+        torch.testing.assert_close(enc(stream).tokens, normed, atol=1e-4, rtol=1e-4)
 
     def test_drop_path_rates_list_applied_per_layer(self) -> None:
         enc = VarlenAttentionEncoder(depth=3, drop_path_rates=[0.0, 0.1, 0.2], **_block_kwargs())
@@ -171,6 +186,7 @@ class TestVarlenAttentionEncoder:
 
         out = enc(stream, bias=biases if per_layer else biases[0])
 
+        stream = replace(stream, tokens=enc.input_norm(stream.tokens))
         for layer, bias in zip(enc.layers, biases, strict=True):
             stream = layer(stream, bias=bias)
         torch.testing.assert_close(out.tokens, stream.tokens)

@@ -10,7 +10,6 @@ import torch.nn as nn
 from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 
-from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream, build_field_spec
 from seesawml.models.embeddings.embedders import EMBEDDER_KINDS, build_embedder
 from seesawml.models.embeddings.scaler import (
@@ -62,12 +61,6 @@ class Composer(nn.Module):
         Per-source feature scalers applied to the raw columns before the
         embedders run. When provided, the batch needs its `source_name` to
         select the right scaler.
-    field_attention_pool : FieldAttentionPool | None
-        Optional shared pool that replaces the per-modality sum over the
-        field axis with single-query cross-attention. When provided,
-        every embedder with `len(fields) >= 2` routes its stacked
-        per-field embeddings through this module. Embedders with a
-        single field auto-bypass the pool (pool on F=1 is just an MLP).
     """
 
     CLS_ID = 255
@@ -80,7 +73,6 @@ class Composer(nn.Module):
         add_cls: bool = True,
         n_registers: int = 0,
         nn_scalers: dict[str, nn.Module] | None = None,
-        field_attention_pool: FieldAttentionPool | None = None,
     ) -> None:
         super().__init__()
         if not embedders:
@@ -94,9 +86,6 @@ class Composer(nn.Module):
         self.embedders = nn.ModuleDict(embedders)
         self.modality_registry: dict[str, int] = {name: i for i, name in enumerate(embedders)}
         self.dim = dim
-
-        self.field_attention_pool = field_attention_pool
-        self._pool_routed = self.pool_routed(embedders, field_attention_pool)
 
         self.main_names: list[str] = [name for name, e in embedders.items() if not getattr(e, "is_side_tokens", False)]
         self.side_names: list[str] = [name for name, e in embedders.items() if getattr(e, "is_side_tokens", False)]
@@ -129,39 +118,6 @@ class Composer(nn.Module):
         if self.registers is not None:
             nn.init.trunc_normal_(self.registers, std=0.02)
 
-    @staticmethod
-    def pool_routed(
-        embedders: Mapping[str, nn.Module],
-        field_attention_pool: FieldAttentionPool | None,
-    ) -> set[str]:
-        """Return the names of the embedders that the field attention pool combines."""
-        routed: set[str] = set()
-        if field_attention_pool is None:
-            return routed
-
-        for name, e in embedders.items():
-            fe = getattr(e, "field_embed", None)
-            n_fields = len(fe.fields) if fe is not None else 0
-            if n_fields >= 2:
-                if name not in field_attention_pool.row_query:
-                    raise ValueError(
-                        f"Composer: FieldAttentionPool has no row query for modality "
-                        f"'{name}'. Known: {sorted(field_attention_pool.row_query.keys())}."
-                    )
-                if getattr(fe, "field_fuser_net", None) is not None:
-                    raise ValueError(
-                        f"Composer: modality '{name}' defines `field_attention_pool` and "
-                        "a `field_fuser:` block - remove one."
-                    )
-                if getattr(fe, "skip_embedder", False):
-                    raise ValueError(
-                        f"Composer: `field_attention_pool` reads the per-field encodings of modality '{name}', "
-                        "which `skip_embedder: true` removes. Set one of the two."
-                    )
-                routed.add(name)
-
-        return routed
-
     def forward(self, batch: ModelInputs) -> VarlenTokenStream:
         # scale the raw columns once, before the embedders
         if self.nn_scalers is not None:
@@ -188,9 +144,7 @@ class Composer(nn.Module):
 
     def _embed(self, name: str, batch: ModelInputs) -> torch.Tensor:
         """Embed one modality and project its tokens to the shared width."""
-        pool = self.field_attention_pool if name in self._pool_routed else None
-        columns = batch.modalities[name].columns
-        tokens = self.embedders[name](columns, source_name=batch.source_name, field_pool=pool, modality_name=name)
+        tokens = self.embedders[name](batch.modalities[name].columns, source_name=batch.source_name)
         return self.projections[name](tokens)
 
     def _empty_main(self, batch: ModelInputs) -> VarlenTokenStream:
@@ -312,28 +266,19 @@ def _build_composer(
       <name>: int
       ...
 
-    field_attention_pool:        # optional, default null -> legacy sum
-      heads: int                 # required when block is present
-      dim_head: int              # required when block is present
-      depth: int = 1             # stacked Perceiver-style cross-attn layers
-      dropout: float = 0.1
-      ff_block: str | null = null  # optional post-attn FFN: "SwiGLU" etc.
-      ff_mult: float = 4.0
-      norm_type: str = "RMSNorm"
-      qk_norm_type: str | null = null
-
     # `embedders_cfg`: -> embedders:
     <name>:
       kind: "event" | "particle"
       n_tokens: int            # event only (default 1)
+      fuse: "gated_sum" | "sum" | "cat" | "auto_gate"  # how the encoded fields become one token
       fields:
         - name: str
-          kind: "continuous" | "categorical" | "vector"
-          dim: int              # required for kind=vector
+          kind: "continuous" | "categorical"
           transform: "none" | "log" | "log1p" | "tanh" | "standard" | "log_standard"
-                     | "minmax" | "logit" | "standard_logit" | "periodic"
-                     | "quantile_piecewise" | "learnable_piecewise"
-                     | "learnable_periodic" | "onehot"
+                     | "asinh_standard" | "minmax" | "logit" | "standard_logit" | "periodic"
+                     | "quantile_piecewise" | "learnable_piecewise" | "onehot"
+          asinh_scale: float  # asinh_standard only (default 1)
+          encoder: "linear" | "fourier"  # how the transformed value is embedded (default linear)
         ...
     ```
     """
@@ -377,31 +322,12 @@ def _build_composer(
         embedder_kwargs = {k: v for k, v in emb_cfg.items() if k not in ("kind", "fields")}
         embedders[name] = build_embedder(kind, fields=fields, dim=dim, modality_name=name, **embedder_kwargs)
 
-    field_pool: FieldAttentionPool | None = None
-    pool_cfg = cfg.get("field_attention_pool", None)
-    if pool_cfg is not None:
-        field_pool = FieldAttentionPool(
-            dim=dim,
-            heads=int(pool_cfg["heads"]),
-            dim_head=int(pool_cfg["dim_head"]),
-            modality_names=list(embedders.keys()),
-            depth=int(pool_cfg.get("depth", 1)),
-            dropout=float(pool_cfg.get("dropout", 0.1)),
-            ff_block=pool_cfg.get("ff_block", None),
-            ff_mult=float(pool_cfg.get("ff_mult", 4.0)),
-            norm_type=str(pool_cfg.get("norm_type", "RMSNorm")),
-            qk_norm_type=pool_cfg.get("qk_norm_type", None),
-            talking_heads=bool(pool_cfg.get("talking_heads", False)),
-            sdp_backend=pool_cfg.get("sdp_backend", None),
-        )
-
     return Composer(
         embedders=embedders,
         dim=dim,
         add_cls=bool(cfg.get("add_cls", True)),
         n_registers=int(cfg.get("n_registers", 0)),
         nn_scalers=nn_scalers,
-        field_attention_pool=field_pool,
     )
 
 

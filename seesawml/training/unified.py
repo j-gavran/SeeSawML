@@ -12,12 +12,7 @@ from torch import nn
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
-from seesawml.monitoring.diagnostics import (
-    EventMean,
-    log_field_embedder_alphas,
-    log_model_str,
-    log_rel_gen_gap,
-)
+from seesawml.monitoring.diagnostics import EventMean, log_model_str, log_rel_gen_gap
 from seesawml.monitoring.tracker_runner import TrackerRunner, build_composition
 from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask
 from seesawml.training.batch import LoaderBatch, ModelInputs, SourceBatchView, source_views
@@ -328,8 +323,6 @@ class UnifiedLightningModule(L.LightningModule):
             epoch_end = trainer.fit_loop.epoch_loop._num_ready_batches_reached()
 
         self.tracker_runner.start(epoch_end)
-
-        log_field_embedder_alphas(self, self.model, "train")
 
     def on_validation_epoch_end(self) -> None:
         if self._every_n_epoch(self.check_metrics_n_epoch):

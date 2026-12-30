@@ -8,8 +8,8 @@ embedding pipeline reads at construction time:
   * `VarlenTokenStream` / `SideTokens` defaults & `batch_size`
   * pytree round-trip for the dataclass-as-tensor-container path (needed for
     `torch.compile` / `vmap`)
-  * `build_field_spec` validation paths and wiring of piecewise / periodic
-    specs (including the source-bins overlay)
+  * `build_field_spec` validation paths, the wiring of the piecewise specs
+    (including the source-bins overlay) and the choice of the encoder
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import pytest
 import torch
 from seesawml.models.embeddings.config import (
     NN_SCALER_TRANSFORMS,
-    PERIODIC_TRANSFORMS,
     PIECEWISE_TRANSFORMS,
     TRANSFORMS,
     VARIABLE_KINDS,
@@ -30,7 +29,6 @@ from seesawml.models.embeddings.config import (
     VarlenTokenStream,
     build_field_spec,
 )
-from seesawml.models.embeddings.periodic import PeriodicSpec
 from seesawml.models.embeddings.piecewise import PiecewiseSpec
 from torch.utils import _pytree as pytree
 
@@ -40,27 +38,26 @@ from torch.utils import _pytree as pytree
 
 
 def test_variable_kinds_set() -> None:
-    assert VARIABLE_KINDS == frozenset({"continuous", "categorical", "vector"})
+    assert VARIABLE_KINDS == frozenset({"continuous", "categorical"})
 
 
 def test_transforms_set_includes_all_subsets() -> None:
-    """Every PIECEWISE / PERIODIC / NN_SCALER entry must be a valid TRANSFORM."""
+    """Every PIECEWISE / NN_SCALER entry must be a valid TRANSFORM."""
     assert PIECEWISE_TRANSFORMS <= TRANSFORMS
-    assert PERIODIC_TRANSFORMS <= TRANSFORMS
     assert NN_SCALER_TRANSFORMS <= TRANSFORMS
 
 
 def test_transform_subsets_are_disjoint() -> None:
     """No transform can route through more than one subsystem - the dispatchers
     in `FieldEmbedder` rely on disjointness."""
-    assert not (PIECEWISE_TRANSFORMS & PERIODIC_TRANSFORMS)
     assert not (PIECEWISE_TRANSFORMS & NN_SCALER_TRANSFORMS)
-    assert not (PERIODIC_TRANSFORMS & NN_SCALER_TRANSFORMS)
 
 
 def test_nn_scaler_transforms_set() -> None:
     """Exactly the NN-scaler-backed transforms (sanity-pin)."""
-    assert NN_SCALER_TRANSFORMS == frozenset({"standard", "log_standard", "minmax", "logit", "standard_logit"})
+    assert NN_SCALER_TRANSFORMS == frozenset(
+        {"standard", "log_standard", "asinh_standard", "minmax", "logit", "standard_logit"}
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -72,11 +69,11 @@ def test_field_spec_defaults() -> None:
     spec = FieldSpec(name="pt", kind="continuous")
     assert spec.name == "pt"
     assert spec.kind == "continuous"
-    assert spec.dim is None
     assert spec.transform == "none"
     assert spec.cardinalities_per_source is None
     assert spec.piecewise is None
-    assert spec.periodic is None
+    assert spec.encoder == "linear"
+    assert spec.fourier is None
 
 
 def test_field_spec_is_frozen() -> None:
@@ -213,12 +210,6 @@ def test_build_field_spec_categorical_missing_self_in_cards_raises() -> None:
         )
 
 
-def test_build_field_spec_vector() -> None:
-    spec = build_field_spec({"name": "jet_emb", "kind": "vector", "dim": 16})
-    assert spec.dim == 16
-    assert spec.kind == "vector"
-
-
 def test_build_field_spec_piecewise_overlay_from_bins_per_source() -> None:
     """When `transform=quantile_piecewise` and no explicit piecewise.bins_per_source,
     the overlay populates it from `bins_per_source[name]`.
@@ -266,19 +257,38 @@ def test_build_field_spec_piecewise_spec_propagates_other_fields() -> None:
     assert spec.piecewise.act == "ReLU"
 
 
-def test_build_field_spec_periodic_spec_from_yaml() -> None:
-    spec = build_field_spec(
-        {
-            "name": "phi",
-            "kind": "continuous",
-            "transform": "learnable_periodic",
-            "periodic": {"n_frequencies": 16, "sigma_init": 0.5, "act": "ReLU"},
-        }
-    )
-    assert isinstance(spec.periodic, PeriodicSpec)
-    assert spec.periodic.n_frequencies == 16
-    assert spec.periodic.sigma_init == 0.5
-    assert spec.periodic.act == "ReLU"
+def test_build_field_spec_asinh_scale_needs_its_transform() -> None:
+    field = {"name": "d0", "kind": "continuous", "asinh_scale": 0.01}
+    assert build_field_spec({**field, "transform": "asinh_standard"}).transform == "asinh_standard"
+    with pytest.raises(ValueError, match="needs `transform: asinh_standard`"):
+        build_field_spec({**field, "transform": "tanh"})
+
+
+def test_build_field_spec_fourier_encoder_from_yaml() -> None:
+    field = {"name": "pt", "kind": "continuous", "transform": "log_standard", "encoder": "fourier"}
+    assert build_field_spec(field).encoder == "fourier"
+    assert build_field_spec({**field, "fourier": {"n_frequencies": 16}}).fourier == {"n_frequencies": 16}
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"encoder": "mlp"}, "unsupported encoder 'mlp'"),
+        ({"encoder": "fourier", "transform": "learnable_piecewise"}, "without a piecewise transform"),
+        ({"fourier": {"n_frequencies": 16}}, "need `encoder: fourier`"),
+    ],
+)
+def test_build_field_spec_wrong_encoder_raises(options: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        build_field_spec({"name": "pt", "kind": "continuous", **options})
+
+
+def test_build_field_spec_categorical_has_no_fourier_encoder() -> None:
+    with pytest.raises(ValueError, match="needs a continuous field"):
+        build_field_spec(
+            {"name": "btag", "kind": "categorical", "encoder": "fourier"},
+            cardinalities_per_source={"btag": {"ttH": 5}},
+        )
 
 
 def test_build_field_spec_returns_a_field_spec() -> None:
@@ -329,15 +339,6 @@ def test_field_spec_value_equality() -> None:
     assert a == b
     c = FieldSpec(name="pt", kind="continuous", transform="log")
     assert a != c
-
-
-def test_build_field_spec_vector_without_dim_raises_at_embedder() -> None:
-    """`build_field_spec` allows missing dim for vector kind (returns dim=None);
-    the failure surfaces later at the embedder constructor. Pin the current
-    behavior to flag a future strictening.
-    """
-    spec = build_field_spec({"name": "v", "kind": "vector"})
-    assert spec.dim is None
 
 
 def test_build_field_spec_categorical_with_extras_propagates() -> None:

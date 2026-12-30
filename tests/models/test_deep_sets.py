@@ -5,7 +5,7 @@ Verifies:
   - End-to-end forward pass on a packed composer batch.
   - Permutation equivariance: shuffling the order of input particles inside
     each event leaves the per-event logits unchanged.
-  - Pooling modes: mean / sum / max / attention.
+  - Pooling modes: mean / sum / max.
   - Mask handling: the padding DeepSets adds inside does not reach the output of an event.
   - SetNorm option works.
 """
@@ -19,9 +19,6 @@ from typing import Any
 import pytest
 import torch
 from lightning.fabric.utilities import move_data_to_device
-from omegaconf import OmegaConf
-from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig, build_attention_config
-from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.backbone import Backbone
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import FieldSpec
@@ -76,27 +73,6 @@ def _make_composer(dim: int, with_event: bool = False) -> Composer:
     )
 
 
-def _attn_config(
-    dim: int = 16,
-    depth: int = 2,
-    norm_type: str = "LayerNorm",
-    ff_block_variant: str = "SwiGLU",
-) -> AttentionEncoderConfig:
-    block = AttentionBlockConfig(
-        embedding_dim=dim,
-        heads=2,
-        dim_head=8,
-        attn_dropout=0.0,
-        ff_hidden_mult=2,
-        ff_dropout=0.0,
-        ff_block_variant=ff_block_variant,
-        norm_type=norm_type,
-        qk_norm_type=None,
-        sdp_backend=None,
-    )
-    return AttentionEncoderConfig(block=block, depth=depth)
-
-
 def _make_model(
     *,
     dim: int = 16,
@@ -105,10 +81,8 @@ def _make_model(
     norm_type: str = "LayerNorm",
     use_residual: bool = True,
     n_classes: int = 3,
-    pooling_mode: str = "shared",
 ) -> DeepSets:
     composer = _make_composer(dim)
-    attn = _attn_config(dim=dim, depth=depth, norm_type=norm_type)
     task = ClassificationTask(n_classes=n_classes, loss_name="ce")
     model_config = DeepSetsConfig(
         embedding_dim=dim,
@@ -117,20 +91,14 @@ def _make_model(
         set_pooling=set_pooling,
         use_residual=use_residual,
     )
-    pooling_config = PoolingConfig(
-        kind="cross" if pooling_mode == "per_task" else "class",
-        mode=pooling_mode,
-    )
 
     model = DeepSets(
-        attn_config=attn,
         tasks=task,
         model_config=model_config,
         composer=composer,
         stream_fuser=None,
         source_conditioning_config=SourceConditioningConfig(n_sources=0, mode="additive"),
         moe_config=None,
-        pooling_config=pooling_config,
     )
     model.eval()
     return model
@@ -155,7 +123,7 @@ def test_deep_sets_config_class_set() -> None:
 
 
 def test_deep_sets_config_from_yaml_default() -> None:
-    cfg = DeepSetsConfig.from_yaml({"embedding_dim": 32}, {}, _attn_config())
+    cfg = DeepSetsConfig.from_yaml({"embedding_dim": 32}, {}, None)
     assert cfg.embedding_dim == 32
     assert cfg.set_pooling == "mean"
     assert cfg.use_residual is True
@@ -163,12 +131,12 @@ def test_deep_sets_config_from_yaml_default() -> None:
 
 def test_deep_sets_config_from_yaml_requires_embedding_dim() -> None:
     with pytest.raises(ValueError, match="embedding_dim"):
-        DeepSetsConfig.from_yaml({}, {}, _attn_config())
+        DeepSetsConfig.from_yaml({}, {}, None)
 
 
 def test_deep_sets_config_from_yaml_invalid_pool_raises() -> None:
     with pytest.raises(ValueError, match="set_pooling"):
-        DeepSetsConfig.from_yaml({"embedding_dim": 32, "set_pooling": "weighted_avg"}, {}, _attn_config())
+        DeepSetsConfig.from_yaml({"embedding_dim": 32, "set_pooling": "weighted_avg"}, {}, None)
 
 
 def test_deep_sets_block_residual_passthrough_at_init() -> None:
@@ -193,7 +161,7 @@ def test_deep_sets_block_residual_passthrough_at_init() -> None:
 # -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("set_pooling", ["mean", "sum", "max", "attention"])
+@pytest.mark.parametrize("set_pooling", ["mean", "sum", "max"])
 def test_forward_shape(set_pooling: str) -> None:
     model = _make_model(set_pooling=set_pooling, n_classes=3)
     B = 4
@@ -221,14 +189,12 @@ def test_embedding_residual_task_forward() -> None:
         ),
     ]
     model = DeepSets(
-        attn_config=_attn_config(dim=16),
         tasks=tasks,
         model_config=DeepSetsConfig(embedding_dim=16),
         composer=composer,
         stream_fuser=None,
         source_conditioning_config=SourceConditioningConfig(n_sources=0),
         moe_config=None,
-        pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     model.eval()
 
@@ -241,98 +207,6 @@ def test_embedding_residual_task_forward() -> None:
     assert model._current_embedding_pool.shape == (4, 16)
     assert out["weight_reg"].shape[0] == 4
     assert torch.isfinite(out["weight_reg"]).all()
-
-
-def test_attention_pool_per_task_forward_shape() -> None:
-    """`pooling.mode='per_task'` with `set_pooling='attention'` allocates one query per task."""
-    composer = _make_composer(dim=16)
-    attn = _attn_config(dim=16)
-    tasks: list[Task] = [
-        ClassificationTask(n_classes=3, loss_name="ce", task_name="t_a"),
-        ClassificationTask(n_classes=2, loss_name="bce", task_name="t_b"),
-    ]
-    model = DeepSets(
-        attn_config=attn,
-        tasks=tasks,
-        model_config=DeepSetsConfig(embedding_dim=16, set_pooling="attention"),
-        composer=composer,
-        stream_fuser=None,
-        source_conditioning_config=SourceConditioningConfig(n_sources=0),
-        moe_config=None,
-        pooling_config=PoolingConfig(kind="cross", mode="per_task"),
-    )
-    model.eval()
-
-    B = 3
-    batch = _make_varlen_batch([2, 1, 3], [1, 0, 1], [0, 1, 1])
-
-    with torch.no_grad():
-        out = model(batch)
-
-    assert set(out.keys()) == {"t_a", "t_b"}
-    assert out["t_a"].shape == (B, 3)
-    assert out["t_b"].shape == (B, 1)
-
-
-def test_the_attention_pool_trains_its_talking_heads() -> None:
-    """`backbone.attention.talking_heads` reaches the pool, and both of its layers get a gradient."""
-    attention = {"embedding_dim": 16, "heads": 2, "dim_head": 8, "talking_heads": True}
-    model = DeepSets(
-        attn_config=build_attention_config(OmegaConf.create({"attention": attention}), depth=1),
-        tasks=ClassificationTask(n_classes=3, loss_name="ce"),
-        model_config=DeepSetsConfig(embedding_dim=16, set_pooling="attention"),
-        composer=_make_composer(dim=16),
-    )
-    batch = _make_varlen_batch([2, 1, 0], [1, 0, 0], [0, 1, 0])
-
-    # logsumexp, as the attention weights of a sum over the classes would cancel
-    model(batch)["classification"].logsumexp(dim=-1).sum().backward()
-
-    grads = [parameter.grad for name, parameter in model.named_parameters() if "talking" in name]
-    assert len(grads) == 2
-    for grad in grads:
-        assert grad is not None
-        assert torch.isfinite(grad).all()
-        assert grad.abs().max() > 0.0
-
-
-@pytest.mark.parametrize("combine", ["concat", "mean"])
-def test_attention_pool_multi_query_forward_shape(combine: str) -> None:
-    """`pooling.mode='multi_query'` combines n_queries views into one vector, decoupled from task count."""
-    composer = _make_composer(dim=16)
-    attn = _attn_config(dim=16)
-    tasks: list[Task] = [
-        ClassificationTask(n_classes=3, loss_name="ce", task_name="t_a"),
-        ClassificationTask(n_classes=2, loss_name="bce", task_name="t_b"),
-    ]
-    model = DeepSets(
-        attn_config=attn,
-        tasks=tasks,
-        model_config=DeepSetsConfig(embedding_dim=16, set_pooling="attention"),
-        composer=composer,
-        stream_fuser=None,
-        source_conditioning_config=SourceConditioningConfig(n_sources=0),
-        moe_config=None,
-        pooling_config=PoolingConfig(kind="cross", mode="multi_query", n_queries=4, combine=combine),
-    )
-    model.eval()
-
-    # multi_query allocates one block of n_queries queries per task:
-    # 2 tasks * 4 queries = 8 total. The combiner reduces a single block.
-    assert model.query_combiner is not None
-    assert model.query_combiner.n_queries == 4
-    assert model.pool is not None
-    assert model.pool.num_queries == 8
-
-    B = 3
-    batch = _make_varlen_batch([2, 1, 3], [1, 0, 1], [0, 1, 1])
-
-    with torch.no_grad():
-        out = model(batch)
-
-    assert set(out.keys()) == {"t_a", "t_b"}
-    assert out["t_a"].shape == (B, 3)
-    assert out["t_b"].shape == (B, 1)
 
 
 # -----------------------------------------------------------------------------
@@ -470,7 +344,7 @@ def test_the_model_holds_in_one_graph(set_pooling: str) -> None:
 
 @pytest.mark.usefixtures("compiler_settings")
 @pytest.mark.parametrize("compiled", [False, pytest.param(True, marks=requires_cuda)], ids=["eager", "cuda-graphs"])
-@pytest.mark.parametrize("set_pooling", ["mean", "sum", "max", "attention"])
+@pytest.mark.parametrize("set_pooling", ["mean", "sum", "max"])
 def test_filler_changes_no_step(set_pooling: str, compiled: bool) -> None:
     """Batches with filler give the logits and the gradients of the batches without it."""
     device = "cuda" if compiled else "cpu"

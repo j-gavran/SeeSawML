@@ -34,7 +34,7 @@ The z-score learns its statistics during the training, so it needs no fitting st
 
 Each modality in `collate.modalities` must have an embedder, and the DNN reads only one embedder. Thus each source collates only the flat modality. The metadata (`modalities_metadata`) stays as for the other backbones.
 
-A categorical field needs the number of its categories, and `seesawml scale` counts them. Set `feature_scaling.categ_scaler_type` for each source that has a categorical field. Set `feature_scaling.numer_scaler_type` when a field uses `standard`, `log_standard`, `minmax`, `logit`, or `standard_logit`. See [Feature Scaling](dataset.md#feature-scaling).
+A categorical field needs the number of its categories, and `seesawml scale` counts them. Set `feature_scaling.categ_scaler_type` for each source that has a categorical field. Set `feature_scaling.numer_scaler_type` when a field uses `standard`, `log_standard`, `asinh_standard`, `minmax`, `logit`, or `standard_logit`. See [Feature Scaling](dataset.md#feature-scaling).
 
 ## Features Config
 
@@ -46,46 +46,38 @@ The DNN reads exactly one embedder. The embedder must have `kind: event` and `n_
 
 | `skip_embedder` | How the fields reach the body | Continuous fields | Categorical fields |
 |---|---|---|---|
-| `false` (default) | Each field has its own encoder to `composer.dim`, and the encoded fields are combined into one vector. See [Combining the Fields](#combining-the-fields). | All the [transforms](features.md#transforms), also the learned `quantile_piecewise`, `learnable_piecewise`, and `learnable_periodic`. These are later combined. | `transform: none` or `table`, a learned table for each field. |
-| `true` | There are no per-field encoders. The transformed values go side by side into one linear layer to `composer.dim`. | Only the fixed transforms: `none`, `log`, `log1p`, `tanh`, `periodic`, `standard`, `log_standard`, `minmax`, `logit`, `standard_logit`. | Only `transform: onehot`. |
+| `false` (default) | Each field has its own encoder to `composer.dim`, and the encoded fields are combined into one vector. See [Combining the Fields](#combining-the-fields). | All the [transforms](features.md#transforms), also the learned `quantile_piecewise` and `learnable_piecewise`, and both [encoders](features.md#encoders). These are later combined. | `transform: none` or `table`, a learned table for each field. |
+| `true` | There are no per-field encoders. The transformed values go side by side into one linear layer to `composer.dim`. | Only the fixed transforms: `none`, `log`, `log1p`, `tanh`, `periodic`, `standard`, `log_standard`, `asinh_standard`, `minmax`, `logit`, `standard_logit`. | Only `transform: onehot`. |
 
 !!! warning "Only the one-hot works for categorical fields with `skip_embedder: true`"
-    With `skip_embedder: true`, and so with `standardize_continuous: true`, a categorical field must use `transform: onehot`. A categorical field with `transform: none` or `table`, a learned continuous transform, or a `vector` field stops the run with an error. See [Skipping the Per-Field Embedder](features.md#skipping-the-per-field-embedder).
+    With `skip_embedder: true`, and so with `standardize_continuous: true`, a categorical field must use `transform: onehot`. A categorical field with `transform: none` or `table`, a learned continuous transform and `encoder: fourier` stop the run with an error. See [Skipping the Per-Field Embedder](features.md#skipping-the-per-field-embedder).
 
 #### Combining the Fields
 
-With `skip_embedder: false`, the [`field_fuser`](features.md#the-field-fuser-net) block of the embedder sets how the encoded fields become one vector:
+With `skip_embedder: false`, the key [`fuse`](features.md#combining-the-fields) of the embedder sets how the encoded fields become one vector:
 
-- `fuse: sum` (the default) adds the encoded fields.
-- `fuse: cat` concatenates the encoded fields, and a linear layer projects them back to `composer.dim`. The linear layer sees each field in its own slot, so it can weight the fields separately. `cat` needs every field in every batch.
-
-After the combine, the fuser runs a small feed-forward net on the vector. Without a `field_fuser` block, the fields are summed and no net runs.
+- `fuse: gated_sum` (the default) adds the encoded fields, each times its own gate. The gates depend on all the fields, so the weight of a field differs from event to event.
+- `fuse: sum` adds the encoded fields as they are.
+- `fuse: cat` concatenates the encoded fields, and a linear layer projects them back to `composer.dim`. The linear layer sees each field in its own slot, but gives it the same weight in every event.
+- `fuse: auto_gate` is the gated sum with several gates for each field, one for each group of its dimensions.
 
 ```yaml
 embedders:
   events:
     kind: event
-    field_fuser:
-      fuse: cat
-      activation: SwiGLU
-      depth: 1
+    fuse: cat
     fields: [...]
 ```
 
-`field_fuser` does not work with `skip_embedder: true`, because the skipped fields keep their own widths. The two together stop the run with an error.
-
-The composer can also combine the fields with attention. Set the [`field_attention_pool`](features.md#field-attention-pool) block of the composer, and a learned query attends over the encoded fields of the event. The pool learns which fields matter for each event, where `sum` and `cat` give each field the same fixed weight in every event. The pool replaces the combine of the embedder, so it cannot be set together with a `field_fuser` block, and it also needs `skip_embedder: false`. An embedder with only one field does not use the pool.
-
 ### `composer`
 
-The DNN uses the field encoders and the optional attention pool of the composer. Set the composer keys as follows:
+The DNN uses only the field encoders of the composer. Set the composer keys as follows:
 
 | Key | Value for the DNN |
 |-----|-------------------|
 | `dim` | The width of the body, for example `${backbone_config.embedding_dim}`. |
 | `add_cls` | `false`. There is no token stream, so a CLS token has no effect. |
 | `n_registers` | `0`, for the same reason. |
-| `field_attention_pool` | Optional. Combines the fields with attention, see [Combining the Fields](#combining-the-fields). |
 
 ### `stream_fuser`
 
@@ -95,7 +87,7 @@ Leave the `stream_fuser` block out. It routes side tokens around a token backbon
 
 Some transforms need a fitting step before `seesawml train`:
 
-- `seesawml scale` fits `standard`, `log_standard`, `minmax`, `logit`, and `standard_logit`, and counts the categories of the categorical fields.
+- `seesawml scale` fits `standard`, `log_standard`, `asinh_standard`, `minmax`, `logit`, and `standard_logit`, and counts the categories of the categorical fields.
 - `seesawml quantiles` fits the bins of `quantile_piecewise`.
 
 `seesawml prepare` runs both steps, and the weights step. See the [Command Reference](../start/run.md).

@@ -5,7 +5,7 @@ The DNN is a feed-forward network for flat features. Use it when each event is o
 The model has three steps:
 
 1. **Embed.** The per-source scalers of the composer scale the fields. Then the `event` embedder transforms each field and encodes all the fields into one vector of width `composer.dim`. The embedder does this in one of two ways:
-    - With `skip_embedder: false` (the default), each field has its own encoder, and the encoded fields are summed.
+    - With `skip_embedder: false` (the default), each field has its own encoder, and the encoded fields are summed, each times its own gate.
     - With `skip_embedder: true`, there are no per-field encoders. The transformed values go side by side into one linear layer. Optionally, `standardize_continuous: true` puts a running z-score on the continuous columns before this layer.
 2. **Body.** A stack of `depth` feed-forward blocks reads the vector. Each block is `Norm -> Linear -> activation -> Linear`. A skip connection adds the input of the block to its output, $x + \mathrm{FFN}(\mathrm{Norm}(x))$.
 3. **Heads.** Each task head reads the output vector. The heads norm their input, so the body has no norm at the end.

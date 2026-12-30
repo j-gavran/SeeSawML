@@ -96,9 +96,6 @@ class ParticleTransformer(Backbone):
         if not isinstance(model_config, ParticleTransformerConfig):
             raise TypeError(f"Expected a ParticleTransformerConfig, got {type(model_config).__name__}.")
 
-        if block_config.talking_heads:
-            raise ValueError("backbone.attention.talking_heads has no varlen kernel. Set it to false.")
-
         # this task has a pass of its own, so it gets no pooled features and no head
         task_list = tasks if isinstance(tasks, list) else [tasks]
         hidden_tasks = [task for task in task_list if isinstance(task, HiddenObjectsTask)]
@@ -143,7 +140,6 @@ class ParticleTransformer(Backbone):
             ff_dropout=block_config.ff_dropout,
             ff_block_variant=block_config.ff_block_variant,
             first_attn_no_residual=attn_config.first_attn_no_residual,
-            first_attn_no_layernorm=attn_config.first_attn_no_layernorm,
             norm_type=block_config.norm_type,
             qk_norm_type=block_config.qk_norm_type,
             gated=block_config.gated,

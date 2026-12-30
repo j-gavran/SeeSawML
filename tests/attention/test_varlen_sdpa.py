@@ -19,7 +19,7 @@ import pytest
 import torch
 from seesawml.models.attention.attend import VARLEN_BACKENDS, VarlenAttend, sdpa_varlen_attention
 from seesawml.models.attention.config import AttentionBlockConfig
-from seesawml.models.attention.layers import ClassAttention, VarlenAttention
+from seesawml.models.attention.layers import VarlenAttention, VarlenClassAttention
 from seesawml.models.attention.pooling import VarlenAttentionPooling
 
 from tests.pair_bias import random_pair_bias
@@ -140,8 +140,8 @@ def test_class_attention_takes_an_event_without_particles(backend: str) -> None:
     """The class tokens are keys as well, so no sequence is empty for the kernels that reject empty ones."""
     main, cu, ms = _pack([6, 0, 5, 2], seed=6)
     cls = torch.randn(4, 1, DIM, device=DEVICE)
-    triton_layer = ClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0).to(DEVICE)
-    layer = ClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend=backend).to(DEVICE)
+    triton_layer = VarlenClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0).to(DEVICE)
+    layer = VarlenClassAttention(DIM, heads=H, dim_head=DIM_HEAD, dropout=0.0, varlen_backend=backend).to(DEVICE)
     layer.load_state_dict(triton_layer.state_dict())
 
     with torch.no_grad():

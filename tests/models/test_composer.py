@@ -13,17 +13,14 @@ so the focus here is on Composer-specific behavior:
 from __future__ import annotations
 
 from dataclasses import fields, replace
-from typing import cast
 
 import pytest
 import torch
 import torch.nn as nn
 from f9columnar.ml.collate import ModalitiesDict
-from seesawml.models.attention.layers import CrossAttention
-from seesawml.models.attention.pooling import FieldAttentionPool
 from seesawml.models.embeddings.composer import Composer, ComposerAux, _build_composer
 from seesawml.models.embeddings.config import FieldSpec
-from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder
+from seesawml.models.embeddings.embedders import AutoGate, EventEmbedder, GatedSum, ParticleEmbedder
 from seesawml.training.batch import ModalityInputs, ModelInputs, model_inputs
 
 from tests.models.test_particle_transformer_varlen import _lengths_to_culens, combined_layout
@@ -515,312 +512,23 @@ def test_composer_does_not_mutate_input_batch_top_level() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Field attention pool: routing, opt-in, end-to-end shapes
+# The builder that reads the YAML blocks
 # -----------------------------------------------------------------------------
 
 
-def _make_pool(dim: int, modality_names: list[str], ff_block: str | None = None) -> FieldAttentionPool:
-    return FieldAttentionPool(dim=dim, heads=2, dim_head=4, modality_names=modality_names, ff_block=ff_block)
-
-
-def test_composer_field_attention_pool_none_means_no_routing() -> None:
-    """Default (no pool) -> empty _pool_routed set, pool attribute is None."""
-    c = _make_composer()
-    assert c.field_attention_pool is None
-    assert c._pool_routed == set()
-
-
-def test_composer_field_attention_pool_routes_all_multi_field_modalities() -> None:
-    """With a pool given, all multi-field embedders should be in _pool_routed."""
-    pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
+def test_build_composer_gives_each_modality_its_own_fuse() -> None:
+    """A modality can lack the key, its fields are then summed with gates."""
+    jets = {
+        "kind": "particle",
+        "fields": [{"name": f"jet_{name}", "kind": "continuous"} for name in ("pt", "eta", "phi", "btag")],
+        "fuse": "auto_gate",
     }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-    assert c._pool_routed == {"jets", "electrons"}
+    electrons = {"kind": "particle", "fields": [{"name": "el_pt", "kind": "continuous"}]}
+    composer = _build_composer({"dim": 8, "add_cls": False}, {"jets": jets, "electrons": electrons})
 
+    fuses = {}
+    for name, embedder in composer.embedders.items():
+        assert isinstance(embedder, ParticleEmbedder)
+        fuses[name] = type(embedder.field_embed.fuse)
 
-def test_composer_field_attention_pool_singleton_modality_auto_skipped() -> None:
-    """A modality with len(fields) < 2 must auto-bypass the pool - pool on F=1
-    is just an MLP and not the intent."""
-    pool = _make_pool(dim=8, modality_names=["jets", "events"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "events": EventEmbedder(fields=[FieldSpec(name="njets", kind="continuous")], dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-    assert "jets" in c._pool_routed
-    assert "events" not in c._pool_routed
-
-
-def test_composer_field_attention_pool_missing_modality_query_raises() -> None:
-    """If the pool was built without a query for a modality that would be
-    routed, construction must raise so the bug surfaces immediately."""
-    pool = _make_pool(dim=8, modality_names=["jets"])  # no electrons query
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    with pytest.raises(ValueError, match="no row query for modality"):
-        Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-
-
-def test_composer_with_field_attention_pool_forward_shape() -> None:
-    """Token count per modality is unchanged: F collapses inside the pool."""
-    pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-    c.eval()
-
-    out = c(_batch(jets=[2, 1, 3], electrons=[1, 0, 1]))
-    assert out.tokens.shape == (8, 8)
-    assert out.modality_ids.tolist() == [0, 0, 1, 0, 0, 0, 0, 1]
-
-    # no electron in the whole batch
-    out = c(_batch(jets=[2, 1, 3], electrons=[0, 0, 0]))
-    assert out.tokens.shape == (6, 8)
-
-
-def test_composer_with_field_attention_pool_event_side_routes() -> None:
-    """A multi-field side embedder (events) gets pooled too - verify its
-    side-stream tokens still come out the right shape."""
-    pool = _make_pool(dim=8, modality_names=["jets", "events"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "events": EventEmbedder(
-            fields=[
-                FieldSpec(name="njets", kind="continuous"),
-                FieldSpec(name="met", kind="continuous"),
-            ],
-            dim=8,
-            n_tokens=1,
-        ),
-    }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=True)
-    c.eval()
-    assert "events" in c._pool_routed
-
-    out = c(_batch(jets=[3, 2], njets=[3.0, 5.0], met=[100.0, 50.0]))
-    assert out.side is not None
-    es, ee = out.side.slices["events"]
-    assert ee - es == 1
-
-
-def test_composer_field_attention_pool_changes_main_token_values() -> None:
-    """End-to-end sanity: with vs without pool, main tokens differ given the
-    same seed and batch. Confirms the pool actually drives the forward."""
-    torch.manual_seed(0)
-    embedders_no_pool: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    c_no_pool = Composer(embedders=embedders_no_pool, dim=8, add_cls=False)
-    c_no_pool.eval()
-
-    torch.manual_seed(0)
-    embedders_with_pool: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
-    c_with_pool = Composer(embedders=embedders_with_pool, dim=8, field_attention_pool=pool, add_cls=False)
-    c_with_pool.eval()
-
-    batch = _batch(jets=[3, 2], electrons=[2, 2])
-    out_no = c_no_pool(batch)
-    out_pool = c_with_pool(batch)
-    assert out_no.tokens.shape == out_pool.tokens.shape
-    assert not torch.allclose(out_no.tokens, out_pool.tokens)
-
-
-def test_composer_with_field_attention_pool_gradient_flow() -> None:
-    """Backward through the composer with pool - grad must land in the pool's
-    per-modality query AND in the shared attention weights."""
-    pool = _make_pool(dim=8, modality_names=["jets", "electrons"])
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    c = Composer(embedders=embedders, dim=8, field_attention_pool=pool, add_cls=False)
-    c.train()
-    batch = _batch(jets=[3, 2], electrons=[2, 2])
-    out = c(batch)
-    out.tokens.sum().backward()
-
-    assert pool.row_query["jets"].grad is not None
-    assert pool.row_query["jets"].grad.abs().sum() > 0
-    assert pool.row_query["electrons"].grad is not None
-    assert pool.row_query["electrons"].grad.abs().sum() > 0
-    layer0 = cast(CrossAttention, pool.attns[0])
-    assert layer0.to_q.weight.grad is not None
-    assert layer0.to_q.weight.grad.abs().sum() > 0
-
-
-def test_composer_field_attention_pool_null_matches_legacy_path() -> None:
-    """Composer constructed without `field_attention_pool` runs the legacy sum
-    path. Verify it produces the same output as one constructed explicitly
-    with `field_attention_pool=None` (sanity that the default branches the
-    same way)."""
-    torch.manual_seed(42)
-    c_default = _make_composer(add_cls=False)
-    c_default.eval()
-
-    torch.manual_seed(42)
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8),
-        "electrons": ParticleEmbedder(fields=_particle_fields("el"), dim=8),
-    }
-    c_explicit_none = Composer(embedders=embedders, dim=8, field_attention_pool=None, add_cls=False)
-    c_explicit_none.eval()
-
-    batch = _batch(jets=[3, 2], electrons=[2, 2])
-    out_default = c_default(batch)
-    out_explicit = c_explicit_none(batch)
-    torch.testing.assert_close(out_default.tokens, out_explicit.tokens)
-    assert c_default._pool_routed == set()
-    assert c_explicit_none._pool_routed == set()
-
-
-# -----------------------------------------------------------------------------
-# _build_composer: YAML parsing for the field_attention_pool block
-# -----------------------------------------------------------------------------
-
-
-def _yaml_embedders_cfg(short: str = "jet") -> dict:
-    return {
-        "jets": {
-            "kind": "particle",
-            "fields": [
-                {"name": f"{short}_pt", "kind": "continuous", "transform": "none"},
-                {"name": f"{short}_eta", "kind": "continuous", "transform": "none"},
-                {"name": f"{short}_phi", "kind": "continuous", "transform": "none"},
-                {"name": f"{short}_mass", "kind": "continuous", "transform": "none"},
-            ],
-        }
-    }
-
-
-def test_build_composer_no_field_attention_pool_yaml_means_null() -> None:
-    composer_cfg = {"dim": 8, "add_cls": False}
-    composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
-    assert composer.field_attention_pool is None
-    assert composer._pool_routed == set()
-
-
-def test_build_composer_parses_field_attention_pool_yaml() -> None:
-    composer_cfg = {
-        "dim": 8,
-        "add_cls": False,
-        "field_attention_pool": {
-            "heads": 4,
-            "dim_head": 16,
-            "dropout": 0.2,
-            "ff_block": "SwiGLU",
-            "ff_mult": 2.0,
-            "norm_type": "RMSNorm",
-            "talking_heads": True,
-        },
-    }
-    composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
-    assert composer.field_attention_pool is not None
-    assert composer.field_attention_pool.dim == 8
-    assert composer.field_attention_pool.ffs is not None
-    assert any("talking_pre" in name for name, _ in composer.field_attention_pool.named_parameters())
-    # jets has 4 fields -> gets routed through the pool
-    assert "jets" in composer._pool_routed
-    # row query exists for jets
-    assert "jets" in composer.field_attention_pool.row_query
-
-
-def test_build_composer_field_attention_pool_yaml_skips_singleton() -> None:
-    """A single-field embedder in YAML must auto-skip pool routing even when
-    the pool block is present."""
-    embedders_cfg = {
-        "events": {
-            "kind": "event",
-            "fields": [{"name": "njets", "kind": "continuous", "transform": "none"}],
-        },
-        "jets": {
-            "kind": "particle",
-            "fields": [
-                {"name": "jet_pt", "kind": "continuous", "transform": "none"},
-                {"name": "jet_eta", "kind": "continuous", "transform": "none"},
-            ],
-        },
-    }
-    composer_cfg = {
-        "dim": 8,
-        "add_cls": False,
-        "field_attention_pool": {"heads": 2, "dim_head": 4},
-    }
-    composer = _build_composer(composer_cfg, embedders_cfg)
-    assert composer.field_attention_pool is not None
-    assert "jets" in composer._pool_routed
-    assert "events" not in composer._pool_routed
-    # but both names still have a query (we populate the ParameterDict for all)
-    assert "events" in composer.field_attention_pool.row_query
-    assert "jets" in composer.field_attention_pool.row_query
-
-
-def test_build_composer_field_attention_pool_ff_block_optional() -> None:
-    """ff_block defaults to null in YAML and pool.ffs stays None."""
-    composer_cfg = {
-        "dim": 8,
-        "add_cls": False,
-        "field_attention_pool": {"heads": 2, "dim_head": 4},
-    }
-    composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
-    assert composer.field_attention_pool is not None
-    assert composer.field_attention_pool.ffs is None
-
-
-def test_build_composer_field_attention_pool_yaml_depth() -> None:
-    """`depth` is parsed from the YAML block and propagated to the pool."""
-    composer_cfg = {
-        "dim": 8,
-        "add_cls": False,
-        "field_attention_pool": {"heads": 2, "dim_head": 4, "depth": 3, "ff_block": "SwiGLU"},
-    }
-    composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
-    assert composer.field_attention_pool is not None
-    assert composer.field_attention_pool.depth == 3
-    assert len(composer.field_attention_pool.attns) == 3
-    assert composer.field_attention_pool.ffs is not None
-    assert len(composer.field_attention_pool.ffs) == 3
-
-
-def test_build_composer_field_attention_pool_default_depth_is_one() -> None:
-    """Omitting `depth` in YAML uses the default of 1."""
-    composer_cfg = {
-        "dim": 8,
-        "add_cls": False,
-        "field_attention_pool": {"heads": 2, "dim_head": 4},
-    }
-    composer = _build_composer(composer_cfg, _yaml_embedders_cfg())
-    assert composer.field_attention_pool is not None
-    assert composer.field_attention_pool.depth == 1
-    assert len(composer.field_attention_pool.attns) == 1
-
-
-def test_composer_rejects_fuser_with_field_attention_pool() -> None:
-    """A modality cannot both define a `field_fuser:` and be routed through the field pool -
-    the pool bypasses `encode()`, so the field_fuser net would be silently inert."""
-    embedders: dict[str, nn.Module] = {
-        "jets": ParticleEmbedder(fields=_particle_fields("jet"), dim=8, field_fuser={"fuse": "sum"}),
-    }
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["jets"])
-    with pytest.raises(ValueError, match="remove one"):
-        Composer(embedders=embedders, dim=8, field_attention_pool=pool)
-
-
-def test_composer_rejects_skip_embedder_with_field_attention_pool() -> None:
-    """Skipped fields have no per-field encodings of width `dim` for the pool to attend over."""
-    fields = [FieldSpec(name="x0", kind="continuous"), FieldSpec(name="x1", kind="continuous")]
-    embedders: dict[str, nn.Module] = {"events": EventEmbedder(fields=fields, dim=8, skip_embedder=True)}
-    pool = FieldAttentionPool(dim=8, heads=2, dim_head=4, modality_names=["events"])
-    with pytest.raises(ValueError, match="which `skip_embedder: true` removes"):
-        Composer(embedders=embedders, dim=8, field_attention_pool=pool)
+    assert fuses == {"jets": AutoGate, "electrons": GatedSum}

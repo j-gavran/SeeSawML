@@ -7,54 +7,15 @@ from itertools import accumulate
 import pytest
 import torch
 from seesawml.models.attention.pooling import (
-    AttentionPooling,
     MultiQueryCombiner,
     PoolingConfig,
     VarlenAttentionPooling,
 )
 from seesawml.models.embeddings.config import VarlenTokenStream
 
+from tests.attention.test_layers import _attention_of_one_sample
+
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-def _make_dense(N: int, D: int, lens: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return padded tokens `(B, N, D)` and the mask of the real ones."""
-    valid = torch.arange(N) < torch.tensor(lens).unsqueeze(-1)
-    return torch.randn(len(lens), N, D), valid
-
-
-class TestAttentionPooling:
-    def test_output_shape_scalar_pooling(self) -> None:
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=1, dropout=0.0).eval()
-        out = pool(*_make_dense(5, 16, [5, 3]))
-        assert out.shape == (2, 1, 16)
-
-    def test_output_shape_multi_query(self) -> None:
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4, dropout=0.0).eval()
-        out = pool(*_make_dense(5, 16, [5, 3, 1]))
-        assert out.shape == (3, 4, 16)
-
-    def test_queries_initialized_orthogonal(self) -> None:
-        """Queries start mutually orthogonal (unit norm) to break symmetry at init."""
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4)
-        q = pool.queries.detach()
-        gram = q @ q.T
-        torch.testing.assert_close(gram, torch.eye(4), atol=1e-5, rtol=1e-5)
-
-    def test_queries_are_learnable(self) -> None:
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=3)
-        assert "queries" in dict(pool.named_parameters())
-        assert pool.queries.shape == (3, 16)
-
-    def test_invalid_tokens_do_not_affect_pooling(self) -> None:
-        """Changing values at invalid positions must not change the pooled output."""
-        torch.manual_seed(0)
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=2, dropout=0.0).eval()
-        tokens, valid = _make_dense(6, 16, [3])
-        polluted = tokens.clone()
-        polluted[0, 3:] = torch.randn(3, 16) * 100
-
-        torch.testing.assert_close(pool(tokens, valid), pool(polluted, valid), atol=1e-5, rtol=1e-5)
 
 
 class TestVarlenAttentionPooling:
@@ -76,19 +37,28 @@ class TestVarlenAttentionPooling:
         )
 
     @pytest.mark.parametrize("num_queries", [1, 3])
-    def test_matches_the_dense_pool(self, num_queries: int) -> None:
-        """Both pools read the same tokens with the same weights, the third event has none."""
+    def test_matches_the_definition(self, num_queries: int) -> None:
+        """The learned queries read the tokens of each event, the third event has none."""
         lens = [6, 3, 0, 1]
-        varlen_pool = self._pool(num_queries)
-        dense_pool = AttentionPooling(dim=32, heads=2, dim_head=16, num_queries=num_queries, dropout=0.0)
-        dense_pool.load_state_dict(varlen_pool.state_dict())
-        dense_pool.to(DEVICE).eval()
-        tokens, valid = (t.to(DEVICE) for t in _make_dense(6, 32, lens))
+        pool = self._pool(num_queries)
+        tokens = torch.randn(sum(lens), 32, device=DEVICE)
 
-        out = varlen_pool(self._pack(tokens[valid], lens))
+        out = pool(self._pack(tokens, lens))
 
         assert out.shape == (4, num_queries, 32)
-        torch.testing.assert_close(out, dense_pool(tokens, valid), atol=1e-5, rtol=1e-5)
+        for out_b, tokens_b in zip(out, tokens.split(lens), strict=True):
+            ref = _attention_of_one_sample(pool.attn, pool.queries, tokens_b, None)
+            torch.testing.assert_close(out_b, ref, atol=1e-5, rtol=1e-5)
+
+    def test_queries_initialized_orthogonal(self) -> None:
+        """Queries start mutually orthogonal (unit norm) to break symmetry at init."""
+        q = self._pool(num_queries=4).queries.detach()
+        torch.testing.assert_close(q @ q.T, torch.eye(4, device=DEVICE), atol=1e-5, rtol=1e-5)
+
+    def test_queries_are_learnable(self) -> None:
+        pool = self._pool(num_queries=3)
+        assert "queries" in dict(pool.named_parameters())
+        assert pool.queries.shape == (3, 32)
 
     def test_reads_a_set(self) -> None:
         """The order of the tokens of one event changes neither its own output nor that of the others."""
@@ -204,10 +174,11 @@ class TestMultiQueryCombiner:
             combiner.combine_blocks(torch.randn(3, 10, 16))  # 10 not a multiple of 4
 
     def test_end_to_end_pool_then_combine(self) -> None:
-        pool = AttentionPooling(dim=16, heads=2, dim_head=8, num_queries=4, dropout=0.0).eval()
-        combiner = MultiQueryCombiner(dim=16, n_queries=4, combine="concat").eval()
-        out = combiner(pool(*_make_dense(5, 16, [5, 3, 1])))
-        assert out.shape == (3, 16)
+        pool = TestVarlenAttentionPooling._pool(num_queries=4)
+        combiner = MultiQueryCombiner(dim=32, n_queries=4, combine="concat").to(DEVICE).eval()
+        tokens = torch.randn(9, 32, device=DEVICE)
+        out = combiner(pool(TestVarlenAttentionPooling._pack(tokens, [5, 3, 1])))
+        assert out.shape == (3, 32)
         assert out.abs().sum().item() > 0
 
 

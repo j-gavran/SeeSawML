@@ -15,14 +15,12 @@ from seesawml.analysis.plot import BatchModel
 from seesawml.inference.onnx_export import (
     EVENT_INPUT,
     ONNXExporter,
-    _force_math_sdp_backend,
     object_input_name,
     resolve_checkpoints,
     resolve_source_training_yields,
 )
 from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.inference.wrapper import InferenceConfig, InferenceModality
-from seesawml.models.attention.attend import Attend
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
 from seesawml.models.attention.particle_attention.config import (
     METConfig,
@@ -32,12 +30,12 @@ from seesawml.models.attention.particle_attention.config import (
     ParticleTransformerConfig,
 )
 from seesawml.models.attention.particle_attention.particle_transformer import ParticleTransformer
-from seesawml.models.attention.pooling import FieldAttentionPool, PoolingConfig
+from seesawml.models.attention.pooling import PoolingConfig
 from seesawml.models.components.moe import MoEConfig
 from seesawml.models.components.stream_fuser import ClassAttentionConfig, StreamFuser
 from seesawml.models.dnn import DNN, DNNConfig
 from seesawml.models.embeddings.composer import Composer, ComposerAux
-from seesawml.models.embeddings.config import FieldSpec
+from seesawml.models.embeddings.config import EncoderKind, FieldSpec
 from seesawml.models.embeddings.embedders import EventEmbedder, ParticleEmbedder, SourceConditioningConfig
 from seesawml.models.sets.deep_sets import DeepSets, DeepSetsConfig
 from seesawml.models.tasks.base import Task
@@ -70,11 +68,11 @@ _JETS = {"jet": _OBJECT_COLUMNS["jet"]}
 _MET = {"met_token": _EVENT_COLUMNS["met_token"]}
 
 
-def _fields(columns: list[str]) -> list[FieldSpec]:
-    return [FieldSpec(name=column, kind="continuous", transform="none") for column in columns]
+def _fields(columns: list[str], encoder: EncoderKind = "linear") -> list[FieldSpec]:
+    return [FieldSpec(name=column, kind="continuous", transform="none", encoder=encoder) for column in columns]
 
 
-def _block(sdp_backend: dict[str, bool] | None = None, talking_heads: bool = False) -> AttentionBlockConfig:
+def _block() -> AttentionBlockConfig:
     return AttentionBlockConfig(
         embedding_dim=_DIM,
         heads=2,
@@ -85,8 +83,6 @@ def _block(sdp_backend: dict[str, bool] | None = None, talking_heads: bool = Fal
         ff_block_variant="SwiGLU",
         norm_type="RMSNorm",
         qk_norm_type="RMSNorm",
-        talking_heads=talking_heads,
-        sdp_backend=sdp_backend,
     )
 
 
@@ -120,34 +116,23 @@ def _type_ii_model(
     *,
     moe: bool = False,
     met_injection: bool = False,
-    field_pool: bool = False,
-    talking_heads: bool = False,
+    fuse: str = "gated_sum",
+    encoder: EncoderKind = "linear",
     cross_pool: bool = False,
 ) -> ParticleTransformer:
     """Build a small `ParticleTransformer` laid out as the Type-II configs.
 
     The count and the MET tokens are prepended onto the objects, the CLS token reads the stream in a class-attention
     tail, and the jets, electrons and muons have float64 pair features with the MET channels. The taus are a modality
-    without kinematics: they take no part in the pair features. `talking_heads` is the option of the `field_pool`.
-    With `cross_pool` a cross-attention pool reads the stream, instead of the CLS token.
+    without kinematics: they take no part in the pair features. `encoder` embeds each column, and `fuse` combines the
+    columns of each modality. With `cross_pool` a cross-attention pool reads the stream, instead of the CLS token.
     """
     embedders: dict[str, nn.Module] = {}
-    for name, columns in _EVENT_COLUMNS.items():
-        embedders[name] = EventEmbedder(fields=_fields(columns), dim=_DIM, n_tokens=1, modality_name=name)
-
-    for name, columns in _OBJECT_COLUMNS.items():
-        embedders[name] = ParticleEmbedder(fields=_fields(columns), dim=_DIM, modality_name=name)
-
-    pool = None
-    if field_pool:
-        pool = FieldAttentionPool(
-            _DIM,
-            heads=2,
-            dim_head=8,
-            modality_names=list(embedders),
-            ff_block="SwiGLU",
-            talking_heads=talking_heads,
-        )
+    for name, columns in {**_EVENT_COLUMNS, **_OBJECT_COLUMNS}.items():
+        if name in _EVENT_COLUMNS:
+            embedders[name] = EventEmbedder(_fields(columns, encoder), dim=_DIM, modality_name=name, fuse=fuse)
+        else:
+            embedders[name] = ParticleEmbedder(_fields(columns, encoder), dim=_DIM, modality_name=name, fuse=fuse)
 
     met = METConfig(event_modality="met_token", pt="met", phi="metphi")
     specs = [
@@ -166,7 +151,7 @@ def _type_ii_model(
         attn_config=AttentionEncoderConfig(block=_block(), depth=2),
         tasks=tasks,
         model_config=ParticleTransformerConfig(particle_attention=particle_attention),
-        composer=Composer(embedders=embedders, dim=_DIM, add_cls=not cross_pool, field_attention_pool=pool),
+        composer=Composer(embedders=embedders, dim=_DIM, add_cls=not cross_pool),
         stream_fuser=StreamFuser(
             dim=_DIM,
             pre_backbone_groups=list(_EVENT_COLUMNS),
@@ -183,15 +168,10 @@ def _type_ii_model(
     return model.eval()
 
 
-def _deep_sets(set_pooling: str, sdp_backend: dict[str, bool] | None = None, talking_heads: bool = False) -> DeepSets:
-    """Build a `DeepSets` of the jets. `sdp_backend` and `talking_heads` are options of `set_pooling="attention"`."""
-    attn_config = None
-    if set_pooling == "attention":
-        attn_config = AttentionEncoderConfig(block=_block(sdp_backend, talking_heads), depth=1)
-
+def _deep_sets(set_pooling: str) -> DeepSets:
+    """Build a `DeepSets` of the jets."""
     embedder = ParticleEmbedder(fields=_fields(_JETS["jet"]), dim=_DIM, modality_name="jet")
     model = DeepSets(
-        attn_config=attn_config,
         tasks=_classifier(3),
         model_config=DeepSetsConfig(
             embedding_dim=_DIM,
@@ -204,7 +184,6 @@ def _deep_sets(set_pooling: str, sdp_backend: dict[str, bool] | None = None, tal
         composer=Composer(embedders={"jet": embedder}, dim=_DIM, add_cls=False),
         stream_fuser=None,
         moe_config=None,
-        pooling_config=PoolingConfig(kind="cross" if set_pooling == "attention" else "class", mode="shared"),
     )
     return model.eval()
 
@@ -213,7 +192,6 @@ def _flat_deep_sets() -> DeepSets:
     """Build a `DeepSets` of the MET token alone, which the `StreamFuser` prepends onto an empty main stream."""
     embedder = EventEmbedder(fields=_fields(_MET["met_token"]), dim=_DIM, n_tokens=1, modality_name="met_token")
     model = DeepSets(
-        attn_config=None,
         tasks=_classifier(3),
         model_config=DeepSetsConfig(
             embedding_dim=_DIM,
@@ -228,7 +206,6 @@ def _flat_deep_sets() -> DeepSets:
             dim=_DIM, pre_backbone_groups=["met_token"], class_attn_groups=None, pass_through_groups=()
         ),
         moe_config=None,
-        pooling_config=PoolingConfig(kind="class", mode="shared"),
     )
     return model.eval()
 
@@ -470,17 +447,19 @@ _MODELS: dict[str, tuple[Callable[[], nn.Module], InferenceConfig]] = {
         lambda: _type_ii_model(_classifier(3), moe=True, met_injection=True),
         _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
     ),
-    "particle_transformer_field_pool": (
-        lambda: _type_ii_model(_classifier(3), field_pool=True),
+    "particle_transformer_cat": (
+        lambda: _type_ii_model(_classifier(3), fuse="cat"),
         _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
     ),
-    "particle_transformer_field_pool_talking_heads": (
-        lambda: _type_ii_model(_classifier(3), field_pool=True, talking_heads=True),
+    "particle_transformer_auto_gate": (
+        lambda: _type_ii_model(_classifier(3), fuse="auto_gate"),
+        _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
+    ),
+    "particle_transformer_fourier": (
+        lambda: _type_ii_model(_classifier(3), encoder="fourier"),
         _cfg(_EVENT_COLUMNS, _OBJECT_COLUMNS),
     ),
     "deep_sets_mean_pool": (lambda: _deep_sets("mean"), _cfg({}, _JETS)),
-    "deep_sets_attention_pool": (lambda: _deep_sets("attention"), _cfg({}, _JETS)),
-    "deep_sets_attention_pool_talking_heads": (lambda: _deep_sets("attention", talking_heads=True), _cfg({}, _JETS)),
     "deep_sets_max_pool": (lambda: _deep_sets("max"), _cfg({}, _JETS)),
     "deep_sets_flat_only": (_flat_deep_sets, _cfg(_MET, {})),
     "dnn_flat_only": (_dnn, _cfg(_MET, {})),
@@ -765,42 +744,6 @@ def test_a_fixed_mlmass_without_an_mlmass_column_raises(flat: dict[str, list[str
     cfg.ml_mass = 125.0
     with pytest.raises(ValueError, match="needs an event column with `mlmass`"):
         ONNXExporter(_MetOnlyBackbone(shift=0.0), cfg, "/tmp", composer_max_tokens=_CAPS, class_labels=_labels(3))
-
-
-# ---------------------------------------------------------------------------
-# SDP-backend math swap: the dense attention of a pooling layer may pin the
-# flash or mem-efficient kernel, which the CPU trace cannot run, so the
-# exporter swaps it to MATH right before tracing.
-# ---------------------------------------------------------------------------
-
-
-_FLASH = {"enable_flash": True, "enable_mem_efficient": True, "enable_math": False}
-
-
-def test_force_math_sdp_swaps_flash_to_math() -> None:
-    backbone = _deep_sets("attention", _FLASH)
-
-    attends = [m for m in backbone.modules() if isinstance(m, Attend)]
-    assert attends, "expected at least one Attend module in the test fixture"
-    for a in attends:
-        assert a.use_sdp is True
-        # the order of `_sdp_backend_keys` follows the backend table, so compare as a set
-        assert set(a._sdp_backend_keys) <= {"enable_flash", "enable_mem_efficient"}
-
-    assert _force_math_sdp_backend(backbone) == len(attends)
-    for a in attends:
-        assert a.use_sdp is True
-        assert a._sdp_backend_keys == ["enable_math"]
-
-
-def test_export_runs_after_math_sdp_swap(tmp_path: Path) -> None:
-    exporter = ONNXExporter(
-        _deep_sets("attention", _FLASH), _cfg({}, _JETS), tmp_path, composer_max_tokens=_CAPS, class_labels=_labels(3)
-    )
-    assert exporter.export("flash_to_math").is_file()
-
-    for a in (m for m in exporter.wrapper.modules() if isinstance(m, Attend)):
-        assert a._sdp_backend_keys == ["enable_math"]
 
 
 # ---------------------------------------------------------------------------
