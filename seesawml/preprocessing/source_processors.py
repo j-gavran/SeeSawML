@@ -304,6 +304,7 @@ class SafeCastProcessor(Processor):
     Floating branches are first scanned for non-finite slots (NaN, +Inf, -Inf):
     those are replaced with `INVALID_CATEG_TOKEN` when the target dtype is
     integer (a direct cast would be undefined), and with NaN otherwise.
+    An integer dtype that is too small for the token raises.
 
     Parameters
     ----------
@@ -343,8 +344,13 @@ class SafeCastProcessor(Processor):
                 if elements_type.startswith("float"):
                     invalid_mask = ~np.isfinite(column)
                     if ak.any(invalid_mask, axis=None):
-                        replacement = INVALID_CATEG_TOKEN if np.issubdtype(target_dtype, np.integer) else np.nan
-                        column = ak.where(invalid_mask, replacement, column)
+                        is_integer = np.issubdtype(target_dtype, np.integer)
+                        if is_integer and np.iinfo(target_dtype).min > INVALID_CATEG_TOKEN:
+                            raise ValueError(
+                                f"Branch {branch!r} has NaN or Inf and does not fit into {dtype}, use int32."
+                            )
+
+                        column = ak.where(invalid_mask, INVALID_CATEG_TOKEN if is_integer else np.nan, column)
 
             arrays[branch] = ak.values_astype(column, target_dtype)
 

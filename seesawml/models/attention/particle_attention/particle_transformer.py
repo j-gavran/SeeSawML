@@ -551,6 +551,9 @@ class ParticleTransformer(Backbone):
             source_lens.append(starts[1:] - starts[:-1])
 
         layout = torch.cat(layouts)  # (B, N, C)
+        # an object with NaN or Inf is left out like one without kinematics, or its whole event becomes NaN
+        layout = layout.masked_fill(~torch.isfinite(layout[..., :4]).all(dim=-1, keepdim=True), 0.0)
+
         lens = torch.cat(source_lens)  # (B,)
         n_own = 7 if self._has_ftag else 6
 

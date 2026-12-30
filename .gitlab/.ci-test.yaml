@@ -90,6 +90,7 @@ test:
         - tests/dataset/test_event_index_processor.py
         - tests/dataset/test_jet_features.py
         - tests/dataset/test_constant_branches_processor.py
+        - tests/dataset/test_safe_cast_processor.py
         - tests/dataset/test_hash_key.py
         - tests/dataset/test_renumber_piles.py
         - tests/dataset/test_k_folding.py

@@ -298,6 +298,21 @@ def test_varlen_extract_kinematics_in_float64(only_modalities: list[str] | None)
     torch.testing.assert_close(kin.energy[valid], expected["energy"][valid].double())
 
 
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("column", ["jet_pt", "jet_eta", "jet_phi", "jet_e"])
+def test_an_object_with_invalid_kinematics_has_no_pair_features(column: str, value: float) -> None:
+    model = _make_model()
+    batch = _make_varlen_batch(jet_lens=[3, 2], el_lens=[1, 0], mu_lens=[0, 2], seed=5)
+    expected = model(batch)["classification"]
+
+    batch.modalities["jets"].columns[column][0] = value
+    logits = model(batch)["classification"]
+
+    assert model._extract_kinematics([batch]).invalid.tolist() == [[True, False, False, False], [False] * 4]
+    assert torch.isfinite(logits).all()
+    torch.testing.assert_close(logits[1], expected[1])
+
+
 # ---------------------------------------------------------------------------
 # Pairwise bias (CPU-safe)
 # ---------------------------------------------------------------------------
