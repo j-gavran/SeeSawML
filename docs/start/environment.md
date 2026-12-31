@@ -33,6 +33,11 @@ These five variables must be set. The setup script does not stop when one of the
 | `ANALYSIS_COLUMNAR_DEV` |  | Path to a local [F9Columnar](https://gitlab.cern.ch/ijs-f9-ljubljana/F9Columnar) clone. Only needed for developing the columnar library. If unset, the version pinned in `pyproject.toml` is used. |
 | `ANALYSIS_PLUGIN_DIRS` |  | Space-separated paths of local SeeSawML plugin projects installed in editable mode without their dependencies on every setup. The `arc`, `condor` and `slurm` jobs install them too, so a job can load a checkpoint of a plugin model. |
 | `UV_CACHE_DIR` | uv default (`~/.cache/uv`) | Override the uv package cache location. Useful on shared clusters where the home directory has a small quota. |
+| `TRITON_CACHE_DIR` | `~/.triton/cache` | Cache of the compiled Triton kernels. Same advice as for `UV_CACHE_DIR`. |
+| `TORCHINDUCTOR_CACHE_DIR` | `torchinductor_<user>` in `TMPDIR` | Cache of `torch.compile`. In a directory that survives a reboot, the next start of the same model compiles faster. |
+| `TMPDIR` | `/tmp` | Directory for temporary files. Set it when `/tmp` is small or in memory. |
+| `OMP_NUM_THREADS` | number of CPU cores | CPU threads of one process. With `1`, as in the batch jobs, the data loading workers do not compete for the cores. |
+| `PYTORCH_CUDA_ALLOC_CONF` | unset | [Settings of the PyTorch memory allocator](https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-alloc-conf). `expandable_segments:True` helps against fragmented GPU memory. The batch jobs get the same value. |
 
 !!! tip "File staging on EOS"
     On lxplus or any system where data lives on EOS, set `ANALYSIS_ML_USE_TMP="1"`. The `TmpStager` will copy files to local `/tmp` before each job, which avoids repeated network round-trips and can cut I/O time significantly.
@@ -42,6 +47,19 @@ These five variables must be set. The setup script does not stop when one of the
 
 !!! note "Virtual environment location"
     It is strongly recommended to set `ANALYSIS_ML_VENV_PATH` to a directory with sufficient disk space. If it is not set, `uv` creates `.venv` inside the SeeSawML submodule directory, which may be inconvenient when the submodule is shared across projects.
+
+## A Project With Its Own Environment
+
+A project that has its own `pyproject.toml`, with SeeSawML among its dependencies, can let the setup script install that project instead. The [template repository](https://gitlab.cern.ch/ijs-f9-ljubljana/template-seesawml) is set up this way.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SEESAWML_PROJECT_DIR` | the SeeSawML directory | Directory of the `pyproject.toml` that `uv` installs. It must define the extra `torch-<variant>` for the `ANALYSIS_ML_TORCH` in use, such as `torch-cu132`. |
+| `SEESAWML_SYNC_GROUPS` | `dev docs` | Space-separated dependency groups to install. |
+| `SEESAWML_SYNC_EXTRAS` | `f9columnar` | Space-separated extras to install next to the PyTorch one. Not used when `ANALYSIS_COLUMNAR_DEV` is set. |
+| `SEESAWML_PLUGINS` | | Comma-separated modules that `seesawml` imports when it starts, to [register](../api/configuration/registry.md) your own models, tasks, processors or commands. |
+
+Set a list to `""` to install none of it, for example when your project has no group `docs`.
 
 ## Example Setup Script
 
