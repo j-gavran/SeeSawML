@@ -520,7 +520,7 @@ def _onnx_export_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             raise TypeError(f"Expected `model.model` to be an nn.Module backbone, got {type(backbone).__name__}.")
 
         model_conf = model.hparams.get("model_conf")
-        if model_conf is None or "embedders" not in model_conf:
+        if model_conf is None or model_conf.get("embedders", None) is None:
             raise RuntimeError("ONNX export requires `model.hparams.model_conf.embedders`.")
 
         embedders = cast(dict[str, dict[str, Any]], OmegaConf.to_container(model_conf.embedders, resolve=True))

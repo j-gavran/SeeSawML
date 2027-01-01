@@ -9,6 +9,7 @@ from lightning.pytorch.utilities.types import LRSchedulerTypeUnion, OptimizerLRS
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
 
+from seesawml.models.autoregressive.generation.codebook import add_codebook
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
@@ -442,6 +443,7 @@ def build_unified_module(
     add_mc_weight_yields(model_conf, dataset_conf)
     add_z_per_class(model_conf, dataset_conf)
     add_weight_bins(model_conf, dataset_conf)
+    add_codebook(model_conf, dataset_conf)
 
     # what a task falls back to when its own block does not set it
     shared: dict[str, Any] = {}

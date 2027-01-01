@@ -16,6 +16,7 @@ from seesawml.models.embeddings.config import (
 )
 from seesawml.models.embeddings.fourier import AngleEncodingLayer, FourierEncodingLayer
 from seesawml.models.embeddings.piecewise import build_piecewise_encoder
+from seesawml.utils.varlen_ops import varlen_seq_index
 
 
 def _sum_fields(encoded: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -484,7 +485,11 @@ class TokenConditioning(nn.Module):
         else:
             self.source_table = None
 
-    def forward(self, stream: VarlenTokenStream, source_name: str | None = None) -> VarlenTokenStream:
+    def forward(self, stream: VarlenTokenStream, source: str | torch.Tensor | None = None) -> VarlenTokenStream:
+        """Add the vectors to the tokens of a stream.
+
+        `source` is the name of the source of all events, or the id of the source of every event, `(B,)`.
+        """
         side = stream.side
 
         stream.tokens = stream.tokens + self.modality_table(stream.modality_ids)
@@ -494,13 +499,22 @@ class TokenConditioning(nn.Module):
         if self.source_table is None:
             return stream
 
-        if source_name is None or source_name not in self.source_ids:
-            raise KeyError(f"The model conditions on the sources {sorted(self.source_ids)}, got {source_name!r}.")
+        if isinstance(source, torch.Tensor):
+            vectors = self.source_table(source)  # (B, D)
+            event, _ = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
+            stream.tokens = stream.tokens + vectors[event]
+            if side is not None:
+                side.tokens = side.tokens + vectors.unsqueeze(1)
 
-        source = self.source_table.weight[self.source_ids[source_name]]  # (D,)
-        stream.tokens = stream.tokens + source
+            return stream
+
+        if source is None or source not in self.source_ids:
+            raise KeyError(f"The model conditions on the sources {sorted(self.source_ids)}, got {source!r}.")
+
+        vector = self.source_table.weight[self.source_ids[source]]  # (D,)
+        stream.tokens = stream.tokens + vector
         if side is not None:
-            side.tokens = side.tokens + source
+            side.tokens = side.tokens + vector
 
         return stream
 

@@ -236,7 +236,7 @@ A tag can only be used again after `seesawml arc clean <tag>`.
 
 ## Scalers and class weights
 
-`seesawml prepare` fits feature scalers, quantile bins and class weights and writes them under
+`seesawml prepare` fits feature scalers, quantile bins, class weights and the codebook of ART and writes them under
 `$ANALYSIS_ML_RESULTS_DIR`. Every job takes them along:
 
 ```shell

@@ -55,6 +55,10 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
+    if config.features_config.embedders is None:
+        logger.info("No `embedders` in the features config - no quantile bins to fit.")
+        return None
+
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
 
     extra_hash = get_hash_key(dataset_conf)

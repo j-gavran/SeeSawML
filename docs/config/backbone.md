@@ -46,7 +46,7 @@ Start a new run with the weights of another run's checkpoint. The model is built
 | `recompile_limit` | `8` | Maximum number of times recompilation is allowed. |
 
 !!! tip "Full graph and dynamic settings"
-    For `ParticleTransformer` and `DeepSets`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=true`. Both read packed objects. With `dynamic=false`, the model would compile again for every new batch size, up to the `recompile_limit`, so the builder overrides it with a warning. A training has a few sizes, but the batches of the plots can have any. A `DNN` reads flat fields only and takes the `compile_kwargs` as they are.
+    For `ParticleTransformer`, `ART` and `DeepSets`, set `compile_kwargs.fullgraph=true` and `compile_kwargs.dynamic=true`. They read packed objects. With `dynamic=false`, the model would compile again for every new batch size, up to the `recompile_limit`, so the builder overrides it with a warning. A training has a few sizes, but the batches of the plots can have any. A `DNN` reads flat fields only and takes the `compile_kwargs` as they are.
 
     The `triton` attention kernel is a custom op that stays inside the compiled graph, so `fullgraph=true` works with it and the whole step is one graph. Of the other backends only `math` does the same: for the rest the builder forces `fullgraph=false`.
 
@@ -129,11 +129,11 @@ A backbone, a task or a tracker of your own must leave these rows out of whateve
 | `drop_path_rates` | `null` | One drop probability for each layer, as a list. This list replaces the linear schedule of `drop_path_rate`. The number of values must be equal to `depth`. |
 | `first_attn_no_residual` | `false` | Remove residual on the first attention block. Can help with convergence at high depth. |
 | `gradient_checkpointing` | `false` | Recompute activations on backward pass (~30% overhead, ~60% memory saving). See [PyTorch checkpointing](https://docs.pytorch.org/docs/stable/checkpoint.html). |
-| `varlen_backend` | `triton` | Attention kernel of the `ParticleTransformer`. See [varlen_backend](#backboneattentionvarlen_backend). |
+| `varlen_backend` | `triton` | Attention kernel of `ParticleTransformer` and `ART`. See [varlen_backend](#backboneattentionvarlen_backend). |
 
 ### `backbone.attention.varlen_backend`
 
-The attention kernel of the `ParticleTransformer` encoder and of its cross-attention pool. The class-attention tail has its own [`varlen_backend`](features.md#class-attention-block). On CUDA exactly one kernel runs - there is no fallback and no auto-switching. Off CUDA, such as on a CPU or in the ONNX export, every backend runs the `math` kernel, as no other kernel runs there.
+The attention kernel of the encoder of `ParticleTransformer` and `ART`, and of their cross-attention pool. The class-attention tail has its own [`varlen_backend`](features.md#class-attention-block). On CUDA exactly one kernel runs - there is no fallback and no auto-switching. Off CUDA, such as on a CPU or in the ONNX export, every backend runs the `math` kernel, as no other kernel runs there.
 
 | Value | Kernel | Notes |
 |-------|--------|-------|
@@ -148,7 +148,7 @@ The attention kernel of the `ParticleTransformer` encoder and of its cross-atten
     `cudnn` hangs (it does not error) on nested jagged tensors with an RTX 4090. Verify it works on your torch and GPU combination before pinning it - a hung kernel freezes the training job silently.
 
 !!! note "The pairwise bias needs triton or math"
-    Every backend except `triton` and `math` is bias-free. A `ParticleTransformer` with `particle_attention` configured raises on CUDA unless `varlen_backend` is `triton` or `math`.
+    Every backend except `triton` and `math` is bias-free. A `ParticleTransformer` or an `ART` with `particle_attention` configured raises on CUDA unless `varlen_backend` is `triton` or `math`.
 
 ## `inference`
 

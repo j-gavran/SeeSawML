@@ -587,7 +587,7 @@ the config changes:
     ```
 
     Each fold trains on different events, so it needs scalers, quantile bins and weights of its own.
-    `scale`, `quantiles`, `weights`, `weights-2d` and `prepare` therefore run once for each fold and
+    `scale`, `quantiles`, `weights`, `weights-2d`, `codebook` and `prepare` therefore run once for each fold and
     write one set of files per fold, keyed by a hash that holds the fold.
 
     [`train-kfold`](../start/run.md#seesawml-train-kfold) trains every fold under its own run name.

@@ -312,6 +312,7 @@ def ensure_backbones_registered() -> None:
 
     from seesawml.models import dnn  # noqa: F401
     from seesawml.models.attention.particle_attention import particle_transformer  # noqa: F401
+    from seesawml.models.autoregressive import backbone  # noqa: F401
     from seesawml.models.sets import deep_sets  # noqa: F401
 
     _builtins_loaded["backbones"] = True

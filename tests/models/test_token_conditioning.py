@@ -41,6 +41,16 @@ def test_every_token_gets_its_modality_and_the_source_of_the_batch(source_name: 
     torch.testing.assert_close(after.side.tokens, expected)
 
 
+def test_every_event_can_have_its_own_source() -> None:
+    cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, source_ids=_SOURCE_IDS)
+    together = cond(_stream([3, 0, 2]), torch.tensor([1, 2, 2]))
+    first, second = cond(_stream([3, 0, 2]), "2L_Run2"), cond(_stream([3, 0, 2]), "2L_Run3")
+    torch.testing.assert_close(together.tokens, torch.cat([first.tokens[:3], second.tokens[3:]]))
+
+    assert together.side is not None and first.side is not None and second.side is not None
+    torch.testing.assert_close(together.side.tokens, torch.cat([first.side.tokens[:1], second.side.tokens[1:]]))
+
+
 @pytest.mark.parametrize("source_name", ["3L_Run2", None])
 def test_an_unknown_source_raises(source_name: str | None) -> None:
     cond = TokenConditioning(dim=8, n_modalities=4, n_sources=3, source_ids=_SOURCE_IDS)
