@@ -196,8 +196,39 @@ class TestVarlenAttentionEncoder:
         with pytest.raises(RuntimeError, match="2 entries but encoder has 3 layers"):
             enc(_make_stream([2]), bias=[random_pair_bias([2], 2)] * 2)
 
+    def test_causal_tokens_do_not_see_later_ones(self) -> None:
+        torch.manual_seed(0)
+        enc = VarlenAttentionEncoder(depth=2, **_block_kwargs()).to(DEVICE).eval()
+        stream = _make_stream([5, 3])
+        later = torch.tensor([False, False, False, True, True, False, True, True], device=DEVICE)
+        changed = replace(stream, tokens=torch.where(later[:, None], -stream.tokens, stream.tokens))
+
+        causal = enc(stream, causal=True).tokens
+        torch.testing.assert_close(enc(changed, causal=True).tokens[~later], causal[~later])
+        assert not torch.allclose(enc(changed).tokens[~later], enc(stream).tokens[~later])
+
+    def test_steps_give_the_causal_output(self) -> None:
+        """Also for an event that lacks some of the tokens, the first one included."""
+        torch.manual_seed(0)
+        kwargs = _block_kwargs(gated=True, qk_norm_type="RMSNorm", layer_scale_init=0.1)
+        enc = VarlenAttentionEncoder(depth=2, **kwargs).to(DEVICE).eval()
+        valid = torch.tensor([[True, True, True, True, True], [False, True, True, False, True]], device=DEVICE)
+        stream = _make_stream([5, 3])
+        tokens = torch.randn(2, 5, 32, device=DEVICE)
+        tokens[valid] = stream.tokens
+
+        caches = None
+        steps = []
+        for t in range(5):
+            out, caches = enc.step(tokens[:, t : t + 1], caches, valid[:, : t + 1])
+            steps.append(out)
+
+        want = enc(stream, causal=True).tokens
+        torch.testing.assert_close(torch.cat(steps, dim=1)[valid], want, atol=1e-5, rtol=1e-5)
+
+    @pytest.mark.parametrize("causal", [False, True])
     @pytest.mark.parametrize("compiled", [False, True])
-    def test_gradient_checkpointing_keeps_output_and_gradients(self, compiled: bool) -> None:
+    def test_gradient_checkpointing_keeps_output_and_gradients(self, compiled: bool, causal: bool) -> None:
         """Recomputing the activations, with their dropout, gives what a stored forward gives."""
         torch.manual_seed(0)
         enc = VarlenAttentionEncoder(depth=2, **_block_kwargs(attn_dropout=0.2, ff_dropout=0.2)).to(DEVICE).train()
@@ -212,7 +243,7 @@ class TestVarlenAttentionEncoder:
                 enc.compile(fullgraph=True)
 
             torch.manual_seed(1)
-            out = enc(stream, bias=bias).tokens
+            out = enc(stream, bias=bias, causal=causal).tokens
             results.append((out, *torch.autograd.grad(out.square().sum(), leaves)))
 
         for stored, recomputed in zip(*results, strict=True):

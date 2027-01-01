@@ -1,9 +1,13 @@
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from seesawml.models.attention.attend import PairBias, VarlenAttend
 from seesawml.models.components.norms import select_norm
 from seesawml.utils.varlen_ops import prepend_values_per_sample
+
+# keys and values of the tokens so far, `(B, H, t, D_head)` each
+KeyValueCache = tuple[torch.Tensor, torch.Tensor]
 
 
 class _AttentionBase(nn.Module):
@@ -94,6 +98,7 @@ class VarlenAttention(_AttentionBase):
         cu_seqlens: torch.Tensor,
         max_seqlen: int,
         bias: PairBias | None = None,
+        causal: bool = False,
     ) -> torch.Tensor:
         """Run self-attention within each sequence of the pack.
 
@@ -107,6 +112,8 @@ class VarlenAttention(_AttentionBase):
             Upper bound of the sequence lengths in `x`.
         bias : PairBias, optional
             Bias between the objects of each event, added to the attention logits. `None` adds no bias.
+        causal : bool, default False
+            Whether each token attends only to itself and the tokens before it in its sequence.
 
         Returns
         -------
@@ -120,10 +127,52 @@ class VarlenAttention(_AttentionBase):
         k, v = self.to_kv(x).chunk(2, dim=-1)
 
         q, k, v = (self._split_heads(t) for t in (q, k, v))
-        attn = self.attend(q, k, v, self.scale, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, bias=bias)
+        attn = self.attend(
+            q, k, v, self.scale, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, bias=bias, causal=causal
+        )
 
         out = self._merge_heads(attn)
         return self.to_out(self._gate(out, x))
+
+    def step(
+        self, x: torch.Tensor, cache: KeyValueCache | None, key_valid: torch.Tensor
+    ) -> tuple[torch.Tensor, KeyValueCache]:
+        """Run causal self-attention on the next token of every sequence.
+
+        Token after token this gives the output of a causal `forward` over the whole sequences, without dropout.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            The next token of each sequence, `(B, 1, D)`.
+        cache : KeyValueCache or None
+            Keys and values of the tokens before it. `None` for the first token.
+        key_valid : torch.Tensor
+            `(B, t + 1)` bool, which of the tokens up to this one each sequence has. The others are left out.
+
+        Returns
+        -------
+        tuple[torch.Tensor, KeyValueCache]
+            Attention output for the token, `(B, 1, D)`, and the cache with its key and value.
+        """
+        if self.pre_norm:
+            x = self.norm(x)
+
+        q = self.to_q(x)
+        k, v = self.to_kv(x).chunk(2, dim=-1)
+        q, k, v = (self._split_heads(t).transpose(1, 2) for t in (q, k, v))  # (B, H, 1, D_head)
+
+        if self.attend.qk_norm:
+            q, k = self.attend.q_norm(q), self.attend.k_norm(k)
+
+        if cache is not None:
+            k = torch.cat([cache[0], k], dim=2)
+            v = torch.cat([cache[1], v], dim=2)
+
+        attn = F.scaled_dot_product_attention(q, k, v, attn_mask=key_valid[:, None, None, :], scale=self.scale)
+
+        out = self._merge_heads(attn.transpose(1, 2))
+        return self.to_out(self._gate(out, x)), (k, v)
 
 
 class VarlenClassAttention(_AttentionBase):

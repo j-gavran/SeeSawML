@@ -5,7 +5,9 @@ export. So it must match a per-sample SDPA loop on every layout a pack can take.
 """
 
 from dataclasses import replace
+from pathlib import Path
 
+import onnxruntime as ort
 import pytest
 import torch
 import torch.nn.functional as F
@@ -80,6 +82,7 @@ def _per_sample_attention(
     cu_seqlens_q: torch.Tensor,
     cu_seqlens_k: torch.Tensor,
     bias: torch.Tensor | None,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Run SDPA on each sequence by itself, with zeros for a sequence without keys."""
     out = q * 0  # keeps the autograd graph when no sequence has keys
@@ -89,7 +92,12 @@ def _per_sample_attention(
         if stop_q == start_q or stop_k == start_k:
             continue
 
-        mask = None if bias is None else bias[b : b + 1, :, : stop_q - start_q, : stop_k - start_k]
+        mask = q.new_zeros(1, 1, stop_q - start_q, stop_k - start_k)
+        if bias is not None:
+            mask = mask + bias[b : b + 1, :, : stop_q - start_q, : stop_k - start_k]
+        if causal:
+            mask = mask.masked_fill(torch.ones_like(mask, dtype=torch.bool).triu(diagonal=1), float("-inf"))
+
         sample = F.scaled_dot_product_attention(
             q[start_q:stop_q].transpose(0, 1).unsqueeze(0),
             k[start_k:stop_k].transpose(0, 1).unsqueeze(0),
@@ -111,8 +119,11 @@ def _gradients(out: torch.Tensor, inputs: list[torch.Tensor], weight: torch.Tens
     return result
 
 
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize(("lengths_q", "lengths_k", "with_bias"), LAYOUTS, ids=LAYOUT_IDS)
-def test_math_kernel_matches_a_per_sample_loop(lengths_q: list[int], lengths_k: list[int], with_bias: bool) -> None:
+def test_math_kernel_matches_a_per_sample_loop(
+    lengths_q: list[int], lengths_k: list[int], with_bias: bool, causal: bool
+) -> None:
     """The output and the gradients equal SDPA run on each sequence alone, and stay finite."""
     q, k, v = _make_inputs(lengths_q, lengths_k)
     cu_q, cu_k = _cu_seqlens(lengths_q), _cu_seqlens(lengths_k)
@@ -123,14 +134,45 @@ def test_math_kernel_matches_a_per_sample_loop(lengths_q: list[int], lengths_k: 
         table = full_table(bias, lengths_q)
         inputs.append(bias.rows)
 
-    out = math_varlen_attention(q, k, v, cu_q, cu_k, max(lengths_q), max(lengths_k), DIM_HEAD**-0.5, bias=bias)
-    ref = _per_sample_attention(q, k, v, cu_q, cu_k, table)
+    sizes = (cu_q, cu_k, max(lengths_q), max(lengths_k), DIM_HEAD**-0.5)
+    out = math_varlen_attention(q, k, v, *sizes, bias=bias, causal=causal)
+    ref = _per_sample_attention(q, k, v, cu_q, cu_k, table, causal)
     torch.testing.assert_close(out, ref, atol=1e-12, rtol=0)
 
     weight = torch.randn_like(out)
     for grad, ref_grad in zip(_gradients(out, inputs, weight), _gradients(ref, inputs, weight), strict=True):
         assert torch.isfinite(grad).all()
         torch.testing.assert_close(grad, ref_grad, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("causal", [False, True])
+def test_exported_event_matches_a_per_sample_loop(tmp_path: Path, causal: bool) -> None:
+    """An export traces one event without padding, and its graph takes an event of another length."""
+
+    class Attend(torch.nn.Module):
+        def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            cu = _cu_seqlens([6])
+            return math_varlen_attention(q, k, v, cu, cu, 6, 6, DIM_HEAD**-0.5, causal=causal)
+
+    names = ["q", "k", "v"]
+    path = tmp_path / "attention.onnx"
+    torch.onnx.export(
+        Attend(),
+        _make_inputs([6], [6], torch.float32),
+        path,
+        input_names=names,
+        dynamic_axes={name: {0: "tokens"} for name in names},
+        opset_version=17,
+        dynamo=False,
+    )
+
+    q, k, v = _make_inputs([4], [4], torch.float32)
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    (out,) = session.run(None, {name: x.detach().numpy() for name, x in zip(names, (q, k, v), strict=True)})
+
+    cu = _cu_seqlens([4])
+    ref = _per_sample_attention(q, k, v, cu, cu, None, causal)
+    torch.testing.assert_close(torch.from_numpy(out), ref.detach(), atol=1e-5, rtol=1e-5)
 
 
 @pytest.mark.parametrize("backend", VARLEN_BACKENDS)
@@ -183,13 +225,8 @@ def test_math_kernel_compiles_in_one_graph() -> None:
         torch.testing.assert_close(compiled(x, cu, max(lengths), bias=bias), layer(x, cu, max(lengths), bias=bias))
 
 
-@pytest.mark.parametrize("cross", [False, True], ids=["self", "cross"])
-@pytest.mark.parametrize("backend", [name for name in VARLEN_BACKENDS if name != "cudnn"])
-def test_no_kernel_reads_the_padding_after_the_last_sequence(backend: str, cross: bool) -> None:
-    """A pack with rows after its last sequence gives the output and the gradients of the pack without them.
-
-    Without `cudnn`, which hangs or is missing on some GPUs.
-    """
+def _skip_if_missing(backend: str) -> None:
+    """Skip the test when the kernel cannot run here."""
     if backend != "math" and not torch.cuda.is_available():
         pytest.skip("the kernel requires CUDA")
     if backend == "kernels":
@@ -198,6 +235,35 @@ def test_no_kernel_reads_the_padding_after_the_last_sequence(backend: str, cross
         except Exception as err:  # noqa: BLE001 - hub unreachable or no matching build
             pytest.skip(f"kernels-community/flash-attn2 unavailable: {err}")
 
+
+@pytest.mark.parametrize("backend", ["kernels", "flash", "mem_efficient"])
+def test_every_kernel_without_a_bias_is_causal(backend: str) -> None:
+    """The output and the gradients equal a causal SDPA run on each sequence alone."""
+    _skip_if_missing(backend)
+    dtype, tolerance = (torch.float32, 1e-4) if backend == "mem_efficient" else (torch.bfloat16, 3e-2)
+    lengths = [5, 1, 70, 3]
+    inputs = _make_inputs(lengths, lengths, dtype, "cuda")
+    cu = _cu_seqlens(lengths, "cuda")
+
+    out = varlen_attention(*inputs, cu, cu, 70, 70, DIM_HEAD**-0.5, backend, causal=True).float()
+    q, k, v = (x.float() for x in inputs)
+    ref = _per_sample_attention(q, k, v, cu, cu, None, causal=True)
+    torch.testing.assert_close(out, ref, atol=tolerance, rtol=tolerance)
+
+    weight = torch.randn_like(ref)
+    grads, ref_grads = (_gradients(x, list(inputs), weight) for x in (out, ref))
+    for grad, ref_grad in zip(grads, ref_grads, strict=True):
+        torch.testing.assert_close(grad, ref_grad, atol=4 * tolerance, rtol=tolerance)
+
+
+@pytest.mark.parametrize("cross", [False, True], ids=["self", "cross"])
+@pytest.mark.parametrize("backend", [name for name in VARLEN_BACKENDS if name != "cudnn"])
+def test_no_kernel_reads_the_padding_after_the_last_sequence(backend: str, cross: bool) -> None:
+    """A pack with rows after its last sequence gives the output and the gradients of the pack without them.
+
+    Without `cudnn`, which hangs or is missing on some GPUs.
+    """
+    _skip_if_missing(backend)
     device = "cpu" if backend == "math" else "cuda"
     dtype = torch.float32 if backend in ("math", "mem_efficient") else torch.bfloat16
     lengths_k = [3, 1, 4]

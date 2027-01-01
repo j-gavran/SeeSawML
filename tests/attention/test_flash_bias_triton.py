@@ -44,6 +44,7 @@ def _reference(
     cu_k: torch.Tensor,
     bias: torch.Tensor | None,
     scale: float,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Per-sample dense softmax attention in fp32."""
     B = cu_q.shape[0] - 1
@@ -60,6 +61,8 @@ def _reference(
         logits = torch.einsum("qhd,khd->hqk", qb, kb) * scale
         if bias is not None:
             logits = logits + bias[b, :, : qe - qs, : ke - ks].float()
+        if causal:
+            logits = logits.masked_fill(torch.ones_like(logits, dtype=torch.bool).triu(diagonal=1), float("-inf"))
         attn = logits.softmax(dim=-1)
         outs.append(torch.einsum("hqk,khd->qhd", attn, vb))
     if not outs:
@@ -78,6 +81,7 @@ def _run_case(
     rtol: float,
     bias_dtype: torch.dtype | None = None,
     n_free: int = 1,
+    causal: bool = False,
 ) -> None:
     lens_k = lens_k if lens_k is not None else lens_q
     q, cu_q = _make_pack(lens_q, H, D, dtype, seed=0)
@@ -92,7 +96,7 @@ def _run_case(
 
     bias = random_pair_bias(lens_q, H, n_free, bias_dtype or dtype, DEV) if with_bias else None
 
-    out = flash_bias_varlen_attention(q, k, v, cu_q, cu_k, mq, mk, bias=bias, softmax_scale=scale)
+    out = flash_bias_varlen_attention(q, k, v, cu_q, cu_k, mq, mk, bias=bias, softmax_scale=scale, causal=causal)
     do = torch.randn_like(out)
     out.backward(do)
     grads = [t.grad for t in (q, k, v)] + ([bias.rows.grad] if bias is not None else [])
@@ -108,7 +112,7 @@ def _run_case(
         table = full_table(replace(bias, rows=rows_ref), lens_q)
         leaves.append(rows_ref)
 
-    ref = _reference(q_ref, k_ref, v_ref, cu_q, cu_k, table, scale)
+    ref = _reference(q_ref, k_ref, v_ref, cu_q, cu_k, table, scale, causal)
     ref.backward(do.float())
     ref_grads = [t.grad for t in leaves]
 
@@ -122,18 +126,20 @@ TINY = [3, 12, 1, 7, 9]  # physics-like ragged event sizes
 
 
 @requires_cuda
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("with_bias", [False, True])
-def test_self_attention_fp32(with_bias: bool) -> None:
-    _run_case(TINY, None, H=8, D=16, dtype=torch.float32, with_bias=with_bias, atol=1e-4, rtol=1e-4)
+def test_self_attention_fp32(with_bias: bool, causal: bool) -> None:
+    _run_case(TINY, None, H=8, D=16, dtype=torch.float32, with_bias=with_bias, atol=1e-4, rtol=1e-4, causal=causal)
 
 
 @requires_cuda
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize(
     "dtype,atol",
     [(torch.bfloat16, 3e-2), (torch.float16, 6e-3)],
 )
-def test_self_attention_half_precision(dtype: torch.dtype, atol: float) -> None:
-    _run_case(TINY, None, H=8, D=16, dtype=dtype, with_bias=True, atol=atol, rtol=atol)
+def test_self_attention_half_precision(dtype: torch.dtype, atol: float, causal: bool) -> None:
+    _run_case(TINY, None, H=8, D=16, dtype=dtype, with_bias=True, atol=atol, rtol=atol, causal=causal)
 
 
 @requires_cuda
@@ -151,8 +157,10 @@ def test_non_power_of_two_and_max_head_dims(head_dim: int) -> None:
 
 
 @requires_cuda
-def test_sequences_crossing_block_boundaries() -> None:
-    _run_case([130, 257, 64, 100], None, H=4, D=32, dtype=torch.float32, with_bias=True, atol=3e-4, rtol=3e-4)
+@pytest.mark.parametrize("causal", [False, True])
+def test_sequences_crossing_block_boundaries(causal: bool) -> None:
+    lens = [130, 257, 64, 100]
+    _run_case(lens, None, H=4, D=32, dtype=torch.float32, with_bias=True, atol=3e-4, rtol=3e-4, causal=causal)
 
 
 @requires_cuda
@@ -176,10 +184,21 @@ def test_single_token_events(n_free: int) -> None:
 
 
 @requires_cuda
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("n_free", [0, 1, 3])
-def test_events_without_tokens_or_objects(n_free: int) -> None:
-    lens = [0, 5, 1, 0, 9, 2, 0]
-    _run_case(lens, None, H=4, D=16, dtype=torch.float32, with_bias=True, atol=1e-4, rtol=1e-4, n_free=n_free)
+def test_events_without_tokens_or_objects(n_free: int, causal: bool) -> None:
+    _run_case(
+        [0, 5, 1, 0, 9, 2, 0],
+        None,
+        H=4,
+        D=16,
+        dtype=torch.float32,
+        with_bias=True,
+        atol=1e-4,
+        rtol=1e-4,
+        n_free=n_free,
+        causal=causal,
+    )
 
 
 @requires_cuda
@@ -304,23 +323,25 @@ def _model_layout_inputs(
 
 
 @requires_cuda
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("with_bias", [False, True])
-def test_custom_op_passes_opcheck(with_bias: bool) -> None:
+def test_custom_op_passes_opcheck(with_bias: bool, causal: bool) -> None:
     """Schema, fake tensor, autograd registration and AOT dispatch agree with the eager kernel."""
     lens = [3, 12, 1, 7]
     q, k, v, cu = _model_layout_inputs(lens, H=2, D=16)
     bias = random_pair_bias(lens, 2, device=DEV)
     pairs = (bias.rows, bias.starts, bias.slots) if with_bias else (None, None, None)
 
-    torch.library.opcheck(_flash_bias_varlen_fwd, (q, k, v, *pairs, cu, cu, max(lens), max(lens), 0.25))
+    torch.library.opcheck(_flash_bias_varlen_fwd, (q, k, v, *pairs, cu, cu, max(lens), max(lens), 0.25, causal))
 
 
 @requires_cuda
-def test_compiled_fullgraph_matches_eager() -> None:
+@pytest.mark.parametrize("causal", [False, True])
+def test_compiled_fullgraph_matches_eager(causal: bool) -> None:
     """`fullgraph=True` holds the kernel in one graph, reuses it across lengths, and matches eager forward and backward."""
 
     def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu: torch.Tensor, max_len: int, bias: PairBias):
-        return flash_bias_varlen_attention(q * 1.5, k, v, cu, cu, max_len, max_len, bias=bias)
+        return flash_bias_varlen_attention(q * 1.5, k, v, cu, cu, max_len, max_len, bias=bias, causal=causal)
 
     torch._dynamo.reset()
     compiled = torch.compile(attend, fullgraph=True, dynamic=True)

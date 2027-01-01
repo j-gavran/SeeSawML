@@ -1,12 +1,13 @@
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import cast
 
 import torch
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from seesawml.models.attention.attend import PairBias
-from seesawml.models.attention.layers import VarlenAttention, VarlenClassAttention
+from seesawml.models.attention.layers import KeyValueCache, VarlenAttention, VarlenClassAttention
 from seesawml.models.attention.residual_mods import DropPath, LayerScale
 from seesawml.models.components.ff_blocks import select_ff_block
 from seesawml.models.components.norms import select_norm
@@ -135,10 +136,20 @@ class VarlenAttentionBlock(_AttentionBlockBase):
     """Self-attention block on the main tokens of a stream."""
 
     _attention_cls = VarlenAttention
+    attn: VarlenAttention
 
-    def forward(self, stream: VarlenTokenStream, bias: PairBias | None = None) -> VarlenTokenStream:
-        attn_out = self.attn(stream.tokens, stream.cu_seqlens, stream.max_seqlen, bias=bias)
+    def forward(
+        self, stream: VarlenTokenStream, bias: PairBias | None = None, causal: bool = False
+    ) -> VarlenTokenStream:
+        attn_out = self.attn(stream.tokens, stream.cu_seqlens, stream.max_seqlen, bias=bias, causal=causal)
         return replace(stream, tokens=self._update_tokens(stream.tokens, attn_out, stream.cu_seqlens))
+
+    def step(
+        self, x: torch.Tensor, cache: KeyValueCache | None, key_valid: torch.Tensor
+    ) -> tuple[torch.Tensor, KeyValueCache]:
+        """Run the block on the next token of every sequence, see `VarlenAttention.step`."""
+        attn_out, cache = self.attn.step(x, cache, key_valid)
+        return self._update_tokens(x, attn_out), cache
 
 
 class VarlenAttentionEncoder(nn.Module):
@@ -206,6 +217,7 @@ class VarlenAttentionEncoder(nn.Module):
         self,
         stream: VarlenTokenStream,
         bias: PairBias | list[PairBias] | None = None,
+        causal: bool = False,
     ) -> VarlenTokenStream:
         per_layer_bias = self._resolve_bias_per_layer(bias)
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
@@ -213,11 +225,25 @@ class VarlenAttentionEncoder(nn.Module):
         stream = replace(stream, tokens=self.input_norm(stream.tokens))
         for layer, b in zip(self.layers, per_layer_bias, strict=True):
             if use_ckpt:
-                stream = checkpoint(layer, stream, b, use_reentrant=False)
+                stream = checkpoint(layer, stream, b, causal, use_reentrant=False)
             else:
-                stream = layer(stream, bias=b)
+                stream = layer(stream, bias=b, causal=causal)
 
         return stream
+
+    def step(
+        self, x: torch.Tensor, caches: list[KeyValueCache] | None, key_valid: torch.Tensor
+    ) -> tuple[torch.Tensor, list[KeyValueCache]]:
+        """Run all layers on the next token of every sequence, with a cache for each, see `VarlenAttention.step`."""
+        x = self.input_norm(x)
+
+        new_caches: list[KeyValueCache] = []
+        for i, layer in enumerate(self.layers):
+            old_cache = None if caches is None else caches[i]
+            x, new_cache = cast(VarlenAttentionBlock, layer).step(x, old_cache, key_valid)
+            new_caches.append(new_cache)
+
+        return x, new_caches
 
     def _resolve_bias_per_layer(self, bias: PairBias | list[PairBias] | None) -> list[PairBias | None]:
         """Broadcast a single bias to every layer or validate a per-layer list."""

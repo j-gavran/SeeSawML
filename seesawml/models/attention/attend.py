@@ -55,6 +55,7 @@ def kernels_varlen_attention(
     max_seqlen_q: int,
     max_seqlen_k: int,
     softmax_scale: float,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Packed varlen attention through the FlashAttention kernel.
 
@@ -79,6 +80,7 @@ def kernels_varlen_attention(
         max_seqlen_q,
         max_seqlen_k,
         softmax_scale=softmax_scale,
+        causal=causal,
     )
     return F.pad(out, (0, 0, 0, 0, 0, t_q - out.shape[0]))
 
@@ -94,6 +96,7 @@ def sdpa_varlen_attention(
     max_seqlen_k: int,
     softmax_scale: float,
     backend: str,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Packed varlen attention through one SDPA kernel.
 
@@ -120,7 +123,7 @@ def sdpa_varlen_attention(
     qn, kn, vn = qn.transpose(1, 2), kn.transpose(1, 2), vn.transpose(1, 2)
 
     with sdpa_kernel(backends=[_SDPA_VARLEN_BACKENDS[backend]]):
-        out = F.scaled_dot_product_attention(qn, kn, vn, scale=softmax_scale)
+        out = F.scaled_dot_product_attention(qn, kn, vn, is_causal=causal, scale=softmax_scale)
 
     out = out.transpose(1, 2).values()  # (T_q, H, D), without the filler
     return F.pad(out, (0, 0, 0, 0, 0, t_q - out.shape[0]))
@@ -201,6 +204,7 @@ def math_varlen_attention(
     max_seqlen_k: int,
     softmax_scale: float,
     bias: PairBias | None = None,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Packed attention in plain torch: pad each sequence, run SDPA with the `bias`, unpad."""
     if cu_seqlens_q.shape[0] == 2 and torch.jit.is_tracing():
@@ -210,6 +214,7 @@ def math_varlen_attention(
             k.transpose(0, 1).unsqueeze(0),
             v.transpose(0, 1).unsqueeze(0),
             attn_mask=bias.dense(bias.slots.unsqueeze(0)).to(q.dtype) if bias is not None else None,
+            is_causal=causal,
             scale=softmax_scale,
         )  # (1, H, T_q, D)
         return out[0].transpose(0, 1)
@@ -222,6 +227,8 @@ def math_varlen_attention(
     # the triton kernel, with finite gradients where masking every key would softmax to NaN
     keep = valid_k | ~valid_k.any(dim=1, keepdim=True)  # (B, L_k)
     mask = keep[:, None, None, :]  # (B, 1, 1, L_k)
+    if causal:
+        mask = mask & torch.ones(max_seqlen_q, max_seqlen_k, dtype=torch.bool, device=q.device).tril()
 
     attn_mask = mask
     if bias is not None:
@@ -252,11 +259,13 @@ def varlen_attention(
     softmax_scale: float,
     backend: str,
     bias: PairBias | None = None,
+    causal: bool = False,
 ) -> torch.Tensor:
     """Packed attention through the `backend` kernel, returns `(T_q, H, D)`.
 
     Off CUDA every backend runs the `math` kernel. Only the `triton` and `math` kernels take the
-    additive `bias` of a self-attention.
+    additive `bias` of a self-attention. In a `causal` self-attention every token attends only to
+    itself and the tokens before it in its sequence.
     """
     if backend == "math" or not q.is_cuda:
         return math_varlen_attention(
@@ -269,6 +278,7 @@ def varlen_attention(
             max_seqlen_k,
             softmax_scale,
             bias=bias,
+            causal=causal,
         )
 
     if backend == "triton":
@@ -285,6 +295,7 @@ def varlen_attention(
             max_seqlen_k,
             bias=bias,
             softmax_scale=softmax_scale,
+            causal=causal,
         )
 
     if bias is not None:
@@ -300,6 +311,7 @@ def varlen_attention(
             max_seqlen_q,
             max_seqlen_k,
             softmax_scale,
+            causal=causal,
         )
 
     return sdpa_varlen_attention(
@@ -312,6 +324,7 @@ def varlen_attention(
         max_seqlen_k,
         softmax_scale,
         backend,
+        causal=causal,
     )
 
 
@@ -550,11 +563,13 @@ class VarlenAttend(nn.Module):
         max_seqlen_q: int,
         max_seqlen_k: int,
         bias: PairBias | None = None,
+        causal: bool = False,
     ) -> torch.Tensor:
         """`q`: `(T_q, H, D_head)` and `k`, `v`: `(T_k, H, D_head)`, equal packs in self-attention.
 
-        `bias` is an optional additive bias of the attention logits, in self-attention only (the `triton`
-        and `math` kernels only).
+        `bias` is an optional additive bias of the attention logits (the `triton` and `math` kernels only).
+        With `causal` every token attends only to itself and the tokens before it. Both are for
+        self-attention only.
         """
         if self.qk_norm:
             q, k = self.q_norm(q), self.k_norm(k)
@@ -570,6 +585,7 @@ class VarlenAttend(nn.Module):
             scale,
             self.varlen_backend,
             bias=bias,
+            causal=causal,
         )
 
         if self.dropout_p > 0.0:
