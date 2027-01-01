@@ -78,6 +78,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         merge=resolve_merge_source_ids(args, sources_yaml),  # type: ignore[arg-type]
     )
     log_group_summary(groups, action="quantiles")
+    source_confs = {source.name: source for source in dataset_conf.sources}
 
     for group in groups:
         primary = group[0]
@@ -92,6 +93,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             continue
 
         quantile_bins = int(fs.quantile_bins)
+        n_max = source_confs[primary.name].feature_scaling.get("quantiles_n_max", None)
         save_path = fs.save_path
         if save_path is None:
             save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
@@ -114,15 +116,18 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             progress = get_batch_progress()
             progress.start()
             bar = progress.add_task(f"Quantiles ({src.name})", total=None)
+            n_seen = 0
 
             for batch in dl:
                 mods_dict, _ = batch
+                n_events = 0
 
                 for modality, fields in targets.items():
                     if modality not in mods_dict:
                         continue
 
-                    cols, _, _ = mods_dict[modality]
+                    cols, layout, _ = mods_dict[modality]
+                    cu_seqlens = layout.get("cu_seqlens", None)  # (B + 1,), None for one value per event
 
                     for field in fields:
                         tensor = cols.get(field, None)
@@ -132,12 +137,14 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                         if tensor.dim() != 1:
                             raise ValueError(f"{modality}.{field} is not packed, set `layout: varlen` in the collate.")
 
+                        n_events = len(tensor) if cu_seqlens is None else len(cu_seqlens) - 1
+
                         x = tensor.numpy()
                         x = x[np.isfinite(x)]
                         if x.size == 0:
                             continue
 
-                        digest = digests.setdefault(modality, {}).setdefault(field, TDigest())
+                        digest = digests.setdefault(modality, {}).setdefault(field, TDigest(compression=1000))
                         if x.size == 1:
                             # pytdigest bug: float() fails for 1-element arrays in numpy 2.x.
                             digest.update(x.item())
@@ -146,7 +153,12 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
 
                 progress.update(bar, advance=1)
 
+                n_seen += n_events
+                if n_max is not None and n_seen >= int(n_max):
+                    break
+
             progress.stop()
+            logger.info(f"Source {src.name!r}: read {n_seen:,} events for the quantiles.")
 
         # `quantile_clip = (lo, hi)` ignores the bottom `lo` and top `1-hi` of the data
         qc_lo, qc_hi = fs.quantile_clip

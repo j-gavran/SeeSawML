@@ -353,7 +353,7 @@ def test_significance_excludes_classes_outside_configured_group(tracker_cls) -> 
     assert np.array_equal(with_other_binned.background_yields, baseline_binned.background_yields)
 
 
-def test_background_rejection_tracker_emits_rej_only() -> None:
+def test_background_rejection_tracker_emits_rej_and_auc_only() -> None:
     torch.manual_seed(0)
     t = BackgroundRejectionTrackerTask(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
     t.reset()
@@ -362,9 +362,33 @@ def test_background_rejection_tracker_emits_rej_only() -> None:
 
     metrics = t.compute()
     assert metrics
-    assert all(k.startswith("rej_eff") and k.endswith("_grp") for k in metrics)
+    assert all(k.startswith(("rej_eff", "auc_")) and k.endswith("_grp") for k in metrics)
     assert all(torch.isfinite(v) for v in metrics.values())
     assert not any(k.startswith("integrated_") for k in metrics)
+
+
+@pytest.mark.parametrize(
+    "tracker_cls, key",
+    [(BackgroundRejectionTrackerTask, "auc_grp"), (PerSourceBackgroundRejectionTrackerTask, "auc_grp_source_0")],
+)
+def test_background_rejection_auc_matches_sklearn(
+    tracker_cls: type[BackgroundRejectionTrackerTask] | type[PerSourceBackgroundRejectionTrackerTask], key: str
+) -> None:
+    """The area under the rejection ROC is the AUC of `p_S / (p_S + p_B)`, ties included."""
+    torch.manual_seed(0)
+    n = 2000
+    y = torch.randint(0, 3, (n,), dtype=torch.long)
+    logits = torch.randn(n, 3)
+    logits[y == 0, 0] += 1.0
+    logits[:100] = logits[:1]  # a run of equal scores
+    t = tracker_cls(signal_groups=_SIG_GROUPS, classes=_SIG_CLASSES, plot=False)
+    t.reset()
+    t.update(logits, make_view(y=y))
+
+    probs = torch.softmax(logits, dim=-1).numpy()
+    score = probs[:, 0] / (probs[:, 0] + probs[:, 1] + probs[:, 2])
+    expected = roc_auc_score((y == 0).numpy(), score)
+    assert float(t.compute()[key]) == pytest.approx(expected, abs=1e-6)
 
 
 def test_background_rejection_fractional_working_point_label() -> None:
@@ -376,7 +400,7 @@ def test_background_rejection_fractional_working_point_label() -> None:
     t.reset()
     t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
-    assert set(t.compute()) == {"rej_eff99_grp", "rej_eff99p5_grp"}
+    assert set(t.compute()) == {"rej_eff99_grp", "rej_eff99p5_grp", "auc_grp"}
 
 
 def test_multiclass_auroc_ovo_matches_sklearn() -> None:
@@ -464,7 +488,7 @@ def test_background_rejection_default_working_points() -> None:
     t.reset()
     t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
-    assert set(t.compute()) == {"rej_eff30_grp", "rej_eff50_grp", "rej_eff70_grp", "rej_eff85_grp"}
+    assert set(t.compute()) == {"rej_eff30_grp", "rej_eff50_grp", "rej_eff70_grp", "rej_eff85_grp", "auc_grp"}
 
 
 @pytest.mark.parametrize(
@@ -487,7 +511,8 @@ def test_background_rejection_custom_working_points(
     t.update(torch.randn(256, 3), make_view(y=torch.randint(0, 3, (256,), dtype=torch.long)))
 
     metrics = t.compute()
-    assert set(metrics) == {f"rej_eff50_{suffix}", f"rej_eff77_{suffix}", f"rej_eff99_{suffix}"}
+    expected = {f"rej_eff50_{suffix}", f"rej_eff77_{suffix}", f"rej_eff99_{suffix}", f"auc_{suffix}"}
+    assert set(metrics) == expected
     assert all(torch.isfinite(v) for v in metrics.values())
 
 

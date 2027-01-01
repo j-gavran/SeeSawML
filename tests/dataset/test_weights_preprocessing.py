@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import dill
+import numpy as np
 import pytest
 import torch
 from omegaconf import OmegaConf
@@ -97,6 +98,18 @@ def test_singleton_quantiles_are_the_weight(monkeypatch: pytest.MonkeyPatch) -> 
     digests = weights_module._accumulate_per_source(source, builder).w_digests
 
     assert weights_module.calculate_w_quantiles(digests, 2) == {1: [-7.5, -7.5]}
+
+
+def test_the_quantiles_split_the_weights_evenly(monkeypatch: pytest.MonkeyPatch) -> None:
+    _disable_progress(monkeypatch)
+    event_weights = np.random.default_rng(0).exponential(size=20_000)
+    builder: Any = _Builder({"sample": [_batch([0] * len(event_weights), event_weights.tolist())]})
+
+    digests = weights_module._accumulate_per_source(_source("sample"), builder).w_digests
+    quantiles = weights_module.calculate_w_quantiles(digests, 65)[0]
+
+    share = np.histogram(event_weights, quantiles)[0] / len(event_weights)
+    np.testing.assert_allclose(share, 1 / 64, rtol=0.1)
 
 
 def test_digest_combines_batches_and_sources(monkeypatch: pytest.MonkeyPatch) -> None:

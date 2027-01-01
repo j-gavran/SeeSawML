@@ -211,9 +211,11 @@ def test_max_epochs_caps_every_trial(monkeypatch: pytest.MonkeyPatch) -> None:
 
     cfg = _cfg(n_trials=2)
     cfg.tune_config.max_epochs = 4
+    cfg.training_config.training.max_epochs = None  # resolved, as in a batch job
     _tune_run(cfg, argparse.Namespace())
 
     assert [trial_cfg.training_config.training.epochs for trial_cfg in seen] == [4, 4]
+    assert [trial_cfg.training_config.training.max_epochs for trial_cfg in seen] == [4, 4]
 
 
 def test_without_max_epochs_the_schedule_is_untouched(monkeypatch: pytest.MonkeyPatch) -> None:

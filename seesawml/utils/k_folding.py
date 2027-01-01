@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import functools
+import multiprocessing
 import os
 from dataclasses import dataclass
 
@@ -10,6 +11,8 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 
 from seesawml.commands import RunFn
 from seesawml.utils.logging import logger
+
+_PRELOAD = ["__main__", "f9columnar.ml.sources", "seesawml.preprocessing.source_processors"]
 
 
 @dataclass
@@ -254,6 +257,8 @@ def per_fold(run: RunFn) -> RunFn:
 
     @functools.wraps(run)
     def run_every_fold(cfg: DictConfig, args: argparse.Namespace) -> None:
+        multiprocessing.get_context("forkserver").set_forkserver_preload(_PRELOAD)
+
         dataset_config = cfg.get("dataset_config", None)
         folding = None if dataset_config is None else KFolding.from_config(dataset_config)
 

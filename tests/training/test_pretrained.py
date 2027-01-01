@@ -2,6 +2,7 @@
 
 import copy
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,12 @@ from f9columnar.ml.scalers import CategoricalFeatureScaler
 from f9columnar.utils.helpers import dump_pickle
 from omegaconf import OmegaConf
 from seesawml.configuration import Configuration
+from seesawml.inference.topk_model_average import CheckpointEnsemble
 from seesawml.models.attention.particle_attention.pairwise_features import PairwiseFeaturesEmbedder
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.scaler import get_quantile_bins_path
 from seesawml.training.pretrained import EmbedderMap, PretrainedCheckpoint, PretrainedConfig
+from seesawml.training.train import load_checkpoint
 from seesawml.training.unified import UnifiedLightningModule, build_unified_module
 from seesawml.utils.helpers import get_hash_key
 
@@ -771,3 +774,25 @@ def test_zero_init_head_makes_the_pair_bias_silent(sources_cfg: dict) -> None:
     default_head = default_embedder.head_projs[0]
     assert isinstance(default_head, torch.nn.Linear)
     assert not torch.all(default_head.weight == 0.0)
+
+
+@pytest.mark.parametrize("is_ensemble", [False, True])
+def test_a_checkpoint_that_lacks_a_weight_does_not_load(sources_cfg: dict, tmp_path: Path, is_ensemble: bool) -> None:
+    """A network whose code has gained a weight since its training is refused, not run with that weight untrained."""
+    module = _build(sources_cfg, _config(), seed=0)
+    extra: dict[str, Any] = {}
+    module.on_save_checkpoint(extra)
+    state = module.state_dict()
+    if is_ensemble:
+        state = CheckpointEnsemble([module.model]).state_dict()
+        extra["ensemble"] = {"mode": "mean_prob", "members": ["whole.ckpt"]}
+
+    loaded = load_checkpoint(_save(module, tmp_path / "whole.ckpt", {**extra, "state_dict": state}))
+    loaded_state = loaded.model.state_dict() if is_ensemble else loaded.state_dict()
+    key = next(key for key in state if "main_encoder" in key)
+    assert torch.equal(loaded_state[key], state[key])
+
+    del state[key]
+    path = _save(module, tmp_path / "old.ckpt", {**extra, "state_dict": state})
+    with pytest.raises(RuntimeError, match=re.escape(key)):
+        load_checkpoint(path)

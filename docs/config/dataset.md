@@ -472,6 +472,7 @@ Computes one common set of jet and constituent branches, the `JetFeaturesLayout`
 | `quantile_bins` | `null` | Number of quantile bins of the `quantile_piecewise` transform. `seesawml quantiles` stops with an error when this key is not set. |
 | `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
 | `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
+| `quantiles_n_max` | `null` | Number of events of every source to fit the quantiles on, in whole batches. `null` uses all. The first events must be a random sample of the source, as in the mixed piles of `seesawml convert`. With fewer events, the outermost edges lie closer together. |
 | `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
 | `scaler_params` | `{}` | Extra keyword arguments given to the scaler. |
 

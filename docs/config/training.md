@@ -4,11 +4,12 @@
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `epochs` | `null` | The value that `max_epochs` interpolates. `seesawml tune` sets it to the epochs of a trial. |
+| `epochs` | `null` | The value that `max_epochs` interpolates. `seesawml tune` sets both to the epochs of a trial. |
 | `max_epochs` | `null` | Maximum number of training epochs. An epoch is one pass over the training events. `null` is unbounded, see [Unbounded runs](#unbounded-runs). Normally interpolated from `epochs`. |
 | `max_steps` | `-1` | Absolute global-step budget. `-1` is unbounded. Global steps are restored on resume, so a run that continues from step $N$ needs `max_steps` counted from 0, not from $N$. |
 | `max_time` | `null` | Wall-clock budget as `"DD:HH:MM:SS"`. The run stops and writes a checkpoint instead of being killed mid-write when the job runs out of time. |
-| `early_stop_patience` | `null` | Stop training if `monitor` does not improve for this many validations. `null` disables early stopping entirely, which is what an unbounded run wants. |
+| `early_stop_patience` | `null` | Stop training if `monitor` does not improve for this many validations. `null` disables early stopping, for example when the cooldown of [`lr_plateau`](#traininglr_plateau) ends the run. |
+| `early_stop_min_delta` | `0.0` | How much `monitor` has to improve to count as an improvement, as an absolute difference. `0.0` counts every improvement. |
 | `lr_plateau` | `null` | Watch the monitored metric and lower the learning rate when it stalls. See [`training.lr_plateau`](#traininglr_plateau). |
 | `monitor` | `val_metrics/loss` | Metric to monitor for early stopping and checkpoint selection. |
 | `monitor_mode` | `min` | `min` or `max`. |
@@ -33,7 +34,10 @@ Set `epochs: null` for that. Two things follow from it:
 
 - `max_epochs: null` becomes Lightning's `-1` (no limit).
 - `early_stop_patience: null` removes the `EarlyStopping` callback, which can stop the
-  run before the learning rate is annealed.
+  run before the learning rate is annealed. Set a number only for a run that is never
+  annealed, such as one at a constant learning rate with an [EMA](#trainingema). It then
+  ends after that many validations in a row without an improvement of more than
+  `early_stop_min_delta`.
 
 The run still validates at the end of each epoch. To validate and to write the checkpoints more often, set
 [`experiment_config.val_check_interval`](../start/config_yaml.md#experiment_config-reference) to a number of steps.

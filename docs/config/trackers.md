@@ -119,7 +119,7 @@ These keys apply to every tracker entry.
 | `PerSourceMulticlassConfusionMatrix` | [`PerSourceMulticlassConfusionMatrixTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceMulticlassConfusionMatrixTrackerTask) | Per-source multiclass confusion matrix (unweighted + weighted). |
 | `Significance` | [`SignificanceTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.SignificanceTrackerTask) | Binned Asimov $Z$ per signal group, with minimum-statistics rebinning. |
 | `PerSourceSignificance` | [`PerSourceSignificanceTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceSignificanceTrackerTask) | Same as `Significance`, broken down by source name. |
-| `BackgroundRejection` | [`BackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.BackgroundRejectionTrackerTask) | Background rejection at fixed signal efficiency per signal group. |
+| `BackgroundRejection` | [`BackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.BackgroundRejectionTrackerTask) | Background rejection at fixed signal efficiency, and the area under the same ROC curve, per signal group. |
 | `PerSourceBackgroundRejection` | [`PerSourceBackgroundRejectionTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.PerSourceBackgroundRejectionTrackerTask) | Same as `BackgroundRejection`, broken down by source name. |
 | `GroupedMulticlassScores` | [`GroupedMulticlassScoresTrackerTask`](../api/monitoring/tracker_tasks/#seesawml.monitoring.tracker_tasks.GroupedMulticlassScoresTrackerTask) | Multiclass score / discriminant / OVR plots for user-defined class groups. Plot-only, emits no scalars. |
 | `LogRatioLinearity` | [`LogRatioLinearityTrackerTask`](../api/monitoring/weight_regression_trackers/#seesawml.monitoring.weight_regression_trackers.LogRatioLinearityTrackerTask) | Checks that the classifier, corrected or alone, learned $D = \log p_S/p_B$: $\log(S/B)$ in bins of $D$ is a line with slope 1. Per source and signal group, see [Log-Ratio Tests](#log-ratio-tests). |
@@ -132,7 +132,7 @@ These keys apply to every tracker entry.
 !!! note "Signal-efficiency working points"
     `BackgroundRejection` and `PerSourceBackgroundRejection` report how strongly the model rejects the background at a signal efficiency you fix in advance. Set the points with `working_points`, as a list of fractions between 0 and 1. Leave the key out to keep the default `[0.3, 0.5, 0.7, 0.85]`.
 
-    Each point becomes one scalar named `rej_eff<percent>_<group>`, so `working_points: [0.5, 0.995]` logs `rej_eff50_<group>` and `rej_eff99p5_<group>`.
+    Each point becomes one scalar named `rej_eff<percent>_<group>`, so `working_points: [0.5, 0.995]` logs `rej_eff50_<group>` and `rej_eff99p5_<group>`. The area under the same ROC curve is logged as `auc_<group>`.
 
     The rejection ROC uses the two-class score `p_S / (p_S + p_B)` from the ParT paper ([arXiv:2202.03772](https://arxiv.org/abs/2202.03772)). Classes outside the group do not enter the score.
 

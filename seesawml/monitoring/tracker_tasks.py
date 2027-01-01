@@ -1300,7 +1300,7 @@ class PerSourceSignificanceTrackerTask(TrackerTask):
 
 @register_tracker
 class BackgroundRejectionTrackerTask(TrackerTask):
-    """Background rejection at fixed signal efficiency, per signal group.
+    """Background rejection at fixed signal efficiency, and the area under the same ROC curve, per signal group.
 
     With `weighted: true` every event counts with its MC weight `w`, signed weights included.
     With `remove_priors` the scores are the composed posterior without the class yields, `Y_k` the
@@ -1395,6 +1395,9 @@ class BackgroundRejectionTrackerTask(TrackerTask):
             for eff, value in rej.items():
                 out[f"rej_eff{_working_point_label(eff)}_{group_name}"] = torch.tensor(value)
 
+            if fpr.size:
+                out[f"auc_{group_name}"] = torch.tensor(float(np.trapezoid(tpr, fpr)))
+
             self._cached[group_name] = (fpr, tpr)
 
         return out
@@ -1415,7 +1418,7 @@ class BackgroundRejectionTrackerTask(TrackerTask):
 
 @register_tracker
 class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
-    """Background rejection at fixed signal efficiency, computed per source name.
+    """Background rejection at fixed signal efficiency, and the area under the same ROC curve, per source name.
 
     With `weighted: true` every event counts with its MC weight `w`, signed weights included. With
     `remove_priors` each source removes its own class yields from the composed posterior.
@@ -1517,6 +1520,9 @@ class PerSourceBackgroundRejectionTrackerTask(TrackerTask):
 
                 for eff, value in rej.items():
                     out[f"rej_eff{_working_point_label(eff)}_{group_name}_{label}"] = torch.tensor(value)
+
+                if fpr.size:
+                    out[f"auc_{group_name}_{label}"] = torch.tensor(float(np.trapezoid(tpr, fpr)))
 
                 per_group[group_name] = (fpr, tpr)
 

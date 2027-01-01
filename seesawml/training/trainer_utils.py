@@ -148,7 +148,13 @@ def get_callbacks(
     if early_stop_patience is None:
         logger.info("early_stop_patience is null: early stopping disabled.")
     else:
-        early_stopping.append(EarlyStopping(monitor=monitor, mode=monitor_mode, patience=int(early_stop_patience)))
+        min_delta = float(training_conf.get("early_stop_min_delta", 0.0))
+        if min_delta < 0.0:
+            raise ValueError(f"early_stop_min_delta must be >= 0, got {min_delta}.")
+
+        early_stopping.append(
+            EarlyStopping(monitor=monitor, mode=monitor_mode, patience=int(early_stop_patience), min_delta=min_delta)
+        )
 
     callbacks: list[L.Callback] = [
         DataModuleEpochHooks(),  # make sure set epoch hooks run

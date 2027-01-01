@@ -90,7 +90,7 @@ def _accumulate_per_source(
             sum_w2_dct[label_int] = sum_w2_dct.get(label_int, 0.0) + float((w_label**2).sum().item())
 
             if track_digests:
-                digest = w_digests_dct.setdefault(label_int, TDigest())
+                digest = w_digests_dct.setdefault(label_int, TDigest(compression=1000))
                 w_np = w_label.numpy()
                 if w_np.size == 1:
                     # pytdigest bug: float() fails for 1-element arrays in numpy 2.x.

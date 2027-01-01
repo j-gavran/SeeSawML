@@ -1,8 +1,9 @@
 import argparse
+import importlib
 
 import pytest
 from omegaconf import OmegaConf
-from seesawml.utils.k_folding import KFolding, KFoldingManager, parse_folds, per_fold
+from seesawml.utils.k_folding import _PRELOAD, KFolding, KFoldingManager, parse_folds, per_fold
 
 
 def _dataset_config(**k_folding):
@@ -291,6 +292,12 @@ class TestPerFold:
 
         with pytest.raises(ValueError, match="no fold"):
             run(self._cfg(current_fold=0, n_folds=5), argparse.Namespace(folds=","))
+
+
+def test_the_preloaded_modules_exist():
+    """The fork server skips a module that it cannot import without a word, and every process then imports it."""
+    for name in _PRELOAD:
+        importlib.import_module(name)
 
 
 def test_parse_folds_without_a_value_gives_every_fold():

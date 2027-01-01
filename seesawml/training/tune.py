@@ -40,6 +40,7 @@ def _trial_config(cfg: DictConfig, base_run_name: str, trial_number: int) -> Dic
         max_epochs = trial_cfg.tune_config.get("max_epochs", None)
         if max_epochs is not None:
             trial_cfg.training_config.training.epochs = int(max_epochs)
+            trial_cfg.training_config.training.max_epochs = int(max_epochs)
 
     return trial_cfg
 

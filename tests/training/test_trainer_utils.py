@@ -5,10 +5,11 @@ from unittest.mock import MagicMock
 import lightning as L
 import pytest
 import torch
+from lightning.pytorch.callbacks.early_stopping import EarlyStopping
 from lightning.pytorch.loops.training_epoch_loop import _TrainingEpochLoop
 from omegaconf import DictConfig, OmegaConf
 from seesawml.training import trainer_utils
-from seesawml.training.trainer_utils import get_trainer
+from seesawml.training.trainer_utils import get_callbacks, get_trainer
 from torch.utils.data import DataLoader, IterableDataset
 
 
@@ -132,3 +133,33 @@ def test_the_ranks_ask_for_a_sigterm_only_at_logged_steps(monkeypatch: pytest.Mo
     _fit(val_check_interval=None, log_every_n_steps=5)
 
     assert asked == [0, 5, 10]
+
+
+class _StallingLoss(_Module):
+    """Log a validation loss that falls by 1e-3 in each of the first 3 validations, then by 1e-5 in each."""
+
+    def validation_step(self, batch: torch.Tensor, batch_idx: int) -> None:
+        n = len(self.validations)  # `on_validation_start` already counted this validation
+        self.log("val_metrics/loss", 1.0 - 1e-3 * min(n, 3) - 1e-5 * max(n - 3, 0))
+
+
+def test_early_stopping_ends_an_unbounded_run_after_patience_stalls() -> None:
+    """A fall smaller than `early_stop_min_delta` is a stall, `early_stop_patience` of them in a row end the run."""
+    training_conf = OmegaConf.create({"early_stop_patience": 2, "early_stop_min_delta": 1e-4})
+    callbacks = get_callbacks(training_conf, "checkpoints", "run")
+    stopping = [callback for callback in callbacks if isinstance(callback, EarlyStopping)]
+
+    # `max_steps` only keeps a broken stop from running forever
+    unbounded = OmegaConf.create({"max_epochs": None, "max_steps": 50})
+    trainer = get_trainer(_experiment(3), unbounded, experiment_logger=False, callbacks=stopping)  # type: ignore[arg-type]
+    module = _StallingLoss()
+    trainer.fit(module, DataLoader(_Batches(7), batch_size=None), DataLoader(_Batches(2), batch_size=None))
+
+    # three improvements, then two stalls
+    assert len(module.validations) == 5
+
+
+def test_early_stop_min_delta_must_not_be_negative() -> None:
+    training_conf = OmegaConf.create({"early_stop_patience": 2, "early_stop_min_delta": -1e-4})
+    with pytest.raises(ValueError, match="early_stop_min_delta"):
+        get_callbacks(training_conf, "checkpoints", "run")

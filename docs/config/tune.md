@@ -22,7 +22,7 @@ Every other command ignores the group, so one entry point serves both a plain `t
 | `storage` | required (may be `null`) | Where optuna keeps the trials, usually a `sqlite:///<file>.db`. The directory is created if it does not exist. `null` keeps the study in memory, so it is lost when the command exits. |
 | `monitor` | required | The metric a trial reports. The best value a monitored checkpoint saw during that run, which is the same signal `training_config.training.monitor` watches. |
 | `direction` | `minimize` | `minimize` for a loss, `maximize` for an accuracy or an AUC. |
-| `max_epochs` | `null` | Epochs of one trial. It overrides `training_config.training.epochs` for the study only, so the model you train afterwards keeps its own schedule. `null` leaves the schedule alone. |
+| `max_epochs` | `null` | Epochs of one trial. It overrides `epochs` and `max_epochs` of `training_config.training` for the study only, so the model you train afterwards keeps its own schedule. `null` leaves the schedule alone. |
 | `sampler` | `TPESampler` | Any class of `optuna.samplers`. `TPESampler` learns from the trials so far, `RandomSampler` is a plain scan. |
 | `pruner` | `null` | Any class of `optuna.pruners`, for example `MedianPruner` to stop a trial whose score trails the trials before it. `null` runs every trial to the end. |
 | `n_trials` | required | How many trials this process runs. |

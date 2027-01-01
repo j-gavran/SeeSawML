@@ -146,9 +146,12 @@ def load_checkpoint(
         return model
 
     state_dict = blob.get("state_dict", blob)
-    # Non-persistent tracker buffers are rebuilt at construction and are absent from the
-    # checkpoint, so load non-strictly to ignore them.
-    model.load_state_dict(state_dict, strict=False)
+
+    missing_keys = model.load_state_dict(state_dict, strict=False).missing_keys
+    missing = [key for key in missing_keys if key.startswith("model.")]
+    if missing:
+        raise RuntimeError(f"Checkpoint {ckpt_path} lacks the weights {missing}.")
+
     model.eval()
 
     return model

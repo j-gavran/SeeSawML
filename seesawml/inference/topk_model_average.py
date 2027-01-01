@@ -98,9 +98,11 @@ class CheckpointEnsemble(nn.Module):
             models.append(lmodule.model)
 
         ensemble = cls(models, mode=str(meta["mode"]))
-        # non-persistent tracker/scaler buffers are rebuilt at construction and
-        # absent from the checkpoint, mirror `load_checkpoint` and load non-strictly
-        ensemble.load_state_dict(blob["state_dict"], strict=False)
+
+        missing = ensemble.load_state_dict(blob["state_dict"], strict=False).missing_keys
+        if missing:
+            raise RuntimeError(f"Checkpoint {ckpt_path} lacks the weights {missing}.")
+
         ensemble.eval()
 
         logger.info(f"Loaded {len(models)}-member {meta['mode']} ensemble from {ckpt_path}.")
