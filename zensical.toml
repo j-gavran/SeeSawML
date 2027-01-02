@@ -43,9 +43,9 @@ nav = [
         { Architecture = "models/particle_transformer.md" },
         { Configuration = "config/particle_transformer.md" },
       ] },
-      { ART = [
-        { Architecture = "models/art.md" },
-        { Configuration = "config/art.md" },
+      { "Tokenized Particle Transformer" = [
+        { Architecture = "models/tokenized_particle_transformer.md" },
+        { Configuration = "config/tokenized_particle_transformer.md" },
       ] },
     ] },
     { "Dataset Config" = [
@@ -98,11 +98,6 @@ nav = [
       { Sources = "api/datasets/sources.md" },
       { "ATLAS Open Data" = "api/datasets/atlas_downloader.md" },
     ] },
-    { Generation = [
-      { Codebook = "api/generation/codebook.md" },
-      { Features = "api/generation/features.md" },
-      { Tokenizer = "api/generation/tokenizer.md" },
-    ] },
     { Inference = [
       { "ML Mass" = "api/inference/ml_mass.md" },
       { "ONNX Export" = "api/inference/onnx_export.md" },
@@ -118,7 +113,7 @@ nav = [
       { "Deep Sets" = "api/models/sets.md" },
       { Embeddings = "api/models/embeddings.md" },
       { "Particle Attention" = "api/models/particle_attention.md" },
-      { ART = "api/models/art.md" },
+      { "Tokenized Particle Transformer" = "api/models/tokenized.md" },
       { Tasks = "api/models/tasks.md" },
     ] },
     { Monitoring = [

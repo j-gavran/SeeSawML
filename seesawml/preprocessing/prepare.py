@@ -3,7 +3,7 @@ import argparse
 from omegaconf import DictConfig
 
 from seesawml.commands import Command
-from seesawml.models.autoregressive.generation.codebook import _codebook_run
+from seesawml.models.tokenized.codebook import _codebook_run
 from seesawml.preprocessing.dataset_scaling import _scale_run
 from seesawml.preprocessing.quantiles import _quantiles_run
 from seesawml.preprocessing.weights import _add_weights_args, _weights_run
@@ -16,7 +16,7 @@ def _prepare_run(cfg: DictConfig, args: argparse.Namespace) -> None:
         ("scale", "fitting feature scalers", _scale_run),
         ("weights", "computing class and MC weights", _weights_run),
         ("quantiles", "fitting quantile bins", _quantiles_run),
-        ("codebook", "fitting the codebook of ART", _codebook_run),
+        ("codebook", "fitting the codebook", _codebook_run),
     )
 
     failed: list[str] = []

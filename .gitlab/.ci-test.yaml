@@ -40,7 +40,7 @@ test:
         - tests/models/test_embedding_config.py
         - tests/models/test_moe.py
         - tests/models/test_pairwise_features.py
-        - tests/models/test_art.py
+        - tests/models/test_tokenized_particle_transformer.py
         - tests/models/test_ftag.py
         - tests/models/test_hidden_objects.py
         - tests/models/test_particle_transformer_met_injection.py
@@ -96,10 +96,10 @@ test:
         - tests/dataset/test_k_folding.py
         - tests/dataset/test_rucio_dataset_upload.py
         - tests/dataset/test_dataset_downloader.py
-        # generation tests
-        - tests/generation/test_codebook.py
-        - tests/generation/test_features.py
-        - tests/generation/test_tokenizer.py
+        # token embedding tests
+        - tests/tokenized/test_codebook.py
+        - tests/tokenized/test_embedder.py
+        - tests/tokenized/test_features.py
 
         # submit tests
         - tests/submit/test_arc_handler.py

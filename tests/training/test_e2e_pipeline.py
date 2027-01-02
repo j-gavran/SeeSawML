@@ -377,52 +377,46 @@ def test_full_cli_pipeline_e2e(
     assert feature_names["jet_features"] == ["jet_e", "jet_pt", "jet_eta", "jet_phi"]
 
 
-def _art_cfg(**kwargs: Any) -> DictConfig:
-    """Return the config of the pipeline with an `ART` in place of the `ParticleTransformer`."""
+def _tokenized_cfg(**kwargs: Any) -> DictConfig:
+    """Return the config of the pipeline with a `TokenizedParticleTransformer`, which also guesses hidden objects."""
     cfg = _full_cfg(**kwargs)
     cfg.features_config.update({"embedders": None, "composer": None})
-    cfg.features_config.stream_fuser.pre_backbone_groups = []
+    cfg.tasks_config.tasks.append({"name": "hidden_objects"})
 
     backbone = cfg.backbone_config.backbone
-    backbone.model = "ART"
+    backbone.model = "TokenizedParticleTransformer"
     backbone.tokens = {
         "bins": 8,
         "alpha": 0.5,
-        "frame": "lep",
         "objects": [
             {
                 "name": "lep",
-                "max_count": 2,
-                "features": ["type", "pt", "eta", "phi"],
-                "sources": [
-                    {"modality": "electrons", "pt": "el_pt", "eta": "el_eta", "phi": "el_phi"},
-                    {"modality": "muons", "pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi"},
-                ],
+                "features": ["pt", "eta", "phi"],
+                "modalities": {
+                    "electrons": {"pt": "el_pt", "eta": "el_eta", "phi": "el_phi"},
+                    "muons": {"pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi"},
+                },
             },
             {
                 "name": "jet",
-                "max_count": 6,
-                "count_token": True,
                 "features": ["pt", "eta", "phi", "m"],
-                "sources": [
-                    {"modality": "jets", "pt": "jet_pt", "eta": "jet_eta", "phi": "jet_phi", "energy": "jet_e"}
-                ],
+                "modalities": {"jets": {"pt": "jet_pt", "eta": "jet_eta", "phi": "jet_phi", "energy": "jet_e"}},
             },
             {
                 "name": "met",
                 "per_event": True,
                 "features": ["pt", "phi"],
-                "sources": [{"modality": "events", "pt": "met", "phi": "metphi"}],
+                "modalities": {"events": {"pt": "met", "phi": "metphi"}},
             },
         ],
     }
     return cfg
 
 
-def test_art_from_the_codebook_to_the_validation(
+def test_tokenized_particle_transformer_from_the_codebook_to_the_validation(
     tthcc_2l: ttHcc2L, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from seesawml.models.autoregressive.generation.codebook import _codebook_run
+    from seesawml.models.tokenized.codebook import _codebook_run
     from seesawml.preprocessing.dataset_scaling import _scale_run
     from seesawml.preprocessing.quantiles import _quantiles_run
     from seesawml.training.train import _train_run, _validate_run
@@ -434,7 +428,7 @@ def test_art_from_the_codebook_to_the_validation(
 
     scalers = tmp_path / "results" / "scalers"
     paths: dict[str, Any] = {"root_data_dir": tthcc_2l.root_data_dir, "scaler_save_path": str(scalers)}
-    cfg = _art_cfg(**paths, run_name="art")
+    cfg = _tokenized_cfg(**paths, run_name="tokpart")
     args = argparse.Namespace()
 
     # without embedders there are no scalers and no quantiles to fit
@@ -446,9 +440,9 @@ def test_art_from_the_codebook_to_the_validation(
     (codebook,) = scalers.glob("codebook_*.p")
 
     _train_run(cfg, argparse.Namespace(resume=False))
-    (checkpoint,) = (tmp_path / "models" / "checkpoints" / "art").glob("*.ckpt")
+    (checkpoint,) = (tmp_path / "models" / "checkpoints" / "tokpart").glob("*.ckpt")
 
     # a checkpoint carries its codebook
     codebook.unlink()
     load = {"checkpoint_load": checkpoint.name, "checkpoint_save_path": str(checkpoint.parent)}
-    _validate_run(_art_cfg(**paths, **load, run_name="art_eval"), args)
+    _validate_run(_tokenized_cfg(**paths, **load, run_name="tokpart_eval"), args)

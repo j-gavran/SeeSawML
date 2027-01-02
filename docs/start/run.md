@@ -58,15 +58,18 @@ Calculate quantile bins for each source.
 
 Required when a field uses the `quantile_piecewise` transform. Writes per-source bin arrays alongside the scalers.
 
-`scale` and `quantiles` skip a features config with `embedders: null`, as [ART](../config/art.md) has.
+`scale` and `quantiles` skip a features config with `embedders: null`, as
+[TokParT](../config/tokenized_particle_transformer.md) has.
 
 ### `seesawml codebook`
 
-Fit the codebook of [ART](../models/art.md): the bins of every continuous feature and the values of every categorical
-one, for the objects of the [`backbone.tokens`](../config/art.md#backbonetokens) block.
+Fit the codebook of [TokParT](../models/tokenized_particle_transformer.md): the bins of every continuous feature and the
+values of every categorical one, for the objects of the
+[`backbone.tokens`](../config/tokenized_particle_transformer.md#backbonetokens) block.
 
-It reads the training events of all sources and writes one `codebook_<hash>.p` next to the scalers. The hash holds the
-dataset and the `tokens` block, so another binning gets a file of its own. Accepts `--folds`.
+It reads the training events of all sources, or the first [`quantiles_n_max`](../config/dataset.md#feature-scaling) of
+each, and writes one `codebook_<hash>.p` next to the scalers. The hash holds the dataset and the `tokens` block, so
+another binning gets a file of its own. Accepts `--folds`.
 
 ### `seesawml weights`
 

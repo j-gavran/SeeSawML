@@ -52,7 +52,7 @@ def build_backbone(
 
     backbone_cls = BACKBONE_REGISTRY[model_name]
 
-    # a backbone that embeds its own tokens, such as ART, has none
+    # a backbone that embeds its own tokens, such as TokenizedParticleTransformer, has none
     embedders_cfg = {} if model_conf.embedders is None else OmegaConf.to_container(model_conf.embedders, resolve=True)
 
     composer, composer_aux = build_model_composer(

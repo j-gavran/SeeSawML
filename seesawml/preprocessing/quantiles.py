@@ -1,5 +1,7 @@
 import argparse
 import os
+from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 from f9columnar.ml.sources import SourcesConfigBuilder, StaticCombinedSourcesBuilder
@@ -39,6 +41,12 @@ def _quantile_fields_per_modality(embedders_cfg: dict[str, dict]) -> dict[str, l
             out[mod_name] = names
 
     return out
+
+
+def quantiles_n_max(source: Mapping[str, Any]) -> int | None:
+    """Return the number of events of a source to fit quantiles on, or `None` for all of them."""
+    n_max = (source.get("feature_scaling", None) or {}).get("quantiles_n_max", None)
+    return None if n_max is None else int(n_max)
 
 
 @per_fold
@@ -97,7 +105,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
             continue
 
         quantile_bins = int(fs.quantile_bins)
-        n_max = source_confs[primary.name].feature_scaling.get("quantiles_n_max", None)
+        n_max = quantiles_n_max(source_confs[primary.name])
         save_path = fs.save_path
         if save_path is None:
             save_path = os.path.join(os.environ["ANALYSIS_ML_RESULTS_DIR"], "scalers")
@@ -158,7 +166,7 @@ def _quantiles_run(cfg: DictConfig, args: argparse.Namespace) -> None:
                 progress.update(bar, advance=1)
 
                 n_seen += n_events
-                if n_max is not None and n_seen >= int(n_max):
+                if n_max is not None and n_seen >= n_max:
                     break
 
             progress.stop()

@@ -11,7 +11,7 @@ from f9columnar.ml.sources import SourcesConfig, SourcesConfigBuilder
 from omegaconf import DictConfig, OmegaConf
 
 from seesawml.models.embeddings.config import SideTokens, VarlenTokenStream, build_field_spec
-from seesawml.models.embeddings.embedders import EMBEDDER_KINDS, build_embedder
+from seesawml.models.embeddings.embedders import EMBEDDER_KINDS, FieldEmbedder, build_embedder
 from seesawml.models.embeddings.scaler import (
     PerFieldFeatureScaler,
     build_per_source_field_feature_scalers,
@@ -141,6 +141,15 @@ class Composer(nn.Module):
     @property
     def is_flat_only(self) -> bool:
         return not self.main_names
+
+    def input_fields(self, name: str) -> set[str]:
+        """Return the fields that the embedder of a modality reads."""
+        fields: set[str] = set()
+        for module in self.embedders[name].modules():
+            if isinstance(module, FieldEmbedder):
+                fields.update(field.name for field in module.fields)
+
+        return fields
 
     def _embed(self, name: str, batch: ModelInputs) -> torch.Tensor:
         """Embed one modality and project its tokens to the shared width."""

@@ -9,10 +9,10 @@ from lightning.pytorch.utilities.types import LRSchedulerTypeUnion, OptimizerLRS
 from omegaconf import DictConfig, OmegaConf
 from torch import nn
 
-from seesawml.models.autoregressive.generation.codebook import add_codebook
 from seesawml.models.embeddings.composer import ComposerAux
 from seesawml.models.model_builder import build_backbone
 from seesawml.models.tasks.base import Task, TasksBuilder, WeightedLossBuffer
+from seesawml.models.tokenized.codebook import add_codebook
 from seesawml.monitoring.diagnostics import EventMean, log_model_str, log_rel_gen_gap
 from seesawml.monitoring.tracker_runner import TrackerRunner, build_composition
 from seesawml.monitoring.trackers import TrackerBuilder, TrackerTask

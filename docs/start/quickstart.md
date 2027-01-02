@@ -11,7 +11,7 @@ This page walks through the full pipeline from ROOT files to a trained and expor
 | Compute feature scalers | `seesawml scale` | Optional - only needed when using continuous feature scaling |
 | Compute quantile bins | `seesawml quantiles` | Optional - only needed for quantile transforms |
 | Compute class / MC weights | `seesawml weights` | Optional - only needed when using class/MC weights |
-| All preprocessing at once | `seesawml prepare` | Optional shortcut - runs scale, weights, quantiles and, for [ART](../models/art.md), the codebook in sequence |
+| All preprocessing at once | `seesawml prepare` | Optional shortcut - runs scale, weights, quantiles and, for [TokParT](../models/tokenized_particle_transformer.md), the codebook in sequence |
 | Train | `seesawml train` | |
 | Combine top-k checkpoints | `seesawml topk-model-average` | Optional - average or ensemble the best checkpoints of a run |
 | Export to ONNX | `seesawml onnx-export` | |
@@ -57,7 +57,7 @@ Computes per-source class weights and MC event weights from the source files and
     ```shell
     seesawml prepare
     ```
-    This runs `scale`, `weights`, `quantiles` and, for [ART](../models/art.md), `codebook` in sequence. See the [command reference](run.md#seesawml-prepare) for details.
+    This runs `scale`, `weights`, `quantiles` and, for [TokParT](../models/tokenized_particle_transformer.md), `codebook` in sequence. See the [command reference](run.md#seesawml-prepare) for details.
 
 ### 5. Train
 

@@ -35,7 +35,7 @@ from seesawml.models.components.moe import ModalityMoEFFN, ModalityMoEFFNAdapter
 from seesawml.models.components.stream_fuser import FusionContext, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import VarlenTokenStream
-from seesawml.models.embeddings.embedders import FieldEmbedder, SourceConditioningConfig
+from seesawml.models.embeddings.embedders import SourceConditioningConfig
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.hidden_objects import HiddenObjects, HiddenObjectsTask
 from seesawml.registry import register_backbone
@@ -172,13 +172,11 @@ class ParticleTransformer(Backbone):
                 depth=attn_config.depth,
             )
 
-            features: set[str] = set()
+            fields: set[str] = set()
             for spec in self._particle_attention_specs:
-                for module in self.composer.embedders[spec.object_name].modules():
-                    if isinstance(module, FieldEmbedder):
-                        features.update(field.name for field in module.fields)
+                fields |= self.composer.input_fields(spec.object_name)
 
-            unknown = sorted(set(self.hidden_objects.columns) - features)
+            unknown = sorted(set(self.hidden_objects.columns) - fields)
             if unknown:
                 raise ValueError(f"hidden_objects.bins: {unknown} are no input features of the objects.")
 
@@ -469,22 +467,6 @@ class ParticleTransformer(Backbone):
         if self.stream_fuser is not None:
             stream, fusion_ctx = self.stream_fuser.pre_backbone(stream)
 
-        # the particles of an event follow its `n_pre` prepended tokens
-        _, position = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
-        return self._with_pair_bias(batches, stream, position - fusion_ctx.n_pre, fusion_ctx)
-
-    def _with_pair_bias(
-        self,
-        batches: Sequence[ModelInputs],
-        stream: VarlenTokenStream,
-        slots: torch.Tensor,
-        fusion_ctx: FusionContext,
-    ) -> EncoderInputs:
-        """Return the inputs of the main encoder for a `stream` with the events of all `batches`.
-
-        `slots`, `(T,)` long, says which particle of its event every token is, in the order of `Kinematics`. It is
-        negative for a token that is none.
-        """
         # 4b. Modality ids for the per-modality FFNs, taken after the fuser has grown the token count
         self._current_modality_ids = stream.modality_ids
 
@@ -502,13 +484,13 @@ class ParticleTransformer(Backbone):
             if met_cfg is not None:
                 met_features = self._compute_met_features(batches, kin, met_cfg, self.met_calculator)
 
-            bias = self._build_pairwise_bias(kin, met_features, slots)
+            bias = self._build_pairwise_bias(kin, met_features, stream, fusion_ctx.n_pre)
 
             # 5a. MET token-injection (opt-in via `particle_attention.met_injection`)
             inj_cfg = self.particle_attention.met_injection
             if inj_cfg is not None:
                 inj_features = self._compute_met_features(batches, kin, inj_cfg, self.met_injection_calculator)
-                stream = self._inject_met(stream, kin, inj_features, slots)
+                stream = self._inject_met(stream, kin, inj_features, fusion_ctx.n_pre)
 
         return EncoderInputs(stream, bias, kin, fusion_ctx)
 
@@ -646,27 +628,33 @@ class ParticleTransformer(Backbone):
         if self._met_scale != 1.0:
             met_pt = met_pt * self._met_scale
 
-        return calculator(kin.pt, kin.phi, met_pt, torch.cat(met_phis))  # (B, N, C)
+        features = calculator(kin.pt, kin.phi, met_pt, torch.cat(met_phis))  # (B, N, C)
+        # zero for a MET that is NaN or Inf, or the pair features make the whole batch NaN
+        return features.masked_fill(~torch.isfinite(features), 0.0)
 
     def _inject_met(
-        self, stream: VarlenTokenStream, kin: Kinematics, met_features: torch.Tensor, slots: torch.Tensor
+        self, stream: VarlenTokenStream, kin: Kinematics, met_features: torch.Tensor, n_pre: int
     ) -> VarlenTokenStream:
-        """Add the MET embedding of each particle to its token of the packed stream."""
+        """Add the MET embedding of each particle to its token of the packed stream, after `n_pre` prepended tokens."""
         met_emb = self.met_embedder(met_features)  # (B, N, D)
         met_emb = met_emb * (~kin.invalid).unsqueeze(-1).to(met_emb.dtype)
 
-        # a zero slot in front, which the other tokens read, also in a batch without particles
+        # a zero slot in front, which the prepended tokens read, also in a batch without particles
         met_emb = F.pad(met_emb, (0, 0, 1, 0))  # (B, 1 + N, D)
-        seq_id, _ = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
-        slot = (slots + 1).clamp(min=0, max=met_emb.shape[1] - 1)  # the filler counts on past N
+        seq_id, local_pos = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
+        slot = (local_pos - n_pre + 1).clamp(min=0, max=met_emb.shape[1] - 1)  # the filler counts on past N
 
         met_pack = met_emb[seq_id, slot].to(stream.tokens.dtype)  # (T, D)
         return replace(stream, tokens=self.met_injector(stream.tokens, met_pack))
 
     def _build_pairwise_bias(
-        self, kin: Kinematics, met_features: torch.Tensor | None, slots: torch.Tensor
+        self,
+        kin: Kinematics,
+        met_features: torch.Tensor | None,
+        stream: VarlenTokenStream,
+        n_pre: int,
     ) -> PairBias | list[PairBias]:
-        """Return the pair bias of the particles, or one per layer, for the tokens whose particles are `slots`."""
+        """Return the pair bias of the particles of the `stream`, or one per layer."""
         batch_idx, row_idx, col_idx = kin.pairs
 
         pair_raw, pair_mask = self.pairwise_calculator(
@@ -695,7 +683,10 @@ class ParticleTransformer(Backbone):
             pair_raw = pair_raw * gate.to(pair_raw.dtype)
 
         rows = self.pairwise_embedder(pair_raw, pair_mask, channel_gate=gate)
-        starts = n_pairs.cumsum(0) - n_pairs
+
+        # the particles of an event follow its `n_pre` prepended tokens, which have no bias
+        _, position = varlen_seq_index(stream.cu_seqlens, stream.tokens.shape[0])
+        starts, slots = n_pairs.cumsum(0) - n_pairs, position - n_pre
 
         if isinstance(rows, list):
             return [PairBias(r, starts, slots) for r in rows]

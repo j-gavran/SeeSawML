@@ -147,7 +147,7 @@ def check_source_fields(embedders_cfg: Mapping[str, Any], sources_conf: SourcesC
 
     unused = all_fields - used_fields
     if unused:
-        raise ValueError(f"The embedders read {sorted(unused)}, but no source lists them in its `collate.modalities`.")
+        raise ValueError(f"The model reads {sorted(unused)}, but no source lists them in its `collate.modalities`.")
 
 
 def collect_field_scaler_types(embedders_cfg: Mapping[str, Any]) -> dict[str, dict[str, str]]:
