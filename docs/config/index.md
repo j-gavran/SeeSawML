@@ -24,6 +24,7 @@ Each backbone pairs its architecture notes with the config keys that expose it:
 | DNN | [Architecture](../models/dnn.md) | [Configuration](dnn.md) |
 | Deep Sets | [Architecture](../models/deep_sets.md) | [Configuration](deep_sets.md) |
 | Particle Transformer | [Architecture](../models/particle_transformer.md) | [Configuration](particle_transformer.md) |
+| Tokenized Particle Transformer | [Architecture](../models/tokenized_particle_transformer.md) | [Configuration](tokenized_particle_transformer.md) |
 
 ## Evaluation and Deployment
 

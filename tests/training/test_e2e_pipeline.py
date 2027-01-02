@@ -375,3 +375,74 @@ def test_full_cli_pipeline_e2e(
         feature_names = json.load(f)["feature_names"]
     assert "muon_features" not in feature_names
     assert feature_names["jet_features"] == ["jet_e", "jet_pt", "jet_eta", "jet_phi"]
+
+
+def _tokenized_cfg(**kwargs: Any) -> DictConfig:
+    """Return the config of the pipeline with a `TokenizedParticleTransformer`, which also guesses hidden objects."""
+    cfg = _full_cfg(**kwargs)
+    cfg.features_config.update({"embedders": None, "composer": None})
+    cfg.tasks_config.tasks.append({"name": "hidden_objects"})
+
+    backbone = cfg.backbone_config.backbone
+    backbone.model = "TokenizedParticleTransformer"
+    backbone.tokens = {
+        "bins": 8,
+        "alpha": 0.5,
+        "objects": [
+            {
+                "name": "lep",
+                "features": ["pt", "eta", "phi"],
+                "modalities": {
+                    "electrons": {"pt": "el_pt", "eta": "el_eta", "phi": "el_phi"},
+                    "muons": {"pt": "mu_pt", "eta": "mu_eta", "phi": "mu_phi"},
+                },
+            },
+            {
+                "name": "jet",
+                "features": ["pt", "eta", "phi", "m"],
+                "modalities": {"jets": {"pt": "jet_pt", "eta": "jet_eta", "phi": "jet_phi", "energy": "jet_e"}},
+            },
+            {
+                "name": "met",
+                "per_event": True,
+                "features": ["pt", "phi"],
+                "modalities": {"events": {"pt": "met", "phi": "metphi"}},
+            },
+        ],
+    }
+    return cfg
+
+
+def test_tokenized_particle_transformer_from_the_codebook_to_the_validation(
+    tthcc_2l: ttHcc2L, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from seesawml.models.tokenized.codebook import _codebook_run
+    from seesawml.preprocessing.dataset_scaling import _scale_run
+    from seesawml.preprocessing.quantiles import _quantiles_run
+    from seesawml.training.train import _train_run, _validate_run
+
+    for name in ("RESULTS", "MODELS", "LOGS", "DATA"):
+        monkeypatch.setenv(f"ANALYSIS_ML_{name}_DIR", str(tmp_path / name.lower()))
+
+    monkeypatch.setenv("ANALYSIS_ML_USE_TMP", "0")
+
+    scalers = tmp_path / "results" / "scalers"
+    paths: dict[str, Any] = {"root_data_dir": tthcc_2l.root_data_dir, "scaler_save_path": str(scalers)}
+    cfg = _tokenized_cfg(**paths, run_name="tokpart")
+    args = argparse.Namespace()
+
+    # without embedders there are no scalers and no quantiles to fit
+    _scale_run(cfg, args)
+    _quantiles_run(cfg, args)
+    assert not scalers.exists()
+
+    _codebook_run(cfg, args)
+    (codebook,) = scalers.glob("codebook_*.p")
+
+    _train_run(cfg, argparse.Namespace(resume=False))
+    (checkpoint,) = (tmp_path / "models" / "checkpoints" / "tokpart").glob("*.ckpt")
+
+    # a checkpoint carries its codebook
+    codebook.unlink()
+    load = {"checkpoint_load": checkpoint.name, "checkpoint_save_path": str(checkpoint.parent)}
+    _validate_run(_tokenized_cfg(**paths, **load, run_name="tokpart_eval"), args)

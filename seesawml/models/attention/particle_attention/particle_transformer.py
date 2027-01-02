@@ -35,7 +35,7 @@ from seesawml.models.components.moe import ModalityMoEFFN, ModalityMoEFFNAdapter
 from seesawml.models.components.stream_fuser import FusionContext, StreamFuser
 from seesawml.models.embeddings.composer import Composer
 from seesawml.models.embeddings.config import VarlenTokenStream
-from seesawml.models.embeddings.embedders import FieldEmbedder, SourceConditioningConfig
+from seesawml.models.embeddings.embedders import SourceConditioningConfig
 from seesawml.models.model_config import ModelConfig
 from seesawml.models.tasks.hidden_objects import HiddenObjects, HiddenObjectsTask
 from seesawml.registry import register_backbone
@@ -172,13 +172,11 @@ class ParticleTransformer(Backbone):
                 depth=attn_config.depth,
             )
 
-            features: set[str] = set()
+            fields: set[str] = set()
             for spec in self._particle_attention_specs:
-                for module in self.composer.embedders[spec.object_name].modules():
-                    if isinstance(module, FieldEmbedder):
-                        features.update(field.name for field in module.fields)
+                fields |= self.composer.input_fields(spec.object_name)
 
-            unknown = sorted(set(self.hidden_objects.columns) - features)
+            unknown = sorted(set(self.hidden_objects.columns) - fields)
             if unknown:
                 raise ValueError(f"hidden_objects.bins: {unknown} are no input features of the objects.")
 
@@ -630,7 +628,9 @@ class ParticleTransformer(Backbone):
         if self._met_scale != 1.0:
             met_pt = met_pt * self._met_scale
 
-        return calculator(kin.pt, kin.phi, met_pt, torch.cat(met_phis))  # (B, N, C)
+        features = calculator(kin.pt, kin.phi, met_pt, torch.cat(met_phis))  # (B, N, C)
+        # zero for a MET that is NaN or Inf, or the pair features make the whole batch NaN
+        return features.masked_fill(~torch.isfinite(features), 0.0)
 
     def _inject_met(
         self, stream: VarlenTokenStream, kin: Kinematics, met_features: torch.Tensor, n_pre: int

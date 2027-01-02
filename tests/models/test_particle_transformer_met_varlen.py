@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import pytest
 import torch
 from lightning.fabric.utilities import move_data_to_device
 from seesawml.models.attention.config import AttentionBlockConfig, AttentionEncoderConfig
@@ -249,6 +250,28 @@ def test_one_pass_over_all_sources_reads_the_met_of_each_event() -> None:
         for view, got in zip(views, joint, strict=True):
             for name, want in model(view.inputs).items():
                 torch.testing.assert_close(got[name], want, atol=1e-6, rtol=1e-6)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+@pytest.mark.parametrize("field", ["met", "metphi"])
+def test_an_event_without_a_finite_met_does_not_change_the_others(field: str, value: float) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = _make_model(with_met=True).to(device)
+    lens = [3, 4, 1], [1, 0, 2], [0, 2, 1]
+    batch, broken = (move_data_to_device(_make_varlen_batch(*lens, seed=3, with_events=True), device) for _ in range(2))
+    broken.modalities["events"].columns[field][1] = value
+
+    with torch.no_grad():
+        (logits,), (expected,) = model(broken).values(), model(batch).values()
+    torch.testing.assert_close(logits[[0, 2]], expected[[0, 2]], atol=1e-6, rtol=1e-6)
+    assert logits.isfinite().all()
+
+    # in training, the batch norm of the pair features mixes the events
+    (logits,) = model.train()(broken).values()
+    logits.square().sum().backward()
+    assert logits.isfinite().all()
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is None or parameter.grad.isfinite().all(), name
 
 
 def test_met_unit_scales_the_met_column_into_the_momentum_unit() -> None:

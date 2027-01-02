@@ -16,6 +16,8 @@ The vocabulary used below:
 - **modality** - a named collection of fields describing one object kind (e.g. `jet` = `jet_pt` + `jet_eta` + `jet_phi` + `jet_e` + `jet_ftag_quantile`).
 - **token** - one instance of a modality (a specific jet in a specific event, the event's MET bundle, ...).
 
+[TokParT](tokenized_particle_transformer.md) embeds its own tokens, so its features config sets `embedders: null` and `composer: null`.
+
 Modalities are user-defined, not physics-defined. Every modality you list under `embedders` must also be a key in `dataset_config.collate.modalities` for at least one source.
 
 <figure markdown="span">

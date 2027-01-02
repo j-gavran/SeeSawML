@@ -42,6 +42,10 @@ def _scale_run(cfg: DictConfig, args: argparse.Namespace) -> None:
     sources_conf = SourcesConfigBuilder.from_config(sources_yaml).build()
     apply_preprocessing_overrides(sources_conf, sources_yaml)  # type: ignore[arg-type]
 
+    if config.features_config.embedders is None:
+        logger.info("No `embedders` in the features config - no scalers to fit.")
+        return None
+
     # fit only the fields the embedders read
     embedders_cfg = OmegaConf.to_container(config.features_config.embedders, resolve=True)
     check_source_fields(embedders_cfg, sources_conf)  # type: ignore[arg-type]

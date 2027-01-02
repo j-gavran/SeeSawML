@@ -120,7 +120,7 @@ Each entry in `sources` describes one data source (e.g. a run period or analysis
 
 A source has the fields that its `collate.modalities` lists, and the sources of one training can differ. For example, only one of two channels has muons, or only one of two datasets has the flavour tag of its jets.
 
-`seesawml scale` and `seesawml quantiles` fit only the fields that a source has. The model leaves the others out for this source, and the exported graph of the source has no input for them. The log names the fields that each source lacks. A field that no source lists stops the run with an error, because it is probably a typing mistake.
+`seesawml scale`, `seesawml quantiles` and `seesawml codebook` fit only the fields that a source has. The model leaves the others out for this source, and the exported graph of the source has no input for them. The log names the fields that each source lacks. A field that no source lists stops the run with an error, because it is probably a typing mistake.
 
 Every source still has to fit the rest of the config:
 
@@ -472,7 +472,7 @@ Computes one common set of jet and constituent branches, the `JetFeaturesLayout`
 | `quantile_bins` | `null` | Number of quantile bins of the `quantile_piecewise` transform. `seesawml quantiles` stops with an error when this key is not set. |
 | `quantile_clip` | `[0.0, 1.0]` | Clip range for quantile computation. The two values must satisfy `0 <= lo < hi <= 1`. |
 | `n_max` | `null` | Maximum number of events to use for scaler fitting. `null` uses all. |
-| `quantiles_n_max` | `null` | Number of events of every source to fit the quantiles on, in whole batches. `null` uses all. The first events must be a random sample of the source, as in the mixed piles of `seesawml convert`. With fewer events, the outermost edges lie closer together. |
+| `quantiles_n_max` | `null` | Number of events of every source to fit the quantiles on, and the codebook of [TokParT](tokenized_particle_transformer.md), in whole batches. `null` uses all. The first events must be a random sample of the source, as in the mixed piles of `seesawml convert`. With fewer events, the outermost edges lie closer together. |
 | `save_path` | `null` | Override output directory for scaler pickles. `null` defaults to `ANALYSIS_ML_RESULTS_DIR`. |
 | `scaler_params` | `{}` | Extra keyword arguments given to the scaler. |
 
@@ -587,7 +587,7 @@ the config changes:
     ```
 
     Each fold trains on different events, so it needs scalers, quantile bins and weights of its own.
-    `scale`, `quantiles`, `weights`, `weights-2d` and `prepare` therefore run once for each fold and
+    `scale`, `quantiles`, `weights`, `weights-2d`, `codebook` and `prepare` therefore run once for each fold and
     write one set of files per fold, keyed by a hash that holds the fold.
 
     [`train-kfold`](../start/run.md#seesawml-train-kfold) trains every fold under its own run name.

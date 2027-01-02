@@ -388,7 +388,7 @@ Hide some objects of every event and guess them from the others. No labels are n
 
 In training, the encoder of the [Particle Transformer](../models/particle_transformer.md#hidden-objects) runs a second time, on the events without the hidden objects. Small networks then guess the flavor tag, `pt`, `eta`, `phi` and `mass` of every hidden object, or the features you choose. Each guess is a classification over bins, and the loss is the mean cross-entropy of all guesses.
 
-The task needs the `ParticleTransformer` with [`particle_attention`](particle_transformer.md#backboneparticle_attention), and at least one other task next to it. It takes `lambda` and `task_name` from the [common fields](#common-task-fields), and these keys:
+The task needs the `ParticleTransformer` or the `TokenizedParticleTransformer`, with [`particle_attention`](particle_transformer.md#backboneparticle_attention) and at least one other task next to it. It takes `lambda` and `task_name` from the [common fields](#common-task-fields), and these keys:
 
 | Key | Default | Description |
 |-----|---------|-------------|

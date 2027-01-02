@@ -58,6 +58,19 @@ Calculate quantile bins for each source.
 
 Required when a field uses the `quantile_piecewise` transform. Writes per-source bin arrays alongside the scalers.
 
+`scale` and `quantiles` skip a features config with `embedders: null`, as
+[TokParT](../config/tokenized_particle_transformer.md) has.
+
+### `seesawml codebook`
+
+Fit the codebook of [TokParT](../models/tokenized_particle_transformer.md): the bins of every continuous feature and the
+values of every categorical one, for the objects of the
+[`backbone.tokens`](../config/tokenized_particle_transformer.md#backbonetokens) block.
+
+It reads the training events of all sources, or the first [`quantiles_n_max`](../config/dataset.md#feature-scaling) of
+each, and writes one `codebook_<hash>.p` next to the scalers. The hash holds the dataset and the `tokens` block, so
+another binning gets a file of its own. Accepts `--folds`.
+
 ### `seesawml weights`
 
 Cache per-source class counts and/or compute MC sum-of-weights.
@@ -81,9 +94,9 @@ fit, and how to pick `target`, are in the [dataset config reference](../config/d
 
 ### `seesawml prepare`
 
-Run the full preprocessing pipeline in one shot: `scale`, then `weights`, then `quantiles`.
+Run the full preprocessing pipeline in one shot: `scale`, then `weights`, then `quantiles`, then `codebook`.
 
-Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to the weights step) plus `--merge-source-ids`, which applies to all three steps. Equivalent to running the three commands by hand, so it needs the same config as each individual step. With a [`k_folding`](../config/dataset.md#k-folding) block every step runs once per fold, so one `prepare` fills the whole rotation before [`train-kfold`](#seesawml-train-kfold).
+Accepts the same flags as `seesawml weights` (`--class`, `--mc`, forwarded to the weights step) plus `--merge-source-ids`, which applies to the first three steps. Equivalent to running the four commands by hand, so it needs the same config as each individual step. Without a `backbone.tokens` block there is no codebook to fit. With a [`k_folding`](../config/dataset.md#k-folding) block every step runs once per fold, so one `prepare` fills the whole rotation before [`train-kfold`](#seesawml-train-kfold).
 
 !!! note "A failing step does not stop the pipeline"
     If one step fails, the remaining steps still run. The command exits with an error at the end listing which steps failed.
